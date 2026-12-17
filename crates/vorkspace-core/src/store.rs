@@ -27,6 +27,7 @@ pub use session_metadata::{SessionMetadata, SessionSidebarMetadata};
 mod session_preview;
 pub use session_preview::SessionPreviewData;
 mod edit;
+mod history_diagnostics;
 mod sessions;
 pub use sessions::{IndexedHistoryCursor, IndexedHistoryPage};
 mod native_history;
@@ -250,9 +251,11 @@ impl Store {
         })
     }
 
+    #[track_caller]
     pub fn write_rows(&mut self, session: i64, start: usize, rows: &[Row]) -> Result<(), String> {
         self.write_rows_with_message(session, start, rows, None)
     }
+    #[track_caller]
     pub fn write_rows_with_message(
         &mut self,
         session: i64,

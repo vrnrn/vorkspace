@@ -317,3 +317,64 @@ fn early_card_work_is_constant_with_cold_and_warm_indices_and_unchanged_is_read_
         eprintln!("card work bot={bot}: warm/cold parsed+encoded bytes {sizes:?}; later blocks 16 vs 2048");
     }
 }
+
+/// A Bot rewrites an artifact whose card is already in its chat, then keeps
+/// working. The card refresh must not change the rows the running turn saves
+/// against; it lands once the turn settles.
+#[test]
+fn card_refresh_waits_for_a_running_turn_and_applies_after_it_settles() {
+    for bot in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("turn-cards.db");
+        let (mut turn, id, _, _, expected) = setup(&path, bot, 2);
+        turn.reserve_local_submission(
+            id,
+            crate::store::SubmissionInput {
+                attempt_id: "turn".into(),
+                user_turn_id: "prompt".into(),
+                session_id: String::new(),
+                payload_json: "{}".into(),
+                user_turn: None,
+            },
+        )
+        .unwrap();
+        assert!(turn.dispatch_local_submission("turn").unwrap().claimed);
+        let (mut rows, mut writer) = turn.load_turn_history(id).unwrap();
+        let at = rows.begin("assistant");
+        rows.append("Working");
+        assert!(turn
+            .write_turn_rows(id, at, &rows.rows[at..], None, writer.as_mut())
+            .unwrap());
+
+        let view = Store::open_vorkspace(&path).unwrap();
+        let desired = title(&expected, "Rewritten summary");
+        assert!(view
+            .refresh_bot_card(id, &expected, &desired)
+            .unwrap()
+            .is_none());
+
+        rows.append(" and compacting");
+        assert!(
+            turn.write_turn_rows(id, at, &rows.rows[at..], None, writer.as_mut())
+                .unwrap(),
+            "the running turn's save must still match its baseline"
+        );
+        turn.settle_local_submission("turn", "completed", None)
+            .unwrap();
+
+        let row = view
+            .refresh_bot_card(id, &expected, &desired)
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&row.text).unwrap(), desired);
+        let saved = Store::open_vorkspace(&path).unwrap().load(id).unwrap();
+        assert!(saved
+            .rows
+            .iter()
+            .any(|r| r.text == "Working and compacting"));
+        assert!(saved
+            .rows
+            .iter()
+            .any(|r| r.role == "bot-card" && r.text.contains("Rewritten summary")));
+    }
+}

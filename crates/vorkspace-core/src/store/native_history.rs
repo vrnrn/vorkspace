@@ -104,10 +104,7 @@ impl Store {
         let id = request.session.id;
         let current = self.bot_session(id)?;
         let settings = { self.agent_preferences(id)? }.unwrap_or_default();
-        let active: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?1 AND phase IN ('reserved','dispatching'))",
-            [self.persisted_session_id(id)?], |r| r.get(0),
-        ).map_err(|e| e.to_string())?;
+        let active = self.local_turn_active(&self.persisted_session_id(id)?)?;
         let valid = !active
             && current.as_ref().is_some_and(|s| {
                 s.provider == request.binding.provider

@@ -91,6 +91,7 @@ impl Store {
         Ok(true)
     }
 
+    #[track_caller]
     pub fn configure_agent(
         &self,
         id: i64,

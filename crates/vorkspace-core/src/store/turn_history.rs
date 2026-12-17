@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 pub struct TurnHistory {
     session: i64,
     pub(super) version: Option<(i64, i64)>,
-    rows: Vec<[u8; 32]>,
+    pub(super) rows: Vec<[u8; 32]>,
 }
 
 impl TurnHistory {
@@ -122,6 +122,7 @@ impl Store {
 
     /// False means the turn's baseline was superseded. A caller can preserve
     /// its output separately, but must never retry its numeric offsets.
+    #[track_caller]
     pub fn write_turn_rows(
         &mut self,
         id: i64,
@@ -143,6 +144,7 @@ impl Store {
 
     /// Merge a settled receipt through its storage owner. A shared writer also
     /// fences numeric turn offsets against its original history baseline.
+    #[track_caller]
     pub fn save_turn_info(
         &self,
         id: i64,
@@ -490,5 +492,71 @@ mod tests {
             reopened.sessions().unwrap()[0].provider_id.as_deref(),
             Some("winning-thread")
         );
+    }
+
+    #[test]
+    fn a_refused_turn_save_records_the_difference_and_recent_writers_without_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refusal.db");
+        let mut turn = Store::open_vorkspace(&path).unwrap();
+        let id = turn.create("claude", "/project").unwrap().id;
+        let mut history = Transcript::default();
+        history.begin("user");
+        history.append("Secret prompt");
+        turn.write_rows(id, 0, &history.rows).unwrap();
+        let (mut rows, mut writer) = turn.load_turn_history(id).unwrap();
+        let at = rows.begin("assistant");
+        rows.append("Working");
+        assert!(turn
+            .write_turn_rows(id, at, &rows.rows[at..], None, writer.as_mut())
+            .unwrap());
+
+        // Another view appends a row while the turn is still running.
+        let mut view = Store::open_vorkspace(&path).unwrap();
+        let card = Row {
+            role: "bot-card".into(),
+            text: "{\"title\":\"Secret card\"}".into(),
+            first: true,
+            sent_at: Some(7),
+        };
+        view.write_rows(id, 2, std::slice::from_ref(&card)).unwrap();
+        let card_line = line!() - 1;
+
+        rows.append(" more");
+        assert!(!turn
+            .write_turn_rows(id, at, &rows.rows[at..], None, writer.as_mut())
+            .unwrap());
+
+        let log =
+            std::fs::read_to_string(dir.path().join("diagnostics/history-refusals.jsonl")).unwrap();
+        assert!(
+            !log.contains("Secret"),
+            "the log must not contain message text"
+        );
+        let entry: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(entry["operation"], "turn rows");
+        assert_eq!(entry["writerRows"], 2);
+        assert_eq!(entry["savedRows"], 3);
+        assert_eq!(entry["firstDifference"]["row"], 2);
+        assert_eq!(entry["firstDifference"]["saved"]["role"], "bot-card");
+        assert_eq!(entry["firstDifference"]["saved"]["sentAt"], 7);
+        let site = format!("{}:{card_line}", file!());
+        assert!(
+            entry["recentWrites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["site"] == site.as_str()),
+            "the competing write is attributed to its caller: {entry}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join("diagnostics/history-refusals.jsonl"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }

@@ -753,6 +753,7 @@ impl Store {
     }
     /// Add native turn receipts to their original saved prompt objects.
     /// Unknown rich fields and existing provenance are retained verbatim.
+    #[track_caller]
     pub(super) fn shared_save_turns(
         &self,
         id: i64,
@@ -769,7 +770,7 @@ impl Store {
         ))?;
         let mut blocks = self.shared_blocks(id)?;
         if let Some(writer) = writer.as_ref() {
-            if !self.shared_writer_matches(id, &blocks, writer)? {
+            if !self.shared_writer_matches(id, &blocks, writer, "turn metadata")? {
                 return Ok(false);
             }
         } else {
@@ -885,12 +886,20 @@ impl Store {
         id: i64,
         blocks: &[Value],
         writer: &TurnHistory,
+        operation: &str,
     ) -> Result<bool, String> {
         let version = self.shared_turn_version(id)?;
         // Metadata or an unrelated migration may advance the scalar. Row
         // equality still proves that the writer's numeric offsets are valid.
-        Ok((version.is_some() && writer.version == version)
-            || writer.matches(&blocks::project(blocks)?))
+        if version.is_some() && writer.version == version {
+            return Ok(true);
+        }
+        let saved = blocks::project(blocks)?;
+        if writer.matches(&saved) {
+            return Ok(true);
+        }
+        self.record_history_refusal(id, operation, writer, version, &saved);
+        Ok(false)
     }
 
     pub fn context_usage(&self, id: i64) -> Result<Option<Usage>, String> {
@@ -1023,6 +1032,7 @@ impl Store {
         self.shared.snapshots.borrow_mut().insert(id, revision);
         Ok(Transcript { rows })
     }
+    #[track_caller]
     pub(super) fn shared_store_blocks(&self, id: i64, blocks: &[Value]) -> Result<(), String> {
         let original = self.persisted_session_id(id)?;
         if self.shared_bot_tables(&original)?.is_some() {
@@ -1048,7 +1058,9 @@ impl Store {
                         .any(|b| b["role"] == "user" && b["draft"] == true)),
                 ),
             ],
-        )
+        )?;
+        self.note_history_write(id);
+        Ok(())
     }
     fn shared_store_indexed_blocks(&self, original: &str, blocks: &[Value]) -> Result<(), String> {
         let tables = self
@@ -1175,6 +1187,7 @@ impl Store {
         }
         Ok(())
     }
+    #[track_caller]
     pub(super) fn shared_write_rows(
         &self,
         id: i64,
@@ -1196,7 +1209,7 @@ impl Store {
         ))?;
         let current = self.shared_blocks(id)?;
         if let Some(writer) = writer.as_ref() {
-            if !self.shared_writer_matches(id, &current, writer)? {
+            if !self.shared_writer_matches(id, &current, writer, "turn rows")? {
                 return Ok(false);
             }
         } else {

@@ -117,6 +117,7 @@ impl Store {
             settings,
         )))
     }
+    #[track_caller]
     pub fn save_agent_settings(&self, id: i64, settings: &Settings) -> Result<(), String> {
         self.shared_save_turns(id, &settings.turns, None)?;
         self.save_agent_preferences(id, settings)
