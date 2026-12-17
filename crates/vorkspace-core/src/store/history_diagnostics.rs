@@ -4,6 +4,9 @@
 //! baseline check fails it appends one line to `diagnostics/history-refusals.jsonl`
 //! naming the first differing row and those recent writers. No message text is
 //! recorded: rows are described by role, flags, timestamps and length.
+//! Row fingerprints are unsalted hashes of message text, so short or common
+//! messages could be guessed from them; they stay in memory and never reach
+//! the log.
 use super::{Store, TurnHistory};
 use crate::transcript::Row;
 use serde_json::{json, Value};
@@ -113,7 +116,7 @@ impl Store {
         let describe = |at: usize| {
             saved.get(at).map(|row| {
                 json!({"role": row.role, "first": row.first, "sentAt": row.sent_at,
-                       "length": row.text.len(), "print": short(&saved_prints[at])})
+                       "length": row.text.len()})
             })
         };
         let key = self.diagnostics_key(id);
@@ -138,17 +141,12 @@ impl Store {
             "savedRows": saved.len(),
             "firstDifference": first.map(|at| json!({
                 "row": at,
-                "writerPrint": writer.rows.get(at).map(short),
                 "saved": describe(at),
                 "savedBefore": at.checked_sub(1).and_then(describe),
             })),
             "recentWrites": writes,
         })
     }
-}
-
-fn short(print: &[u8; 32]) -> String {
-    print[..6].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn append(dir: &Path, entry: &Value) -> std::io::Result<()> {
