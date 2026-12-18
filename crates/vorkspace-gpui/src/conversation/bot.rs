@@ -476,6 +476,11 @@ impl Conversation {
         if !self.history_ready() || self.is_stopping() {
             return Err("Conversation history is loading; retry the update when ready".into());
         }
+        // The running turn owns the saved rows; the store would skip this
+        // refresh anyway. The next scheduler tick after it settles applies it.
+        if self.turn_in_flight() {
+            return Ok(());
+        }
         // Row offsets are merely hints. Card IDs and the captured value own
         // refresh identity, including PR metadata fetched before a later edit.
         let current = card_at(self.transcript.read(cx).source_rows(), index, id);

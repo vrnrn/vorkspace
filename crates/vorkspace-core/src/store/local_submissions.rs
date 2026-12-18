@@ -486,6 +486,20 @@ impl Store {
     fn submission_source_id(&self, session: i64) -> Result<String, String> {
         self.persisted_session_id(session)
     }
+    /// A local turn or compaction owns this conversation's history from its
+    /// reservation until it settles. Other history writers wait for it.
+    pub(super) fn local_turn_active(&self, source: &str) -> Result<bool, String> {
+        if !super::sessions::has_table(&self.conn, "local_submissions")? {
+            return Ok(false);
+        }
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?1 AND phase IN ('reserved','dispatching'))",
+                [source],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())
+    }
     pub fn dispatch_local_submission(&self, attempt: &str) -> Result<SubmissionClaim, String> {
         dispatch(&self.conn, attempt)
     }

@@ -10,6 +10,7 @@ pub(super) struct CardRevision {
 }
 
 impl Store {
+    #[track_caller]
     pub fn refresh_bot_card(
         &self,
         session: i64,
@@ -33,6 +34,12 @@ impl Store {
         self.shared_history_schema()?;
         let original = self.persisted_session_id(session)?;
         let tx = sql(self.conn.unchecked_transaction())?;
+        // A running turn saves against the history it loaded and refuses any
+        // other change to its rows. A card is cosmetic: the next refresh after
+        // the turn settles applies it.
+        if self.local_turn_active(&original)? {
+            return Ok(None);
+        }
         let Some(kind) = self.shared_history_index_kind(&original)? else {
             // Do not normalize or merge an unloaded legacy blob for a cosmetic
             // refresh. A normal transcript save can establish its owning rows.
@@ -99,6 +106,7 @@ impl Store {
         }
         let revision = self.history_revision(&original)?;
         sql(tx.commit())?;
+        self.note_history_write(session);
         // Only advance a guard that covered the exact pre-commit history. If an
         // external writer changed anything, a stale generic writer must remain
         // refused until explicit reload. A card-local CAS cannot bless its tail.

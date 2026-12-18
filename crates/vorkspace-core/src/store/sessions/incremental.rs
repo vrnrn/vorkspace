@@ -445,6 +445,7 @@ impl Store {
         }))
     }
 
+    #[track_caller]
     pub(super) fn shared_write_incremental(
         &self,
         id: i64,
@@ -572,6 +573,7 @@ impl Store {
         }
         let revision = self.history_revision(&original)?;
         sql(tx.commit())?;
+        self.note_history_write(id);
         if let Some(writer) = writer {
             writer.committed(Some((index.schema, revision)), offset, writer_rows);
         }
@@ -591,6 +593,7 @@ impl Store {
 
     /// Append under the caller's transaction. Only the tail position, new
     /// blocks, and their turn boundaries are needed for an indexed owner.
+    #[track_caller]
     pub(super) fn shared_append_indexed_blocks(
         &self,
         id: i64,
@@ -659,6 +662,7 @@ impl Store {
         if let Some(append) = &mut append {
             append.revision = self.history_revision(original)?;
         }
+        self.note_history_write(id);
         Ok(append)
     }
 
