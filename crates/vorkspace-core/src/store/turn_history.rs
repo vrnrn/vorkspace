@@ -541,14 +541,15 @@ mod tests {
         assert_eq!(entry["firstDifference"]["saved"]["role"], "bot-card");
         assert_eq!(entry["firstDifference"]["saved"]["sentAt"], 7);
         // Hashes of message text could be matched by guessing; none are logged.
-        assert_eq!(
-            entry["firstDifference"]["saved"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .collect::<Vec<_>>(),
-            ["first", "length", "role", "sentAt"]
-        );
+        // Key order depends on serde_json's workspace-wide `preserve_order`.
+        let mut fields = entry["firstDifference"]["saved"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        fields.sort();
+        assert_eq!(fields, ["first", "length", "role", "sentAt"]);
         assert!(entry["firstDifference"].get("writerPrint").is_none());
         let site = format!("{}:{card_line}", file!());
         assert!(
