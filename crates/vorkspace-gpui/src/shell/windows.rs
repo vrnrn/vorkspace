@@ -447,8 +447,10 @@ mod tests {
 
     #[gpui::test]
     fn native_window_commands_keep_and_restore_separate_layouts(cx: &mut TestAppContext) {
-        let (first, _, _) = crate::shell::tests::window(cx);
+        // Register global and workspace shortcuts in the same order as main.
         cx.update(crate::app_menu::init);
+        cx.update(crate::shell::bind_keys);
+        let (first, _, _) = crate::shell::tests::window(cx);
         let (side, main, store, cwd) = first
             .update(cx, |shell, window, cx| {
                 let side = shell.workspace.create_vorkspace("Side projects");

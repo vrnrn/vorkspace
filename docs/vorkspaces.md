@@ -53,6 +53,6 @@ The rail's options menu no longer has an Activity switch. The expanded rail list
 - A conversation has one live owner. Opening it in another window raises its owner. Once the owner closes, another window can load the saved conversation. Session metadata changes reach the other windows without opening their transcripts.
 - The native Dock badge and the agent app bridge are shared. The bridge routes a call to the window running the calling session, falling back to the oldest window.
 
-**Window → Close Window** (⇧⌘W) checks for active work and prompts before discarding unsaved file edits. Notes must finish saving before the window closes. Closing the last saved window hides it until you reopen it from the Dock.
+**Window → Close Window** (⇧⌘W) checks for active work and prompts before discarding unsaved file edits. Notes must finish saving before the window closes. Closing the last saved window hides it until you reopen it from the Dock. The default shortcuts for New Claude Session (⌥⌘N) and Close All Tabs (⌥⌘W) are separate from the window commands. You can change these shortcuts in Settings → Keybindings.
 
 Note editors compare each save with the version they loaded. If the note changed elsewhere, the editor keeps its draft and offers **Save a Copy** or **Discard and Reload**.

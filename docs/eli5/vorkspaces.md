@@ -20,7 +20,7 @@ The sidebar with Explorer and Changes has its own folder button in the top bar, 
 
 Use **File → New Window** (⇧⌘N) to open another window in your current vorkspace. To start in a different vorkspace, use **Open in New Window** in the switcher. Each window keeps its own tabs, layout and zoom. Projects, Bots, reminders and most settings are shared. If you open a conversation that is already live, the app brings its window forward.
 
-Quit the app to reopen the same window layouts next time. **Window → Close Window** (⇧⌘W) closes the current window or hides it if it is the last one. Click the Dock icon to bring it back. Press ⌘W to close one tab. Finish or stop any active work before closing the window that owns it.
+Quit the app to reopen the same window layouts next time. **Window → Close Window** (⇧⌘W) closes the current window or hides it if it is the last one. Click the Dock icon to bring it back. Press ⌘W to close one tab. Use ⌥⌘W to close all tabs or ⌥⌘N to start a Claude session. Settings → Keybindings lets you change the shortcuts. Finish or stop any active work before closing the window that owns it.
 
 If a note changed in another window while you were editing it, you can save your edits as a copy or reload the latest version.
 

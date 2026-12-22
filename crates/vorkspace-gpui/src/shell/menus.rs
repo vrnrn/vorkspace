@@ -184,7 +184,7 @@ impl Shell {
                         .disabled(ix == 0)
                         .into(),
                     MenuAction::new("all", "Close All Tabs")
-                        .shortcut("⌘⇧W")
+                        .shortcut("⌘⌥W")
                         .disabled(count < 2 && !closable)
                         .into(),
                 ];

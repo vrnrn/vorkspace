@@ -572,7 +572,7 @@ fn tab_lifecycle_close_all_shortcut_keeps_the_project(cx: &mut TestAppContext) {
         .update(cx, |shell, w, cx| shell.open(a, w, cx))
         .unwrap();
     let modifier = "cmd";
-    cx.simulate_keystrokes(window.into(), &format!("{modifier}-shift-w"));
+    cx.simulate_keystrokes(window.into(), &format!("{modifier}-alt-w"));
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {

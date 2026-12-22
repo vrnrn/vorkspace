@@ -49,8 +49,20 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: "App: New Claude Session",
+        command: "App: New Window",
         keys: "⌘⇧N",
+        when: "Always",
+        fixed: false,
+    },
+    Binding {
+        command: "App: Close Window",
+        keys: "⌘⇧W",
+        when: "Always",
+        fixed: false,
+    },
+    Binding {
+        command: "App: New Claude Session",
+        keys: "⌘⌥N",
         when: "Always",
         fixed: false,
     },
@@ -128,7 +140,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     },
     Binding {
         command: "Tab: Close All",
-        keys: "⌘⇧W",
+        keys: "⌘⌥W",
         when: "Always",
         fixed: false,
     },
