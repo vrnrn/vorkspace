@@ -6,7 +6,6 @@ use crate::workspace::{AppPane, AppView};
 /// Render after Shell releases its entity lease. Bot controls read workspace
 /// state through BotsHost, so rendering them inline from Shell is reentrant.
 pub(super) struct BotPaneView {
-    shell: gpui::WeakEntity<Shell>,
     manager: Entity<crate::bots::Bots>,
     bot: String,
     width: f32,
@@ -19,21 +18,11 @@ impl Render for BotPaneView {
         let wide = self.width >= crate::bots::ISLAND_BREAKPOINT;
         let resized = wide != self.wide;
         self.wide = wide;
-        let linked = self
-            .manager
-            .read(cx)
-            .pane_notification_session(&self.bot, cx)
-            .and_then(|session| {
-                self.shell
-                    .update(cx, |shell, cx| shell.linked_notice(session, cx))
-                    .ok()
-                    .flatten()
-            });
         self.manager.update(cx, |manager, cx| {
             if resized {
                 manager.collapse_island(&self.bot);
             }
-            manager.render_bot_pane(&self.bot, self.width, linked, window, cx)
+            manager.render_bot_pane(&self.bot, self.width, window, cx)
         })
     }
 }
@@ -67,7 +56,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let manager = self.bots.clone()?;
-        let shell = cx.weak_entity();
         let view = self
             .page_tabs
             .bot_pane_views
@@ -75,7 +63,6 @@ impl Shell {
             .or_insert_with(|| {
                 cx.new(|cx| BotPaneView {
                     _changed: cx.observe(&manager, |_, _, cx| cx.notify()),
-                    shell,
                     manager,
                     bot,
                     width: 0.,
@@ -125,15 +112,12 @@ impl Shell {
             let ready = match self.workspace.app_panes.get(&leaf).map(|p| &p.content) {
                 Some(AppPane::Codebase) => self.page_tabs.codebase_tabs.contains_key(&leaf),
                 Some(AppPane::Note(_)) => self.page_tabs.note_tabs.contains_key(&leaf),
-                Some(AppPane::ConnectorItem(_)) => self.page_tabs.item_tabs.contains_key(&leaf),
+
                 Some(AppPane::BotDocument { .. }) => {
                     self.page_tabs.bot_document_tabs.contains_key(&leaf)
                 }
                 Some(AppPane::App(AppView::Notes)) => self.page_tabs.notes.is_some(),
-                Some(AppPane::App(AppView::Connector(provider))) => {
-                    self.pages.connector_pages.contains_key(provider)
-                }
-                Some(AppPane::App(AppView::Todos)) => self.page_tabs.todos_page.is_some(),
+
                 Some(AppPane::App(AppView::Automations)) => self.pages.automations.is_some(),
                 Some(AppPane::Terminal { id, .. }) => self.pages.terminal_tabs.contains_key(id),
                 Some(AppPane::Search) => {
@@ -146,7 +130,7 @@ impl Shell {
                         .or(self.pages.parked_search.as_ref())
                         .is_some_and(|search| search.matches_working_copy(cwd))
                 }
-                Some(AppPane::Bot(_) | AppPane::App(AppView::Inbox) | AppPane::Review) => true,
+                Some(AppPane::Bot(_) | AppPane::Review) => true,
                 None => {
                     if let Some(owner) = self.workspace.session_for_pane(leaf) {
                         self.ensure_session(owner, cx);
@@ -172,21 +156,7 @@ impl Shell {
                 .iter()
                 .any(|(id, pane)| shown.contains(id) && pane.content.same_resource(content))
         };
-        for (provider, page) in &self.pages.connector_pages {
-            let active = visible(&AppPane::App(AppView::Connector(*provider)));
-            page.update(cx, |view, cx| view.set_active(active, cx));
-        }
-        if let Some(view) = &self.page_tabs.notes {
-            let active = visible(&AppPane::App(AppView::Notes));
-            view.update(cx, |view, cx| view.set_active(active, cx));
-        }
         self.sync_search_visibility(visible(&AppPane::Search), cx);
-        for (id, view) in &self.page_tabs.note_tabs {
-            view.update(cx, |v, cx| v.set_active(shown.contains(id), cx));
-        }
-        for (id, view) in &self.page_tabs.item_tabs {
-            view.update(cx, |v, cx| v.set_active(shown.contains(id), cx));
-        }
         for (id, view) in &self.page_tabs.bot_document_tabs {
             view.update(cx, |v, cx| v.set_active(shown.contains(id), cx));
         }
@@ -416,12 +386,7 @@ impl Shell {
                 .get(&id)
                 .map(|view| view.read(cx).pane_title(cx))
                 .unwrap_or_else(|| "Note".into()),
-            AppPane::ConnectorItem(item) => self
-                .page_tabs
-                .item_tabs
-                .get(&id)
-                .map(|view| view.read(cx).pane_title())
-                .unwrap_or_else(|| item.title.clone()),
+
             AppPane::Bot(bot) => self
                 .bots
                 .as_ref()
@@ -448,19 +413,15 @@ impl Shell {
 
     pub(super) fn pane_icon(&self, id: i64) -> &'static str {
         match self.workspace.app_panes.get(&id).map(|pane| &pane.content) {
-            Some(AppPane::App(AppView::Connector(provider))) => provider.icon(),
-            Some(AppPane::ConnectorItem(item)) => {
-                Connector::from_id(&item.provider).map_or("inbox", |p| p.icon())
-            }
             Some(AppPane::App(AppView::Notes) | AppPane::Note(_)) => "note",
             Some(AppPane::App(AppView::Automations)) => "zap",
-            Some(AppPane::App(AppView::Todos)) => "check-circle",
+
             Some(AppPane::Bot(_)) => "bot",
             Some(AppPane::BotDocument { .. } | AppPane::Review) => "file",
             Some(AppPane::Terminal { .. }) => "terminal",
             Some(AppPane::Codebase) => "network",
             Some(AppPane::Search) => "search",
-            _ => "inbox",
+            None => "file",
         }
     }
 
@@ -490,12 +451,7 @@ impl Shell {
                         .is_some_and(|m| m.read(cx).roster.get(id).is_some())
             }
             AppPane::App(AppView::Notes) | AppPane::Note(_) => self.workspace.preferences.notes,
-            AppPane::App(AppView::Todos) => self.workspace.preferences.todos,
-            AppPane::App(AppView::Connector(provider)) => {
-                self.enabled_connectors(cx).contains(provider)
-            }
-            AppPane::ConnectorItem(item) => Connector::from_id(&item.provider)
-                .is_some_and(|p| self.enabled_connectors(cx).contains(&p)),
+
             _ => true,
         }
     }
@@ -558,7 +514,7 @@ impl Shell {
             }
             AppPane::App(view) => self.open_title_tab(&TitleTab::App(view), window, cx),
             AppPane::Note(note) => self.open_note_tab(note, window, cx),
-            AppPane::ConnectorItem(item) => self.open_item_tab(*item, window, cx),
+
             AppPane::BotDocument { bot, document } => {
                 self.open_bot_document(bot, document, window, cx)
             }
@@ -618,12 +574,7 @@ impl Shell {
                 .get(&id)?
                 .clone()
                 .into_any_element(),
-            AppPane::ConnectorItem(_) => self
-                .page_tabs
-                .item_tabs
-                .get(&id)?
-                .clone()
-                .into_any_element(),
+
             AppPane::BotDocument { .. } => self
                 .page_tabs
                 .bot_document_tabs
@@ -631,17 +582,11 @@ impl Shell {
                 .clone()
                 .into_any_element(),
             AppPane::App(AppView::Notes) => self.page_tabs.notes.clone()?.into_any_element(),
-            AppPane::App(AppView::Connector(provider)) => self
-                .pages
-                .connector_pages
-                .get(&provider)?
-                .clone()
-                .into_any_element(),
-            AppPane::App(AppView::Todos) => self.page_tabs.todos_page.clone()?.into_any_element(),
+
             AppPane::App(AppView::Automations) => {
                 self.pages.automations.clone()?.into_any_element()
             }
-            AppPane::App(AppView::Inbox) | AppPane::Review => return None,
+            AppPane::Review => return None,
             AppPane::Terminal { id, .. } => div()
                 .id(("terminal-tab-body", id))
                 .debug_selector(|| "terminal-tab-body".into())
@@ -689,21 +634,13 @@ impl Shell {
                     view.update(cx, |view, cx| view.set_pane_width(width, cx));
                 }
             }
-            AppPane::ConnectorItem(_) => {
-                if let Some(view) = self.page_tabs.item_tabs.get(&id) {
-                    view.update(cx, |view, cx| view.set_pane_width(width, cx));
-                }
-            }
+
             AppPane::App(AppView::Notes) => {
                 if let Some(view) = &self.page_tabs.notes {
                     view.update(cx, |view, cx| view.set_pane_width(width, cx));
                 }
             }
-            AppPane::App(AppView::Connector(provider)) => {
-                if let Some(view) = self.pages.connector_pages.get(provider) {
-                    view.update(cx, |view, cx| view.set_pane_width(width, cx));
-                }
-            }
+
             AppPane::App(AppView::Automations) => {
                 if let Some(view) = &self.pages.automations {
                     view.update(cx, |view, cx| view.set_pane_width(width, cx));
@@ -775,7 +712,6 @@ impl Shell {
                         self.workspace.vorkspace_projects(),
                         cx,
                     );
-                    view.configure_recording(&self.workspace.preferences.hidden_providers, cx);
                 });
                 self.page_tabs.notes = Some(library);
             }
@@ -789,44 +725,8 @@ impl Shell {
                     self.workspace.vorkspace_projects(),
                     cx,
                 );
-                view.configure_recording(&self.workspace.preferences.hidden_providers, cx);
-                view.set_active(true, cx);
             });
         }
-        self.finish_app_pane_open(window, cx);
-    }
-
-    pub(super) fn open_item_tab(
-        &mut self,
-        item: vorkspace_core::inbox::Item,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(provider) = Connector::from_id(&item.provider) else {
-            return;
-        };
-        self.ensure_background_inbox(window, cx);
-        if !self.enabled_connectors(cx).contains(&provider) {
-            return;
-        }
-        self.prepare_app_view(
-            self.app_pane_id(&AppPane::ConnectorItem(Box::new(item.clone()))),
-            window,
-            cx,
-        );
-        self.leave_app_views(cx);
-        let Some(id) = self.admit_app_pane(AppPane::ConnectorItem(Box::new(item.clone()))) else {
-            return;
-        };
-        if !self.page_tabs.item_tabs.contains_key(&id) {
-            let owner = self.pages.inbox.as_ref().unwrap().clone();
-            let view = owner.update(cx, |owner, cx| {
-                owner.connector_item_page(provider.id(), item, cx)
-            });
-            self.subscribe_connector(&view, window, cx);
-            self.page_tabs.item_tabs.insert(id, view);
-        }
-        self.pages.active_app_view = Some(AppView::Connector(provider));
         self.finish_app_pane_open(window, cx);
     }
 
@@ -878,17 +778,8 @@ impl Shell {
         if let Some(view) = self.page_tabs.note_tabs.remove(&id) {
             view.update(cx, |view, cx| {
                 view.flush(cx);
-                view.set_active(false, cx);
             });
             self.sync_note_tab_owners(cx);
-        }
-        if let Some(view) = self.page_tabs.item_tabs.remove(&id) {
-            let item = view.read(cx).pinned_item().cloned();
-            if let Some(item) = item
-                && let Some(owner) = &self.pages.inbox
-            {
-                owner.update(cx, |owner, cx| owner.release_item_page(&item, cx));
-            }
         }
         if let Some(AppPane::Terminal { id, .. }) =
             self.workspace.app_panes.get(&id).map(|pane| &pane.content)

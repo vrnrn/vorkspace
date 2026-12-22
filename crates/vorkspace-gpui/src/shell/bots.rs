@@ -2,7 +2,6 @@ use super::*;
 pub(crate) use crate::bots::host_api::BotSession;
 use crate::bots::host_api::BotsHost;
 use serde_json::Value;
-use vorkspace_core::agent::Settings;
 use vorkspace_core::session_groups::Groups;
 impl Shell {
     #[cfg(test)]
@@ -87,10 +86,11 @@ impl Shell {
     ) -> Option<Entity<Conversation>> {
         self.ensure_session(id, cx)
     }
+    #[cfg(test)]
     pub(crate) fn bot_install(
         &mut self,
         summary: Session,
-        settings: Settings,
+        settings: vorkspace_core::agent::Settings,
         prompt: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {

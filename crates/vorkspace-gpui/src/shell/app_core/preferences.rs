@@ -22,7 +22,6 @@ impl AppCore {
             cx,
         ) {
             vorkspace_core::cli::initialize(&shared.preferences.binary_paths);
-            crate::meetings::capture::init(cx);
             self.publish_preferences(&shared.preferences, true, cx);
         }
         shared
@@ -71,21 +70,6 @@ impl AppCore {
             vorkspace_core::worktree_setup::configure(
                 self.data_dir.as_deref(),
                 &prefs.worktree_setup,
-            );
-        }
-        if changed(|a, b| {
-            a.clipboard_history != b.clipboard_history
-                || a.bot_menu_bar_icon != b.bot_menu_bar_icon
-                || a.dictation_enabled != b.dictation_enabled
-                || a.dictation_microphone != b.dictation_microphone
-                || a.dictation_words != b.dictation_words
-                || a.keybindings.get("App: Dictation") != b.keybindings.get("App: Dictation")
-        }) {
-            crate::background_helper::configure(
-                prefs.clipboard_history,
-                prefs.bot_menu_bar_icon,
-                crate::background_helper::dictation_configuration(prefs),
-                cx,
             );
         }
         if changed(|a, b| a.idle_agents != b.idle_agents) {

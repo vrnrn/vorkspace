@@ -358,7 +358,7 @@ fn session_actions_are_enabled_and_bulk_selection_shapes_the_menu(cx: &mut TestA
             assert!(
                 !actions
                     .iter()
-                    .any(|id| id == "rename" || id == "copy-session-id" || id == "link-work-item")
+                    .any(|id| id == "rename" || id == "copy-session-id")
             );
             shell.run_menu(MenuTarget::Session(a), "pin", None, w, cx);
         })
@@ -422,30 +422,10 @@ fn session_rename_accepts_enter_and_escape_cancels(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn links_and_reminders_validate_persist_and_clear_when_due_session_opens(cx: &mut TestAppContext) {
+fn reminders_validate_persist_and_clear_when_due_session_opens(cx: &mut TestAppContext) {
     let (window, a, _) = setup(cx);
     window
         .update(cx, |shell, w, cx| {
-            shell.run_menu(MenuTarget::Session(a), "link-work-item", None, w, cx);
-            shell
-                .sidebar
-                .link_dialog
-                .as_ref()
-                .unwrap()
-                .input
-                .update(cx, |i, cx| i.set_text("invalid".into(), cx));
-            shell.save_link(true, w, cx);
-            assert!(shell.sidebar.link_dialog.as_ref().unwrap().error.is_some());
-            shell
-                .sidebar
-                .link_dialog
-                .as_ref()
-                .unwrap()
-                .input
-                .update(cx, |i, cx| {
-                    i.set_text("https://github.com/acme/app/pull/42".into(), cx)
-                });
-            shell.save_link(true, w, cx);
             shell.run_menu(MenuTarget::Session(a), "reminder:tomorrow", None, w, cx);
             shell.run_menu(MenuTarget::Session(a), "reminder:1h", None, w, cx);
         })
@@ -455,21 +435,7 @@ fn links_and_reminders_validate_persist_and_clear_when_due_session_opens(cx: &mu
         .update(cx, |shell, w, cx| {
             let store = locked(&shell.store).unwrap();
             assert_eq!(store.reminders().unwrap().len(), 1);
-            assert_eq!(
-                store
-                    .sessions()
-                    .unwrap()
-                    .iter()
-                    .find(|s| s.id == a)
-                    .unwrap()
-                    .work_item
-                    .as_ref()
-                    .unwrap()
-                    .number,
-                42
-            );
             drop(store);
-            assert!(shell.sidebar.link_dialog.is_none());
             shell.run_menu(MenuTarget::Session(a), "reminder:cancel", None, w, cx);
             let due_at = vorkspace_core::time::now_ms().saturating_sub(1);
             shell.edit_reminder(

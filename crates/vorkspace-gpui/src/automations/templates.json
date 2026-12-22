@@ -7,8 +7,6 @@
     "name": "Find critical bugs",
     "description": "Analyze recent commits for high-severity correctness bugs and submit safe fixes",
     "trigger": {
-      "kind": "time",
-      "event": "weekdays",
       "scheduleKind": "weekdays",
       "time": "09:00"
     },
@@ -23,8 +21,6 @@
     "name": "Scan codebase for vulnerabilities",
     "description": "Review the full repository on a schedule and alert on validated high-impact security issues",
     "trigger": {
-      "kind": "time",
-      "event": "weekly",
       "scheduleKind": "weekly",
       "time": "10:00",
       "dayOfWeek": 1
@@ -40,8 +36,6 @@
     "name": "Generate docs",
     "description": "Create and update developer documentation for recently changed or under-documented code",
     "trigger": {
-      "kind": "time",
-      "event": "weekly",
       "scheduleKind": "weekly",
       "time": "09:00",
       "dayOfWeek": 1
@@ -57,39 +51,11 @@
     "name": "Add test coverage",
     "description": "Review recent changes and add tests for high-risk logic that lacks adequate coverage",
     "trigger": {
-      "kind": "time",
-      "event": "weekdays",
       "scheduleKind": "weekdays",
       "time": "11:00"
     },
     "triggerLabel": "Weekdays at 11:00",
     "prompt": "Look at recent commits and add tests for high-risk logic that is missing coverage.\n\n- Prefer the project's existing test runner and style\n- Target correctness, edge cases, and regressions — not coverage for its own sake\n- Do not rewrite production code unless a test reveals a clear bug\n- Run the relevant tests and fix anything you break\n\nSummarize which tests you added and which gaps remain."
-  },
-  {
-    "id": "review-pull-requests",
-    "category": "review",
-    "icon": "pr",
-    "name": "Review pull requests",
-    "description": "When a pull request is opened, review the diff for bugs, regressions, and missing tests",
-    "trigger": {
-      "kind": "github",
-      "event": "pull_request_opened"
-    },
-    "triggerLabel": "Pull request opened",
-    "prompt": "Review the newly opened pull request.\n\nCheck for:\n- Correctness bugs and regressions\n- Missing tests for the changed behavior\n- Security or data-loss risks\n- API / contract breakage\n\nLeave a structured review: blockers first, then suggestions. Do not nitpick formatting. If the change is good, say so briefly and note residual risk."
-  },
-  {
-    "id": "review-draft-prs",
-    "category": "review",
-    "icon": "pr",
-    "name": "Review draft PRs",
-    "description": "Give early feedback when a draft pull request is opened so issues are caught before review",
-    "trigger": {
-      "kind": "github",
-      "event": "draft_opened"
-    },
-    "triggerLabel": "Draft opened",
-    "prompt": "A draft pull request was opened. Give early, high-signal feedback.\n\nFocus on direction, missing tests, and likely bugs — not polish. Call out anything that will be expensive to change later. Keep the review short and specific to the diff."
   },
   {
     "id": "dependency-audit",
@@ -98,8 +64,6 @@
     "name": "Audit dependencies",
     "description": "Check lockfiles and manifests for vulnerable, abandoned, or unexpectedly upgraded packages",
     "trigger": {
-      "kind": "time",
-      "event": "weekly",
       "scheduleKind": "weekly",
       "time": "09:30",
       "dayOfWeek": 1
@@ -114,8 +78,6 @@
     "name": "Scan for secrets",
     "description": "Search the working tree and recent history for committed credentials, tokens, and keys",
     "trigger": {
-      "kind": "time",
-      "event": "weekly",
       "scheduleKind": "weekly",
       "time": "09:30",
       "dayOfWeek": 1
@@ -124,27 +86,12 @@
     "prompt": "Scan the working tree and recent git history for secrets.\n\nLook for API keys, tokens, private keys, .env files, and credentials in config. If you find a real secret, do not echo the full value. Report the file and a redacted snippet, explain why it is sensitive, and recommend rotation plus a git-history cleanup if it was committed."
   },
   {
-    "id": "triage-github-issues",
-    "category": "incidents",
-    "icon": "inbox",
-    "name": "Triage GitHub issues",
-    "description": "When a GitHub issue is opened, inspect the repo and add a concrete reproduction or next step",
-    "trigger": {
-      "kind": "github",
-      "event": "issue_opened"
-    },
-    "triggerLabel": "Issue opened",
-    "prompt": "A new GitHub issue was opened. Triage it against this repo.\n\n- Reproduce or locate the relevant code if the report is specific enough\n- Label the severity in your summary (blocker / bug / request / unclear)\n- Add a concrete next step: file paths, likely cause, or the missing information\n- Do not implement a large fix unless the issue is clearly a small, validated bug"
-  },
-  {
     "id": "failing-ci-watch",
     "category": "incidents",
     "icon": "alert",
     "name": "Watch failing checks",
     "description": "On a weekday morning, run the project's tests and diagnose anything that is already red",
     "trigger": {
-      "kind": "time",
-      "event": "weekdays",
       "scheduleKind": "weekdays",
       "time": "08:30"
     },
@@ -158,8 +105,6 @@
     "name": "Weekly changelog",
     "description": "Summarize the week's commits into a changelog humans can actually read",
     "trigger": {
-      "kind": "time",
-      "event": "weekly",
       "scheduleKind": "weekly",
       "time": "16:00",
       "dayOfWeek": 5
@@ -174,8 +119,6 @@
     "name": "Repo health check",
     "description": "Inspect the working tree, stale branches, and obvious project-setup drift on a schedule",
     "trigger": {
-      "kind": "time",
-      "event": "weekly",
       "scheduleKind": "weekly",
       "time": "09:00",
       "dayOfWeek": 1
@@ -190,8 +133,6 @@
     "name": "Environment doctor",
     "description": "Verify the project still installs and boots from a clean working copy",
     "trigger": {
-      "kind": "time",
-      "event": "weekly",
       "scheduleKind": "weekly",
       "time": "10:00",
       "dayOfWeek": 1

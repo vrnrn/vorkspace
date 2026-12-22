@@ -1,4 +1,4 @@
-//! Native document layout shared by Notes and Meetings.
+//! Native document layout shared by Notes and provider prose.
 use vorkspace_ui::radius;
 mod selection;
 
@@ -77,11 +77,7 @@ impl Document {
         Self::new(rows, "No description", cx)
     }
 
-    pub(crate) fn meeting(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::prose(text, "No summary yet", cx)
-    }
-
-    /// Read-only prose from a provider or issue has no local file authority.
+    /// Read-only prose from a provider has no local file authority.
     pub(crate) fn prose(text: &str, empty: &'static str, cx: &mut Context<Self>) -> Self {
         let rows = markdown_model::parse_full_hard_breaks(text)
             .blocks
@@ -313,18 +309,18 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn meeting_prose_uses_native_rows_without_file_actions_or_image_fetches(
+    fn provider_prose_uses_native_rows_without_file_actions_or_image_fetches(
         cx: &mut gpui::TestAppContext,
     ) {
         let text = "## Decisions\n\n**Keep** `config.json` and [website](https://example.com). [email](mailto:test@example.com) [file](file:///private/data) [script](javascript:alert). ![tracking](https://example.com/pixel.png)\n\n| Link | Detail |\n| --- | --- |\n| [local](../secrets.txt) | `secret.txt` |\n\n<script>dangerous()</script>\n\n```rust\nlet answer = 42;\n```";
-        let doc = cx.new(|cx| Document::meeting(text, cx));
+        let doc = cx.new(|cx| Document::prose(text, "No text", cx));
         doc.read_with(cx, |doc, _| {
             let mut links = Vec::new();
             let mut inline_code = 0;
             let mut code_blocks = 0;
             for row in &doc.rows {
                 let Row::Markdown(row) = row else {
-                    panic!("Meeting prose cannot fetch images")
+                    panic!("Provider prose cannot fetch images")
                 };
                 assert!(!row.infer_file_links);
                 let mut inspect = |runs: &[markdown_model::InlineRun]| {

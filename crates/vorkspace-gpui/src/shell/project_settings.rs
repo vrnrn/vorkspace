@@ -221,7 +221,7 @@ impl Shell {
                     .line_height(px(18.))
                     .text_color(content(0.45))
                     .child(
-                        "Which events notify you is set for every project in Settings → Plugins.",
+                        "Which events notify you is set for every project in Settings → General.",
                     ),
             )
             .into_any_element()
@@ -325,11 +325,6 @@ impl Shell {
             });
             background
         });
-        let linked = if self.workspace.active == Some(id) && !self.review.focused {
-            self.linked_notice(id, cx)
-        } else {
-            None
-        };
         div()
             .flex_1()
             .min_h_0()
@@ -344,15 +339,6 @@ impl Shell {
                     .size_full()
                     .child(chat.cached(StyleRefinement::default().size_full())),
             )
-            .children(linked.map(|notice| {
-                div()
-                    .absolute()
-                    .top(px(12.))
-                    .right(px(12.))
-                    .w(px(320.))
-                    .max_w_full()
-                    .child(notice)
-            }))
     }
 }
 
@@ -388,7 +374,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if action == "mute:custom" {
-            self.open_settings(crate::settings::Section::Connectors, window, cx);
+            self.open_settings(crate::settings::Section::General, window, cx);
             return;
         }
         if action == "mute:resume" {

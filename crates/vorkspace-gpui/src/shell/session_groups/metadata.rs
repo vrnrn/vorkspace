@@ -1,12 +1,11 @@
 //! Commit sidebar metadata edits and reconcile any rejected optimistic fields.
 use super::super::*;
-use vorkspace_core::{session_groups::WorkItem, store::Store};
+use vorkspace_core::store::Store;
 
 #[derive(Clone)]
 pub(super) enum SessionEdit {
     Pin(bool),
     Rename(String),
-    Link(Option<WorkItem>),
 }
 
 impl SessionEdit {
@@ -14,7 +13,6 @@ impl SessionEdit {
         match self {
             Self::Pin(_) => "pin the session",
             Self::Rename(_) => "rename the session",
-            Self::Link(_) => "link the session",
         }
     }
 
@@ -22,7 +20,6 @@ impl SessionEdit {
         match self {
             Self::Pin(_) => Self::Pin(session.pinned),
             Self::Rename(_) => Self::Rename(session.title.clone()),
-            Self::Link(_) => Self::Link(session.work_item.clone()),
         }
     }
 
@@ -30,7 +27,6 @@ impl SessionEdit {
         match self {
             Self::Pin(pinned) => session.pinned == *pinned,
             Self::Rename(title) => session.title == *title,
-            Self::Link(item) => session.work_item == *item,
         }
     }
 
@@ -38,7 +34,6 @@ impl SessionEdit {
         match self {
             Self::Pin(pinned) => session.pinned = *pinned,
             Self::Rename(title) => session.title.clone_from(title),
-            Self::Link(item) => session.work_item.clone_from(item),
         }
     }
 
@@ -46,9 +41,6 @@ impl SessionEdit {
         match self {
             Self::Pin(pinned) => store.set_pinned(ids, *pinned),
             Self::Rename(title) => ids.iter().try_for_each(|&id| store.title(id, title)),
-            Self::Link(item) => ids
-                .iter()
-                .try_for_each(|&id| store.set_work_item(id, item.as_ref())),
         }
     }
 }

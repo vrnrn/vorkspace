@@ -34,25 +34,14 @@ impl Protocol {
         }
         let mut request = self.request.clone();
         request.settings.attachments = message.attachments.clone();
-        request.settings.ticket_context = Some(crate::ticket_context::admit(
-            &message.text,
-            request.settings.ticket_context_data_dir.as_deref(),
-            &request.cwd,
-            cancel,
-            None,
-        )?);
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
+        }
         request.prompt = super::commands::prepare_prompt(
             request.kind,
             message.prepared_prompt.as_deref().unwrap_or(&message.text),
             &request.cwd.to_string_lossy(),
             &message.attachments,
-        )?;
-        crate::ticket_context::prepare_request(
-            &mut request.prompt,
-            &request.cwd,
-            request.settings.ticket_context_data_dir.as_deref(),
-            &mut request.settings.ticket_context,
-            cancel,
         )?;
         // A retained message can be retried after its acknowledgement deadline.
         // Never let a late reply from that attempt acknowledge the retry.

@@ -32,12 +32,6 @@ impl Shell {
             archived.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         }
         SettingsContext {
-            vox_error: crate::vox::shortcut_error(cx),
-            vox_devices: self
-                .vox
-                .as_ref()
-                .map(|v| v.read(cx).devices.clone())
-                .unwrap_or_default(),
             quick_error: self.quick.error.clone().or_else(|| {
                 self.app_core
                     .as_ref()?
@@ -46,63 +40,6 @@ impl Shell {
                     .error
                     .clone()
             }),
-            inbox_connectors: self
-                .pages
-                .inbox
-                .as_ref()
-                .map(|inbox| inbox.read(cx).connector_preferences())
-                .unwrap_or_else(|| {
-                    locked(&self.store)
-                        .map(|store| vorkspace_core::inbox::Connectors::load(&store))
-                        .unwrap_or_default()
-                }),
-            inbox_connections: self
-                .pages
-                .inbox
-                .as_ref()
-                .map(|inbox| inbox.read(cx).connection_statuses())
-                .unwrap_or_default(),
-            data_dir: locked(&self.store)
-                .ok()
-                .and_then(|store| store.data_dir().map(std::path::PathBuf::from)),
-            inbox_connection_revision: self
-                .pages
-                .inbox
-                .as_ref()
-                .map(|inbox| inbox.read(cx).connection_revision())
-                .unwrap_or_default(),
-            jira_filter: self
-                .pages
-                .inbox
-                .as_ref()
-                .map(|inbox| inbox.read(cx).jira_filter())
-                .unwrap_or_else(|| {
-                    locked(&self.store)
-                        .map(|store| vorkspace_core::inbox::JiraFilter::load(&store))
-                        .unwrap_or_default()
-                }),
-            inbox_bots: self
-                .pages
-                .inbox
-                .as_ref()
-                .map(|inbox| inbox.read(cx).default_bots())
-                .unwrap_or_else(|| {
-                    locked(&self.store)
-                        .map(|store| vorkspace_core::inbox::BotDefaults::load(&store))
-                        .unwrap_or_default()
-                }),
-            jira_projects: self
-                .pages
-                .inbox
-                .as_ref()
-                .map(|inbox| inbox.read(cx).jira_projects())
-                .unwrap_or_default(),
-            hidden_jira_projects: self
-                .pages
-                .inbox
-                .as_ref()
-                .map(|inbox| inbox.read(cx).hidden_jira_projects())
-                .unwrap_or_default(),
             session_checkouts: if section == Section::Worktrees {
                 self.order
                     .iter()
@@ -171,12 +108,6 @@ impl Shell {
             return;
         }
         self.navigation_revision += 1;
-        if let Some(notes) = &self.page_tabs.notes {
-            notes.update(cx, |notes, cx| notes.set_active(false, cx));
-        }
-        for notes in self.page_tabs.note_tabs.values() {
-            notes.update(cx, |notes, cx| notes.set_active(false, cx));
-        }
         let context = self.settings_context(section, cx);
         let prefs = self.workspace.preferences.clone();
         let view = cx.new(|cx| SettingsView::new(section, prefs, context, cx));
@@ -184,118 +115,8 @@ impl Shell {
             &view,
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
-                SettingsEvent::VoxReset => {
-                    if let Some(vox) = &this.vox {
-                        vox.update(cx, |v, cx| v.stop(cx));
-                    }
-                    let result =
-                        locked(&this.store).and_then(|db| vorkspace_core::voice::reset(&db));
-                    if let Err(error) = result {
-                        this.quick.error = Some(error);
-                    }
-                    this.sync_settings(cx);
-                }
-                SettingsEvent::VoxMemory => {
-                    let result = locked(&this.store).and_then(|db| {
-                        let root = vorkspace_core::store::bot_root(&db);
-                        let memory =
-                            vorkspace_core::bot::files::read(&root, "vox", None, "MEMORY.md")?;
-                        if memory.text.is_none() {
-                            vorkspace_core::bot::files::save(
-                                &root,
-                                "vox",
-                                None,
-                                "MEMORY.md",
-                                "",
-                                Some(&memory.hash),
-                            )?;
-                        }
-                        vorkspace_core::bot::files::load(&root, "vox", None)
-                    });
-                    match result {
-                        Ok(files) => {
-                            this.close_settings(window, cx);
-                            window.dispatch_action(
-                                Box::new(crate::file_link::OpenPath(files.memory_path)),
-                                cx,
-                            );
-                        }
-                        Err(error) => {
-                            this.quick.error = Some(error);
-                            this.sync_settings(cx);
-                        }
-                    }
-                }
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
-                SettingsEvent::InboxConnectorEnabled(provider, enabled) => {
-                    this.ensure_background_inbox(window, cx);
-                    let result = this.pages.inbox.as_ref().unwrap().update(cx, |inbox, cx| {
-                        inbox.set_connector_enabled(provider, *enabled, cx)
-                    });
-                    match result {
-                        Err(error) => this.quick.error = Some(error),
-                        Ok(()) => {
-                            if !enabled && let Some(provider) = Connector::from_id(provider) {
-                                let tab = TitleTab::App(app_views::AppView::Connector(provider));
-                                this.workspace.title_order.retain(|entry| *entry != tab);
-                                this.workspace.scope_focus.retain(|_, entry| *entry != tab);
-                                if this.pages.active_app_view
-                                    == Some(app_views::AppView::Connector(provider))
-                                {
-                                    this.leave_app_views(cx);
-                                }
-                                this.update_chat_visibility(cx);
-                            }
-                            this.invalidate_chrome(cx);
-                            this.persist(cx);
-                        }
-                    }
-                    this.sync_settings(cx);
-                    cx.notify();
-                }
-                SettingsEvent::ManageInboxProvider(provider) => {
-                    if let Some(provider) = Connector::from_id(provider) {
-                        this.open_connector(provider, window, cx);
-                        if let Some(page) = this.pages.connector_pages.get(&provider) {
-                            page.update(cx, |page, cx| {
-                                page.open_connection(provider.id().into(), cx)
-                            });
-                        }
-                    }
-                }
-                SettingsEvent::JiraFilter(filter) => {
-                    this.ensure_background_inbox(window, cx);
-                    if let Some(inbox) = &this.pages.inbox
-                        && let Err(error) =
-                            inbox.update(cx, |inbox, cx| inbox.set_jira_filter(filter.clone(), cx))
-                    {
-                        this.quick.error = Some(error);
-                    }
-                    this.sync_settings(cx);
-                }
-                SettingsEvent::RefreshInbox => {
-                    this.ensure_background_inbox(window, cx);
-                    if let Some(inbox) = &this.pages.inbox {
-                        inbox.update(cx, |inbox, cx| inbox.refresh(cx));
-                    }
-                }
-                SettingsEvent::JiraProject(id, visible) => {
-                    this.ensure_background_inbox(window, cx);
-                    if let Some(inbox) = &this.pages.inbox {
-                        inbox.update(cx, |inbox, cx| inbox.set_jira_project(id, *visible, cx));
-                    }
-                    this.sync_settings(cx);
-                }
-                SettingsEvent::InboxBot(source, bot) => {
-                    this.ensure_background_inbox(window, cx);
-                    if let Some(inbox) = &this.pages.inbox
-                        && let Err(error) =
-                            inbox.update(cx, |inbox, cx| inbox.set_default_bot(source, bot, cx))
-                    {
-                        this.quick.error = Some(error);
-                    }
-                    this.sync_settings(cx);
-                }
+
                 SettingsEvent::WhatsNew => {
                     this.open_whats_new(env!("CARGO_PKG_VERSION").into(), cx)
                 }
@@ -314,16 +135,13 @@ impl Shell {
                     this.workspace.preferences.apply_edits(before, after);
                     let prefs = &this.workspace.preferences;
                     window.set_ui_scale(prefs.interface_scale(), cx);
-                    for (enabled, view) in
-                        [(prefs.notes, AppView::Notes), (prefs.todos, AppView::Todos)]
-                    {
-                        if !enabled {
-                            let tab = TitleTab::App(view);
-                            this.workspace.title_order.retain(|entry| *entry != tab);
-                            this.workspace.scope_focus.retain(|_, entry| *entry != tab);
-                            if this.pages.active_app_view == Some(view) {
-                                this.leave_app_views(cx);
-                            }
+                    if !prefs.notes {
+                        let view = AppView::Notes;
+                        let tab = TitleTab::App(view);
+                        this.workspace.title_order.retain(|entry| *entry != tab);
+                        this.workspace.scope_focus.retain(|_, entry| *entry != tab);
+                        if this.pages.active_app_view == Some(view) {
+                            this.leave_app_views(cx);
                         }
                     }
                     this.apply_preferences(cx);
@@ -446,24 +264,6 @@ impl Shell {
                     window.set_ui_scale(scale, cx);
                 }
             });
-        }
-        let notes_enabled = self.workspace.preferences.notes;
-        let hidden_providers = self.workspace.preferences.hidden_providers.clone();
-        if let Some(notes) = &self.page_tabs.notes {
-            notes.update(cx, |notes, cx| {
-                notes.set_enabled(notes_enabled, cx);
-                notes.configure_recording(&hidden_providers, cx);
-            });
-        }
-        for notes in self.page_tabs.note_tabs.values() {
-            notes.update(cx, |notes, cx| {
-                notes.set_enabled(notes_enabled, cx);
-                notes.configure_recording(&hidden_providers, cx);
-            });
-        }
-        if let Some(vox) = &self.vox {
-            let prefs = self.workspace.preferences.clone();
-            vox.update(cx, |v, cx| v.preferences(&prefs, cx));
         }
         self.keep_visible_idle_agents(cx);
         if let Some(bots) = &self.bots {

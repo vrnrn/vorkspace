@@ -17,16 +17,12 @@ impl SettingsView {
         let mut workspace = self.general_workspace_rows(&p, cx);
         self.general_workspace_controls(&p, quick_hint, &mut workspace, cx);
         let about = self.general_about_rows(cx);
-        let mut groups = vec![
+        vec![
             self.group(None, true, "Alerts", None, None, alerts),
+            self.project_notification_settings(cx),
             self.group(None, false, "Workspace", None, None, workspace),
-        ];
-        {
-            groups.push(self.clipboard_group(cx));
-            groups.push(self.dictation_group(cx));
-        }
-        groups.push(self.group(None, false, "About", None, None, about));
-        groups
+            self.group(None, false, "About", None, None, about),
+        ]
     }
 
     fn general_workspace_controls(
@@ -36,48 +32,38 @@ impl SettingsView {
         workspace: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
-        {
-            workspace.push(
-                self.row(
-                    Some("bot-menu-bar-icon"),
+        workspace.push(self.row(
+            Some("notes"),
+            false,
+            "Notes",
+            Some("Show Notes in the workspace. Saved notes stay on this Mac when hidden.".into()),
+            vec![
+                self.toggle("notes", "Notes", p.notes, false, cx, |this, on, cx| {
+                    this.update(cx, |p| p.notes = on)
+                }),
+            ],
+        ));
+        workspace.push(self.row(
+            Some("quick-composer"),
+            false,
+            "Quick composer",
+            Some(quick_hint.into()),
+            {
+                let mut controls = Vec::new();
+                if let Some(error) = &self.ctx.quick_error {
+                    controls.push(super::super::widgets::note(error.clone()));
+                }
+                controls.push(self.toggle(
+                    "quick-composer",
+                    "Quick composer",
+                    p.quick_composer,
                     false,
-                    "Menu bar icon",
-                    Some(
-                        "Access clipboard history and recording controls from the macOS menu bar."
-                            .into(),
-                    ),
-                    vec![self.toggle(
-                        "bot-menu-bar-icon",
-                        "Menu bar icon",
-                        p.bot_menu_bar_icon,
-                        false,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.bot_menu_bar_icon = on),
-                    )],
-                ),
-            );
-            workspace.push(self.row(
-                Some("quick-composer"),
-                false,
-                "Quick composer",
-                Some(quick_hint.into()),
-                {
-                    let mut controls = Vec::new();
-                    if let Some(error) = &self.ctx.quick_error {
-                        controls.push(super::super::widgets::note(error.clone()));
-                    }
-                    controls.push(self.toggle(
-                        "quick-composer",
-                        "Quick composer",
-                        p.quick_composer,
-                        false,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.quick_composer = on),
-                    ));
-                    controls
-                },
-            ));
-        }
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.quick_composer = on),
+                ));
+                controls
+            },
+        ));
     }
 
     fn general_workspace_rows(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {

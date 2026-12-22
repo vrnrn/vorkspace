@@ -157,100 +157,32 @@ fn terminal_legacy_restore_preserves_other_tabs_and_upgrades_scope_identity() {
 }
 
 #[test]
-fn sidebar_navigation_normalizes_ids_and_preserves_disabled_slots_and_hidden_state() {
+fn sidebar_navigation_normalizes_ids_and_preserves_disabled_slots() {
     let saved = serde_json::json!({
-        "sidebar_navigation_order": ["notes", "unknown", "plugins", "github", "notes", "meetings", "automations"],
-        "sidebar_hidden_connectors": ["github"],
+    "sidebar_navigation_order": ["notes", "unknown", "notes", "automations"],
         "compact_session_cards": false,
         "sidebar_activity_visible": true,
     });
     let mut state = Workspace::restore(Some(&saved.to_string()), &[], "/work");
     assert_eq!(
         state.sidebar_navigation_order,
-        [
-            "notes",
-            "github",
-            "automations",
-            "codebase",
-            "gitlab",
-            "jira",
-            "todos"
-        ]
+        ["notes", "automations", "codebase"]
     );
-    use SidebarNavigation::{Automations, Connector as Provider, Notes};
-    let available = [
-        Provider(Connector::Github),
-        Provider(Connector::Jira),
-        Notes,
-        Automations,
-    ];
-    assert!(state.reorder_sidebar_navigation(Provider(Connector::Jira), Notes, false, &available));
+    use SidebarNavigation::{Automations, Codebase, Notes};
+    let available = [Notes, Codebase];
+    assert!(state.reorder_sidebar_navigation(Codebase, Notes, false, &available));
     assert_eq!(
         state.sidebar_navigation_order,
-        [
-            "jira",
-            "notes",
-            "github",
-            "codebase",
-            "gitlab",
-            "automations",
-            "todos"
-        ]
+        ["codebase", "automations", "notes"]
     );
-    // Disabled Codebase and GitLab keep their slots; hidden GitHub is still reorderable.
-    assert!(state.reorder_sidebar_navigation(
-        Provider(Connector::Github),
-        Automations,
-        true,
-        &available
-    ));
-    assert_eq!(
-        state.sidebar_navigation_order,
-        [
-            "jira",
-            "notes",
-            "automations",
-            "codebase",
-            "gitlab",
-            "github",
-            "todos"
-        ]
-    );
-    assert!(!state.reorder_sidebar_navigation(
-        Provider(Connector::Gitlab),
-        Notes,
-        false,
-        &available
-    ));
+    assert!(!state.reorder_sidebar_navigation(Automations, Notes, false, &available));
     assert!(!state.reorder_sidebar_navigation(Notes, Notes, true, &available));
     let restored = Workspace::restore(Some(&serde_json::to_string(&state).unwrap()), &[], "/work");
     assert_eq!(
         restored.sidebar_navigation_order,
         state.sidebar_navigation_order
     );
-    assert_eq!(
-        restored.sidebar_hidden_connectors,
-        state.sidebar_hidden_connectors
-    );
     assert_eq!(SidebarNavigation::normalize(&[]), SidebarNavigation::ALL);
-    assert!(state.reorder_sidebar_navigation(
-        Provider(Connector::Gitlab),
-        Notes,
-        false,
-        &SidebarNavigation::ALL
-    ));
-    assert_eq!(
-        state.sidebar_navigation_order,
-        [
-            "jira",
-            "gitlab",
-            "notes",
-            "automations",
-            "codebase",
-            "github",
-            "todos"
-        ]
-    );
 }
 
 #[test]
@@ -272,7 +204,7 @@ fn deleted_project_stays_hidden_until_explicit_reopen() {
 fn sidebar_tools_keep_per_project_selection_and_normalize_main_tab_order() {
     assert_eq!(
         SidebarTab::normalize(&[SidebarTab::Changes, SidebarTab::Graph, SidebarTab::Changes]),
-        [SidebarTab::Changes, SidebarTab::Files, SidebarTab::Todos]
+        [SidebarTab::Changes, SidebarTab::Files]
     );
     let saved = serde_json::json!({
         "project":"/work",
@@ -287,7 +219,7 @@ fn sidebar_tools_keep_per_project_selection_and_normalize_main_tab_order() {
     assert_eq!(state.project_rail_width, 360.);
     assert_eq!(
         state.sidebar_tab_order,
-        [SidebarTab::Changes, SidebarTab::Files, SidebarTab::Todos]
+        [SidebarTab::Changes, SidebarTab::Files]
     );
     state.project = "/other".into();
     assert_eq!(state.sidebar_tab(), SidebarTab::Files);

@@ -6,7 +6,6 @@ use vorkspace_runtime::runtime::Database;
 pub(crate) enum Cue {
     Finished,
     Input,
-    LinkedActivity,
 }
 pub(crate) fn play(cue: Cue, store: Database) {
     #[cfg(not(test))]
@@ -22,7 +21,6 @@ pub(crate) fn play(cue: Cue, store: Database) {
         let path = directory.join(match cue {
             Cue::Finished => "finished.wav",
             Cue::Input => "input.wav",
-            Cue::LinkedActivity => "linked-activity.wav",
         });
         if !path.exists() && std::fs::write(&path, wave(cue)).is_err() {
             return;
@@ -53,17 +51,6 @@ fn wave(cue: Cue) -> Vec<u8> {
             0.1,
             0.22,
             0.16,
-        ),
-        // cuelume 0.2.2 dist/sounds/recipes.js: RECIPES.chime.
-        Cue::LinkedActivity => (
-            0.5,
-            &[
-                (1046.5, 1046.5, 0., 0.006, 0.22, 0.09),
-                (1568., 1568., 0.09, 0.006, 0.26, 0.08),
-            ],
-            0.12,
-            0.25,
-            0.18,
         ),
         Cue::Input => (
             0.44,

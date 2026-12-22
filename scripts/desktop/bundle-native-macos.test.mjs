@@ -35,11 +35,10 @@ test("Finder launches use normal desktop data by default and honor explicit isol
       const executable = join(output, "vorkspace-gpui");
       await writeFile(executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
       await chmod(executable, 0o755);
-      await writeFile(join(output, "vorkspace-helper"), "#!/bin/sh\n");
       const bundle = join(output, "vorkspace.app/Contents");
-      const formerPlugin = join(bundle, "PlugIns/vorkspace-meetings-plugin");
       await mkdir(join(bundle, "PlugIns"), { recursive: true });
-      await writeFile(formerPlugin, "previous bundle");
+      await mkdir(join(bundle, "Helpers/old.app"), { recursive: true });
+      await writeFile(join(bundle, "PlugIns/old-plugin"), "previous bundle");
       const args = ["scripts/desktop/bundle-native-macos.sh", profile, target, "0.16.0"];
       if (override) args.push(override);
       const packaged = spawnSync("bash", args, {
@@ -49,15 +48,12 @@ test("Finder launches use normal desktop data by default and honor explicit isol
       });
       assert.ifError(packaged.error);
       assert.equal(packaged.status, 0, packaged.stdout + packaged.stderr);
-      await assert.rejects(access(formerPlugin));
       const plist = await readFile(join(bundle, "Info.plist"), "utf8");
+      await assert.rejects(access(join(bundle, "PlugIns")), { code: "ENOENT" });
+      await assert.rejects(access(join(bundle, "Helpers")), { code: "ENOENT" });
       assert.ok(plist.includes(`<key>VorkspaceDataMode</key><string>${mode}</string>`));
-      // macOS rejects menu bar items from a process that exec'd after launch.
       assert.ok(plist.includes("<key>CFBundleExecutable</key><string>vorkspace-gpui</string>"));
-      const helper = await readFile(join(bundle, "Helpers/vorkspace helper.app/Contents/Info.plist"), "utf8");
-      // The helper must not share an identity with the app, or the Dock can't launch it.
-      assert.ok(helper.includes("<key>CFBundleIdentifier</key><string>com.vorkspace.gpui.clipboard</string>"));
-      assert.ok(helper.includes("<key>LSUIElement</key><true/>"));
+      assert.doesNotMatch(plist, /NS(Microphone|AudioCapture|SpeechRecognition)UsageDescription/);
       await assert.rejects(access(join(bundle, "MacOS/vorkspace-launcher")));
       const launched = spawnSync(join(bundle, "MacOS/vorkspace-gpui"), ["--cwd", "a project with spaces"], {
         encoding: "utf8",

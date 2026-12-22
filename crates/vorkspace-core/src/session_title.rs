@@ -4,7 +4,6 @@ use crate::{
     kind::Kind,
     provider::{self, Request},
 };
-use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
     sync::{atomic::AtomicBool, Arc},
@@ -13,11 +12,7 @@ use std::{
 pub use crate::session::display_title;
 
 const PROMPT: &str = r#"Generate a title that will help the user recognize this coding session weeks later.
-Also identify one GitHub issue or pull request only when the user explicitly refers to it by number or URL.
-Return JSON with exactly two keys: title and workItem.
-workItem must be null or an object with exactly two keys: kind ("issue" or "pr") and number (a positive integer copied from the user message).
-Never invent a work item number. If the reference is ambiguous or has no number, return null.
-Do not call tools. Reply with JSON only.
+Do not call tools. Reply with just the title on one line.
 
 Before answering, silently reduce the request to:
 - Subject: What system, feature, or problem is this really about?
@@ -35,17 +30,6 @@ Editorial rules:
 - Do not claim the work is complete.
 - Do not copy and truncate the user's message.
 - Avoid quotes, labels, filler, and trailing punctuation."#;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkItemHint {
-    pub kind: String,
-    pub number: u64,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GeneratedTitle {
-    pub title: String,
-    pub work_item: Option<WorkItemHint>,
-}
 
 pub(crate) fn supports(kind: Kind) -> bool {
     matches!(kind, Kind::Codex | Kind::Claude | Kind::Pi | Kind::Omp)
@@ -76,39 +60,12 @@ pub(crate) fn sanitize(raw: &str) -> String {
         )
     }
 }
-pub(crate) fn parse(raw: &str, message: &str) -> Option<GeneratedTitle> {
-    if let Some(start) = raw.find('{') {
-        if let Some(Ok(value)) = serde_json::Deserializer::from_str(&raw[start..])
-            .into_iter::<serde_json::Value>()
-            .next()
-        {
-            if let Some(title) = value["title"]
-                .as_str()
-                .map(sanitize)
-                .filter(|t| !t.is_empty())
-            {
-                let work_item = serde_json::from_value::<WorkItemHint>(value["workItem"].clone())
-                    .ok()
-                    .filter(|hint| {
-                        matches!(hint.kind.as_str(), "issue" | "pr")
-                            && hint.number > 0
-                            && hint.number <= 9_007_199_254_740_991
-                            && message
-                                .split(|c: char| !c.is_ascii_digit())
-                                .any(|n| n == hint.number.to_string())
-                    });
-                return Some(GeneratedTitle { title, work_item });
-            }
-        }
-    }
+pub(crate) fn parse(raw: &str) -> Option<String> {
     let title = sanitize(raw);
     if title.contains(['{', '}']) || !(2..=10).contains(&title.split_whitespace().count()) {
         return None;
     }
-    Some(GeneratedTitle {
-        title,
-        work_item: None,
-    })
+    Some(title)
 }
 pub fn generate_for(
     kind: Kind,
@@ -116,7 +73,7 @@ pub fn generate_for(
     message: &str,
     account: crate::accounts::Profile,
     cancel: Arc<AtomicBool>,
-) -> Option<GeneratedTitle> {
+) -> Option<String> {
     if !supports(kind) {
         return None;
     }
@@ -142,26 +99,20 @@ pub fn generate_for(
         cancel,
     )
     .ok()?;
-    parse(&output, message)
+    parse(&output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn title_metadata_rejects_invented_numbers_and_accepts_wrapped_json() {
-        let raw = "```json\n{\"title\":\"Fix session links\",\"workItem\":{\"kind\":\"pr\",\"number\":42}}\n```";
-        let title = parse(raw, "Fix PR #42").unwrap();
-        assert_eq!(title.title, "Fix session links");
-        assert_eq!(title.work_item.unwrap().number, 42);
-        assert!(parse(raw, "Fix PR #142").unwrap().work_item.is_none());
-        assert!(parse(raw, "Fix session links").unwrap().work_item.is_none());
+    fn title_accepts_a_short_phrase() {
         assert_eq!(
-            parse("Fix session links", "").unwrap().title,
-            "Fix session links"
+            parse("Fix session links").as_deref(),
+            Some("Fix session links")
         );
-        assert!(parse("{broken title}", "").is_none());
-        assert!(parse("single", "").is_none());
+        assert!(parse("{broken title}").is_none());
+        assert!(parse("single").is_none());
     }
     #[test]
     fn title_and_prompt_limits_preserve_unicode() {

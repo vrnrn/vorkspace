@@ -51,7 +51,7 @@ its helpers, never `gpui::dither` directly.
 | `scrim(weight)` | A flat black dim behind dialogs; a printed scrim garbles the text it covers |
 | `rule()` | Markdown's `---`: a line of dots |
 | `strip(tone, radius)` | A notice's leading edge, as fluidither's Banner: a 3pt tone bar over a dotted column, one quad that follows the card's corners (error and approval toasts) |
-| `badge(label, tone)` | A status label, as fluidither's Badge: a square tone cell, label at full contrast (inbox status) |
+| `badge(label, tone)` | A status label, as fluidither's Badge: a square tone cell, label at full contrast |
 | `kbd(keys)` | A shortcut chip in Obel Mono on a soft pill (menu shortcuts); chips with macOS key symbols use the system font, which has them |
 | `key_hints(&[(keys, what)])` | A picker's or field's keyboard hints: each key as a `kbd` chip beside what it does (quick open, completions, quick composer) |
 | `step_mark(step, color, slot)` | A step's mark, as fluidither's Steps: solid square done, outlined with dots active, empty outline waiting, a dash skipped (task lists) |
@@ -265,9 +265,8 @@ radius. A 6-point segmented frame with a 1-point border and 2-point padding has
 rather than another literal radius. Independent menu rows keep the same
 8-point highlight across menu styles and padding sizes.
 AppKit owns native window corners. Pills, switches, circular avatars and dots
-keep `rounded_full`; user artwork, icon silhouettes and notch contours keep
-their own geometry. The helper's custom AppKit clipboard menu follows this
-scale in `native/Clipboard.swift`; ordinary AppKit controls retain system styling.
+keep `rounded_full`. User artwork and icon silhouettes keep their own
+geometry. Standard AppKit controls retain system styling.
   Toasts, tooltips, image previews and dragged content can have different
   elevation; do not normalize their shadows solely by preset name.
 

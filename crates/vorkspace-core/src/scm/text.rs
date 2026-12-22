@@ -1,8 +1,6 @@
-//! Commit-message and PR prompts. Lengths count UTF-16 code units.
+//! Commit-message prompts. Lengths count UTF-16 code units.
 pub(crate) use crate::js_text::{js_len, js_slice, js_space, js_trim};
 use serde_json::{Map, Value};
-
-use super::RangeContext;
 
 type Record = Map<String, Value>;
 
@@ -34,33 +32,6 @@ pub fn commit_message_prompt(
     .join("\n")
 }
 
-/// Prompt asking a model for `{title, body}` describing a branch range.
-pub fn pr_content_prompt(range: &RangeContext) -> String {
-    [
-        "You write source control change request content.",
-        "Return a JSON object with keys: title, body.",
-        "Do not call tools. Reply with JSON only.",
-        "Rules:",
-        "- title should be concise and specific",
-        "- body must be markdown and include headings '## Summary' and '## Testing'",
-        "- under Summary, provide short bullet points",
-        "- under Testing, include bullet points with concrete checks or 'Not run' where appropriate",
-        "",
-        &format!("Base branch: {}", range.base),
-        &format!("Head branch: {}", range.head),
-        "",
-        "Commits:",
-        &limit_section(&range.commit_summary, 12_000),
-        "",
-        "Diff stat:",
-        &limit_section(&range.diff_summary, 12_000),
-        "",
-        "Diff patch:",
-        &limit_section(&range.diff_patch, 40_000),
-    ]
-    .join("\n")
-}
-
 /// The model's commit message formatted as `subject\n\nbody`, or the subject alone.
 pub fn parse_commit_message(raw: &str) -> Option<String> {
     let rec = parse_json_object(raw)?;
@@ -82,17 +53,6 @@ pub fn parse_commit_message(raw: &str) -> Option<String> {
     } else {
         format!("{subject}\n\n{body}")
     })
-}
-
-/// The model's PR `(title, body)`; `None` without a usable title.
-pub fn parse_pr_content(raw: &str) -> Option<(String, String)> {
-    let rec = parse_json_object(raw)?;
-    let title = sanitize_pr_title(string_field(&rec, "title"));
-    let body = js_trim(string_field(&rec, "body")).to_string();
-    if title.is_empty() {
-        return None;
-    }
-    Some((title, body))
 }
 
 fn commit_body(rec: &Record) -> String {
@@ -122,10 +82,6 @@ fn sanitize_commit_subject(raw: &str) -> String {
     js_slice(without_period, 72)
         .trim_end_matches(js_space)
         .to_string()
-}
-
-fn sanitize_pr_title(raw: &str) -> String {
-    first_line(js_trim(raw)).to_string()
 }
 
 /// First line of `/\r?\n/`, trimmed.
@@ -230,20 +186,6 @@ mod tests {
     }
 
     #[test]
-    fn pr_prompt_includes_range() {
-        let prompt = pr_content_prompt(&RangeContext {
-            base: "main".into(),
-            head: "feature".into(),
-            commit_summary: "Add thing".into(),
-            diff_summary: "1 file".into(),
-            diff_patch: "PATCH".into(),
-        });
-        assert!(prompt.contains("Base branch: main\nHead branch: feature\n"));
-        assert!(prompt.contains("Commits:\nAdd thing\n\nDiff stat:\n1 file\n"));
-        assert!(prompt.ends_with("Diff patch:\nPATCH"));
-    }
-
-    #[test]
     fn parses_commit_message_from_noisy_output() {
         assert_eq!(
             parse_commit_message(r#"{"subject":"Update selected files","body":""}"#).as_deref(),
@@ -283,14 +225,5 @@ mod tests {
         assert_eq!(string_field(&rec, "branch"), "b");
         let rec = parse_json_object(r#"{"x":1} {"y":2}"#).unwrap();
         assert!(rec.contains_key("x"));
-    }
-
-    #[test]
-    fn parses_pr_content() {
-        assert_eq!(
-            parse_pr_content(r###"{"title":" Add X \nmore","body":"## Summary\n- x\n"}"###),
-            Some(("Add X".into(), "## Summary\n- x".into()))
-        );
-        assert_eq!(parse_pr_content(r#"{"body":"x"}"#), None);
     }
 }

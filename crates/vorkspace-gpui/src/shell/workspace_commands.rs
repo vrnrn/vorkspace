@@ -1,6 +1,6 @@
 //! Authenticated workspace commands use the same pane owner as direct UI input.
 use super::*;
-use crate::workspace::{AppPane, AppView, Connector};
+use crate::workspace::{AppPane, AppView};
 use serde_json::{Value, json};
 use vorkspace_core::files::path_key;
 
@@ -12,9 +12,7 @@ impl Shell {
         if let Some(pane) = self.workspace.app_panes.get(&id) {
             let selected = path_key(&self.workspace.project) == path_key(project);
             return match &pane.content {
-                AppPane::App(_) | AppPane::ConnectorItem(_) | AppPane::Search => {
-                    selected && self.pane_in_scope(id, cx)
-                }
+                AppPane::App(_) | AppPane::Search => selected && self.pane_in_scope(id, cx),
                 AppPane::Note(note) => {
                     selected
                         && locked(&self.store)
@@ -59,23 +57,16 @@ impl Shell {
             return json!({"kind":"session","sessionId":id,"title":self.pane_title(id,cx)});
         };
         match &pane.content {
-            AppPane::App(AppView::Connector(provider)) => {
-                json!({"kind":"connector","provider":provider.id(),"title":self.pane_title(id,cx)})
-            }
             AppPane::App(AppView::Notes) => json!({"kind":"notes","title":self.pane_title(id,cx)}),
-            AppPane::App(AppView::Todos) => json!({"kind":"todos","title":self.pane_title(id,cx)}),
+
             AppPane::App(AppView::Automations) => {
                 json!({"kind":"automations","title":self.pane_title(id,cx)})
             }
-            AppPane::App(AppView::Inbox) => {
-                json!({"kind":"connectors","title":self.pane_title(id,cx)})
-            }
+
             AppPane::Note(note) => {
                 json!({"kind":"note","noteId":note,"title":self.pane_title(id,cx)})
             }
-            AppPane::ConnectorItem(item) => {
-                json!({"kind":"item","provider":item.provider,"itemKey":item.key(),"title":self.pane_title(id,cx)})
-            }
+
             AppPane::Bot(bot) => json!({"kind":"bot","bot":bot,"title":self.pane_title(id,cx)}),
             AppPane::BotDocument { bot, document } => {
                 json!({"kind":"botDocument","bot":bot,"document":document,"title":self.pane_title(id,cx)})
@@ -140,17 +131,6 @@ impl Shell {
                 .collect::<Vec<_>>();
             let notes_truncated = notes.len() > 200;
             let available_notes = notes.into_iter().take(200).collect::<Vec<_>>();
-            let (available_items, items_truncated, items_loaded) = if path_key(
-                &self.workspace.project,
-            ) == path_key(project)
-            {
-                self.pages.inbox.as_ref().map(|owner| {
-                    let (items, truncated) = owner.read(cx).items_for_project(project, 200);
-                    (items.into_iter().map(|item| json!({"itemKey":item.key(),"provider":item.provider,"title":item.title,"reference":item.reference()})).collect::<Vec<_>>(), truncated, true)
-                }).unwrap_or_default()
-            } else {
-                (Vec::new(), false, false)
-            };
             let (available_bots, bots_truncated, available_documents, documents_truncated) =
                 if path_key(&self.workspace.project) == path_key(project)
                     && self.workspace.preferences.bots
@@ -172,7 +152,6 @@ impl Shell {
             return Ok(
                 json!({"project":project,"selectedProject":selected_project,"activePaneId":active,"tabs":tabs,
                 "availableNotes":available_notes,"notesTruncated":notes_truncated,
-                "availableItems":available_items,"itemsTruncated":items_truncated,"itemsLoaded":items_loaded,
                 "availableBots":available_bots,"botsTruncated":bots_truncated,
                 "availableBotDocuments":available_documents,"documentsTruncated":documents_truncated}),
             );
@@ -465,7 +444,7 @@ impl Shell {
             None
         };
 
-        let content = self.app_workspace_content(kind, project, input, window, cx)?;
+        let content = self.app_workspace_content(kind, project, input, cx)?;
 
         let existing = session.or_else(|| {
             content.as_ref().and_then(|content| {
@@ -564,7 +543,7 @@ impl Shell {
             match content {
                 AppPane::App(view) => self.open_title_tab(&TitleTab::App(*view), window, cx),
                 AppPane::Note(id) => self.open_note_tab(id.clone(), window, cx),
-                AppPane::ConnectorItem(item) => self.open_item_tab((**item).clone(), window, cx),
+
                 AppPane::Codebase | AppPane::Bot(_) => {
                     let id = self
                         .workspace
@@ -638,7 +617,6 @@ impl Shell {
         kind: &str,
         project: &str,
         input: &Value,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Option<AppPane>, String> {
         Ok(match kind {
@@ -671,33 +649,6 @@ impl Shell {
                     return Err("Note is outside the selected project".into());
                 }
                 Some(AppPane::Note(id))
-            }
-            "connector" => {
-                let provider = Connector::from_id(&workspace_text(input, "provider", 32)?)
-                    .ok_or("Unknown connector provider")?;
-                if !self.enabled_connectors(cx).contains(&provider) {
-                    return Err("Connector is disabled".into());
-                }
-                Some(AppPane::App(AppView::Connector(provider)))
-            }
-            "item" => {
-                let key = workspace_text(input, "itemKey", 1024)?;
-                self.ensure_background_inbox(window, cx);
-                let item = self.pages.inbox.as_ref().and_then(|owner| owner.read(cx).item_by_key_for_project(&key, project))
-                    .or_else(|| self.workspace.app_panes.values().find_map(|pane| {
-                        match &pane.content {
-                            AppPane::ConnectorItem(item) if item.key() == key
-                                && ((item.provider == "jira" && item.project_path.is_empty())
-                                    || (!item.project_path.is_empty() && path_key(&item.project_path) == path_key(project))) => Some((**item).clone()),
-                            _ => None,
-                        }
-                    })).ok_or("Connector item is not in the current inbox snapshot; refresh its connector page first")?;
-                let provider =
-                    Connector::from_id(&item.provider).ok_or("Unknown connector provider")?;
-                if !self.enabled_connectors(cx).contains(&provider) {
-                    return Err("Connector is disabled".into());
-                }
-                Some(AppPane::ConnectorItem(Box::new(item)))
             }
             "bot" | "botDocument" => {
                 let bot = workspace_text(input, "bot", 256)?;
@@ -733,12 +684,6 @@ impl Shell {
                 None
             }
             "search" => Some(AppPane::Search),
-            "todos" => {
-                if !self.workspace.preferences.todos {
-                    return Err("To-dos are disabled".into());
-                }
-                Some(AppPane::App(AppView::Todos))
-            }
             "automations" => Some(AppPane::App(AppView::Automations)),
             _ => return Err("Unknown workspace pane kind".into()),
         })

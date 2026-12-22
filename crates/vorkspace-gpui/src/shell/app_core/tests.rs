@@ -460,61 +460,6 @@ fn a_peer_cannot_claim_a_cold_session_until_its_archive_commits(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn scheduler_handoff_keeps_new_connector_retries_and_the_durable_snapshot(cx: &mut TestAppContext) {
-    let (a, b, _, _dir) = two_windows(cx);
-    let item = vorkspace_core::inbox::Item {
-        provider: "github".into(),
-        kind: "issue".into(),
-        id: "event".into(),
-        updated_at: "2026-11-09T12:00:00Z".into(),
-        ..Default::default()
-    };
-    let newer = vorkspace_core::inbox::Item {
-        updated_at: "2026-11-09T12:01:00Z".into(),
-        ..item.clone()
-    };
-    cx.update(|cx| {
-        a.update(cx, |shell, _, cx| {
-            assert!(shell.holds_scheduler(cx));
-            shell.app_core.as_ref().unwrap().update(cx, |core, cx| {
-                core.queue_automation_events(vec![item.clone()], cx);
-            });
-        })
-        .unwrap();
-        b.update(cx, |shell, _, cx| {
-            assert!(!shell.holds_scheduler(cx));
-            shell.app_core.as_ref().unwrap().update(cx, |core, cx| {
-                core.queue_automation_events(vec![newer.clone()], cx);
-                core.settle_automation_events(vec![item], Vec::new(), cx);
-            });
-        })
-        .unwrap();
-        a.update(cx, |_, window, _| window.remove_window()).unwrap();
-    });
-    cx.run_until_parked();
-    b.update(cx, |shell, _, cx| {
-        assert!(shell.holds_scheduler(cx));
-        assert_eq!(
-            shell
-                .app_core
-                .as_ref()
-                .unwrap()
-                .read(cx)
-                .automation_events(),
-            std::slice::from_ref(&newer)
-        );
-        let raw = locked(&shell.store)
-            .unwrap()
-            .setting(AUTOMATION_EVENTS_KEY)
-            .unwrap()
-            .unwrap();
-        let saved: Vec<vorkspace_core::inbox::Item> = serde_json::from_str(&raw).unwrap();
-        assert_eq!(saved, [newer]);
-    })
-    .unwrap();
-}
-
-#[gpui::test]
 fn a_project_pending_deletion_cannot_be_selected_in_a_peer(cx: &mut TestAppContext) {
     let (a, b, _, dir) = two_windows(cx);
     let path = dir.path().join("deleting");

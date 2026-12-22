@@ -16,11 +16,10 @@ Once you type `/operator` in a thread, that agent can:
 - **Explore project code**: With [Codebase Memory](codebase.md) enabled for a project, agents can find symbols, read source previews and follow calls. A chat uses its own working copy’s map. Read-only chats and Minions can search, but cannot enable it or start indexing.
 - **Create Git worktrees (`worktrees.create`)**: It can set up fresh branch folders so multiple agents can work in parallel without stepping on each other's code.
 - **Check on other tabs (`sessions.list`, `sessions.read`)**: It can look at your other sessions in the project and read their recent replies.
-- **Arrange workspace tabs (`workspace.list`, `workspace.open`, `workspace.focus`, `workspace.close`, `workspace.move`, `workspace.detach`, `workspace.reorder`, `workspace.resize`)**: It can see which panes are open, open a note, connector item, Bot, document, terminal, Search, file, or chat, then select, tile, reorder, resize, or close those panes. It can move one pane or a whole tiled tab, using the same room limits as dragging panes yourself. If a terminal is running a process, the agent must inspect the process and explicitly confirm that exact process before closing it.
+- **Arrange workspace tabs (`workspace.list`, `workspace.open`, `workspace.focus`, `workspace.close`, `workspace.move`, `workspace.detach`, `workspace.reorder`, `workspace.resize`)**: It can see which panes are open, open a note, Bot, document, terminal, Search, file, or chat, then select, tile, reorder, resize, or close those panes. It can move one pane or a whole tiled tab, using the same room limits as dragging panes yourself. If a terminal is running a process, the agent must inspect the process and explicitly confirm that exact process before closing it.
 - **Send follow-ups or drafts (`sessions.send`, `sessions.draft`)**: It can message an idle session or leave a draft message in its box for you to review before sending.
 - **Organize and clean up (`folders.move`, `sessions.stop`, `sessions.archive`, `sessions.delete`)**: It can tidy sessions into sidebar folders or stop/archive finished ones.
-- **Read and write your Notes (`notes.list`, `notes.read`, `notes.write`)**: It can look up your saved notes in Vorkspace or jot down a new note for you. The CLI shows each note's exact native `noteId` as well as its older numeric ID. If that note has an unfinished editor or recording change, the agent's write waits so your draft stays intact.
-- **Keep project to-dos (`todos.list`, `todos.add`, `todos.update`, `todos.remove`)**: It can add tasks with descriptions, attachments and dependencies, move them through To do, In progress, In review and Done, and work without GitHub. A linked project's GitHub issues also appear; publishing a local task to GitHub is an explicit choice. See [To-dos](todos.md).
+- **Read and write your Notes (`notes.list`, `notes.read`, `notes.write`)**: It can look up your saved notes in Vorkspace or jot down a new note for you. The CLI shows each note's exact native `noteId` as well as its older numeric ID. If you have unsaved edits, Vorkspace rejects the write to protect your draft.
 
 Bots and Minions already have the commands they can use in their instructions. They can read their saved soul and memory through Vorkspace when you ask, including topic notes and archived facts.
 
@@ -32,7 +31,7 @@ Choose **Native compaction** to keep one provider session and let the provider s
 
 On the next turn after a recorded compaction attempt, Vorkspace gives the Bot its current instructions and saved memory again. This also works after reopening the app. Normal turns do not repeat those instructions unless they changed.
 
-Saved memory is for lasting things: your preferences, decisions, constraints and useful lessons. Bots are told to save these as they learn them, keep them short, and include references when useful. You can edit memory in Bot settings. Longer notes remain searchable. A remembered task status may be old, so Bots must check the app's current sessions and to-dos before relying on it. Compaction itself does not run another model to write memories.
+Saved memory is for lasting things: your preferences, decisions, constraints and useful lessons. Bots are told to save these as they learn them, keep them short, and include references when useful. You can edit memory in Bot settings. Longer notes remain searchable. A remembered task status may be old, so Bots must check the app's current sessions before relying on it. Compaction itself does not run another model to write memories.
 
 ## A Folder for Each Bot
 
@@ -48,7 +47,7 @@ Finish the Bot's current turn before switching between the app and a terminal, a
 
 With **Settings › Bots › Minions** enabled, a parent Bot can hire lasting team members with `minions.hire`, giving each a name, role and optional specialties. Hiring does not start a job or require picking a project. The parent checks `minions.list`, then reuses a member with `bots.send` for each new job. Its replies normally return automatically. The older `minions.spawn` shortcut hires a member and sends a first job together. These team actions belong to Bots; typing `/operator` in an ordinary session does not grant them.
 
-Members keep their own conversations but share their parent's instructions, saved memory and current project assignments. Their to-dos belong to those projects. They can talk only with their parent and siblings. Unrelated Bots cannot message them or read their conversations. Ordinary Bots can still collaborate with each other as usual.
+Members keep their own conversations but share their parent's instructions, saved memory and current project assignments. They can talk only with their parent and siblings. Unrelated Bots cannot message them or read their conversations. Ordinary Bots can still collaborate with each other as usual.
 
 You can inspect a member's work and past conversations, but its conversation is read-only for you. Ask the parent Bot to send instructions. Minions cannot hire or fire other members, open more work sessions, or change their parent's personality or habits.
 

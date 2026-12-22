@@ -4,15 +4,15 @@ Install Rust through `rustup`, Zig 0.17.x, Node.js 24 or newer, and Xcode with t
 
 You can also use vorkspace to work on vorkspace itself: run `npm run build`, confirm it installed the new app, then choose **Restart vorkspace** or press `⌘⌥R`. Restart uses the app's normal shutdown and saved state, and waits for the old app to exit before opening the new one. It does not rebuild the code. Use the terminal's `r` to rebuild a development copy.
 
-Run `npm ci` and `npm run check` to install test tools and check the tooling, voice helpers, and Rust workspace. `npm run assets` rebuilds the editor and voice JavaScript helpers inside the native app. Editor code colors live with the native UI. On a Mac, `npm run build` makes `target/release/vorkspace.app`. It prepares the whole app before swapping it into Applications. Set `VORKSPACE_NO_INSTALL=1` to keep the build in its output folder. Publishing happens in the separate release workflow.
+Use `npm run check` to check the build tools and Rust code. `npm run assets` rebuilds the editor tools included with the app.
 
-The project selects a specific Rust compiler and its required tools automatically. Builds require macOS 26 throughout, and packaging checks both program files before signing the app.
+The project selects a specific Rust compiler and its required tools automatically. Builds require macOS 26 throughout, and packaging checks the executable before signing the app.
 
 Automated checks use a faster-to-compile version of the application, while keeping the JavaScript interpreter fast enough for its time limits. This does not change the normal development or release builds. GitHub checks and releases reuse compiled dependencies where possible, but still run all checks. A new compiler or SDK can make the first run slower.
 
 The Rust workspace contains the desktop window and its shared core. Zig builds the included Ghostty terminal engine. People using the finished app do not need to install Zig.
 
-The small voice audio helper is embedded in the core library. Rust runs the voice controller and desktop Copilot connection, so those components need no separate Node process.
+The desktop runs its Copilot connection directly in Rust.
 
 Developer tools live under `scripts/`. The small JavaScript components that ship inside the app have their own `embedded/` folder.
 
@@ -27,5 +27,3 @@ Building leaves a lot of files behind, and the Rust tools never throw old ones a
 Starting a new worktree? Run `npm run worktree:seed` first to reuse build files from your main checkout and speed up the first build. To seed new worktrees automatically, set `npm run worktree:seed` as the project's setup command under **Settings → Worktrees**.
 
 Add `--dev-data` to `npm run dev` to use a separate set of practice data. The sample conversations from `--fixture` only work with that option.
-
-**vorkspace helper** handles clipboard history, [dictation](dictation.md) and meeting recordings. When an app started with `npm run dev` closes, its helper finishes any recording and exits. A regular app launch can keep its helper available after quitting when **Keep recent copies** or **Dictation** is on. Choose Quit in the clipboard menu to stop it. When no note is recording, turning off both options also stops it. For `cargo run`, build `vorkspace-helper` with the same `--profile` first so the app can find it beside its own program file.

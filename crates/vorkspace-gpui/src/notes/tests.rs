@@ -550,7 +550,6 @@ fn selected_library_editor_can_become_a_pinned_tab_without_reset(cx: &mut TestAp
         .update(&mut visual, |notes, _, cx| {
             let body = notes.body.clone();
             let document = notes.document.clone();
-            let recording = notes.recording.clone();
             notes.body.update(cx, |input, cx| {
                 input.set_text("Unfinished handoff".into(), cx);
                 input.select_utf16(0..10, cx);
@@ -561,7 +560,6 @@ fn selected_library_editor_can_become_a_pinned_tab_without_reset(cx: &mut TestAp
             assert!(notes.pin_selected_note("handoff", cx));
             assert_eq!(notes.body, body);
             assert_eq!(notes.document, document);
-            assert_eq!(notes.recording, recording);
             assert_eq!(notes.body.read(cx).content, "Unfinished handoff");
             assert_eq!(notes.body.read(cx).selection_utf16(), 0..10);
             assert_eq!(notes.detail_scroll.offset().y, px(-80.));
@@ -603,7 +601,6 @@ fn library_routes_an_open_note_to_its_existing_tab(cx: &mut TestAppContext) {
             assert_eq!(notes.selected_note_id().as_deref(), Some("second"));
             notes.set_open_note_tabs(HashSet::from(["first".into(), "second".into()]), cx);
             assert_eq!(notes.selected_note_id(), None);
-            assert!(!notes.recording.read(cx).is_for_note("second"));
         })
         .unwrap();
     visual.run_until_parked();

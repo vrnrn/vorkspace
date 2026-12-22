@@ -1,21 +1,18 @@
 # Repository map
 
-The desktop is a Rust workspace that runs as the app plus a small helper process for clipboard history, dictation, and meeting audio. Directory boundaries follow those runtime owners, and dependencies only point downward. That holds between crates and between the top-level modules inside each crate, and `scripts/checks/module-cycles.test.mjs` enforces it. A lower module that needs something from above receives it as a small trait, such as `BotsHost`, `VoxHost`, `AnnotationDraft`, or `SelectableText`. The one permitted cycle is `agent` and `bot_model`, because Bot records hold their settings and turn settings hold the Bot.
+Rust crates share a single desktop executable. The provider CLIs run as child processes.
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/vorkspace-core/` | Provider processes, durable sessions, files/Git, Bots, Vox control, and Copilot gateway |
-| `crates/vorkspace-gpui/` | The application: window shell, conversations, transcript, Bots, settings, inbox, and native input |
+| `crates/vorkspace-core/` | Provider processes, durable sessions, files/Git, Bots, and Copilot gateway |
+| `crates/vorkspace-gpui/` | The application: window shell, conversations, transcript, Bots, settings, Notes, and native input |
 | `crates/vorkspace-ui/` | UI foundation: preferences, theme and palettes, the animation clock, motion, and small shared marks |
 | `crates/vorkspace-runtime/` | Session execution and persistence coalescing |
 | `crates/vorkspace-editor/` | Editor analysis (bounded QuickJS) and native syntax (tree-sitter grammars) |
 | `crates/vorkspace-terminal/` | Safe Rust owner and public C adapter for the statically linked libghostty-vt terminal engine |
 | `crates/vorkspace-model/` | Plain data models: pane layout, Markdown elements, Git graph and checkout cache |
-| `crates/vorkspace-helper/` | Background clipboard and dictation, native meeting capture, and helper IPC |
-| `crates/vorkspace-meetings/` | Shared transcript storage, editable meeting documents, and summary generation |
 | `crates/vorkspace-macos/` | AppKit integrations, hotkeys, updater, relaunch, and hang diagnostics |
 | `embedded/editor/` | Editor parsing, diagnostics, completion, search, formatting, and syntax palettes for bounded QuickJS workers |
-| `embedded/vox/` | Microphone and WebRTC audio page; Rust admits actions and owns the call |
 | `scripts/desktop/` | Development runner, build, bundle, signing, and bundle configuration |
 | `scripts/release/` | Version stamping and signed update archive tools |
 | `scripts/checks/` | Repository, dependency and documentation validation |
@@ -29,7 +26,7 @@ The desktop is a Rust workspace that runs as the app plus a small helper process
 
 ## Runtime modules
 
-In the core, `store` owns SQLite and sidecar persistence; `provider` owns CLI transports and process lifetime; `transcript` projects bounded display data. `bot` owns Bot state and `voice` owns Vox. Keep durable writes at those boundaries.
+In the core, `store` owns SQLite and sidecar persistence; `provider` owns CLI transports and process lifetime; `transcript` projects bounded display data. `bot` owns Bot state. Keep durable writes at those boundaries.
 
 `vorkspace-runtime` runs without GPUI. It owns admission and persistence for Bot card refreshes. The desktop starts one writer on demand and drains its accepted saves when the app quits.
 
@@ -47,7 +44,7 @@ Each working directory has one Git observation per app store. The checkout catal
 
 ## Sources, generated files, and tests
 
-Edit embedded helpers in `embedded/`, then run `npm run assets`. Their committed outputs belong to the consuming crate's `assets/` directory and allow Cargo builds without npm. `build/` and `target/` contain disposable local outputs. Do not put application sources or user data there.
+Edit editor tools in `embedded/editor/`, then run `npm run assets`. Their committed outputs belong to the consuming crate's `assets/` directory and allow Cargo builds without npm. `build/` and `target/` contain disposable local outputs. Do not put application sources or user data there.
 
 Rust tests live in a `tests.rs` beside their module, or inline when short. Test helpers that cross a crate boundary sit behind that crate's `test-support` feature. Audio tests sit next to their JavaScript owners. Tool tests live beside scripts or under `scripts/checks/`. [Testing](testing.md) lists checks and the real-device boundaries they do not cover.
 

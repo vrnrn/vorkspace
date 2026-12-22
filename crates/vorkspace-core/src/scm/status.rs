@@ -333,7 +333,6 @@ impl LocalStatus {
             default_branch: sync.default_branch,
             ahead: sync.ahead,
             behind: sync.behind,
-            ahead_of_default: sync.ahead_of_default,
             head_pushed: sync.head_pushed,
         }
     }

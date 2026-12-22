@@ -1,3 +1,3 @@
 [env]
-# SpeechAnalyzer is part of the native product contract, including local builds.
+# Local and release builds use the same macOS deployment target.
 MACOSX_DEPLOYMENT_TARGET = { value = "26.0", force = true }

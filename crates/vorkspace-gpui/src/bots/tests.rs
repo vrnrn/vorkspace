@@ -67,65 +67,6 @@ fn a_peer_reports_to_a_bot_conversation_parked_in_another_window(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn vox_reads_and_edits_the_live_bot_composer_from_a_peer_window(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    close_bot_pane(&s, cx);
-    let peer = peer_window(&s, cx);
-    let edit = peer
-        .update(cx, |shell, window, cx| {
-            shell.vox_action(
-                "composer.write",
-                &json!({"bot":s.id, "text":"A draft from Vox"}),
-                window,
-                cx,
-            )
-        })
-        .unwrap()
-        .unwrap();
-    assert_eq!(edit["sent"], false);
-    s.manager.read_with(cx, |bots, cx| {
-        assert_eq!(
-            bots.chats[&s.id].read(cx).input.read(cx).content,
-            "A draft from Vox"
-        );
-    });
-    let read = peer
-        .update(cx, |shell, window, cx| {
-            shell.vox_action("composer.read", &json!({"bot":s.id}), window, cx)
-        })
-        .unwrap()
-        .unwrap();
-    assert_eq!(read["text"], "A draft from Vox");
-    let other = peer
-        .update(cx, |shell, window, cx| {
-            let other = shell.workspace.create_vorkspace("Other");
-            shell.workspace.active_vorkspace = other.clone();
-            assert!(shell.workspace.bot_hidden_in_vorkspace(&s.id));
-            let result = shell
-                .vox_action("workspace.open", &json!({"bot":s.id}), window, cx)
-                .unwrap();
-            assert_eq!(result["sessionId"], s.session);
-            other
-        })
-        .unwrap();
-    cx.run_until_parked();
-    s.window
-        .update(cx, |shell, _, _| {
-            assert!(
-                shell
-                    .workspace
-                    .active
-                    .is_some_and(|id| shell.is_bot_pane(id))
-            );
-        })
-        .unwrap();
-    peer.update(cx, |shell, _, _| {
-        assert_eq!(shell.workspace.active_vorkspace, other)
-    })
-    .unwrap();
-}
-
-#[gpui::test]
 fn ordinary_bot_work_survives_its_owning_window_closing_after_save(cx: &mut TestAppContext) {
     let s = setup(cx);
     close_bot_pane(&s, cx);
@@ -419,58 +360,6 @@ fn paged_chat(s: &Setup, cx: &mut TestAppContext, card: bool) -> Database {
         m.attach_chat(s.id.clone(), chat, cx);
     });
     store
-}
-
-#[gpui::test]
-fn paged_vox_actions_restore_and_keep_composer_draft(cx: &mut TestAppContext) {
-    for action in ["composer.read", "composer.write", "bots.read"] {
-        let s = setup(cx);
-        paged_chat(&s, cx, false);
-        s.manager.update(cx, |m, cx| {
-            m.chats[&s.id]
-                .read(cx)
-                .input
-                .clone()
-                .update(cx, |input, cx| input.set_text("draft".into(), cx));
-        });
-        let args = json!({"bot":s.id,"text":"addition","mode":"append"});
-        let args = if action == "composer.write" {
-            args
-        } else {
-            json!({"bot":s.id})
-        };
-        let first = s
-            .window
-            .update(cx, |shell, window, cx| {
-                shell.vox_action(action, &args, window, cx)
-            })
-            .unwrap();
-        assert!(first.unwrap_err().contains("loading"));
-        cx.run_until_parked();
-        let result = s
-            .window
-            .update(cx, |shell, window, cx| {
-                shell.vox_action(action, &args, window, cx)
-            })
-            .unwrap()
-            .unwrap();
-        match action {
-            "composer.read" => assert_eq!(result["text"], "draft"),
-            "composer.write" => assert_eq!(
-                s.manager.read_with(cx, |m, cx| m.chats[&s.id]
-                    .read(cx)
-                    .input
-                    .read(cx)
-                    .content
-                    .clone()),
-                "draft\naddition"
-            ),
-            _ => assert_eq!(
-                result["messages"].as_array().unwrap().last().unwrap()["text"],
-                "message 49"
-            ),
-        }
-    }
 }
 
 #[gpui::test]
@@ -4015,25 +3904,6 @@ fn minion_actor_keeps_team_identity_but_uses_parent_storage_and_rejects_foreign_
             .memory
             .contains("Parent-owned team fact")
     );
-    call_as(
-        &s,
-        session,
-        "todo",
-        "todos.add",
-        json!({"title":"Team task"}),
-        cx,
-    )
-    .unwrap();
-    assert_eq!(
-        locked(&s.store)
-            .unwrap()
-            .list_todos(&vorkspace_core::todos::TodoBoard::Project(
-                s.project.clone()
-            ))
-            .unwrap()
-            .len(),
-        1
-    );
     for action in [
         "sessions.start",
         "minions.hire",
@@ -4215,93 +4085,6 @@ fn failed_minion_tasks_are_recovered_by_the_parent_without_user_message_admissio
 }
 
 #[gpui::test]
-fn failed_bot_todo_command_refreshes_committed_legacy_migration(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    let legacy = vorkspace_core::todos::TodoBoard::Bot(s.id.clone());
-    let board = vorkspace_core::todos::TodoBoard::Project(s.project.clone());
-    let saved = locked(&s.store)
-        .unwrap()
-        .add_todo(
-            &legacy,
-            "Keep this task",
-            vorkspace_core::todos::TodoStatus::Todo,
-        )
-        .unwrap();
-    let view = cx.new(|cx| crate::todos::TodoBoardView::new(s.store.clone(), false, cx));
-    view.update(cx, |view, cx| view.set_board(Some(board), cx));
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| assert!(view.items().is_empty()));
-    let result = call_as(
-        &s,
-        s.session,
-        "failed-todo-after-migration",
-        "todos.update",
-        json!({"id":"missing-task","title":"Cannot update this"}),
-        cx,
-    );
-    assert!(result.is_err(), "the original command failure is returned");
-    assert!(
-        locked(&s.store)
-            .unwrap()
-            .list_todos(&legacy)
-            .unwrap()
-            .is_empty()
-    );
-    view.read_with(cx, |view, _| assert_eq!(view.items()[0].id, saved.id));
-}
-
-#[gpui::test]
-fn legacy_bot_tasks_move_to_an_assigned_project_without_losing_identity(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    let board = vorkspace_core::todos::TodoBoard::Bot(s.id.clone());
-    let saved = locked(&s.store)
-        .unwrap()
-        .add_todo(&board, "Persisted", vorkspace_core::todos::TodoStatus::Todo)
-        .unwrap();
-    let listed = call_as(
-        &s,
-        s.session,
-        "legacy-todo-list",
-        "todos.list",
-        json!({}),
-        cx,
-    )
-    .unwrap();
-    assert_eq!(listed["items"].as_array().unwrap().len(), 0);
-    assert_eq!(listed["legacyItems"][0]["id"], saved.id);
-    assert_eq!(
-        locked(&s.store).unwrap().list_todos(&board).unwrap()[0].id,
-        saved.id
-    );
-    call_as(
-        &s,
-        s.session,
-        "legacy-todo-add",
-        "todos.add",
-        json!({"title":"New project task"}),
-        cx,
-    )
-    .unwrap();
-    assert!(
-        locked(&s.store)
-            .unwrap()
-            .list_todos(&board)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        locked(&s.store)
-            .unwrap()
-            .list_todos(&vorkspace_core::todos::TodoBoard::Project(
-                s.project.clone()
-            ))
-            .unwrap()[0]
-            .id,
-        saved.id
-    );
-}
-
-#[gpui::test]
 fn an_empty_bot_chat_offers_starters_that_fill_the_composer(cx: &mut TestAppContext) {
     let s = setup(cx);
     let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
@@ -4371,7 +4154,7 @@ fn sidebar_pages_open_from_a_visible_bot(cx: &mut TestAppContext) {
         .unwrap();
     visual.run_until_parked();
     visual.refresh().unwrap();
-    for label in ["Notes", "To-dos", "Automations"] {
+    for label in ["Notes", "Automations"] {
         // Back to the Bot before each page.
         let bot_row = format!("bot-rail-{}", s.id);
         if let Some(row) = visual.debug_bounds(Box::leak(bot_row.into_boxed_str())) {

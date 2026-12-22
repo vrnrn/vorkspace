@@ -74,12 +74,10 @@ fn team_history_rejects_user_send_voice_quote_retry_and_resume_without_consuming
             window
                 .update(cx, |view, window, cx| {
                     assert!(view.user_read_only());
-                    assert!(!view.voice_composer_ready());
                     let generation = view.submission_generation;
                     let rows = view.transcript.read(cx).source_rows().to_vec();
                     view.send(cx);
                     view.quick_submit("quick".into(), Settings::default(), cx);
-                    assert!(view.voice_send("voice".into(), cx).is_err());
                     assert!(view.app_start_message("app".into(), cx).is_err());
                     view.bot_quote("quoted text", window, cx);
                     view.begin_edit_last_turn(0, window, cx);

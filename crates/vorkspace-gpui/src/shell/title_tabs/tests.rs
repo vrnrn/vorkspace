@@ -2,79 +2,6 @@ use super::*;
 use crate::{shell::tests::window, workspace::AppView};
 use gpui::TestAppContext;
 
-#[test]
-#[ignore = "Requires Metal and VOKKY_CONNECTOR_CAPTURE_DIR"]
-fn connector_native_navigation_capture() {
-    let output = std::path::PathBuf::from(std::env::var_os("VOKKY_CONNECTOR_CAPTURE_DIR").unwrap());
-    assert!(output.is_absolute() && output.is_dir());
-    let store = Arc::new(Mutex::new(
-        vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap(),
-    ));
-    let session = locked(&store)
-        .unwrap()
-        .create("codex", "/work/connector-fixture")
-        .unwrap();
-    let mut state = Workspace::default();
-    state.open(session.id);
-    let saved = serde_json::to_string(&state).unwrap();
-    let mut cx = gpui::HeadlessAppContext::with_platform(
-        Arc::new(gpui_apple::AppleTextSystem::new()),
-        Arc::new(crate::assets::Assets),
-        || {
-            Ok(Some(Box::new(
-                gpui_apple::metal_renderer::MetalHeadlessRenderer::new(),
-            )))
-        },
-    );
-    vorkspace_ui::clock::use_test_clock(&cx);
-    let window = cx
-        .open_window(gpui::size(px(1280.), px(800.)), |_, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    store,
-                    vec![session],
-                    "/work/connector-fixture".into(),
-                    Some(saved),
-                    cx,
-                )
-            })
-        })
-        .unwrap();
-    cx.run_until_parked();
-    window
-        .update(&mut cx, |shell, w, cx| {
-            shell.ensure_background_inbox(w, cx);
-            shell.open_connector(Connector::Github, w, cx);
-            shell.open_connector(Connector::Jira, w, cx);
-        })
-        .unwrap();
-    for (name, expanded) in [("expanded", true), ("compact", false)] {
-        window
-            .update(&mut cx, |shell, _, cx| {
-                shell.workspace.project_rail_open = expanded;
-                shell.invalidate_chrome(cx);
-                cx.notify();
-            })
-            .unwrap();
-        cx.run_until_parked();
-        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
-        cx.capture_screenshot(window.into())
-            .unwrap()
-            .save(output.join(format!("connectors-{name}.png")))
-            .unwrap();
-    }
-    window
-        .update(&mut cx, |shell, w, cx| {
-            shell.open_settings(crate::settings::Section::Connectors, w, cx)
-        })
-        .unwrap();
-    cx.run_until_parked();
-    vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
-    cx.capture_screenshot(window.into())
-        .unwrap()
-        .save(output.join("connectors-settings.png"))
-        .unwrap();
-}
 #[gpui::test]
 fn command_w_closes_workspace_pages_and_restores_conversation(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -99,9 +26,6 @@ fn command_w_closes_workspace_pages_and_restores_conversation(cx: &mut TestAppCo
         .unwrap();
     for page in [
         TitleTab::Search,
-        TitleTab::App(AppView::Connector(Connector::Github)),
-        TitleTab::App(AppView::Connector(Connector::Gitlab)),
-        TitleTab::App(AppView::Connector(Connector::Jira)),
         TitleTab::App(AppView::Notes),
         TitleTab::App(AppView::Automations),
     ] {
@@ -152,15 +76,15 @@ fn command_w_closes_workspace_pages_and_restores_conversation(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn search_opened_from_a_connector_returns_to_that_connector(cx: &mut TestAppContext) {
+fn search_opened_from_notes_returns_to_notes(cx: &mut TestAppContext) {
     cx.update(|cx| {
         bind_keys(cx);
         crate::input::bind(cx);
     });
     let (window, _, _) = window(cx);
-    let connector = window
+    let notes_tab = window
         .update(cx, |shell, w, cx| {
-            shell.open_connector(Connector::Github, w, cx);
+            shell.open_notes(w, cx);
             shell.active_title_tab(cx).unwrap()
         })
         .unwrap();
@@ -173,10 +97,14 @@ fn search_opened_from_a_connector_returns_to_that_connector(cx: &mut TestAppCont
     cx.run_until_parked();
     window
         .update(cx, |shell, w, cx| {
-            assert_eq!(shell.active_title_tab(cx), Some(connector.clone()));
-            assert_eq!(shell.workspace.active, connector.session());
+            assert_eq!(shell.active_title_tab(cx), Some(notes_tab.clone()));
+            assert_eq!(shell.workspace.active, notes_tab.session());
             assert!(
-                shell.pages.connector_pages[&Connector::Github]
+                shell
+                    .page_tabs
+                    .notes
+                    .as_ref()
+                    .unwrap()
                     .focus_handle(cx)
                     .is_focused(w)
             );

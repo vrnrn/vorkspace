@@ -1,5 +1,5 @@
 //! The Changes panel in the inset layout: its header with branch
-//! actions, the commit box, sync and pull-request actions, and the staged
+//! actions, the commit box, sync controls, and the staged
 //! and unstaged files as a list or a tree. Every Git call runs off-thread,
 //! one mutation at a time per checkout.
 use crate::{
@@ -27,7 +27,7 @@ use std::{
 use vorkspace_core::{
     agent::{AccessMode, Settings},
     provider::{self, Event, Kind, Request},
-    scm::{self, ChangedFile, DiffIndex, Pr},
+    scm::{self, ChangedFile, DiffIndex},
 };
 use vorkspace_ui::radius;
 use vorkspace_ui::{file_icons::file_type_icon, theme::*};
@@ -218,9 +218,6 @@ pub(crate) struct Changes {
     busy: Option<String>,
     status: Option<String>,
     status_clear: Option<Task<()>>,
-    pr: Option<Pr>,
-    pr_branch: Option<String>,
-    pr_request: u64,
     generate_cancel: Option<Arc<AtomicBool>>,
     staged_open: bool,
     changes_open: bool,
@@ -256,9 +253,6 @@ impl Changes {
             busy: None,
             status: None,
             status_clear: None,
-            pr: None,
-            pr_branch: None,
-            pr_request: 0,
             generate_cancel: None,
             staged_open: true,
             changes_open: true,
@@ -285,16 +279,7 @@ impl Changes {
         }
         self.enabled = enabled;
         if enabled {
-            let request = self.pr_request;
             self.index_changed(cx);
-            if self.pr_request == request {
-                self.load_pr(cx);
-            }
-        }
-    }
-    pub(crate) fn resume(&mut self, cx: &mut Context<Self>) {
-        if self.enabled {
-            self.load_pr(cx);
         }
     }
     fn index_changed(&mut self, cx: &mut Context<Self>) {
@@ -310,9 +295,6 @@ impl Changes {
             self.amend = None;
             self.status = None;
             self.status_clear = None;
-            self.pr = None;
-            self.pr_branch = None;
-            self.pr_request += 1;
             self.selected = None;
             self.menu = None;
             let text = self.commit_drafts.remove(&self.cwd).unwrap_or_default();
@@ -325,35 +307,7 @@ impl Changes {
         {
             self.amend = None;
         }
-        let branch = index.as_ref().and_then(|i| i.branch.clone());
-        if self.enabled && branch != self.pr_branch {
-            self.pr_branch = branch;
-            self.load_pr(cx);
-        }
         self.rebuild(cx);
-    }
-    fn load_pr(&mut self, cx: &mut Context<Self>) {
-        self.pr_request += 1;
-        let request = self.pr_request;
-        let branch = self.git.read(cx).index().and_then(|i| i.branch.clone());
-        if self.cwd.is_empty() || self.cwd == "~" || branch.is_none() {
-            self.pr = None;
-            return;
-        }
-        let path = PathBuf::from(&self.cwd);
-        let work = cx
-            .background_executor()
-            .spawn(async move { scm::pr_status(&path) });
-        cx.spawn(async move |this, cx| {
-            let pr = work.await.ok().flatten();
-            let _ = this.update(cx, |this, cx| {
-                if this.pr_request == request {
-                    this.pr = pr;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
     fn staged_unstaged(index: Option<&DiffIndex>) -> (Vec<usize>, Vec<usize>) {
         let files = index.map_or(&[][..], |i| &i.files[..]);
@@ -769,24 +723,17 @@ impl Changes {
     fn on_default(index: Option<&DiffIndex>) -> bool {
         index.is_some_and(|i| i.branch.is_some() && i.branch == i.default_branch)
     }
-    fn commit(&mut self, push: bool, create_pr: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_commit(cx) {
             return;
         }
         let index = self.git.read(cx).snapshot();
         let mut questions = Vec::new();
-        if (push || create_pr)
+        if push
             && Self::on_default(index.as_deref())
             && let Some(branch) = index.as_ref().and_then(|i| i.branch.clone())
         {
-            questions.push((
-                if create_pr {
-                    format!("Create a pull request from default branch \"{branch}\"?")
-                } else {
-                    format!("Push to default branch \"{branch}\"?")
-                },
-                "OK",
-            ));
+            questions.push((format!("Push to default branch \"{branch}\"?"), "OK"));
         }
         if self.amend.is_some() && index.as_ref().is_some_and(|i| i.head_pushed) {
             questions.push((
@@ -797,38 +744,27 @@ impl Changes {
         self.menu = None;
         self.after_confirmation(
             questions,
-            move |this, window, cx| this.commit_now(push, create_pr, window, cx),
+            move |this, window, cx| this.commit_now(push, window, cx),
             window,
             cx,
         );
     }
-    fn commit_now(
-        &mut self,
-        push: bool,
-        create_pr: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn commit_now(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_commit(cx) {
             return;
         }
         let message = self.message.read(cx).content.to_string();
         let submitted = message.clone();
         let amend = self.amend.is_some();
-        let pr = create_pr.then(|| self.text_harness());
         self.run_git(
-            if create_pr { "pr" } else { "commit" }.into(),
+            "commit".into(),
             move |path| {
                 scm::commit(&path, &message, amend)?;
-                if (push || create_pr)
-                    && let Err(error) = scm::push(&path)
-                {
+                if push && let Err(error) = scm::push(&path) {
                     // A failed push leaves the local commit in place.
-                    return Ok(Some(Err(format!(
-                        "Commit created. Push failed.\n\n{error}"
-                    ))));
+                    return Ok(Some(format!("Commit created. Push failed.\n\n{error}")));
                 }
-                Ok(pr.map(|harness| create_pr_blocking(harness, &path)))
+                Ok(None)
             },
             move |this, result, scope, window, cx| {
                 if this.cwd == scope.cwd {
@@ -840,71 +776,19 @@ impl Changes {
                 } else if this.commit_drafts.get(&scope.cwd) == Some(&submitted) {
                     this.commit_drafts.remove(&scope.cwd);
                 }
-                if let Some(result) = result {
-                    this.finish_publish(result, scope, window, cx);
+                if let Some(error) = result {
+                    Self::fail(error, window, cx);
                 }
             },
             window,
             cx,
         );
-    }
-    fn finish_publish(
-        &mut self,
-        result: Result<String, String>,
-        scope: &CheckoutScope,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.on_checkout(scope, cx) {
-            self.load_pr(cx);
-        }
-        match result {
-            Ok(url) => cx.open_url(url.trim()),
-            Err(error) => Self::fail(error, window, cx),
-        }
     }
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_git(
             "sync".into(),
             |path| scm::sync(&path),
-            |this, (), scope, _, cx| {
-                if this.on_checkout(scope, cx) {
-                    this.load_pr(cx);
-                }
-            },
-            window,
-            cx,
-        );
-    }
-    fn create_pr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.git.read(cx).snapshot();
-        let ahead = index.as_ref().is_some_and(|i| i.ahead > 0);
-        let question = Self::on_default(index.as_deref()).then(|| {
-            format!(
-                "Create a pull request from default branch \"{}\"?",
-                index
-                    .as_ref()
-                    .and_then(|i| i.branch.clone())
-                    .unwrap_or_default()
-            )
-        });
-        let harness = self.text_harness();
-        self.after_confirmation(
-            question.map(|question| (question, "OK")),
-            move |this, window, cx| {
-                this.run_git(
-                    "pr".into(),
-                    move |path| {
-                        if ahead {
-                            scm::push(&path)?;
-                        }
-                        Ok(create_pr_blocking(harness, &path))
-                    },
-                    Self::finish_publish,
-                    window,
-                    cx,
-                );
-            },
+            |_, (), _, _, _| {},
             window,
             cx,
         );
@@ -932,13 +816,10 @@ impl Changes {
                 ]
             }
             MenuKind::Commit => {
-                let (can_push, can_push_pr) = self.push_options(cx);
+                let can_push = self.can_push(cx);
                 vec![
                     MenuAction::new("push", "Commit & Push")
                         .disabled(!can_push)
-                        .into(),
-                    MenuAction::new("push-pr", "Commit, Push & Create PR")
-                        .disabled(!can_push_pr)
                         .into(),
                     MenuItem::Separator,
                     MenuAction::new("amend", "Amend last commit")
@@ -967,8 +848,7 @@ impl Changes {
                 if let MenuEvent::Picked(id, _) = event {
                     match id.as_ref() {
                         "pull" => this.pull(window, cx),
-                        "push" => this.commit(true, false, window, cx),
-                        "push-pr" => this.commit(true, true, window, cx),
+                        "push" => this.commit(true, window, cx),
                         "amend" => this.toggle_amend(window, cx),
                         _ => {}
                     }
@@ -983,17 +863,12 @@ impl Changes {
         });
         cx.notify();
     }
-    fn push_options(&self, cx: &App) -> (bool, bool) {
+    fn can_push(&self, cx: &App) -> bool {
         let index = self.git.read(cx).index();
         let has_remote = index.is_some_and(|i| i.remote.is_some());
         let diverged = index.is_some_and(|i| i.ahead > 0 && i.behind > 0);
         let head_pushed = index.is_some_and(|i| i.head_pushed);
-        let can_push = self.can_commit(cx)
-            && has_remote
-            && !diverged
-            && (self.amend.is_none() || !head_pushed);
-        let open_pr = self.pr.as_ref().is_some_and(|p| p.state == "open");
-        (can_push, can_push && !open_pr && !Self::on_default(index))
+        self.can_commit(cx) && has_remote && !diverged && (self.amend.is_none() || !head_pushed)
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1232,9 +1107,11 @@ impl Changes {
                             .child(icon("check-2", 14.).text_color(ink))
                             .child(if amend { "Amend commit" } else { "Commit" })
                             .when(can_commit, |d| {
-                                d.on_click(cx.listener(|this, _, window, cx| {
-                                    this.commit(false, false, window, cx)
-                                }))
+                                d.on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.commit(false, window, cx)
+                                    }),
+                                )
                             }),
                     )
                     .child(
@@ -1283,23 +1160,9 @@ impl Changes {
         }
         let busy = self.busy.is_some();
         let (ahead, behind) = (index.ahead, index.behind);
-        let has_open_pr = self.pr.as_ref().is_some_and(|p| p.state == "open");
-        let on_default = Self::on_default(Some(index));
-        let diverged = ahead > 0 && behind > 0;
-        let files = index.files.len();
         let can_publish = index.upstream.is_none();
         let can_sync = index.upstream.is_some() && (ahead > 0 || behind > 0);
-        let can_create_pr = index.branch.is_some()
-            && index.default_branch.is_some()
-            && !has_open_pr
-            && !on_default
-            && !diverged
-            && files == 0
-            && index.ahead_of_default > 0
-            && behind == 0;
-        let can_view_pr = has_open_pr && self.pr.as_ref().is_some_and(|p| !p.url.is_empty());
-        let show_create = !has_open_pr && !on_default;
-        if !can_publish && !can_sync && !show_create && !has_open_pr {
+        if !can_publish && !can_sync {
             return div().into_any_element();
         }
         let dest = index.upstream.clone().unwrap_or_else(|| {
@@ -1400,54 +1263,6 @@ impl Changes {
                         .when(!busy, |d| {
                             d.on_click(cx.listener(|this, _, window, cx| this.sync(window, cx)))
                         }),
-                )
-            })
-            .when(show_create, |d| {
-                let title = index
-                    .default_branch
-                    .as_ref()
-                    .map_or("Create pull request".to_owned(), |b| {
-                        format!("Create a pull request into {b}")
-                    });
-                let enabled = can_create_pr && !busy;
-                d.child(
-                    button("create-pr", title, enabled)
-                        .child(if self.busy.as_deref() == Some("pr") {
-                            spinner("pr-spin", 14.)
-                        } else {
-                            glyph("git-pull-request")
-                        })
-                        .child("Create PR")
-                        .when(enabled, |d| {
-                            d.on_click(
-                                cx.listener(|this, _, window, cx| this.create_pr(window, cx)),
-                            )
-                        }),
-                )
-            })
-            .when(has_open_pr, |d| {
-                let pr = self.pr.clone().unwrap_or(Pr {
-                    number: 0,
-                    title: String::new(),
-                    url: String::new(),
-                    state: String::new(),
-                });
-                let title = if pr.title.is_empty() {
-                    "View pull request".to_owned()
-                } else {
-                    format!("View PR #{}: {}", pr.number, pr.title)
-                };
-                let enabled = can_view_pr && !busy;
-                let url = pr.url.clone();
-                d.child(
-                    button("view-pr", title, enabled)
-                        .child(glyph("external-link"))
-                        .child(div().min_w_0().truncate().child(if pr.number > 0 {
-                            format!("View PR #{}", pr.number)
-                        } else {
-                            "View PR".into()
-                        }))
-                        .when(enabled, |d| d.on_click(move |_, _, cx| cx.open_url(&url))),
                 )
             })
             .into_any_element()
@@ -1938,38 +1753,6 @@ pub(crate) fn generate_commit_message(
     })
 }
 
-/// generatePrContent, falling back to the commits, then `gh pr create`; the
-/// new pull request's URL. Blocking.
-pub(crate) fn create_pr_blocking(
-    harness: Option<(Kind, PathBuf)>,
-    cwd: &std::path::Path,
-) -> Result<String, String> {
-    let range = scm::range_context(cwd)?;
-    let parsed = harness.and_then(|(kind, binary)| {
-        let output = text_prompt(
-            kind,
-            binary,
-            cwd.to_path_buf(),
-            scm::pr_content_prompt(&range),
-            Arc::new(AtomicBool::new(false)),
-        )
-        .ok()?;
-        scm::parse_pr_content(&output)
-    });
-    let first = range.commit_summary.lines().next().unwrap_or("").trim();
-    let title = parsed
-        .as_ref()
-        .map(|(t, _)| t.clone())
-        .filter(|t| !t.is_empty())
-        .or_else(|| (!first.is_empty()).then(|| first.to_owned()))
-        .unwrap_or_else(|| format!("Update {}", range.head));
-    let body = parsed
-        .map(|(_, b)| b)
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| range.commit_summary.trim().to_owned());
-    scm::pr_create(cwd, &title, &body, &range.base, &range.head)
-}
-
 /// A read-only one-shot turn, returning the final assistant message's text.
 fn text_prompt(
     kind: Kind,
@@ -2144,27 +1927,6 @@ mod tests {
         cx.refresh().unwrap();
     }
 
-    #[gpui::test]
-    fn enabling_an_enabled_changes_panel_does_not_reload(cx: &mut gpui::TestAppContext) {
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let git = cx.new(|cx| ProjectGit::new("~".into(), cx));
-                cx.new(|cx| Changes::new(git, window, cx))
-            })
-            .unwrap()
-        });
-        window
-            .update(cx, |changes, _, cx| {
-                changes.set_enabled(true, cx);
-                let request = changes.pr_request;
-                changes.set_enabled(true, cx);
-                assert_eq!(request, changes.pr_request);
-                changes.set_enabled(false, cx);
-                changes.set_enabled(false, cx);
-                assert_eq!(request, changes.pr_request);
-            })
-            .unwrap();
-    }
     fn f(relative: &str, status: &str) -> ChangedFile {
         ChangedFile {
             path: format!("/r/{relative}"),

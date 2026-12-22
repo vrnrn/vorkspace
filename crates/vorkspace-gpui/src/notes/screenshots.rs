@@ -22,44 +22,6 @@ fn native_notes_capture() {
     assert!(output.is_absolute() && output.is_dir());
     let root = tempfile::tempdir().unwrap();
     let store = Store::test(&root.path().join("notes.db")).unwrap();
-    let meetings = vorkspace_meetings::Meetings::open(root.path()).unwrap();
-    let recording_id = meetings.prepare("Release planning").unwrap();
-    let mut owner =
-        vorkspace_meetings::recording::Owner::create(&meetings.directory, &recording_id).unwrap();
-    owner
-        .append(
-            "microphone",
-            0,
-            1800,
-            "Taylor will run the smoke tests before Friday.".into(),
-        )
-        .unwrap();
-    owner
-        .append(
-            "system",
-            2200,
-            3800,
-            "Morgan will review the release notes.".into(),
-        )
-        .unwrap();
-    owner
-        .phase(vorkspace_meetings::recording::Phase::Stopped, None)
-        .unwrap();
-    drop(owner);
-    meetings
-        .save_settings(&vorkspace_meetings::Settings {
-            provider: "codex".into(),
-            model: "fixture".into(),
-            ..Default::default()
-        })
-        .unwrap();
-    meetings.summarize(&recording_id, &std::sync::atomic::AtomicBool::new(false), |_, _| {
-        Ok("## Summary\n\nThe release is ready for final validation.\n\n## Decisions\n\n- Complete smoke tests before publishing.\n\n## Action items\n\n- **Taylor:** run smoke tests before Friday.\n- **Morgan:** review the release notes.".into())
-    }).unwrap();
-    let meeting_note = store
-        .import_recording_note(&recording_id, "Release planning", 1793836800000)
-        .unwrap()
-        .unwrap();
     let project = "/work/fixtures/release-platform";
     let note = store
         .upsert_note(&NoteUpsert {
@@ -104,7 +66,7 @@ fn native_notes_capture() {
             );
         });
         for (layout, width) in [("wide", 1200.), ("narrow", 540.)] {
-            for section in ["preview", "source", "summary", "transcript"] {
+            for section in ["preview", "source"] {
                 let window = cx
                     .open_window(size(px(width), px(780.)), |_, cx| {
                         cx.new(|cx| {
@@ -116,19 +78,8 @@ fn native_notes_capture() {
                                 view.loading = false;
                                 view.cwd = project.into();
                                 view.projects = vec![project.into()];
-                                view.notes =
-                                    vec![meeting_note.clone(), note.clone(), follow_up.clone()];
-                                view.recordings
-                                    .insert(meeting_note.id.clone(), recording_id.clone());
-                                let recording = matches!(section, "summary" | "transcript");
-                                view.load_selection(
-                                    Some(if recording {
-                                        meeting_note.id.clone()
-                                    } else {
-                                        note.id.clone()
-                                    }),
-                                    cx,
-                                );
+                                view.notes = vec![note.clone(), follow_up.clone()];
+                                view.load_selection(Some(note.id.clone()), cx);
                                 view.source = section == "source";
                                 view
                             }))
@@ -136,18 +87,6 @@ fn native_notes_capture() {
                     })
                     .unwrap();
                 cx.run_until_parked();
-                window
-                    .update(&mut cx, |surface, _, cx| {
-                        surface.0.update(cx, |view, cx| {
-                            if matches!(section, "summary" | "transcript") {
-                                view.show_recording = true;
-                                view.recording.update(cx, |page, cx| {
-                                    page.note_section(section == "transcript", cx)
-                                });
-                            }
-                        });
-                    })
-                    .unwrap();
                 vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
                 cx.capture_screenshot(window.into())
                     .unwrap()

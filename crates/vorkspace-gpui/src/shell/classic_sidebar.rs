@@ -7,7 +7,7 @@ use vorkspace_ui::radius;
 impl Shell {
     pub(super) fn classic_tool_tab(&self) -> Option<RightTab> {
         match self.workspace.sidebar_tab() {
-            SidebarTab::Sessions | SidebarTab::Todos => None,
+            SidebarTab::Sessions => None,
             SidebarTab::Files => Some(RightTab::Files),
             SidebarTab::Changes => Some(RightTab::Changes),
             SidebarTab::Graph => Some(RightTab::Graph),
@@ -20,9 +20,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if tab == SidebarTab::Todos && !self.workspace.preferences.todos {
-            return;
-        }
         self.leave_app_views(cx);
         self.leave_app_search(cx);
         self.close_preview(cx);
@@ -35,11 +32,7 @@ impl Shell {
         self.set_sidebar_visible(true, cx);
         self.ensure_right_panel(window, cx);
         self.sync_right_panel(cx);
-        if tab == SidebarTab::Todos {
-            if let Some(board) = &self.project_todos {
-                window.focus(&board.focus_handle(cx), cx);
-            }
-        } else if let Some(panel) = &self.right_panel {
+        if let Some(panel) = &self.right_panel {
             panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
         }
         self.invalidate_chrome(cx);
@@ -129,7 +122,6 @@ impl Shell {
     pub(super) fn classic_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tab = self.workspace.sidebar_tab();
         let tabs = SidebarTab::normalize(&self.workspace.sidebar_tab_order);
-        let todos_enabled = self.workspace.preferences.todos;
         let compact = self.sidebar.content_width < 200.;
         let mut body = div()
             .id("classic-workspace-sidebar")
@@ -151,10 +143,7 @@ impl Shell {
                     .border_b_1()
                     .border_color(crate::panel_kit::stroke())
                     .child({
-                        let items: Vec<SidebarTab> = tabs
-                            .into_iter()
-                            .filter(|item| *item != SidebarTab::Todos || todos_enabled)
-                            .collect();
+                        let items: Vec<SidebarTab> = tabs.into_iter().collect();
                         let selected_index = items.iter().position(|item| {
                             tab == *item
                                 || (tab == SidebarTab::Graph && *item == SidebarTab::Changes)
@@ -210,7 +199,6 @@ impl Shell {
                                                 let mark = match item {
                                                     SidebarTab::Files => "folder",
                                                     SidebarTab::Changes => "git-compare",
-                                                    SidebarTab::Todos => "check-circle",
                                                     SidebarTab::Graph => "clock",
                                                     SidebarTab::Sessions => "message-square",
                                                 };
@@ -253,15 +241,12 @@ impl Shell {
                     }),
             );
         if self.workspace.project.is_empty() {
-            // Files, changes and a project board all belong to a project;
-            // without one, each tab offers the same way in.
             body = body.child(
                 crate::controls::page::empty(
                     icon("folder-open", 20.),
                     "No project open",
                     match tab {
                         SidebarTab::Files => "Open a project to browse its files.",
-                        SidebarTab::Todos => "Open a project to plan its work.",
                         _ => "Open a project to review and commit its changes.",
                     },
                 )
@@ -289,8 +274,6 @@ impl Shell {
                     })),
                 ),
             );
-        } else if tab == SidebarTab::Todos {
-            body = body.child(self.project_todo_board(cx));
         } else if let Some(panel) = &self.right_panel {
             if matches!(tab, SidebarTab::Changes | SidebarTab::Graph) {
                 body = body.child(

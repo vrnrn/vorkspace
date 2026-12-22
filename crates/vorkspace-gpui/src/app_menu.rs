@@ -59,7 +59,7 @@ fn workspace_fallback<A: Action>(cx: &mut App) {
     });
 }
 
-/// A Dock click brings back the workspace that Close to Tray hid.
+/// A Dock click brings back the last hidden workspace.
 pub(crate) fn reopen_workspace(cx: &mut App) {
     let Some(target) = workspace_target(cx) else {
         return;
@@ -82,22 +82,10 @@ actions!(
         Repository,
         ReportBug,
         RequestFeature,
+        QuickComposer,
         ShowRunningWork,
     ]
 );
-
-fn clipboard_route(action: shell::status_menu::Action, cx: &mut App) {
-    let Some(target) = workspace_target(cx) else {
-        return;
-    };
-    cx.defer(move |cx| {
-        let _ = target.update(cx, |root, window, cx| {
-            if let Ok(shell) = root.downcast::<shell::Shell>() {
-                shell.update(cx, |shell, cx| shell.status_menu_action(action, window, cx));
-            }
-        });
-    });
-}
 
 pub(crate) fn init(cx: &mut App) {
     crate::menu_bar::install(build, cx);
@@ -125,22 +113,7 @@ pub(crate) fn init(cx: &mut App) {
             });
         }
     });
-    cx.on_action(|_: &crate::background_helper::Reopen, cx| reopen_workspace(cx));
-    cx.on_action(|_: &crate::background_helper::Settings, cx| {
-        clipboard_route(shell::status_menu::Action::Settings, cx)
-    });
-    cx.on_action(|_: &crate::background_helper::Quit, cx| {
-        clipboard_route(shell::status_menu::Action::Quit, cx)
-    });
-    cx.on_action(|_: &crate::background_helper::Composer, cx| {
-        clipboard_route(shell::status_menu::Action::QuickComposer, cx)
-    });
-    cx.on_action(|_: &crate::background_helper::NewMeeting, cx| {
-        clipboard_route(shell::status_menu::Action::NewMeeting, cx)
-    });
-    cx.on_action(|_: &crate::background_helper::OpenMeeting, cx| {
-        clipboard_route(shell::status_menu::Action::OpenMeeting, cx)
-    });
+    cx.on_action(|_: &QuickComposer, cx| with_workspace(cx, shell::Shell::toggle_quick_composer));
     macro_rules! workspace_commands {
         ($($action:ty),+ $(,)?) => { $(workspace_fallback::<$action>(cx);)+ };
     }
@@ -164,10 +137,6 @@ pub(crate) fn init(cx: &mut App) {
         shell::ToggleSidebar,
         shell::ToggleRightPanel,
         shell::FocusSearch,
-        shell::ShowInbox,
-        shell::ShowGitHub,
-        shell::ShowGitLab,
-        shell::ShowJira,
         shell::ShowNotes,
         shell::ShowAutomations,
         shell::ToggleTerminal,
@@ -267,7 +236,7 @@ pub(crate) fn build(prefs: &Preferences) -> Vec<Menu> {
         Menu::new("File").items([
             MenuItem::action("New Window", crate::NewWindow),
             MenuItem::action("Open Project…", shell::OpenProject),
-            MenuItem::action("Quick Composer…", crate::background_helper::Composer),
+            MenuItem::action("Quick Composer…", QuickComposer),
             MenuItem::action("Go to File…", shell::GoToFile),
             MenuItem::action("Find in Files…", shell::SearchFiles),
             MenuItem::action("Command Palette…", shell::OpenCommandPalette),
@@ -312,9 +281,6 @@ pub(crate) fn build(prefs: &Preferences) -> Vec<Menu> {
             MenuItem::action("Toggle Workspace Sidebar", shell::ToggleRightPanel),
             MenuItem::separator(),
             MenuItem::action("Search", shell::FocusSearch),
-            MenuItem::action("GitHub", shell::ShowGitHub),
-            MenuItem::action("GitLab", shell::ShowGitLab),
-            MenuItem::action("Jira", shell::ShowJira),
             MenuItem::action("Notes", shell::ShowNotes),
             MenuItem::action("Automations", shell::ShowAutomations),
             MenuItem::action("Toggle Terminal", shell::ToggleTerminal),

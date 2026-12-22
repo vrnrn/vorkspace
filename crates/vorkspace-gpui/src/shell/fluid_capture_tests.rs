@@ -34,7 +34,6 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("first-run", None, (1390., 890.)),
     ("first-run-explorer", None, (1390., 890.)),
     ("first-run-changes", None, (1390., 890.)),
-    ("first-run-todos", None, (1390., 890.)),
     ("first-run-notes", None, (1390., 890.)),
     ("first-run-automations", None, (1390., 890.)),
     ("first-run-search", None, (1390., 890.)),
@@ -42,8 +41,6 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("history", Some(0), (1390., 890.)),
     ("notes", Some(0), (1390., 890.)),
     ("automations", Some(0), (1390., 890.)),
-    ("todos", Some(0), (1390., 890.)),
-    ("todo-details", Some(0), (1390., 890.)),
     ("quick-open", Some(0), (1390., 890.)),
     ("palette", Some(0), (1390., 890.)),
     ("settings-general", None, (1390., 890.)),
@@ -53,16 +50,10 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("settings-mcp", None, (1390., 890.)),
     ("settings-skills", None, (1390., 890.)),
     ("settings-bots", None, (1390., 890.)),
-    ("settings-vox", None, (1390., 890.)),
-    ("settings-plugins", None, (1390., 890.)),
     ("settings-archive", None, (1390., 890.)),
     ("settings-worktrees", None, (1390., 890.)),
-    ("settings-notes", None, (1390., 890.)),
-    ("settings-todos", None, (1390., 890.)),
-    ("settings-github", None, (1390., 890.)),
     ("diff", Some(0), (1390., 890.)),
     ("file", Some(0), (1390., 890.)),
-    ("github", Some(0), (1390., 890.)),
     ("search", Some(0), (1390., 890.)),
     ("typed", Some(0), (1390., 890.)),
     ("project-menu", Some(0), (1390., 890.)),
@@ -154,31 +145,6 @@ fn fluid_capture() {
     let project = project_path.to_str().unwrap();
     let fixture_db = scratch.path().join("fixtures.sqlite");
     let store = Arc::new(Mutex::new(Store::test(&fixture_db).unwrap()));
-    {
-        // A populated board, so To-dos shows its columns in use.
-        use vorkspace_core::todos::{TodoBoard, TodoStatus};
-        let store = locked(&store).unwrap();
-        let board = TodoBoard::Personal;
-        for (title, status) in [
-            ("Port the glide to segmented controls", TodoStatus::Done),
-            ("Square the switch tracks", TodoStatus::Done),
-            ("Theme every status color", TodoStatus::InReview),
-            ("Capture narrow windows", TodoStatus::InProgress),
-            ("Audit the Codebase view", TodoStatus::Todo),
-            ("Check approval toasts in the shell", TodoStatus::Todo),
-        ] {
-            store
-                .add_todo_with_details(
-                    &board,
-                    title,
-                    status,
-                    "Verified in the offscreen captures.",
-                    &[],
-                    &[],
-                )
-                .unwrap();
-        }
-    }
     {
         // Saved notes, so Notes shows its library and an open note.
         let store = locked(&store).unwrap();
@@ -472,13 +438,8 @@ fn fluid_capture() {
                     "settings-mcp" => Section::Mcp,
                     "settings-skills" => Section::Skills,
                     "settings-bots" => Section::Bots,
-                    "settings-vox" => Section::Vox,
-                    "settings-plugins" => Section::Connectors,
                     "settings-archive" => Section::Archive,
                     "settings-worktrees" => Section::Worktrees,
-                    "settings-notes" => Section::Notes,
-                    "settings-todos" => Section::Todos,
-                    "settings-github" => Section::Github,
                     _ => Section::Appearance,
                 };
                 window
@@ -513,11 +474,6 @@ fn fluid_capture() {
                         window,
                         cx,
                     ),
-                    "first-run-todos" => shell.select_classic_sidebar(
-                        crate::workspace::SidebarTab::Todos,
-                        window,
-                        cx,
-                    ),
                     "vorkspace-menu" => {
                         let side = shell.workspace.create_vorkspace("Side projects");
                         shell.workspace.add_project_to_vorkspace(&side, project);
@@ -536,8 +492,6 @@ fn fluid_capture() {
                     ),
                     "notes" => shell.open_notes(window, cx),
                     "automations" => shell.open_automations(window, cx),
-                    "todos" => shell.open_todos(window, cx),
-                    "todo-details" => shell.open_todos(window, cx),
                     "quick-open" => shell.open_quick_open(false, window, cx),
                     "palette" => shell.open_quick_open(true, window, cx),
                     "diff" => shell.open_review(
@@ -557,9 +511,6 @@ fn fluid_capture() {
                         window,
                         cx,
                     ),
-                    "github" => {
-                        shell.open_connector(crate::workspace::Connector::Github, window, cx)
-                    }
                     "search" => shell.open_app_search(window, cx),
                     "add-menu" => {
                         let view = shell.sessions[&sessions[0].id].clone();
@@ -640,18 +591,6 @@ fn fluid_capture() {
                 })
                 .unwrap();
             cx.run_until_parked();
-            if *name == "todo-details" {
-                // The board loads its items first.
-                window
-                    .update(&mut cx, |shell, _, cx| {
-                        if let Some(page) = shell.page_tabs.todos_page.clone() {
-                            let board = page.read(cx).board_for_capture();
-                            board.update(cx, |board, cx| board.open_first_details(cx));
-                        }
-                    })
-                    .unwrap();
-                cx.run_until_parked();
-            }
             if name.starts_with("bot") {
                 let new = *name == "bot-new";
                 window

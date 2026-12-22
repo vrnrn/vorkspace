@@ -90,7 +90,7 @@ impl Conversation {
                 )?;
                 if !flag.load(Ordering::Acquire)
                     && locked(&store)
-                        .and_then(|store| store.replace_title(id, &expected, &generated.title))
+                        .and_then(|store| store.replace_title(id, &expected, &generated))
                         .unwrap_or(false)
                 {
                     return Some(generated);
@@ -104,7 +104,7 @@ impl Conversation {
                 if !cancel.load(Ordering::Relaxed)
                     && let Some(generated) = generated
                 {
-                    this.apply_generated_title(&seed, generated.title, cx);
+                    this.apply_generated_title(&seed, generated, cx);
                 }
             });
         })

@@ -22,30 +22,16 @@ fn native_automations_capture() {
     assert!(output.is_absolute() && output.is_dir());
     let mut service = Service::open(Path::new(":memory:")).unwrap();
     let samples = [
-        (
-            "Review release changes",
-            "/tmp/platform",
-            "time",
-            "weekdays",
-        ),
-        (
-            "Triage new issues",
-            "/tmp/customer-portal",
-            "github",
-            "issue_opened",
-        ),
+        ("Review release changes", "/tmp/platform", "weekdays"),
+        ("Review test coverage", "/tmp/customer-portal", "weekly"),
     ];
-    for (name, project, kind, event) in samples {
+    for (name, project, schedule) in samples {
         let mut draft = AutomationUpsert::new(project.into(), "codex".into(), String::new());
         draft.name = name.into();
         draft.prompt = "Summarize the changes and call out anything that needs attention.".into();
         draft.enabled = false;
         draft.workspace_mode = "current".into();
-        let mut triggers = vec![AutomationTrigger::new(kind, event)];
-        if kind == "time" {
-            triggers.push(AutomationTrigger::new("github", "pull_request_opened"));
-        }
-        draft.triggers = Some(triggers);
+        draft.triggers = Some(vec![AutomationTrigger::new(schedule)]);
         service
             .save_definition(draft, DefinitionRevision::New)
             .unwrap();

@@ -60,11 +60,6 @@ fn unsupported_history_keeps_the_unsent_composer_and_declines_external_work(
                 view.attachments.clear();
                 assert!(!view.ready_for_external(cx));
                 assert!(
-                    view.voice_send("Voice request".into(), cx)
-                        .unwrap_err()
-                        .contains("no longer supported")
-                );
-                assert!(
                     view.app_start_message("/operator App request".into(), cx)
                         .is_err()
                 );

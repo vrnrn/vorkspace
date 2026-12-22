@@ -19,7 +19,6 @@ def configure(plist, env):
             raise ValueError(f"Invalid {key}")
         result[key] = value
     result["LSMinimumSystemVersion"] = "26.0"
-    result["NSMicrophoneUsageDescription"] = "Vox uses your selected microphone only while a voice call is active."
     feed, key, framework = (env.get(k) for k in ("VORKSPACE_UPDATE_FEED", "VORKSPACE_UPDATE_PUBLIC_KEY", "VORKSPACE_SPARKLE_FRAMEWORK"))
     if any((feed, key, framework)):
         if not framework:

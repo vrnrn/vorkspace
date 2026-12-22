@@ -1,7 +1,6 @@
 //! The Notes split view, backed by the saved notes and image assets.
 use vorkspace_ui::radius;
 mod editor;
-mod recording;
 mod view;
 use crate::{
     controls::page,
@@ -65,9 +64,6 @@ pub(crate) struct Notes {
     source: bool,
     modes: HashMap<String, bool>,
     document: Option<Entity<Document>>,
-    recording: Entity<crate::meetings::Page>,
-    recordings: HashMap<String, String>,
-    show_recording: bool,
     ephemeral: HashSet<String>,
     confirm_delete: bool,
     dirty: bool,
@@ -113,7 +109,6 @@ impl Notes {
             .or_default();
         peers.retain(|peer| peer.upgrade().is_some());
         peers.push(editor);
-        let recording = cx.new(|cx| crate::meetings::Page::new(store.clone(), cx));
         let query =
             cx.new(|cx| Input::field("Filter notes", "Filter notes", page::secondary_ink(), cx));
         let title = cx.new(|cx| {
@@ -141,35 +136,6 @@ impl Notes {
             cx.on_app_quit(|this, cx| {
                 this.flush(cx);
                 std::future::ready(())
-            }),
-            cx.observe(&recording, |_, _, cx| cx.notify()),
-            cx.subscribe(&recording, |this, _, event: &crate::meetings::Event, cx| {
-                match event {
-                    crate::meetings::Event::Attached {
-                        note_id,
-                        recording_id,
-                    } => {
-                        this.revision = this.revision.wrapping_add(1);
-                        this.recordings
-                            .insert(note_id.clone(), recording_id.clone());
-                        if this.selected.as_ref() == Some(note_id) {
-                            this.show_recording = true;
-                        }
-                    }
-                    crate::meetings::Event::Deleted(id) => this.forget_note(id, cx),
-                    crate::meetings::Event::Changed => this.refresh(cx),
-                    crate::meetings::Event::SummaryReady(id) => {
-                        if this
-                            .selected
-                            .as_ref()
-                            .and_then(|note| this.recordings.get(note))
-                            == Some(id)
-                        {
-                            this.show_recording = true;
-                        }
-                    }
-                }
-                cx.notify();
             }),
             cx.subscribe(&query, |_, _, _: &input::Changed, cx| cx.notify()),
             cx.subscribe(&title, |this, _, _: &input::Changed, cx| {
@@ -213,9 +179,6 @@ impl Notes {
             source: false,
             modes: HashMap::new(),
             document: None,
-            recording,
-            recordings: HashMap::new(),
-            show_recording: false,
             ephemeral: HashSet::new(),
             confirm_delete: false,
             dirty: false,
@@ -278,7 +241,7 @@ impl Notes {
         {
             return true;
         }
-        let inputs_changed = self.draft(cx).is_some_and(|draft| {
+        self.draft(cx).is_some_and(|draft| {
             self.notes
                 .iter()
                 .find(|note| note.id == note_id)
@@ -288,8 +251,7 @@ impl Notes {
                         || draft.tags != saved.tags
                         || draft.source_cwd != saved.source_cwd
                 })
-        });
-        inputs_changed || self.recording.read(cx).has_pending_note_edit(note_id)
+        })
     }
 
     pub(crate) fn set_open_note_tabs(&mut self, ids: HashSet<String>, cx: &mut Context<Self>) {
@@ -318,8 +280,7 @@ impl Notes {
     }
 
     /// Hand the library's selected editor to a document tab without losing
-    /// its inputs or the recording edit lease. Shell can replace the library
-    /// entity after this succeeds.
+    /// unsaved title, body and tag edits.
     pub(crate) fn pin_selected_note(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         if self.pinned.is_some()
             || self.selected.as_deref() != Some(id)
@@ -400,10 +361,10 @@ impl Notes {
         let store = self.store.clone();
         let pinned = self.pinned.clone();
         let work = cx.background_executor().spawn(async move {
-            if let Some(id) = pinned {
-                recording::load_pinned(&store, &id)
-            } else {
-                recording::load(&store)
+            let store = locked(&store)?;
+            match pinned {
+                Some(id) => Ok(store.get_note(&id)?.into_iter().collect()),
+                None => store.list_notes(),
             }
         });
         cx.spawn(async move |this, cx| {
@@ -414,8 +375,7 @@ impl Notes {
                     return;
                 }
                 match result {
-                    Ok((mut notes, recordings)) => {
-                        this.recordings = recordings;
+                    Ok(mut notes) => {
                         this.ephemeral
                             .retain(|id| !notes.iter().any(|note| &note.id == id));
                         notes.extend(
@@ -463,15 +423,12 @@ impl Notes {
                             || (!this.dirty && content_changed)
                         {
                             this.load_selection(next, cx);
-                        } else if let Some(id) = &this.selected {
-                            if !this.dirty && !this.ephemeral.contains(id) {
-                                this.saved_note =
-                                    this.notes.iter().find(|note| &note.id == id).cloned();
-                            }
-                            let recording_id = this.recordings.get(id);
-                            this.recording.update(cx, |page, cx| {
-                                page.show_note(id, recording_id.map(String::as_str), cx)
-                            });
+                        } else if let Some(id) = &this.selected
+                            && !this.dirty
+                            && !this.ephemeral.contains(id)
+                        {
+                            this.saved_note =
+                                this.notes.iter().find(|note| &note.id == id).cloned();
                         }
                         this.error = None;
                     }
@@ -527,18 +484,6 @@ impl Notes {
             .as_ref()
             .filter(|note| !self.ephemeral.contains(&note.id))
             .cloned();
-        if let Some(note) = &note {
-            let recording_id = self.recordings.get(&note.id).cloned();
-            if changed {
-                self.show_recording = recording_id.is_some();
-            }
-            self.recording.update(cx, |page, cx| {
-                page.show_note(&note.id, recording_id.as_deref(), cx)
-            });
-        } else {
-            self.show_recording = false;
-            self.recording.update(cx, |page, cx| page.clear_note(cx));
-        }
         self.title.update(cx, |input, cx| {
             input.set_text(
                 note.as_ref()
@@ -623,13 +568,7 @@ impl Notes {
             cx.notify();
             return;
         }
-        if self.recordings.contains_key(&id) {
-            let expected = self.saved_note.clone();
-            self.recording
-                .update(cx, |page, cx| page.delete_note_recording(expected, cx));
-        } else {
-            self.delete_saved_note(&id, cx);
-        }
+        self.delete_saved_note(&id, cx);
     }
 
     fn peer_has_unfinished_note(&self, id: &str, cx: &Context<Self>) -> bool {
@@ -643,7 +582,6 @@ impl Notes {
             .any(|peer| {
                 let peer = peer.read(cx);
                 peer.image_note.as_deref() == Some(id)
-                    || peer.recording.read(cx).has_pending_note_edit(id)
                     || (peer.selected.as_deref() == Some(id)
                         && (peer.dirty
                             || peer.title.read(cx).is_composing()
@@ -652,6 +590,22 @@ impl Notes {
             })
     }
 
+    fn discard_empty_draft(&mut self, cx: &App) {
+        let Some(note) = self
+            .draft(cx)
+            .filter(|note| self.ephemeral.contains(&note.id))
+        else {
+            return;
+        };
+        if note.title.trim().is_empty()
+            && note.body.trim().is_empty()
+            && note.tags.is_empty()
+            && self.image_note.as_ref() != Some(&note.id)
+        {
+            self.notes.retain(|saved| saved.id != note.id);
+            self.ephemeral.remove(&note.id);
+        }
+    }
     fn delete_saved_note(&mut self, id: &str, cx: &mut Context<Self>) {
         let selected = self.selected.as_deref() == Some(id);
         let expected = if selected {
@@ -682,7 +636,6 @@ impl Notes {
         self.notes.retain(|note| note.id != id);
         self.modes.remove(id);
         self.ephemeral.remove(id);
-        self.recordings.remove(id);
         if self.selected.as_deref() == Some(id) {
             self.debounce = None;
             self.dirty = false;

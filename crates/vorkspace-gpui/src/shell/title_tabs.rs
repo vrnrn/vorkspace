@@ -179,6 +179,7 @@ impl Shell {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn click_bot_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.tabs.skip_tab_click) {
             return;
@@ -193,6 +194,7 @@ impl Shell {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn bot_tab(&self, id: String) -> TitleTab {
         TitleTab::Bot {
             id,
@@ -367,13 +369,8 @@ impl Shell {
             TitleTab::Terminal { id, cwd } => self.show_terminal_tab(*id, cwd.clone(), window, cx),
             TitleTab::Search => self.open_app_search(window, cx),
             TitleTab::App(view) => match view {
-                app_views::AppView::Inbox => self.open_inbox(window, cx),
-                app_views::AppView::Connector(provider) => {
-                    self.open_connector(*provider, window, cx)
-                }
                 app_views::AppView::Notes => self.open_notes(window, cx),
                 app_views::AppView::Automations => self.open_automations(window, cx),
-                app_views::AppView::Todos => self.open_todos(window, cx),
             },
             TitleTab::Workspace(id) => {
                 let Some(focus) = self.available_tab_focus(*id, cx) else {

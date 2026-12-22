@@ -14,57 +14,16 @@ pub(crate) use vorkspaces::{VorkspaceDef, move_bot, reconcile_bots};
 
 static NEXT_TERMINAL_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Stable identity shared by sidebar navigation, tabs and restoration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Connector {
-    Github,
-    Gitlab,
-    Jira,
-}
-impl Connector {
-    pub const ALL: [Self; 3] = [Self::Github, Self::Gitlab, Self::Jira];
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Github => "github",
-            Self::Gitlab => "gitlab",
-            Self::Jira => "jira",
-        }
-    }
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|provider| provider.id() == id)
-    }
-    pub fn label(self) -> &'static str {
-        vorkspace_core::inbox::provider_label(self.id())
-    }
-    pub fn icon(self) -> &'static str {
-        match self {
-            Self::Github => "inbox-github",
-            Self::Gitlab => "inbox-gitlab",
-            Self::Jira => "inbox-jira",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum AppView {
-    /// Deserialize old workspaces, then normalize against saved connector preferences.
-    #[serde(alias = "Plugins")]
-    Inbox,
-    Connector(Connector),
-    #[serde(alias = "Meetings")]
     Notes,
     Automations,
-    Todos,
 }
 impl AppView {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Inbox => "Connectors",
-            Self::Connector(provider) => provider.label(),
             Self::Notes => "Notes",
             Self::Automations => "Automations",
-            Self::Todos => "To-dos",
         }
     }
 }
@@ -74,28 +33,16 @@ impl AppView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SidebarNavigation {
     Codebase,
-    Connector(Connector),
     Notes,
     Automations,
-    Todos,
 }
 impl SidebarNavigation {
-    pub const ALL: [Self; 7] = [
-        Self::Codebase,
-        Self::Connector(Connector::Github),
-        Self::Connector(Connector::Gitlab),
-        Self::Connector(Connector::Jira),
-        Self::Notes,
-        Self::Automations,
-        Self::Todos,
-    ];
+    pub const ALL: [Self; 3] = [Self::Codebase, Self::Notes, Self::Automations];
     pub fn id(self) -> &'static str {
         match self {
-            Self::Connector(provider) => provider.id(),
             Self::Codebase => "codebase",
             Self::Notes => "notes",
             Self::Automations => "automations",
-            Self::Todos => "todos",
         }
     }
     pub fn from_id(id: &str) -> Option<Self> {
@@ -103,20 +50,16 @@ impl SidebarNavigation {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Connector(provider) => provider.label(),
             Self::Codebase => "Codebase",
             Self::Notes => "Notes",
             Self::Automations => "Automations",
-            Self::Todos => "To-dos",
         }
     }
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Connector(provider) => provider.icon(),
             Self::Codebase => "network",
             Self::Notes => "note",
             Self::Automations => "zap",
-            Self::Todos => "check-circle",
         }
     }
     pub fn normalize(order: &[String]) -> Vec<Self> {
@@ -174,7 +117,7 @@ impl TitleTab {
     }
 }
 
-/// The classic sidebar's three tools. History is a subview of Changes rather
+/// The classic sidebar's tools. History is a subview of Changes rather
 /// than another top-level tab, but remains addressable for restored selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -184,15 +127,11 @@ pub(crate) enum SidebarTab {
     Files,
     Changes,
     Graph,
-    Todos,
 }
 impl SidebarTab {
     pub fn normalize(order: &[Self]) -> Vec<Self> {
         let mut tabs = Vec::new();
-        for tab in order
-            .iter()
-            .chain(&[Self::Files, Self::Changes, Self::Todos])
-        {
+        for tab in order.iter().chain(&[Self::Files, Self::Changes]) {
             // Sessions live in the rail; the sidebar holds project tools.
             if !matches!(tab, Self::Graph | Self::Sessions) && !tabs.contains(tab) {
                 tabs.push(*tab);
@@ -206,7 +145,6 @@ impl SidebarTab {
             Self::Files => "Explorer",
             Self::Changes => "Changes",
             Self::Graph => "History",
-            Self::Todos => "To-dos",
         }
     }
 }
@@ -265,11 +203,8 @@ pub(crate) struct Workspace {
     pub sidebar_tab_order: Vec<SidebarTab>,
     /// Stable shortcut IDs; disabled or hidden rows keep their place.
     pub sidebar_navigation_order: Vec<String>,
-    /// Sidebar visibility only; connector enablement, polling and tabs are independent.
-    pub sidebar_hidden_connectors: HashSet<String>,
     pub sidebar_notes_visible: bool,
     pub sidebar_automations_visible: bool,
-    pub sidebar_todos_visible: bool,
     /// Show qualifying running and unseen finished sessions in the project rail.
     pub sidebar_activity_visible: bool,
     pub sidebar_subscriptions_visible: bool,
@@ -445,10 +380,8 @@ impl Default for Workspace {
                 .iter()
                 .map(|item| item.id().into())
                 .collect(),
-            sidebar_hidden_connectors: HashSet::new(),
             sidebar_notes_visible: true,
             sidebar_automations_visible: true,
-            sidebar_todos_visible: true,
             sidebar_activity_visible: true,
             sidebar_subscriptions_visible: true,
             right_panel_tab: Default::default(),
@@ -491,22 +424,36 @@ impl Workspace {
         )
     }
 
+    /// Window validation, project selection and full restoration must agree.
+    /// Only pay for a second parse when a saved destination is no longer available.
+    pub(crate) fn decode(raw: &str) -> serde_json::Result<Self> {
+        let mut workspace: Self = serde_json::from_str(raw).or_else(|_| {
+            let mut value: serde_json::Value = serde_json::from_str(raw)?;
+            restore_sidebar_preferences(&mut value);
+            if let Some(panes) = value.get_mut("app_panes").and_then(|v| v.as_object_mut()) {
+                panes.retain(|_, pane| AppPaneState::deserialize(&*pane).is_ok());
+            }
+            if let Some(tabs) = value.get_mut("title_order").and_then(|v| v.as_array_mut()) {
+                tabs.retain(|tab| TitleTab::deserialize(tab).is_ok());
+            }
+            if let Some(entries) = value.get_mut("scope_focus").and_then(|v| v.as_object_mut()) {
+                entries.retain(|_, tab| TitleTab::deserialize(&*tab).is_ok());
+            }
+            serde_json::from_value(value)
+        })?;
+        workspace
+            .sidebar_tabs
+            .retain(|project, _| !project.is_empty() && project != "~");
+        Ok(workspace)
+    }
+
     fn restore_with_sessions<'a>(
         saved: Option<&str>,
         sessions: impl Iterator<Item = (i64, &'a str)>,
         cwd: &str,
     ) -> Self {
         let mut state = saved
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .and_then(|mut value| {
-                restore_sidebar_preferences(&mut value);
-                if let Some(panes) = value.get_mut("app_panes").and_then(|v| v.as_object_mut()) {
-                    panes.retain(|_, pane| {
-                        serde_json::from_value::<AppPaneState>(pane.clone()).is_ok()
-                    });
-                }
-                serde_json::from_value::<Self>(value).ok()
-            })
+            .and_then(|raw| Self::decode(raw).ok())
             .unwrap_or_default();
         state.projects.retain(|p| {
             state
@@ -726,8 +673,7 @@ impl Workspace {
             .collect();
         state
     }
-    /// Reorder the available projection, merging it into the complete order so
-    /// disabled connectors retain their exact slots until they are re-enabled.
+    /// Reorder the visible shortcuts while leaving hidden ones in their slots.
     pub fn reorder_sidebar_navigation(
         &mut self,
         source: SidebarNavigation,
@@ -776,15 +722,10 @@ impl Workspace {
             })
             .copied()
             .filter(|tab| *tab != SidebarTab::Sessions)
-            .filter(|tab| *tab != SidebarTab::Todos || self.preferences.todos)
             .unwrap_or_else(|| {
                 self.sidebar_tab_order
                     .iter()
-                    .find(|tab| {
-                        **tab != SidebarTab::Graph
-                            && **tab != SidebarTab::Sessions
-                            && (**tab != SidebarTab::Todos || self.preferences.todos)
-                    })
+                    .find(|tab| **tab != SidebarTab::Graph && **tab != SidebarTab::Sessions)
                     .copied()
                     .unwrap_or(SidebarTab::Files)
             })
@@ -1339,10 +1280,7 @@ fn sidebar_tabs(value: &serde_json::Value) -> serde_json::Value {
             .flatten()
             .filter_map(|(project, tab)| {
                 let tab = tab.as_str()?;
-                if project.is_empty()
-                    || project == "~"
-                    || !["sessions", "files", "changes", "graph"].contains(&tab)
-                {
+                if !["sessions", "files", "changes", "graph"].contains(&tab) {
                     return None;
                 }
                 Some((project.clone(), serde_json::json!(tab)))

@@ -26,8 +26,6 @@ pub use updates::{
     HistoryRecovery, ProviderBinding, ProviderConfiguration, TranscriptPatch, TurnOutcome,
     TurnSettlement, TurnTransition, Update,
 };
-#[cfg(test)]
-mod ticket_context_tests;
 mod visual_discovery;
 #[cfg(test)]
 mod visual_tests;

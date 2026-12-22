@@ -29,7 +29,6 @@ impl Bots {
         let Some(chat) = self.chat() else {
             return;
         };
-        let now = vorkspace_core::time::now_ms();
         // Saved summaries keep cards current without opening their providers.
         let summaries = self.owner.session_views(cx);
         // LaunchedSessionCard: each launch's live state, for the chat's cards.
@@ -106,6 +105,12 @@ impl Bots {
             let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
+            if !matches!(
+                value["type"].as_str(),
+                Some("session" | "habit" | "document")
+            ) {
+                continue;
+            }
             let original = value.clone();
             let Some(id) = value["id"].as_str().map(str::to_owned) else {
                 continue;
@@ -123,44 +128,15 @@ impl Bots {
                 }
             } else if value["type"] == "habit" {
                 value["started"] = json!(self.habits.iter().any(|h| h.id == format!("card-{id}")));
-            } else if value["type"] == "document" {
-                if let Some(document) = bot
+            } else if value["type"] == "document"
+                && let Some(document) = bot
                     .documents
                     .iter()
                     .find(|d| Some(d.id.as_str()) == value["documentId"].as_str())
-                {
-                    value["title"] = json!(document.title);
-                    value["kind"] = json!(document.kind);
-                    value["summary"] = json!(document.summary);
-                }
-            } else if value["type"] == "pr" {
-                if self
-                    .card_refresh
-                    .get(&id)
-                    .is_some_and(|at| now.saturating_sub(*at) < 60000)
-                {
-                    continue;
-                }
-                self.card_refresh.insert(id.clone(), now);
-                let cwd = bot.projects.first().cloned().unwrap_or_else(|| ".".into());
-                let repo = value["repo"].as_str().map(str::to_owned);
-                let number = value["number"].as_u64().unwrap_or(0);
-                let view = chat.downgrade();
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { bot::cards::pull_request(&cwd, repo.as_deref(), number) });
-                cx.spawn(async move |_, cx| {
-                    if let Ok(metadata) = work.await {
-                        for key in ["title", "state", "url", "isDraft", "additions", "deletions"] {
-                            value[key] = metadata[key].clone();
-                        }
-                        let _ = view.update(cx, |v, cx| {
-                            v.bot_patch_card(index, &id, generation, original, value, cx)
-                        });
-                    }
-                })
-                .detach();
-                continue;
+            {
+                value["title"] = json!(document.title);
+                value["kind"] = json!(document.kind);
+                value["summary"] = json!(document.summary);
             }
             let _ = chat.update(cx, |v, cx| {
                 v.bot_patch_card(index, &id, generation, original, value, cx)
@@ -244,18 +220,6 @@ impl Bots {
                         self.route = None;
                     }
                     Err(e) => self.error = Some(e),
-                }
-            }
-            "pr" => {
-                if let Some(url) = value["url"]
-                    .as_str()
-                    .filter(|s| s.starts_with("https://github.com/"))
-                {
-                    cx.open_url(url);
-                } else if let (Some(repo), Some(number)) =
-                    (value["repo"].as_str(), value["number"].as_u64())
-                {
-                    cx.open_url(&format!("https://github.com/{repo}/pull/{number}"));
                 }
             }
             _ => (),

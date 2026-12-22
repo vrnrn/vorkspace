@@ -14,20 +14,11 @@ pub(crate) enum Section {
     Mcp,
     Skills,
     Bots,
-    #[serde(alias = "inbox")]
-    Connectors,
-    Github,
-    Gitlab,
-    Jira,
-    #[serde(alias = "meetings")]
-    Notes,
-    Todos,
     Archive,
     Worktrees,
-    Vox,
 }
 
-pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
+pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
     (
         "App",
         &[
@@ -46,24 +37,12 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Mcp,
             Section::Skills,
             Section::Bots,
-            Section::Vox,
-        ],
-    ),
-    (
-        "Connectors",
-        &[
-            Section::Connectors,
-            Section::Github,
-            Section::Gitlab,
-            Section::Jira,
-            Section::Notes,
-            Section::Todos,
         ],
     ),
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 17] = [
+    pub(crate) const ALL: [Section; 10] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
@@ -72,20 +51,13 @@ impl Section {
         Section::Mcp,
         Section::Skills,
         Section::Bots,
-        Section::Connectors,
-        Section::Github,
-        Section::Gitlab,
-        Section::Jira,
-        Section::Notes,
-        Section::Todos,
         Section::Archive,
         Section::Worktrees,
-        Section::Vox,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
             Section::General => "general",
-            Section::Vox => "vox",
+
             Section::Appearance => "appearance",
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
@@ -93,12 +65,7 @@ impl Section {
             Section::Mcp => "mcp",
             Section::Skills => "skills",
             Section::Bots => "bots",
-            Section::Connectors => "connectors",
-            Section::Github => "github",
-            Section::Gitlab => "gitlab",
-            Section::Jira => "jira",
-            Section::Notes => "notes",
-            Section::Todos => "todos",
+
             Section::Archive => "archive",
             Section::Worktrees => "worktrees",
         }
@@ -106,7 +73,7 @@ impl Section {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Section::General => "General",
-            Section::Vox => "Vox",
+
             Section::Appearance => "Appearance",
             Section::Keybindings => "Keybindings",
             Section::Chat => "Chat",
@@ -114,19 +81,13 @@ impl Section {
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
             Section::Bots => "Bots",
-            Section::Connectors => "Plugins",
-            Section::Github => "GitHub",
-            Section::Gitlab => "GitLab",
-            Section::Jira => "Jira",
-            Section::Notes => "Notes",
-            Section::Todos => "To-dos",
+
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
         }
     }
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Section::Vox => "Voice conversations with your Codex account.",
             Section::General => "App behavior, notifications, and updates.",
             Section::Appearance => "Colors, backgrounds, and interface layout.",
             Section::Keybindings => "Customize keyboard shortcuts.",
@@ -137,22 +98,15 @@ impl Section {
             Section::Mcp => "Tool servers for your projects and provider accounts.",
             Section::Skills => "Instructions available to your agents.",
             Section::Bots => "Persistent agents for your projects.",
-            Section::Connectors => "Workspace features and project notifications.",
-            Section::Github => "Pull requests, reviews, and issues from GitHub.",
-            Section::Gitlab => "Merge requests from GitLab.com or a self-managed instance.",
-            Section::Jira => "Jira Cloud issues, projects, and filters.",
-            Section::Notes => "Writing, recording, and summaries.",
-            Section::Todos => "Task boards for projects and Bots.",
+
             Section::Archive => "Projects and conversations you have archived.",
             Section::Worktrees => "Manage additional worktrees for each project.",
         }
     }
     fn keywords(self) -> &'static str {
         match self {
-            Section::General => {
-                "version update sounds notifications notes rail clipboard copy paste dictation microphone custom words"
-            }
-            Section::Vox => "voice microphone speech conversation memory silent",
+            Section::General => "version update sounds notifications notes rail quick composer",
+
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
             }
@@ -168,14 +122,7 @@ impl Section {
             }
             Section::Skills => "skill instructions prompt",
             Section::Bots => "bot resident agent mascot claim project title bar",
-            Section::Connectors => "connectors plugins enable disable built in features",
-            Section::Github => "gh cli connect pull request sign in",
-            Section::Gitlab => "token self-managed merge request connect",
-            Section::Jira => "atlassian cloud api token issues projects jql",
-            Section::Notes => {
-                "notebook markdown scratchpad meeting recording audio transcript summary prompt ai model effort reasoning"
-            }
-            Section::Todos => "tasks todo checklists boards",
+
             Section::Archive => "archived restore delete hidden",
             Section::Worktrees => "git branch worktree working copy project create delete",
         }
@@ -184,7 +131,7 @@ impl Section {
     pub(crate) fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
-            Section::Vox => "mic",
+
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
@@ -192,12 +139,7 @@ impl Section {
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
             Section::Bots => "ghost",
-            Section::Connectors => "globe",
-            Section::Github => "inbox-github",
-            Section::Gitlab => "inbox-gitlab",
-            Section::Jira => "inbox-jira",
-            Section::Notes => "note",
-            Section::Todos => "check-circle",
+
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
         }
@@ -250,7 +192,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "notes",
-        Section::Notes,
+        Section::General,
         "Notes",
         "notebook markdown rail scratchpad",
     ),
@@ -259,36 +201,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::General,
         "Quick composer",
         "spotlight global shortcut hotkey floating prompt anywhere",
-    ),
-    (
-        "bot-menu-bar-icon",
-        Section::General,
-        "Menu bar icon",
-        "macos status tray quick composer quit",
-    ),
-    (
-        "clipboard-history",
-        Section::General,
-        "Clipboard",
-        "copy paste text screenshot image clipboard memory menu bar",
-    ),
-    (
-        "dictation-enabled",
-        Section::General,
-        "Dictation",
-        "local speech microphone apple transcription permissions language model",
-    ),
-    (
-        "dictation-key",
-        Section::General,
-        "Dictation key",
-        "fn globe right option shortcut toggle hold talk",
-    ),
-    (
-        "dictation-words",
-        Section::General,
-        "Custom words",
-        "dictation vocabulary preferred spelling dictionary aliases corrections",
     ),
     (
         "file-word-wrap",
@@ -467,39 +379,9 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     ),
     (
         "project-notifications",
-        Section::Connectors,
+        Section::General,
         "Project notifications",
         "mute resume sounds banners reminders categories",
-    ),
-    (
-        "github",
-        Section::Github,
-        "GitHub",
-        "gh cli connect pull request sign in",
-    ),
-    (
-        "gitlab",
-        Section::Gitlab,
-        "GitLab",
-        "token self-managed merge request connect",
-    ),
-    (
-        "jira",
-        Section::Jira,
-        "Jira",
-        "atlassian cloud site email api token issues projects connect",
-    ),
-    (
-        "meeting-provider",
-        Section::Notes,
-        "Summary provider",
-        "meeting ai model",
-    ),
-    (
-        "meeting-prompt",
-        Section::Notes,
-        "Summary prompt",
-        "meeting ai format",
     ),
     (
         "show-archived",
@@ -575,7 +457,7 @@ mod tests {
     fn settings_groups_place_workspace_pages_in_app_without_changing_identity() {
         assert_eq!(
             GROUPS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-            ["App", "Agents", "Connectors"]
+            ["App", "Agents"]
         );
         assert_eq!(
             GROUPS[0].1,
@@ -595,11 +477,6 @@ mod tests {
         for section in Section::ALL {
             assert_eq!(pages.iter().filter(|page| **page == section).count(), 1);
         }
-        assert_eq!(Section::Connectors.id(), "connectors");
-        assert_eq!(
-            serde_json::from_str::<Section>(r#""inbox""#).unwrap(),
-            Section::Connectors
-        );
     }
     #[test]
     fn every_settings_navigation_icon_renders_visible_pixels_at_its_display_size() {

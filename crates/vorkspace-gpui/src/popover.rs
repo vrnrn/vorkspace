@@ -758,7 +758,6 @@ pub(crate) struct MenuAction {
     pub description: Option<SharedString>,
     pub shortcut: Option<SharedString>,
     pub icon: Option<&'static str>,
-    pub icon_artwork: Option<&'static str>,
     pub image: Option<&'static str>,
     pub icon_color: Option<Hsla>,
     /// A provider logo shown with `value`, as the model row's harness icon.
@@ -795,11 +794,6 @@ impl MenuAction {
     }
     pub(crate) fn icon(mut self, path: &'static str) -> Self {
         self.icon = Some(path);
-        self
-    }
-    pub(crate) fn icon_artwork(mut self, path: &'static str) -> Self {
-        self.icon = None;
-        self.icon_artwork = Some(path);
         self
     }
     pub(crate) fn image(mut self, provider: &'static str) -> Self {
@@ -953,9 +947,6 @@ pub(crate) struct Menu {
     items: Vec<MenuItem>,
     style: MenuStyle,
     width: f32,
-    row_metrics: Option<(f32, f32)>,
-    search_navigation: bool,
-    submenu_width: Option<f32>,
     active: Option<usize>,
     submenu: Option<usize>,
     sub_active: Option<usize>,
@@ -1008,9 +999,6 @@ impl Menu {
             items,
             style: MenuStyle::Explorer,
             width: MENU_WIDTH,
-            row_metrics: None,
-            search_navigation: false,
-            submenu_width: None,
             active,
             submenu: None,
             sub_active: None,
@@ -1021,20 +1009,6 @@ impl Menu {
     }
     pub(crate) fn width(mut self, width: f32) -> Self {
         self.width = width;
-        self
-    }
-    /// Override row and icon sizes for menus whose source uses taller rows.
-    pub(crate) fn row_metrics(mut self, height: f32, icon_size: f32) -> Self {
-        self.row_metrics = Some((height, icon_size));
-        self
-    }
-    /// A custom search field yields arrow and submit actions to this menu.
-    pub(crate) fn search_navigation(mut self) -> Self {
-        self.search_navigation = true;
-        self
-    }
-    pub(crate) fn submenu_width(mut self, width: f32) -> Self {
-        self.submenu_width = Some(width);
         self
     }
     pub(crate) fn content_focus(&self) -> FocusHandle {
@@ -1273,13 +1247,10 @@ impl Menu {
             MenuStyle::Composer | MenuStyle::Git => content(0.1),
             _ => content(0.05),
         };
-        let icon_size = self
-            .row_metrics
-            .map(|(_, size)| size)
-            .unwrap_or_else(|| match style {
-                MenuStyle::Group | MenuStyle::Access | MenuStyle::Git | MenuStyle::Filter => 14.,
-                _ => 16.,
-            });
+        let icon_size = match style {
+            MenuStyle::Group | MenuStyle::Access | MenuStyle::Git | MenuStyle::Filter => 14.,
+            _ => 16.,
+        };
         let icon_ink = action.icon_color.unwrap_or(match style {
             MenuStyle::Group | MenuStyle::Switcher => content(0.55),
             MenuStyle::Access => content(0.7),
@@ -1357,9 +1328,6 @@ impl Menu {
                 MenuStyle::Recent => d.items_center().gap_2().h(px(40.)),
                 MenuStyle::Composer | MenuStyle::Access => d.items_start().gap(px(10.)).py_2(),
             })
-            .when_some(self.row_metrics, |d, (height, _)| {
-                d.h(px(height)).gap(px(8.))
-            })
             .when(filled && !action.disabled, |d| d.bg(fill))
             .when(!filled && !action.disabled, |d| {
                 d.hover(|s| s.bg(vorkspace_ui::fluid::wash(hover)))
@@ -1373,14 +1341,6 @@ impl Menu {
                     icon(path, icon_size)
                         .text_color(icon_ink)
                         .when(rich, |i| i.mt(px(2.))),
-                )
-            })
-            .when_some(action.icon_artwork, |d, path| {
-                d.child(
-                    gpui::img(path)
-                        .size(px(icon_size))
-                        .flex_shrink_0()
-                        .object_fit(gpui::ObjectFit::Contain),
                 )
             })
             .when_some(action.image, |d, provider| {
@@ -1718,10 +1678,8 @@ impl Render for Menu {
                 .collect();
             Some(
                 submenu
-                    .map(|p| match self.submenu_width {
-                        Some(width) => p.width(width),
-                        None => p.max_width(MENU_WIDTH).min_width(MENU_MIN_WIDTH),
-                    })
+                    .max_width(MENU_WIDTH)
+                    .min_width(MENU_MIN_WIDTH)
                     .padding(4.)
                     .child(
                         div()
@@ -1741,40 +1699,6 @@ impl Render for Menu {
             .aria_label(self.label.clone())
             .key_context("PopoverMenu")
             .track_focus(&self.focus)
-            .capture_action(cx.listener(|this, _: &crate::input::Up, window, cx| {
-                if !this.search_navigation {
-                    cx.propagate();
-                    return;
-                }
-                this.step(-1, cx);
-                window.focus(&this.focus, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &crate::input::Down, window, cx| {
-                if !this.search_navigation {
-                    cx.propagate();
-                    return;
-                }
-                this.step(1, cx);
-                window.focus(&this.focus, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &crate::input::Submit, window, cx| {
-                if !this.search_navigation {
-                    cx.propagate();
-                    return;
-                }
-                window.focus(&this.focus, cx);
-                match (this.submenu, this.sub_active) {
-                    (Some(_), Some(sub)) => this.pick_sub(sub, window, cx),
-                    _ => {
-                        if let Some(ix) = this.active {
-                            this.pick(ix, window, cx);
-                        }
-                    }
-                }
-                cx.stop_propagation();
-            }))
             // Space activates a focused menu, but remains text in its fields.
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key != "space" || !this.focus.is_focused(window) {

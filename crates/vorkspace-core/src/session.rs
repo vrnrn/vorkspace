@@ -11,7 +11,6 @@ pub struct Session {
     pub updated_at: u64,
     pub archived: bool,
     pub pinned: bool,
-    pub work_item: Option<crate::session_groups::WorkItem>,
 }
 
 pub fn native_model(model: &str, provider: &str) -> Option<String> {

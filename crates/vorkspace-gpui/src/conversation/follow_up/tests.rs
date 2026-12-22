@@ -180,40 +180,6 @@ fn rejected_queue_and_draft_saves_preserve_the_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn voice_send_is_durable_before_acceptance_and_never_consumes_drafts(cx: &mut TestAppContext) {
-    let window = conversation(cx);
-    cx.run_until_parked();
-    cx.update(|cx| {
-        let prefs = vorkspace_ui::preferences::Preferences {
-            follow_up: "queue".into(),
-            ..Default::default()
-        };
-        cx.set_global(prefs);
-    });
-    window
-        .update(cx, |view, _, cx| {
-            view.set_running_for_test(true);
-            view.input
-                .update(cx, |i, cx| i.set_text("typed draft".into(), cx));
-            assert!(view.voice_send("voice message".into(), cx).is_err());
-            assert_eq!(view.input.read(cx).content, "typed draft");
-            view.input.update(cx, |i, cx| i.set_text(String::new(), cx));
-            view.attachments.push("/tmp/unsent-image.png".into());
-            assert!(view.voice_send("voice message".into(), cx).is_err());
-            assert_eq!(view.attachments.len(), 1);
-            view.attachments.clear();
-            view.voice_send("voice message".into(), cx).unwrap();
-            let saved = locked(&view.store)
-                .unwrap()
-                .follow_ups(view.summary.id)
-                .unwrap();
-            assert_eq!(saved.messages.len(), 1);
-            assert_eq!(saved.messages[0].text, "voice message");
-            assert!(view.input.read(cx).content.is_empty());
-        })
-        .unwrap();
-}
-#[gpui::test]
 fn busy_sends_keep_their_order_attachments_and_edits_until_accepted(cx: &mut TestAppContext) {
     let window = conversation(cx);
     let directory = tempfile::tempdir().unwrap();

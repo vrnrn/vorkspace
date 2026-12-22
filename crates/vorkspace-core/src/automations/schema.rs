@@ -27,12 +27,6 @@ pub(crate) fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
          DROP INDEX IF EXISTS automation_runs_recovery_idx;
          CREATE INDEX IF NOT EXISTS automation_runs_recovery_v2_idx
            ON automation_runs (created_at, id) WHERE {RECOVERABLE_RUN};
-         CREATE TABLE IF NOT EXISTS automation_event_claims (
-           automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
-           event_key TEXT NOT NULL,
-           created_at INTEGER NOT NULL,
-           PRIMARY KEY (automation_id, event_key)
-         );
          CREATE TABLE IF NOT EXISTS automation_migrations (
            name TEXT PRIMARY KEY NOT NULL
          );",

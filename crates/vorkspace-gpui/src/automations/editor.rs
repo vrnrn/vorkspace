@@ -19,26 +19,13 @@ fn options(values: &[(&str, &str)]) -> Vec<(String, String)> {
         .map(|(v, l)| (v.to_string(), l.to_string()))
         .collect()
 }
-pub(super) fn events(kind: &str) -> Vec<(String, String)> {
-    options(match kind {
-        "time" => &[
-            ("hourly", "Hourly"),
-            ("daily", "Daily"),
-            ("weekdays", "Weekdays"),
-            ("weekly", "Weekly"),
-        ],
-        "github" => &[
-            ("draft_opened", "Draft opened"),
-            ("pull_request_opened", "Pull request opened"),
-            ("issue_opened", "Issue opened"),
-        ],
-        "gitlab" => &[
-            ("merge_request_opened", "Merge request opened"),
-            ("issue_opened", "Issue opened"),
-        ],
-        "jira" => &[("issue_created", "Issue appeared")],
-        _ => &[],
-    })
+fn schedules() -> Vec<(String, String)> {
+    options(&[
+        ("hourly", "Hourly"),
+        ("daily", "Daily"),
+        ("weekdays", "Weekdays"),
+        ("weekly", "Weekly"),
+    ])
 }
 fn section(label: &'static str) -> gpui::Div {
     page::label()
@@ -122,7 +109,6 @@ impl Automations {
                     options: values.clone(),
                     anchor: captured.clone(),
                 });
-                this.trigger_menu = None;
                 this.models = None;
                 this.project_picker = None;
                 cx.notify();
@@ -147,24 +133,19 @@ impl Automations {
                 set_control_value(&mut editor.draft, key, value);
             }
             Choice::AddTrigger => {
-                if let Some((kind, event)) = value.split_once(':') {
-                    let triggers = editor.draft.triggers.get_or_insert_with(Vec::new);
-                    if triggers.len() < 20 {
-                        triggers.push(AutomationTrigger::new(kind, event));
-                    }
+                let triggers = editor.draft.triggers.get_or_insert_with(Vec::new);
+                if triggers.len() < 20 {
+                    triggers.push(AutomationTrigger::new(&value));
                 }
             }
-            Choice::TriggerEvent(id) | Choice::Schedule(id) => {
+            Choice::Schedule(id) => {
                 if let Some(trigger) = editor
                     .draft
                     .triggers
                     .as_mut()
                     .and_then(|ts| ts.iter_mut().find(|t| t.id == id))
                 {
-                    trigger.event = value.clone();
-                    if trigger.kind == "time" {
-                        trigger.schedule_kind = value;
-                    }
+                    trigger.schedule_kind = value;
                 }
             }
             Choice::Minute(id) => {
@@ -184,12 +165,7 @@ impl Automations {
                     .as_mut()
                     .and_then(|ts| ts.iter_mut().find(|t| t.id == id))
                 {
-                    trigger.time = value.clone();
-                }
-                if let Some(fields) = editor.fields.iter().find(|f| f.id == id) {
-                    fields
-                        .time
-                        .update(cx, |input, cx| input.set_text(value, cx));
+                    trigger.time = value;
                 }
             }
             Choice::Weekday(id) => {
@@ -205,7 +181,6 @@ impl Automations {
         }
         editor.mark_dirty();
         self.choice = None;
-        self.rebuild_trigger_fields(cx);
         cx.notify();
     }
     pub(super) fn render_model_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -255,10 +230,6 @@ impl Automations {
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let fields = self
-            .editor
-            .as_ref()
-            .and_then(|e| e.fields.iter().find(|f| f.id == trigger.id));
         let id = trigger.id.clone();
         let mut sentence = page::label()
             .flex_1()
@@ -269,127 +240,98 @@ impl Automations {
             .gap_x(px(8.))
             .gap_y(px(4.))
             .text_color(page::secondary_ink());
-        if trigger.kind == "time" {
-            let prefix = match trigger.schedule_kind.as_str() {
-                "hourly" => "Every hour at",
-                "daily" => "Every day at",
-                "weekly" => "Every week on",
-                _ => "Every weekday at",
-            };
-            let frequency_anchor = AnchorSlot::default();
-            let captured = frequency_anchor.clone();
-            let schedule_id = id.clone();
-            // The schedule reads as one sentence. Keep frequency editable
-            // without adding an extra pill to the sentence.
-            sentence = sentence.child(
-                page::action(
-                    ("trigger-frequency", index),
-                    format!("Schedule: {prefix}"),
-                    true,
-                )
-                .relative()
-                .child(frequency_anchor.probe())
-                .child(prefix)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.choice = Some(ChoiceMenu {
-                        field: Choice::Schedule(schedule_id.clone()),
-                        options: events("time"),
-                        anchor: captured.clone(),
-                    });
-                    cx.notify();
-                })),
-            );
-            if trigger.schedule_kind == "weekly" {
-                sentence = sentence
-                    .child(
-                        self.select_control(
-                            ("trigger-day", index),
-                            automations::WEEKDAYS
-                                .get(trigger.day_of_week as usize)
-                                .unwrap_or(&"Monday")
-                                .to_string(),
-                            Choice::Weekday(id.clone()),
-                            automations::WEEKDAYS
-                                .iter()
-                                .enumerate()
-                                .map(|(i, s)| (i.to_string(), s.to_string()))
-                                .collect(),
-                            cx,
-                        ),
-                    )
-                    .child("at");
-            }
-            let mut preview_trigger = trigger.clone();
-            if let Some(fields) = fields {
-                preview_trigger.time = fields.time.read(cx).content.to_string();
-            }
-            if trigger.schedule_kind == "hourly" {
-                sentence = sentence.child(
+        let prefix = match trigger.schedule_kind.as_str() {
+            "hourly" => "Every hour at",
+            "daily" => "Every day at",
+            "weekly" => "Every week on",
+            _ => "Every weekday at",
+        };
+        let frequency_anchor = AnchorSlot::default();
+        let captured = frequency_anchor.clone();
+        let schedule_id = id.clone();
+        // The schedule reads as one sentence. Keep frequency editable
+        // without adding an extra pill to the sentence.
+        sentence = sentence.child(
+            page::action(
+                ("trigger-frequency", index),
+                format!("Schedule: {prefix}"),
+                true,
+            )
+            .relative()
+            .child(frequency_anchor.probe())
+            .child(prefix)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.choice = Some(ChoiceMenu {
+                    field: Choice::Schedule(schedule_id.clone()),
+                    options: schedules(),
+                    anchor: captured.clone(),
+                });
+                cx.notify();
+            })),
+        );
+        if trigger.schedule_kind == "weekly" {
+            sentence = sentence
+                .child(
                     self.select_control(
-                        ("trigger-minute", index),
-                        format!(":{:02}", trigger.minute),
-                        Choice::Minute(id.clone()),
-                        (0..60)
-                            .map(|m| (m.to_string(), format!(":{m:02}")))
+                        ("trigger-day", index),
+                        automations::WEEKDAYS
+                            .get(trigger.day_of_week as usize)
+                            .unwrap_or(&"Monday")
+                            .to_string(),
+                        Choice::Weekday(id.clone()),
+                        automations::WEEKDAYS
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| (i.to_string(), s.to_string()))
                             .collect(),
                         cx,
                     ),
-                );
-            } else {
-                let time = preview_trigger.time.clone();
-                let mut times = (0..24)
-                    .flat_map(|hour| {
-                        [0, 30].map(move |minute| {
-                            let value = format!("{hour:02}:{minute:02}");
-                            (value.clone(), value)
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                if !times.iter().any(|(value, _)| value == &time) {
-                    times.insert(0, (time.clone(), time.clone()));
-                }
-                sentence = sentence.child(self.select_control(
-                    ("trigger-time", index),
-                    time,
-                    Choice::Time(id.clone()),
-                    times,
-                    cx,
-                ));
-            }
-            sentence = sentence.child(page::meta().child(next_run_preview(
-                preview_trigger.next_at(vorkspace_core::time::now_ms() as i64),
-            )));
-        } else {
-            sentence = sentence
-                .child(self.select_control(
-                    ("trigger-event", index),
-                    automations::event_label(&trigger.kind, &trigger.event),
-                    Choice::TriggerEvent(id.clone()),
-                    events(&trigger.kind),
-                    cx,
-                ))
-                .child("by");
-            if let Some(fields) = fields {
-                sentence = sentence.child(
-                    div()
-                        .w(px(80.))
-                        .h(px(page::CONTROL_HEIGHT))
-                        .rounded(px(radius::CONTROL))
-                        .bg(content(0.1))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .child(fields.actor.clone()),
-                );
-            }
+                )
+                .child("at");
         }
+        if trigger.schedule_kind == "hourly" {
+            sentence = sentence.child(
+                self.select_control(
+                    ("trigger-minute", index),
+                    format!(":{:02}", trigger.minute),
+                    Choice::Minute(id.clone()),
+                    (0..60)
+                        .map(|m| (m.to_string(), format!(":{m:02}")))
+                        .collect(),
+                    cx,
+                ),
+            );
+        } else {
+            let time = trigger.time.clone();
+            let mut times = (0..24)
+                .flat_map(|hour| {
+                    [0, 30].map(move |minute| {
+                        let value = format!("{hour:02}:{minute:02}");
+                        (value.clone(), value)
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !times.iter().any(|(value, _)| value == &time) {
+                times.insert(0, (time.clone(), time.clone()));
+            }
+            sentence = sentence.child(self.select_control(
+                ("trigger-time", index),
+                time,
+                Choice::Time(id.clone()),
+                times,
+                cx,
+            ));
+        }
+        sentence = sentence.child(page::meta().child(next_run_preview(
+            trigger.next_at(vorkspace_core::time::now_ms() as i64),
+        )));
         let row = div()
             .min_h(px(page::TOOLBAR_HEIGHT))
             .py(px(4.))
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(trigger_mark(&trigger.kind, page::ICON_SIZE))
+            .child(icon("clock", page::ICON_SIZE).text_color(page::secondary_ink()))
             .child(sentence)
             .child(
                 page::icon_action(
@@ -407,33 +349,10 @@ impl Automations {
                             .retain(|t| t.id != id);
                         editor.mark_dirty();
                     }
-                    this.rebuild_trigger_fields(cx);
                     cx.notify();
                 })),
             );
-        let mut result = div().child(row);
-        if trigger.kind != "time"
-            && let Some(fields) = fields
-        {
-            result = result.child(
-                page::meta()
-                    .pl(px(24.))
-                    .pb(px(8.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child("Repositories")
-                    .child(
-                        page::field_frame()
-                            .flex_grow(1.)
-                            .flex_basis(px(120.))
-                            .max_w(px(340.))
-                            .child(fields.repos.clone()),
-                    ),
-            );
-        }
-        result.into_any_element()
+        row.into_any_element()
     }
     pub(super) fn render_editor(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.editor.as_ref().expect("editor");
@@ -534,16 +453,25 @@ impl Automations {
                             .flex_wrap()
                             .items_center()
                             .gap(px(8.))
-                            .child(toggle("automation-enabled", draft.enabled).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(e) = &mut this.editor {
-                                        e.draft.enabled = !e.draft.enabled;
-                                        e.mark_dirty();
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(if draft.enabled { "Active" } else { "Inactive" })
+                            .map(|row| {
+                                if draft.triggers.as_ref().is_none_or(Vec::is_empty) {
+                                    return row.child("Manual only");
+                                }
+                                row.child(toggle("automation-enabled", draft.enabled).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(e) = &mut this.editor {
+                                            e.draft.enabled = !e.draft.enabled;
+                                            e.mark_dirty();
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(if draft.enabled {
+                                    "Active"
+                                } else {
+                                    "Paused"
+                                })
+                            })
                             .child(
                                 page::action(
                                     "automation-project",
@@ -661,7 +589,7 @@ impl Automations {
         let editor = self.editor.as_ref().expect("editor");
         let draft = &editor.draft;
         let triggers = draft.triggers.as_deref().unwrap_or_default();
-        let triggers_section = div().child(section("Triggers")).child(
+        let triggers_section = div().child(section("Schedules")).child(
             div()
                 .mt(px(8.))
                 .rounded(px(radius::SURFACE))
@@ -679,16 +607,27 @@ impl Automations {
                     .child(div().h(px(1.)).bg(page::divider()))
                 })
                 .child(
-                    page::action("automation-add-trigger", "Add trigger", triggers.len() < 20)
-                        .relative()
-                        .m(px(8.))
-                        .justify_start()
-                        .child(self.trigger_anchor.probe())
-                        .child(icon("plus", page::ICON_SIZE))
-                        .child("Add trigger")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_trigger_menu(window, cx);
-                        })),
+                    page::action(
+                        "automation-add-trigger",
+                        "Add schedule",
+                        triggers.len() < 20,
+                    )
+                    .relative()
+                    .m(px(8.))
+                    .justify_start()
+                    .child(self.trigger_anchor.probe())
+                    .child(icon("plus", page::ICON_SIZE))
+                    .child("Add schedule")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.choice = Some(ChoiceMenu {
+                            field: Choice::AddTrigger,
+                            options: schedules(),
+                            anchor: this.trigger_anchor.clone(),
+                        });
+                        this.models = None;
+                        this.project_picker = None;
+                        cx.notify();
+                    })),
                 ),
         );
         let kind = Kind::from_id(&draft.harness);
@@ -958,10 +897,7 @@ impl Automations {
                 let trigger = if run.trigger == "manual" {
                     "Test run".into()
                 } else if run.trigger == "event" {
-                    automations::event_label(
-                        run.event_kind.as_deref().unwrap_or(""),
-                        run.event.as_deref().unwrap_or(""),
-                    )
+                    "Retired trigger".into()
                 } else {
                     self.editor
                         .as_ref()

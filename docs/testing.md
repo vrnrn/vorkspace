@@ -6,17 +6,15 @@ Run checks from the repository root with current stable Rust and Node.js 24+:
 npm ci
 npm run check
 npm run assets
-cargo build --locked -p vorkspace-gpui -p vorkspace-helper --profile native-dev
+cargo build --locked -p vorkspace-gpui --profile native-dev
 bash scripts/desktop/bundle-native-macos.sh native-dev target "$(node -p 'JSON.parse(require("fs").readFileSync("package.json")).version')" dev-data
 ```
 
-`npm run check` covers Vox, build tooling, Rust formatting, Clippy, and every Rust test, including the vendored `block` crate. Rust tests run under `cargo-nextest` (`cargo install --locked cargo-nextest`), where each test owns a process, so GPUI global state stays isolated while the whole suite runs in parallel. `npm run check:fast` runs tooling, Vox, formatting, Clippy, and core unit tests for fast iteration without the GPUI suite. The core suite exercises Copilot streaming/authentication against a local peer and Vox start, resume, duplicate tool calls, cancellation, and transcript flush against a disposable Codex protocol peer. Browser audio tests cover pinned devices, late permission grants, playback, and media disposal. Asset generation validates editor analysis, highlighting, completion, search, and formatting in a JavaScript interpreter.
+`npm run check` runs build tooling tests, Rust formatting, Clippy and the Rust suite, including the vendored `block` crate. Install `cargo-nextest` once so GPUI tests run in parallel with isolated process state. `npm run check:fast` runs tooling, formatting, Clippy and the core tests. Disposable CLI peers exercise cancellation and text generation, and a local server checks Copilot streaming. Asset generation validates editor analysis, highlighting, completion, search and formatting.
 
-Tooling checks also guard the repository itself. `module-cycles.test.mjs` keeps top-level modules depending in one direction, and `docs.test.mjs` fails if a document names an `npm run` script or `-p` crate that doesn't exist, or if a guide loses its plain-English companion.
+Tooling checks also guard the repository itself. `module-cycles.test.mjs` keeps top-level modules depending in one direction, and `documentation.test.mjs` fails if a document names an `npm run` script or `-p` crate that doesn't exist, or if a guide loses its plain-English companion.
 
 Store fixtures use `Store::test` with the session schema. A caller-owned temporary path supports close/reopen checks; the `:memory:` fixture marker creates an owned temporary directory for the database and settings sidecar. Each fixture has its own settings sidecar, so fixtures do not inherit personal settings. Screenshot fixtures and the native benchmark use the same helper. Tests of database validation and historical formats also exercise the production read and open entry points directly against temporary files.
-
-The clipboard lifecycle tests start `vorkspace-helper` with private sockets, so they stay separate from a running app. They hold ⌘⇧C briefly if the shortcut is available and report it as taken otherwise.
 
 `ui_parity_capture` is an ignored test that renders desktop surfaces in dark and light through the headless Metal renderer into `VORKSPACE_UI_PARITY_DIR`, so captures from two trees can be compared byte for byte. The capture isn't fully isolated from the machine: a live notice, such as a harness update, can appear in it.
 
@@ -26,7 +24,7 @@ GPUI tests marked ignored require their named platform resource or an explicit b
 
 Every Cargo profile compiles QuickJS with full optimization. Editor, diagram, and visual deadlines assume the shipped interpreter, and an unoptimized one is about five times slower, which fails work that a release build finishes in budget.
 
-Interactive validation should use a temporary `VORKSPACE_NATIVE_DATA_DIR`: open fixtures, edit/save/reopen, exercise approvals and Stop, and quit during active work. Physical microphone capture, provider authentication, and installing signed updates require their real devices or credentials. A compile, mock provider, or signature inspection alone does not prove those flows.
+Interactive validation should use a temporary `VORKSPACE_NATIVE_DATA_DIR`: open fixtures, edit/save/reopen, exercise approvals and Stop, and quit during active work. Provider authentication and installing signed updates require their real devices or credentials. A compile, mock provider, or signature inspection alone does not prove those flows.
 
 ## Installed application updates
 

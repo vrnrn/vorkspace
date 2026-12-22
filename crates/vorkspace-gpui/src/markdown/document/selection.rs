@@ -466,7 +466,7 @@ mod tests {
         let window = cx
             .open_window(size(px(500.), px(480.)), |window, cx| {
                 window.set_ui_scale(1.1, cx);
-                cx.new(|cx| Document::meeting(SOURCE, cx))
+                cx.new(|cx| Document::prose(SOURCE, "No text", cx))
             })
             .unwrap();
         let draw = |cx: &mut HeadlessAppContext| {

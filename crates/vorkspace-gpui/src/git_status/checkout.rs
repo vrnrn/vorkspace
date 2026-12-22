@@ -384,7 +384,6 @@ fn history_inputs_changed(before: &DiffIndex, after: &DiffIndex) -> bool {
         || before.default_branch != after.default_branch
         || before.ahead != after.ahead
         || before.behind != after.behind
-        || before.ahead_of_default != after.ahead_of_default
 }
 
 #[cfg(test)]

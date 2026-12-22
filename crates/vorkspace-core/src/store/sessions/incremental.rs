@@ -297,7 +297,6 @@ impl Store {
         sql(super::super::local_submissions::ensure_table(&tx))?;
         super::super::native_history::ensure_receipt_schema(&tx)?;
         sql(super::super::notes::ensure_notes_table(&tx))?;
-        sql(super::super::todos::ensure_schema(&tx))?;
         // Prepare automation DDL only; its service still owns run/claim backfill.
         sql(crate::automations::schema::ensure_schema(&tx))?;
         sql(tx.execute_batch(

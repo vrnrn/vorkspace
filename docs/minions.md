@@ -24,17 +24,17 @@ For work, use `bots.send {to,message,expectReply?}` with the member's stable ID 
 
 ## Actor identity and shared storage
 
-A member is a `Bot` in the persisted roster with optional `Bot.minion` metadata: `parentId`, `role`, `specialties`, `retired` and `createdAt`. Its own Bot ID owns its outbox, conversation and message sender identity. The parent's Bot ID owns the shared soul, memory and default to-do board. Peer messages retain the member as author; sharing storage never turns its messages into messages from the parent. Restored views use the member's Bot capability for execution; a former project pane's Operator environment cannot replace it.
+A member is a `Bot` in the persisted roster with optional `Bot.minion` metadata: `parentId`, `role`, `specialties`, `retired` and `createdAt`. Its own Bot ID owns its outbox, conversation and message sender identity. The parent's Bot ID owns the shared soul and memory. Peer messages retain the member as author; sharing storage never turns its messages into messages from the parent. Restored views use the member's Bot capability for execution; a former project pane's Operator environment cannot replace it.
 
 `Roster::effective_bot` constructs an execution snapshot with current parent projects and team context. `Bot::storage_id` and `Roster::storage_owner` select the shared owner. Turns use the existing Bot executor, durable outbox, submission receipts and bounded peer queues. Runtime loads shared soul and memory through the parent storage ID and sends role, specialties, active teammates and project scope as context. Context is resent when it changes or a fresh provider thread needs it.
 
-`memory.*` addresses the parent's memory. `todos.*` addresses an assigned project board; `project` is required when the parent has several projects. Notes and project-session/worktree reads use the parent's assigned project scope. Minions may also use `models.list`, `soul.read`, `artifacts.list/read`, `minions.list`, and the team communication actions. They cannot hire or fire members, start or control sessions, create worktrees, change soul or manage habits. Provider execution still uses the selected access policy.
+`memory.*` addresses the parent's memory. Notes and project-session/worktree reads use the parent's assigned project scope. Minions may also use `models.list`, `soul.read`, `artifacts.list/read`, `minions.list`, and the team communication actions. They cannot hire or fire members, start or control sessions, create worktrees, change soul or manage habits. Provider execution still uses the selected access policy.
 
 ## Team-only communication
 
 Direct sends and peer-history reads involving a Minion are limited to its parent and siblings in the same team. Sending requires active participants; saved history of a retired member remains readable within its team. `bots.list` filters out unrelated members. Top-level Bots retain their ordinary peer relationships with other top-level Bots.
 
-Direct sends share a four-hop autonomous budget. Users may inspect team conversations but cannot send to a Minion. Instructions go to the parent Bot. Supervision surfaces must keep user composers, voice submission and retry/resume paths from injecting member messages.
+Direct sends share a four-hop autonomous budget. Users may inspect team conversations but cannot send to a Minion. Instructions go to the parent Bot. Supervision surfaces must keep user composers and retry/resume paths from injecting member messages.
 
 ## Retirement, history and presentation
 

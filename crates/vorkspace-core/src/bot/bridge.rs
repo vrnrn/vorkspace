@@ -33,7 +33,7 @@ sessions.stop {sessionId,project?}
 sessions.archive {sessionId,project?}
 sessions.delete {sessionId,project?}
 workspace.list {project?}
-workspace.open {kind,sessionId?,noteId?,provider?,itemKey?,bot?,document?,path?,placement?,targetPaneId?,project?}
+workspace.open {kind,sessionId?,noteId?,bot?,document?,path?,placement?,targetPaneId?,project?}
 workspace.focus {paneId,project?}
 workspace.close {paneId,confirmRunning?,expectedProcess?,project?}
 workspace.move {paneId?,tabId?,targetPaneId,edge,project?}
@@ -53,17 +53,6 @@ codebase.query {tool,arguments?,project?,worktreeCwd?}
 notes.list {project?,limit?,offset?}
 notes.read {id?,noteId?,project?}
 notes.write {id?,noteId?,title,body,tags?,project?}
-todos.list {project?}
-todos.add {title,description?,attachments?,dependencies?,status?,github?,project?}
-todos.update {id,title?,description?,attachments?,dependencies?,status?,before?,project?}
-todos.remove {id,project?}
-todos.publish {id,project?}
-todos.reconcile {id,project?}
-todos.retry {id,confirmNoIssue,project?}
-todos.reconcileEdit {id,project?}
-todos.retryEdit {id,confirmNoEffect,project?}
-todos.discardEdit {id,confirmChecked,project?}
-todos.cancelPublish {id,confirmNoIssue,project?}
 minions.hire {name,role,specialties?,project?}
 minions.fire {minion}
 minions.list {}
@@ -85,7 +74,7 @@ habits.add {name,instructions,schedule:{kind,time?,minute?,dayOfWeek?}}
 habits.update {id,name?,instructions?,schedule?,enabled?}
 habits.run {id}
 habits.remove {id}
-chat.card {type:"pr",repo?,number,note?} / {type:"session",sessionId,note?} / {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
+chat.card {type:"session",sessionId,note?} / {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
 "#;
 
 const COMMAND_NOTES: &str = "The CLI returns {ok,result,requestId}. Retry uncertain mutations with the same request ID. Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.";
@@ -97,8 +86,7 @@ fn help() -> String {
          bots.configure changes only the calling Bot's context policy for subsequent turns. compactionMode is sessionRollover (the default fresh session at 80%) or native (provider compaction). Minions cannot change this setting.\n\
          bots.historyStatus checks an accessible peer Bot's native transcript. After the user confirms its external CLI has stopped, bots.recoverHistory accepts the returned expectedHistory and confirmStopped:true to release that unfinished turn. It preserves the session and never resends input. New native writes invalidate the token. Minions cannot recover another Bot.\n\
          worktrees.list reports dirty, merged, unpublishedCommits, sessions and removable for each worktree. worktrees.remove refuses uncommitted or unique work, ignored files tools can't regenerate, open terminals and unarchived sessions. A merged branch goes with it.\n\
-         Workspace pane IDs from workspace.list are valid only in the caller's project. Open kinds: session, notes, note, connector, item, bot, botDocument, terminal, search, todos, automations, file. Split with placement right/down and targetPaneId; move one pane with paneId or an entire tab layout with tabId, plus targetPaneId and edge left/right/top/bottom. Reorder a standalone tab with tabId and index. Resize uses a listed sashPath/index and normalized ratio. Closing a running terminal first returns a confirmation-required error; repeat with a new request ID, confirmRunning:true and the listed expectedProcess. Notes list returns both legacy numeric id and native string noteId; use either for notes.read/write, but use noteId to target an exact native note.\n\
-         To-do statuses are todo, inProgress, inReview and done. Bots use an assigned project board; include project when several are assigned. Local to-dos always work. A GitHub project also shows its issues; add with github:true or publish a local item explicitly. An uncertain GitHub create is never retried automatically: reconcile first, then retry only after checking GitHub and setting confirmNoIssue:true.\n\
+         Workspace pane IDs from workspace.list are valid only in the caller's project. Open kinds: session, notes, note, bot, botDocument, terminal, search, automations, file. Split with placement right/down and targetPaneId; move one pane with paneId or an entire tab layout with tabId, plus targetPaneId and edge left/right/top/bottom. Reorder a standalone tab with tabId and index. Resize uses a listed sashPath/index and normalized ratio. Closing a running terminal first returns a confirmation-required error; repeat with a new request ID, confirmRunning:true and the listed expectedProcess. Notes list returns both legacy numeric id and native string noteId; use either for notes.read/write, but use noteId to target an exact native note.\n\
          Minions are persistent team members. Reuse bots.send/bots.read for work; users cannot message Minions. minions.spawn is compatibility hire plus an initial peer task.\n\
          {COMMAND_NOTES}\n"
     )

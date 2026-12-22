@@ -41,7 +41,7 @@ impl WindowLayouts {
         layouts.entries.retain(|entry| {
             entry.id > 0
                 && entry.id < u64::MAX / 2
-                && serde_json::from_str::<Workspace>(&entry.workspace).is_ok()
+                && Workspace::decode(&entry.workspace).is_ok()
                 && ids.insert(entry.id)
         });
         if !layouts.focused.is_some_and(|id| ids.contains(&id)) {
@@ -56,7 +56,7 @@ impl WindowLayouts {
     }
 
     fn reconcile_single_window(&mut self, raw: &str) {
-        let Ok(single_window) = serde_json::from_str::<Workspace>(raw) else {
+        let Ok(single_window) = Workspace::decode(raw) else {
             return;
         };
         if let Some(previous) = &self.shared {
@@ -121,7 +121,7 @@ impl WindowLayouts {
     pub(super) fn settings_values(&self) -> [(&'static str, String); 2] {
         let mut single_window = self
             .single_window()
-            .and_then(|raw| serde_json::from_str::<Workspace>(raw).ok())
+            .and_then(|raw| Workspace::decode(raw).ok())
             .unwrap_or_default();
         if let Some(shared) = &self.shared {
             shared.apply(&mut single_window);
@@ -282,6 +282,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Keep the final workspace alive for running work and the global composer.
+        // Reopen from the Dock, or Quit to shut down explicitly.
         #[cfg(not(test))]
         if cx
             .windows()
@@ -289,8 +291,6 @@ impl Shell {
             .filter(|handle| handle.downcast::<Shell>().is_some())
             .count()
             == 1
-            && self.workspace.preferences.close_to_tray
-            && crate::background_helper::menu_bar_ready(cx)
             && !self.unsaved_files(cx)
         {
             vorkspace_ui::traffic_lights::hide(window);
@@ -337,14 +337,9 @@ impl Shell {
             .values()
             .chain(self.dock.terminals.values().flatten())
             .any(|terminal| terminal.read(cx).foreground_process().is_some());
-        let voice_active = self
-            .vox
-            .as_ref()
-            .is_some_and(|voice| voice.read(cx).running());
         if conversation_active
             || bot_active
             || terminal_active
-            || voice_active
             || self.automation_work_in_progress()
             || self
                 .sidebar
@@ -598,6 +593,36 @@ mod tests {
 #[cfg(test)]
 mod single_window_tests {
     use super::*;
+
+    #[test]
+    fn a_retired_destination_keeps_its_window_and_other_tabs() {
+        let store = vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap();
+        let mut layouts = WindowLayouts::default();
+        layouts.record(
+            1,
+            serde_json::to_string(&Workspace::default()).unwrap(),
+            false,
+        );
+        let mut saved = serde_json::to_value(Workspace::default()).unwrap();
+        saved["project"] = "/work".into();
+        saved["title_order"] = serde_json::json!([{"App":"Todos"}, TitleTab::Workspace(27)]);
+        saved["sidebar_tab_order"] = serde_json::json!(["todos", "changes", "files"]);
+        saved["sidebar_tabs"] = serde_json::json!({"/work":"todos"});
+        layouts.record(2, saved.to_string(), true);
+        store
+            .save_settings(&[(WINDOW_STATE_KEY, &serde_json::to_string(&layouts).unwrap())])
+            .unwrap();
+        let loaded = WindowLayouts::load(&store);
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(loaded.focused, Some(2));
+        let restored = Workspace::decode(&loaded.settings_values()[1].1).unwrap();
+        assert_eq!(restored.project, "/work");
+        assert_eq!(restored.title_order, [TitleTab::Workspace(27)]);
+        assert_eq!(
+            restored.sidebar_tab(),
+            crate::workspace::SidebarTab::Changes
+        );
+    }
 
     #[test]
     fn single_window_setting_refreshes_shared_defaults_without_replacing_local_layout() {

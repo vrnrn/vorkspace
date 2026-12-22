@@ -14,28 +14,23 @@ pub const WEEKDAYS: [&str; 7] = [
 ];
 
 impl AutomationTrigger {
-    pub fn new(kind: &str, event: &str) -> Self {
+    pub fn new(schedule: &str) -> Self {
         Self {
             id: new_id(),
-            kind: kind.into(),
-            event: event.into(),
-            schedule_kind: if matches!(event, "hourly" | "daily" | "weekdays" | "weekly") {
-                event.into()
+            kind: "time".into(),
+            schedule_kind: if matches!(schedule, "hourly" | "daily" | "weekdays" | "weekly") {
+                schedule.into()
             } else {
                 "weekdays".into()
             },
             minute: 0,
             time: "09:00".into(),
             day_of_week: 1,
-            repos: Vec::new(),
-            repo: String::new(),
-            branch: String::new(),
-            actor: "anyone".into(),
         }
     }
     pub fn label(&self) -> String {
         if self.kind != "time" {
-            return event_label(&self.kind, &self.event);
+            return "Unsupported trigger".into();
         }
         match self.schedule_kind.as_str() {
             "hourly" => format!("Hourly at :{:02}", self.minute),
@@ -101,25 +96,6 @@ impl AutomationTrigger {
     }
 }
 
-pub fn event_label(kind: &str, event: &str) -> String {
-    match (kind, event) {
-        ("jira", "issue_created") => "Issue appeared",
-        (_, "draft_opened") => "Draft opened",
-        (_, "pull_request_opened") => "Pull request opened",
-        (_, "issue_opened") => "Issue opened",
-        (_, "merge_request_opened") => "Merge request opened",
-        (_, "issue_created") => "Issue created",
-        (_, "pull_request_appeared") => "Pull request appeared",
-        (_, "work_item_appeared") => "Work item appeared",
-        (_, "pull_request_merged") => "Pull request merged",
-        (_, "pull_request_review_requested") => "Review requested",
-        (_, "issue_assigned") => "Issue assigned",
-        (_, "check_failed") => "Check failed",
-        _ => event,
-    }
-    .to_owned()
-}
-
 pub fn next_run_at(triggers: &[AutomationTrigger], after: i64) -> i64 {
     triggers
         .iter()
@@ -130,15 +106,25 @@ pub fn next_run_at(triggers: &[AutomationTrigger], after: i64) -> i64 {
 }
 
 impl Automation {
-    pub(crate) fn triggers(&self) -> Vec<AutomationTrigger> {
-        self.triggers.clone().unwrap_or_default()
+    fn schedules(&self) -> impl Iterator<Item = &AutomationTrigger> {
+        self.triggers
+            .iter()
+            .flatten()
+            .filter(|trigger| trigger.kind == "time")
     }
+
+    pub fn has_schedule(&self) -> bool {
+        self.schedules().next().is_some()
+    }
+
     pub fn trigger_label(&self) -> String {
-        let triggers = self.triggers();
-        match triggers.len() {
-            0 => "Manual only".into(),
-            1 => triggers[0].label(),
-            count => format!("{} + {} more", triggers[0].label(), count - 1),
+        let mut schedules = self.schedules();
+        let Some(first) = schedules.next() else {
+            return "Manual only".into();
+        };
+        match schedules.count() {
+            0 => first.label(),
+            more => format!("{} + {more} more", first.label()),
         }
     }
 }
@@ -159,7 +145,6 @@ impl AutomationUpsert {
             reuse_session: false,
             runtime_mode: "auto".into(),
             trigger_kind: "time".into(),
-            trigger_event: String::new(),
             schedule_kind: "weekdays".into(),
             minute: 0,
             time: "09:00".into(),
@@ -185,12 +170,11 @@ impl AutomationUpsert {
             reuse_session: automation.reuse_session,
             runtime_mode: automation.runtime_mode.clone(),
             trigger_kind: automation.trigger_kind.clone(),
-            trigger_event: automation.trigger_event.clone(),
             schedule_kind: automation.schedule_kind.clone(),
             minute: automation.minute,
             time: automation.time.clone(),
             day_of_week: automation.day_of_week,
-            triggers: Some(automation.triggers()),
+            triggers: Some(automation.schedules().cloned().collect()),
             missed_run_grace_minutes: automation.missed_run_grace_minutes,
             enabled: automation.enabled,
             next_run_at: automation.next_run_at,
@@ -204,14 +188,12 @@ impl AutomationUpsert {
             .or_else(|| triggers.first())
         {
             self.trigger_kind = primary.kind.clone();
-            self.trigger_event = primary.event.clone();
             self.schedule_kind = primary.schedule_kind.clone();
             self.minute = primary.minute;
             self.time = primary.time.clone();
             self.day_of_week = primary.day_of_week;
         } else {
             self.trigger_kind = "time".into();
-            self.trigger_event.clear();
         }
         self.next_run_at = next_run_at(triggers, now);
     }

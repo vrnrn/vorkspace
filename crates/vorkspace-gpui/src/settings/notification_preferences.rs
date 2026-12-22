@@ -16,9 +16,7 @@ use std::{collections::HashSet, time::Duration};
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
 
-pub(crate) const CATEGORIES: [(&str, &str); 5] = [
-    ("pullRequests", "Pull requests / Merge requests"),
-    ("issues", "Issues"),
+pub(crate) const CATEGORIES: [(&str, &str); 3] = [
     ("agentFinished", "Agent finished"),
     ("agentInput", "Agent approvals and questions"),
     ("reminders", "Reminders"),
@@ -193,30 +191,15 @@ impl ProjectNotifications for Preferences {
     }
 }
 fn valid_project(p: &Value) -> bool {
-    // Keep local-path identities for session notifications, while retired
-    // connector-only catalog entries remain stored without being offered.
-    let retired_orphan = p["paths"].as_array().is_some_and(Vec::is_empty)
-        && p["id"].as_str().is_some_and(|id| {
-            let id = id.to_lowercase();
-            id.strip_prefix("repository:").is_some_and(|remote| {
-                remote.starts_with("azuredevops:")
-                    || remote.starts_with("dev.azure.com/")
-                    || remote.split_once('/').is_some_and(|(host, _)| {
-                        host.strip_suffix(".visualstudio.com")
-                            .is_some_and(|organization| !organization.is_empty())
-                    })
-            })
-        });
     ["id", "name", "detail"]
         .iter()
         .all(|key| p[*key].is_string())
         && p["kind"]
             .as_str()
-            .is_some_and(|kind| ["repository", "local", "jira"].contains(&kind))
+            .is_some_and(|kind| ["repository", "local"].contains(&kind))
         && p["paths"]
             .as_array()
-            .is_some_and(|paths| paths.iter().all(Value::is_string))
-        && !retired_orphan
+            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(Value::is_string))
 }
 
 struct MuteMenu {
@@ -391,20 +374,14 @@ impl SettingsView {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|p| {
-                valid_project(p)
-                    && (p["kind"] != "jira"
-                        || (self.ctx.inbox_connectors.enabled("jira")
-                            && self.ctx.jira_filter.mode != "jql"))
-            })
+            .filter(|p| valid_project(p))
         {
             if p["paths"].as_array().is_some_and(|entries| {
-                entries.is_empty()
-                    || entries.iter().any(|entry| {
-                        entry.as_str().is_some_and(|entry| {
-                            paths.iter().any(|path| path_key(entry) == path_key(path))
-                        })
+                entries.iter().any(|entry| {
+                    entry.as_str().is_some_and(|entry| {
+                        paths.iter().any(|path| path_key(entry) == path_key(path))
                     })
+                })
             }) {
                 let id = p["id"].as_str().unwrap().to_owned();
                 ids.insert(id.clone());
@@ -641,7 +618,7 @@ impl SettingsView {
                     .py(px(14.))
                     .text_size(px(12.))
                     .text_color(content(0.45))
-                    .child("Open a project or enable a connector to configure its notifications.")
+                    .child("Open a project to configure its notifications.")
                     .into_any_element(),
             );
         }
@@ -664,14 +641,7 @@ impl SettingsView {
         let muted = self
             .prefs
             .project_muted(&id, vorkspace_core::time::now_ms());
-        let categories: Vec<_> = CATEGORIES
-            .iter()
-            .filter(|(cat, _)| match project.kind.as_str() {
-                "jira" => *cat == "issues",
-                "local" => !["pullRequests", "issues"].contains(cat),
-                _ => true,
-            })
-            .collect();
+        let categories: Vec<_> = CATEGORIES.iter().collect();
         let enabled_count = categories
             .iter()
             .filter(|(cat, _)| {
@@ -1258,7 +1228,7 @@ impl SettingsView {
 mod catalog_tests {
     use super::*;
     #[test]
-    fn retired_connector_only_projects_are_hidden_and_local_notification_identity_is_kept() {
+    fn only_projects_with_local_paths_are_offered() {
         for id in [
             "repository:azuredevops:org/project/repo",
             "repository:DEV.AZURE.COM/org/project/repo",
@@ -1271,14 +1241,6 @@ mod catalog_tests {
                 valid_project(&project),
                 "local agent preferences must survive: {id}"
             );
-        }
-        for id in [
-            "repository:github.com/acme/app",
-            "repository:gitlab.com/acme/app",
-            "jira:team.atlassian.net:project:10001",
-        ] {
-            let project = json!({"id":id,"name":"Current project","detail":"Current remote","kind":if id.starts_with("jira:"){"jira"}else{"repository"},"paths":[]});
-            assert!(valid_project(&project), "{id}");
         }
     }
 }

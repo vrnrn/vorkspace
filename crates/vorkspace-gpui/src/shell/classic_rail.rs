@@ -152,7 +152,6 @@ impl Shell {
             return rail
                 .child(crate::settings::nav(
                     section,
-                    &settings.read(cx).visible_sections(),
                     move |section, _, cx| {
                         let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
                     },
@@ -441,39 +440,21 @@ impl Shell {
                     std::iter::once(None)
                         .chain(self.visible_sidebar_navigation(cx).into_iter().map(Some))
                         .map(|item| {
-                            let (label, glyph, selected, unread) = match item {
-                                Some(item) => (
-                                    item.label(),
-                                    item.icon(),
-                                    selected_item == Some(item),
-                                    self.sidebar_destination_unread(item, cx),
-                                ),
-                                None => ("Search", "search", self.pages.search.is_some(), false),
+                            let (label, glyph, selected) = match item {
+                                Some(item) => {
+                                    (item.label(), item.icon(), selected_item == Some(item))
+                                }
+                                None => ("Search", "search", self.pages.search.is_some()),
                             };
                             icon_button(label, label, glyph)
                                 .debug_selector(move || format!("sidebar-navigation-{label}"))
-                                .aria_label(if unread {
-                                    format!("{label}, new items")
-                                } else {
-                                    label.into()
-                                })
+                                .aria_label(label)
                                 .aria_selected(selected)
                                 .focusable()
                                 .tab_stop(true)
                                 .size(px(32.))
                                 .relative()
                                 .when(selected, |d| d.bg(content(0.1)))
-                                .when(unread, |d| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .right(px(3.))
-                                            .top(px(3.))
-                                            .size(px(5.))
-                                            .rounded_full()
-                                            .bg(accent_color()),
-                                    )
-                                })
                                 .on_click(cx.listener(move |this, _, window, cx| match item {
                                     Some(item) => this.open_sidebar_destination(item, window, cx),
                                     None => this.focus_search(window, cx),

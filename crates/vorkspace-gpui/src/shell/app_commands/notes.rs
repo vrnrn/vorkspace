@@ -157,7 +157,7 @@ impl Shell {
                 .values()
                 .any(|view| view.read(cx).blocks_external_write(&note_id, cx));
         if blocked {
-            return Err("The note has an open draft, recording, or save in progress; its editor was preserved".into());
+            return Err("Finish saving or close the note draft before changing it here".into());
         }
         // The dirty gate and native write share one UI turn. The store also
         // checks the exact saved note against concurrent writers.

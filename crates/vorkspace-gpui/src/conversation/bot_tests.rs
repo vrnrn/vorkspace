@@ -1223,7 +1223,7 @@ fn card_fixture(
 ) {
     let window = chat(cx);
     let (store, id, index, card) = window.update(cx, |view, _, cx| {
-        let card = serde_json::json!({"id":"refresh-card","type":"pr","repo":"synthetic/repo","number":1,"title":"Old"});
+        let card = serde_json::json!({"id":"refresh-card","type":"session","sessionId":1,"title":"Old"});
         let index = view.bot_rows(cx).len();
         view.bot_post("bot-card", card.to_string(), cx).unwrap();
         (view.store.clone(), view.summary.id, index, card)

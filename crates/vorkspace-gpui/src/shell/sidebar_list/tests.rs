@@ -158,22 +158,13 @@ fn sidebar_visibility_switches_stay_open_preserve_notes_and_survive_restart(
         .unwrap();
 }
 #[gpui::test]
-fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
-    cx: &mut TestAppContext,
-) {
+fn sidebar_grip_drag_reorders_without_toggling_and_preserves_open_notes(cx: &mut TestAppContext) {
     cx.update(crate::popover::bind);
     let (window, _, _) = super::super::tests::window(cx);
     let page = window
         .update(cx, |shell, w, cx| {
-            shell.ensure_background_inbox(w, cx);
-            shell
-                .pages
-                .inbox
-                .as_ref()
-                .unwrap()
-                .update(cx, |owner, _| owner.suspend_refresh_for_test());
-            shell.open_connector(Connector::Github, w, cx);
-            shell.pages.connector_pages[&Connector::Github].clone()
+            shell.open_notes(w, cx);
+            shell.page_tabs.notes.clone().unwrap()
         })
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -181,7 +172,7 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
     let options = visual.debug_bounds("sidebar-options").unwrap();
     visual.simulate_click(options.center(), Default::default());
     visual.run_until_parked();
-    for id in ["github", "gitlab", "jira", "notes", "automations"] {
+    for id in ["notes", "automations"] {
         let selector: &'static str = Box::leak(format!("menu-grip-sidebar-{id}").into_boxed_str());
         assert!(visual.debug_bounds(selector).is_some());
     }
@@ -206,7 +197,7 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
         })
         .unwrap();
     let end = visual
-        .debug_bounds("menu-action-sidebar-github")
+        .debug_bounds("menu-action-sidebar-notes")
         .unwrap()
         .origin
         + gpui::point(px(70.), px(4.));
@@ -225,15 +216,7 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
         .update(visual, |shell, w, cx| {
             assert_eq!(
                 shell.workspace.sidebar_navigation_order,
-                [
-                    "codebase",
-                    "automations",
-                    "github",
-                    "gitlab",
-                    "jira",
-                    "notes",
-                    "todos"
-                ]
+                ["codebase", "automations", "notes",]
             );
             assert!(
                 !shell
@@ -241,7 +224,6 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
                     .contains(&SidebarNavigation::Codebase)
             );
             assert!(shell.workspace.sidebar_automations_visible);
-            assert!(shell.workspace.sidebar_hidden_connectors.is_empty());
             let menu = shell.menu.as_ref().unwrap().menu.clone();
             assert!(menu.focus_handle(cx).is_focused(w));
         })
@@ -271,37 +253,28 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
             );
             assert_eq!(
                 shell.workspace.sidebar_navigation_order,
-                [
-                    "codebase",
-                    "automations",
-                    "github",
-                    "gitlab",
-                    "jira",
-                    "notes",
-                    "todos"
-                ]
+                ["codebase", "automations", "notes",]
             );
         })
         .unwrap();
-    let toggle = visual.debug_bounds("menu-action-sidebar-github").unwrap();
+    let toggle = visual.debug_bounds("menu-action-sidebar-notes").unwrap();
     visual.simulate_click(toggle.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("sidebar-navigation-GitHub").is_none());
-    // Connectors are sidebar pages, not tabs.
-    assert!(visual.debug_bounds("app-title-tab-GitHub").is_none());
+    assert!(visual.debug_bounds("sidebar-navigation-Notes").is_none());
     window
         .update(visual, |shell, _, cx| {
-            assert!(shell.enabled_connectors(cx).contains(&Connector::Github));
-            assert_eq!(shell.pages.connector_pages[&Connector::Github], page);
+            assert_eq!(shell.page_tabs.notes.as_ref(), Some(&page));
             let saved = shell.latest_window_layout(cx);
             let restored = Workspace::restore(Some(&saved), &[], "/work/vorkspace");
             assert_eq!(
                 restored.sidebar_navigation_order,
                 shell.workspace.sidebar_navigation_order
             );
-            assert!(restored.sidebar_hidden_connectors.contains("github"));
+            assert!(!restored.sidebar_notes_visible);
         })
         .unwrap();
+    visual.simulate_click(toggle.center(), Default::default());
+    visual.run_until_parked();
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     // The same saved projection drives both layouts; Search remains fixed.
@@ -315,12 +288,7 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
             })
             .unwrap();
         visual.run_until_parked();
-        let names = [
-            "sidebar-navigation-Automations",
-            "sidebar-navigation-GitLab",
-            "sidebar-navigation-Jira",
-            "sidebar-navigation-Notes",
-        ];
+        let names = ["sidebar-navigation-Automations", "sidebar-navigation-Notes"];
         let bounds: Vec<_> = names
             .into_iter()
             .map(|id| visual.debug_bounds(id).unwrap())
@@ -338,38 +306,6 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_connector_tabs(
             })
             .unwrap();
         assert!(search.bottom() <= bounds[0].top());
-    }
-    // Disable and re-enable through the existing owner; neither operation
-    // discards custom position or the independently hidden shortcut.
-    for enabled in [false, true] {
-        window
-            .update(visual, |shell, _, cx| {
-                shell.pages.inbox.as_ref().unwrap().update(cx, |owner, cx| {
-                    owner.set_connector_enabled("gitlab", enabled, cx).unwrap()
-                });
-                shell.invalidate_chrome(cx);
-                let items = shell.sidebar_options_menu_items(cx);
-                assert_eq!(
-                    items.iter().any(
-                        |item| matches!(item, MenuItem::Action(a) if a.id == "sidebar-gitlab")
-                    ),
-                    enabled
-                );
-                assert_eq!(
-                    shell.workspace.sidebar_navigation_order,
-                    [
-                        "codebase",
-                        "automations",
-                        "github",
-                        "gitlab",
-                        "jira",
-                        "notes",
-                        "todos"
-                    ]
-                );
-                assert!(shell.workspace.sidebar_hidden_connectors.contains("github"));
-            })
-            .unwrap();
     }
 }
 
@@ -434,12 +370,12 @@ fn sidebar_settings_native_capture() {
             shell.reorder_sidebar_navigation(
                 &crate::popover::MenuReordered {
                     source: "sidebar-automations".into(),
-                    target: "sidebar-github".into(),
+                    target: "sidebar-notes".into(),
                     after: false,
                 },
                 cx,
             );
-            shell.change_sidebar_option("sidebar-gitlab", cx);
+            shell.change_sidebar_option("sidebar-notes", cx);
             shell.close_menu(cx);
         })
         .unwrap();

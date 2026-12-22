@@ -4,7 +4,7 @@ use crate::conversation::composer_features::ManagedAvailability;
 use vorkspace_core::{
     accounts::Profile,
     agent::Settings,
-    automations::{self, Automation, AutomationRun, DueAutomationRun, Service},
+    automations::{Automation, AutomationRun, DueAutomationRun, Service},
     files::path_key,
 };
 
@@ -60,7 +60,6 @@ pub(super) struct State {
     pub(super) reserved: HashSet<i64>,
     waiting_for_reuse: HashMap<i64, WaitingForReuse>,
     writes: Option<gpui::Task<()>>,
-    events_polling: bool,
 }
 
 fn now() -> i64 {
@@ -77,7 +76,6 @@ impl Shell {
     pub(super) fn automation_work_in_progress(&self) -> bool {
         let state = &self.pages.automation_state;
         state.polling
-            || state.events_polling
             || !state.running.is_empty()
             || !state.reserved.is_empty()
             || !state.pending.is_empty()
@@ -116,9 +114,6 @@ impl Shell {
         }
         cx.spawn(async move |this, cx| {
             let _ = this.update_in(cx, |this, window, cx| {
-                if !cfg!(test) && this.holds_scheduler(cx) {
-                    this.ensure_background_inbox(window, cx);
-                }
                 this.poll_automations(cx);
                 if this
                     .pages
@@ -170,69 +165,16 @@ impl Shell {
             .spawn(async move { service_lock(&service)?.poll(now()) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.pages.automation_state.polling = false;
                 match result {
                     Ok(runs) => {
                         for run in runs {
                             this.launch_automation(run, false, cx);
                         }
-                        if !cfg!(test) && this.pages.inbox.is_none() {
-                            this.ensure_background_inbox(window, cx);
-                        }
-                        this.drain_inbox_automation_events(cx);
                     }
                     Err(error) => {
                         this.error = Some(format!("Could not evaluate automations: {error}"));
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn drain_inbox_automation_events(&mut self, cx: &mut Context<Self>) {
-        let core = self.app_core.clone().expect("registered workspace window");
-        if !self.holds_scheduler(cx) {
-            return;
-        }
-        if self.pages.automation_state.events_polling {
-            return;
-        }
-        let items = core.read(cx).automation_events();
-        if items.is_empty() {
-            return;
-        }
-        let Some(service) = self.pages.automation_state.service.clone() else {
-            self.initialize_automations(cx);
-            return;
-        };
-        self.pages.automation_state.events_polling = true;
-        let attempted = items.clone();
-        let flush = core.read(cx).flush_pending(cx);
-        let work = cx.background_executor().spawn(async move {
-            // The core owns the pending snapshot through scheduler handoffs.
-            flush.await?;
-            let mut service = service_lock(&service)?;
-            automations::claim_inbox_events_retry(&mut service, &items, now())
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.pages.automation_state.events_polling = false;
-                match result {
-                    Ok((runs, retry)) => {
-                        core.update(cx, |core, cx| {
-                            core.settle_automation_events(attempted, retry, cx)
-                        });
-                        for run in runs {
-                            this.launch_automation(run, false, cx);
-                        }
-                    }
-                    Err(error) => {
-                        this.error =
-                            Some(format!("Could not evaluate connector automations: {error}"));
                         cx.notify();
                     }
                 }
@@ -443,14 +385,8 @@ impl Shell {
                 let service = service.as_ref().ok_or("Automations became unavailable")?;
                 let service = service_lock(service)?;
                 let store = locked(&store)?;
-                let linked = automation_work_item(&launch.due.run);
-                let (summary, run) = store.create_automation_session(
-                    &service,
-                    &launch.due,
-                    &settings,
-                    linked.as_ref(),
-                    now(),
-                )?;
+                let (summary, run) =
+                    store.create_automation_session(&service, &launch.due, &settings, now())?;
                 install.track(summary.id);
                 Ok::<_, String>(Some(NewSession {
                     summary,
@@ -517,7 +453,6 @@ impl Shell {
             (chat.summary.clone(), settings, None, Some(view))
         };
         let id = summary.id;
-        let linked = automation_work_item(&launch.due.run);
         let verified = if self.project_is_deleting(&automation.cwd, cx) {
             Err("The automation's project is being removed.".into())
         } else {
@@ -540,7 +475,6 @@ impl Shell {
                     &automation.harness,
                     &automation.cwd,
                     checkout,
-                    linked.as_ref(),
                 )?
                 .then(|| store.persisted_session_id(id))
                 .transpose()
@@ -641,7 +575,6 @@ impl Shell {
             return;
         }
         if prepared.reuse.is_some() {
-            let linked = automation_work_item(&launch.due.run);
             let accepted = locked(&self.store).and_then(|store| {
                 store.link_automation_session(
                     id,
@@ -649,7 +582,6 @@ impl Shell {
                     &automation.harness,
                     &automation.cwd,
                     checkout,
-                    linked.as_ref(),
                 )
             });
             match accepted {
@@ -684,9 +616,6 @@ impl Shell {
             );
             return;
         };
-        if let Some(linked) = automation_work_item(&launch.due.run) {
-            view.update(cx, |view, _| view.summary.work_item = Some(linked));
-        }
         let due = launch.due;
         self.pages.automation_state.pending.remove(&due.run.id);
         self.pages.automation_state.running.insert(
@@ -891,31 +820,6 @@ fn automation_settings(
     settings.orchestrator = false;
     settings.prepared_prompt = None;
     settings
-}
-
-fn automation_work_item(
-    run: &vorkspace_core::automations::AutomationRun,
-) -> Option<vorkspace_core::session_groups::WorkItem> {
-    if run.trigger != "event" || run.event_kind.as_deref() != Some("github") {
-        return None;
-    }
-    let mut parts = run.event_key.as_deref()?.split(':');
-    if parts.next()? != "github" {
-        return None;
-    }
-    let kind = match parts.next()? {
-        "pr" => "pull",
-        "issue" => "issues",
-        _ => return None,
-    };
-    let repo = parts.next()?;
-    let number = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    vorkspace_core::session_groups::parse_github_work_item(&format!(
-        "https://github.com/{repo}/{kind}/{number}"
-    ))
 }
 
 #[cfg(test)]

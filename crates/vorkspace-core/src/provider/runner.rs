@@ -97,33 +97,14 @@ pub fn run_text(request: Request, cancel: Arc<AtomicBool>) -> Result<String, Str
 }
 
 /// Providers available for background text generation.
-pub fn supports_text_only(kind: Kind) -> bool {
+fn supports_text_only(kind: Kind) -> bool {
     matches!(kind, Kind::Codex | Kind::Claude) || kind.is_pi()
 }
 
-pub fn run_text_with_timeout(
-    request: Request,
-    cancel: Arc<AtomicBool>,
-    timeout: Duration,
-) -> Result<String, String> {
-    run_background_text(request, cancel, Operation::Turn(timeout))
-}
-
-/// A background request that verifies Codex restrictions before delivering input.
-/// Return one completed final answer only after successful turn completion;
-/// streamed narration and reasoning never form the response.
-pub fn run_restricted_text(
-    request: Request,
-    cancel: Arc<AtomicBool>,
-    timeout: Duration,
-) -> Result<String, String> {
-    run_background_text(request, cancel, Operation::RestrictedText(timeout))
-}
-
-fn run_background_text(
+pub(super) fn run_text_with_timeout(
     mut request: Request,
     cancel: Arc<AtomicBool>,
-    operation: Operation,
+    timeout: Duration,
 ) -> Result<String, String> {
     if !supports_text_only(request.kind) {
         return Err("This provider cannot run tool-free background text requests.".into());
@@ -133,16 +114,15 @@ fn run_background_text(
         account: request.settings.account.clone(),
         text_only: true,
         access: AccessMode::ReadOnly,
-        // Explicit summary effort is independent of chat defaults. Keep the
-        // inexpensive title-generation default without overriding summaries.
-        effort: request.settings.effort.clone().or_else(|| {
-            (request.kind == Kind::Codex && !matches!(operation, Operation::RestrictedText(_)))
-                .then(|| "low".into())
-        }),
+        effort: request
+            .settings
+            .effort
+            .clone()
+            .or_else(|| (request.kind == Kind::Codex).then(|| "low".into())),
         ..Default::default()
     };
     let mut output = String::new();
-    run_operation(request, cancel, None, operation, |events| {
+    run_operation(request, cancel, None, Operation::Turn(timeout), |events| {
         for event in events {
             match event {
                 Event::Text(text) if output.len() + text.len() <= 64 * 1024 => {
@@ -201,14 +181,13 @@ const DEFAULT_TEXT_TIMEOUT: Duration = Duration::from_secs(45);
 
 pub(super) enum Operation {
     Turn(Duration),
-    RestrictedText(Duration),
     Catalog,
     Compact,
     Commands,
 }
 
 pub(super) fn run_operation(
-    mut request: Request,
+    request: Request,
     cancel: Arc<AtomicBool>,
     controls: Option<mpsc::Receiver<Control>>,
     operation: Operation,
@@ -217,21 +196,22 @@ pub(super) fn run_operation(
     let probe = matches!(operation, Operation::Catalog);
     let compact = matches!(operation, Operation::Compact);
     let command_probe = matches!(operation, Operation::Commands);
-    let restricted_text = matches!(operation, Operation::RestrictedText(_));
-    let restricted_codex = restricted_text && request.kind == Kind::Codex;
     let text_timeout = match operation {
-        Operation::Turn(timeout) | Operation::RestrictedText(timeout) => timeout,
+        Operation::Turn(timeout) => timeout,
         _ => DEFAULT_TEXT_TIMEOUT,
     };
-    prepare_request(&mut request, &cancel, probe, compact, command_probe)?;
+    if !request.kind.is_supported() {
+        return Err("This historical provider is no longer supported. Choose a supported provider for a new conversation.".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Stopped".into());
+    }
     let claude_new_session = (request.kind == Kind::Claude
         && request.provider_id.is_none()
         && !request.settings.text_only)
         .then(lifecycle::claude_session_id);
     let mut command = provider_command(
         &request,
-        restricted_codex,
-        restricted_text,
         claude_new_session.as_deref(),
         probe,
         command_probe,
@@ -246,10 +226,6 @@ pub(super) fn run_operation(
         protocol.request.provider_id = Some(id.clone());
         pending.push(Event::SessionId(id));
     }
-    let mut codex_setup = restricted_codex.then_some(codex_text::Setup::Initialize);
-    if restricted_text {
-        protocol.restricted_output = Some(text_output::Output::new(protocol.request.kind));
-    }
     let mut stop_confirmed = false;
     let result = (|| {
         protocol.probe = probe;
@@ -259,7 +235,6 @@ pub(super) fn run_operation(
         RunningOperation {
             wire: &mut wire,
             pending: &mut pending,
-            codex_setup: &mut codex_setup,
             stop_confirmed: &mut stop_confirmed,
             cancel: &cancel,
             controls: &controls,
@@ -330,46 +305,8 @@ fn acquire_process(
     })
 }
 
-fn prepare_request(
-    request: &mut Request,
-    cancel: &Arc<AtomicBool>,
-    probe: bool,
-    compact: bool,
-    command_probe: bool,
-) -> Result<(), String> {
-    if !request.kind.is_supported() {
-        return Err("This historical provider is no longer supported. Choose a supported provider for a new conversation.".into());
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Stopped".into());
-    }
-    if !probe && !compact && !command_probe {
-        crate::ticket_context::admit_request(
-            &request.prompt,
-            &request.cwd,
-            request.settings.text_only,
-            request.settings.ticket_context_data_dir.as_deref(),
-            &mut request.settings.ticket_context,
-            cancel,
-        )?;
-    }
-    if !probe && !compact && !command_probe {
-        crate::ticket_context::prepare_request(
-            &mut request.prompt,
-            &request.cwd,
-            request.settings.ticket_context_data_dir.as_deref(),
-            &mut request.settings.ticket_context,
-            cancel,
-        )?;
-    }
-
-    Ok(())
-}
-
 fn provider_command(
     request: &Request,
-    restricted_codex: bool,
-    restricted_text: bool,
     session: Option<&str>,
     probe: bool,
     command_probe: bool,
@@ -395,11 +332,7 @@ fn provider_command(
     match request.kind {
         Kind::Codex => {
             command.arg("app-server");
-            if restricted_codex {
-                codex_text::configure(&mut command);
-            } else {
-                crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
-            }
+            crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
             if let Some(bot) = &request.settings.bot {
                 if let Some(home) = crate::bot::codex_home(&bot.root, &request.settings.account.id)?
                 {
@@ -412,13 +345,10 @@ fn provider_command(
             }
         }
         Kind::Claude => {
-            claude_arguments(&mut command, request, restricted_text);
+            claude_arguments(&mut command, request);
             claude_settings(&mut command, request, session);
         }
         kind if kind.is_pi() => {
-            if restricted_text {
-                command.args(["--system-prompt", text_output::INSTRUCTIONS]);
-            }
             pi::configure(&mut command, request, probe || command_probe);
         }
         _ => acp::configure(request)?,
@@ -437,10 +367,7 @@ fn provider_command(
     Ok(command)
 }
 
-fn claude_arguments(command: &mut Command, request: &Request, restricted_text: bool) {
-    if restricted_text {
-        command.args(["--system-prompt", text_output::INSTRUCTIONS]);
-    }
+fn claude_arguments(command: &mut Command, request: &Request) {
     command.args([
         "--verbose",
         "--input-format",
@@ -598,7 +525,6 @@ impl Protocol {
 struct RunningOperation<'a, F> {
     wire: &'a mut parked::Wire,
     pending: &'a mut Batch,
-    codex_setup: &'a mut Option<codex_text::Setup>,
     stop_confirmed: &'a mut bool,
     cancel: &'a Arc<AtomicBool>,
     controls: &'a Option<mpsc::Receiver<Control>>,
@@ -683,9 +609,6 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
                 if interrupted {
                     *self.stop_confirmed = true;
                     return Err("Stopped".into());
-                }
-                if let Some(output) = protocol.restricted_output.take() {
-                    (self.emit)(vec![Event::Text(output.finish()?)])?;
                 }
                 return Ok(protocol.catalog_result.take());
             }
@@ -790,17 +713,6 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
                 return Err("Stopped".into());
             }
         }
-        let value = if let Some(setup) = &mut *self.codex_setup {
-            let Some(value) = setup.receive(value, &protocol.request, &mut stdin)? else {
-                return Ok(false);
-            };
-            if value["id"] == 2 && self.cancel.load(Ordering::Acquire) {
-                return Err("Stopped".into());
-            }
-            value
-        } else {
-            value
-        };
         let events = match protocol.decode_frame(value, &mut stdin) {
             Ok(DecodedFrame::Events(events)) => events,
             Ok(DecodedFrame::ToolOutput { id, bytes }) => {

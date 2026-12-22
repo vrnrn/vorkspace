@@ -83,7 +83,7 @@ pub struct Bot {
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
     /// Persistent team membership. The actor owns its history and outbox;
-    /// its parent owns shared soul, memory, todos and project assignments.
+    /// its parent owns shared soul, memory and project assignments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minion: Option<MinionMetadata>,
     /// Experimental helpers it spawned, sharing its memory.

@@ -7,7 +7,7 @@ impl Shell {
             .is_some_and(|handle| cx.windows().contains(&handle.into()))
     }
 
-    pub(super) fn toggle_quick_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_quick_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.management_modal_focus(cx).is_some() {
             return;
         }

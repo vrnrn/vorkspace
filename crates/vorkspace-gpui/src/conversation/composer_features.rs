@@ -552,7 +552,6 @@ impl Conversation {
     pub(crate) fn external_submission_pending(&self) -> bool {
         self.turn_in_flight()
             || self.composer_draft.waiting_to_submit()
-            || self.ticket_context.pending()
             || self.preparing_worktree
             || self.attaching
             || self.account_switching
@@ -572,7 +571,6 @@ impl Conversation {
             || self.turn_in_flight()
             || self.unconfirmed_submission.is_some()
             || self.needs_approval()
-            || self.ticket_context.pending()
             || self.preparing_worktree
             || self.attaching
             || self.account_switching

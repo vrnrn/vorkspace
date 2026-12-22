@@ -178,9 +178,6 @@ fn pins_links_groups_and_reminders_survive_restart_and_delete_clears_them() {
     let keep = store.create("codex", "/project").unwrap();
     let gone = store.create("claude", "/project").unwrap();
     store.set_pinned(&[keep.id], true).unwrap();
-    let item = crate::session_groups::parse_github_work_item("https://github.com/acme/app/pull/9")
-        .unwrap();
-    store.set_work_item(keep.id, Some(&item)).unwrap();
     store
         .edit_groups("/project", |groups| {
             groups.create_folder(&[keep.id, gone.id], "f".into());
@@ -199,7 +196,6 @@ fn pins_links_groups_and_reminders_survive_restart_and_delete_clears_them() {
         .find(|s| s.id == keep.id)
         .unwrap();
     assert!(saved.pinned);
-    assert_eq!(saved.work_item, Some(item));
     let groups = store.groups("/project").unwrap();
     assert!(groups.pinned_collapsed);
     assert_eq!(groups.folders.len(), 1);
@@ -229,10 +225,9 @@ fn pins_links_groups_and_reminders_survive_restart_and_delete_clears_them() {
     assert!(store.load(gone.id).is_err());
     store.clear_reminders(&[keep.id], None).unwrap();
     assert!(store.reminders().unwrap().is_empty());
-    store.set_work_item(keep.id, None).unwrap();
     store.set_pinned(&[keep.id], false).unwrap();
     let saved = &store.sessions().unwrap()[0];
-    assert!(!saved.pinned && saved.work_item.is_none());
+    assert!(!saved.pinned);
 }
 #[test]
 fn send_times_survive_streaming_restart_and_queued_delivery() {

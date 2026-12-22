@@ -1,6 +1,6 @@
 # Finding your way around the repository
 
-On your Mac, vorkspace is two programs: the main app, and a small helper that keeps clipboard history running after you quit. `crates/vorkspace-gpui` draws the desktop and handles clicks and typing. `crates/vorkspace-core` runs agents and Bots, saves work, and manages files. Smaller folders beside them hold pieces with a single job: `vorkspace-ui` for colors, settings and animation timing, `vorkspace-runtime` for running a session, `vorkspace-editor` for understanding code in the file editor, `vorkspace-model` for plain data, `vorkspace-macos` for talking to the Mac, `vorkspace-meetings` for meeting transcripts and notes, and `vorkspace-helper` for recording audio and keeping clipboard history after you quit. All but the helper run together in one desktop app, and keeping them separate means changing one rebuilds less.
+`crates/vorkspace-gpui` draws the desktop and handles clicks and typing. `crates/vorkspace-core` manages agents, Bots, saved work and files. The other crates handle specific jobs such as running sessions, drawing controls, understanding source code and working with macOS. They ship together as one desktop app.
 
 `crates/vorkspace-terminal` interprets terminal output using Ghostty's library. Its included source and build dependencies live in `vendor/libghostty-vt`; the packaged app needs no separate Ghostty installation.
 
@@ -12,7 +12,7 @@ The session runtime can save Bot card updates without a window. The app starts t
 
 A finished turn tells the composer whether it completed, stopped, or failed. Changing a session preference can save the setting without reading or rewriting old turn receipts.
 
-`embedded` contains the small JavaScript helpers that ship inside the desktop: editor language tools and voice audio. `scripts` contains developer tools for building, testing, measuring, and packaging the app. `crates/vorkspace-gpui/fixtures` contains example visuals, while `vendor` and `licenses` keep dependency code and its legal notices.
+`embedded/editor` contains JavaScript tools for editing and formatting code. `scripts` contains developer tools for building, testing, measuring, and packaging the app. `crates/vorkspace-gpui/fixtures` contains example visuals, while `vendor` and `licenses` keep dependency code and its legal notices.
 
 Windows share one place for their saved layouts, which chats they have open, and which window handles scheduled work. One background writer saves the newest layouts and a copy of the focused window that older versions can read. Before an action that needs a saved layout, the app waits for that save. Notes keeps the code that saves your writing separate from the code that draws the list and editor.
 

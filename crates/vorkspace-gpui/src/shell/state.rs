@@ -12,7 +12,6 @@ pub(super) struct SidebarState {
     pub(super) live_agents: Entity<live_agents::LiveAgents>,
     pub(super) groups: HashMap<String, Arc<session_groups::FolderIndex>>,
     pub(super) renaming: Option<session_groups::Renaming>,
-    pub(super) link_dialog: Option<session_groups::LinkDialog>,
     pub(super) group_writes: Option<gpui::Task<()>>,
     pub(super) selected_sessions: HashSet<i64>,
     pub(super) selection_anchor: Option<i64>,
@@ -33,15 +32,11 @@ pub(super) struct PageTabs {
     pub(super) notes: Option<Entity<Notes>>,
     pub(super) codebase_tabs: HashMap<i64, Entity<crate::codebase::Page>>,
     pub(super) note_tabs: HashMap<i64, Entity<Notes>>,
-    pub(super) item_tabs: HashMap<i64, Entity<crate::inbox::Inbox>>,
     pub(super) bot_document_tabs: HashMap<i64, Entity<crate::bots::BotDocumentPane>>,
     pub(super) bot_pane_views: HashMap<i64, Entity<app_panes::BotPaneView>>,
-    pub(super) todos_page: Option<Entity<crate::todos::TodosPage>>,
 }
 
 pub(super) struct AppPages {
-    pub(super) inbox: Option<Entity<crate::inbox::Inbox>>,
-    pub(super) connector_pages: HashMap<crate::workspace::Connector, Entity<crate::inbox::Inbox>>,
     pub(super) automations: Option<Entity<crate::automations::Automations>>,
     pub(super) active_app_view: Option<app_views::AppView>,
     pub(super) active_terminal_tab: Option<u64>,

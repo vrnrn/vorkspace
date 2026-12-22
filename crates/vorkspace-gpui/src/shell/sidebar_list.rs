@@ -1,4 +1,4 @@
-//! The rail's navigation rows (Search, GitHub, Notes, …) and their options.
+//! Workspace navigation shortcuts and their visibility settings.
 use super::*;
 use vorkspace_ui::radius;
 
@@ -16,16 +16,9 @@ impl Shell {
             return None;
         }
         match self.pages.active_app_view? {
-            app_views::AppView::Connector(provider) => Some(SidebarNavigation::Connector(provider)),
             app_views::AppView::Notes => Some(SidebarNavigation::Notes),
             app_views::AppView::Automations => Some(SidebarNavigation::Automations),
-            app_views::AppView::Todos => Some(SidebarNavigation::Todos),
-            app_views::AppView::Inbox => None,
         }
-    }
-
-    pub(super) fn sidebar_destination_unread(&self, item: SidebarNavigation, cx: &App) -> bool {
-        matches!(item, SidebarNavigation::Connector(provider) if self.connector_unread(provider, cx))
     }
 
     pub(super) fn open_sidebar_destination(
@@ -35,20 +28,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match item {
-            SidebarNavigation::Connector(provider) => self.open_connector(provider, window, cx),
             SidebarNavigation::Notes => self.open_notes(window, cx),
             SidebarNavigation::Codebase => self.open_codebase(window, cx),
             SidebarNavigation::Automations => self.open_automations(window, cx),
-            SidebarNavigation::Todos => self.open_todos(window, cx),
         }
     }
 
     fn available_sidebar_navigation(&self, cx: &App) -> Vec<SidebarNavigation> {
-        let enabled = self.enabled_connectors(cx);
         SidebarNavigation::normalize(&self.workspace.sidebar_navigation_order)
             .into_iter()
             .filter(|item| match item {
-                SidebarNavigation::Connector(provider) => enabled.contains(provider),
                 SidebarNavigation::Codebase => {
                     crate::codebase::enabled(&self.workspace.project, cx)
                 }
@@ -61,18 +50,11 @@ impl Shell {
         self.available_sidebar_navigation(cx)
             .into_iter()
             .filter(|item| match item {
-                SidebarNavigation::Connector(provider) => !self
-                    .workspace
-                    .sidebar_hidden_connectors
-                    .contains(provider.id()),
                 SidebarNavigation::Notes => {
                     self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
                 }
                 SidebarNavigation::Automations => self.workspace.sidebar_automations_visible,
                 SidebarNavigation::Codebase => true,
-                SidebarNavigation::Todos => {
-                    self.workspace.preferences.todos && self.workspace.sidebar_todos_visible
-                }
             })
             .collect()
     }
@@ -84,14 +66,9 @@ impl Shell {
             .filter(|item| *item != SidebarNavigation::Codebase)
             .map(|item| {
                 let visible = match item {
-                    SidebarNavigation::Connector(provider) => !self
-                        .workspace
-                        .sidebar_hidden_connectors
-                        .contains(provider.id()),
                     SidebarNavigation::Notes => self.workspace.sidebar_notes_visible,
                     SidebarNavigation::Automations => self.workspace.sidebar_automations_visible,
                     SidebarNavigation::Codebase => true,
-                    SidebarNavigation::Todos => self.workspace.sidebar_todos_visible,
                 };
                 MenuAction::new(format!("sidebar-{}", item.id()), item.label())
                     .icon(item.icon())
@@ -99,7 +76,6 @@ impl Shell {
                     .reorderable()
                     .disabled(match item {
                         SidebarNavigation::Notes => !self.workspace.preferences.notes,
-                        SidebarNavigation::Todos => !self.workspace.preferences.todos,
                         _ => false,
                     })
                     .into()
@@ -160,33 +136,16 @@ impl Shell {
             cx.notify();
             return;
         }
-        if let Some(provider) = action.strip_prefix("sidebar-").and_then(Connector::from_id) {
-            // This shortcut preference never reaches the connector Settings owner.
-            if !self.enabled_connectors(cx).contains(&provider) {
-                return;
+        let value = match action {
+            "sidebar-notes" if self.workspace.preferences.notes => {
+                &mut self.workspace.sidebar_notes_visible
             }
-            if !self
-                .workspace
-                .sidebar_hidden_connectors
-                .remove(provider.id())
-            {
-                self.workspace
-                    .sidebar_hidden_connectors
-                    .insert(provider.id().into());
-            }
-        } else {
-            let value = match action {
-                "sidebar-notes" if self.workspace.preferences.notes => {
-                    &mut self.workspace.sidebar_notes_visible
-                }
-                "sidebar-automations" => &mut self.workspace.sidebar_automations_visible,
-                "sidebar-todos" => &mut self.workspace.sidebar_todos_visible,
-                "sidebar-bots" => &mut self.workspace.preferences.bots,
-                "sidebar-subscriptions" => &mut self.workspace.sidebar_subscriptions_visible,
-                _ => return,
-            };
-            *value = !*value;
-        }
+            "sidebar-automations" => &mut self.workspace.sidebar_automations_visible,
+            "sidebar-bots" => &mut self.workspace.preferences.bots,
+            "sidebar-subscriptions" => &mut self.workspace.sidebar_subscriptions_visible,
+            _ => return,
+        };
+        *value = !*value;
         if action == "sidebar-subscriptions" && !self.workspace.sidebar_subscriptions_visible {
             self.usage_footer.update(cx, |usage, cx| usage.hide(cx));
         }
@@ -251,7 +210,6 @@ impl Shell {
                         (
                             item,
                             selected == Some(item),
-                            self.sidebar_destination_unread(item, cx),
                             self.sidebar.hover == Some(item),
                         )
                     })
@@ -268,7 +226,7 @@ impl Shell {
                         let ready = glide.ready();
                         rows.into_iter()
                             .enumerate()
-                            .map(|(index, (item, selected, unread, hovered))| {
+                            .map(|(index, (item, selected, hovered))| {
                                 let label = item.label();
                                 let clicked = shell.clone();
                                 let hovering = shell.clone();
@@ -277,11 +235,7 @@ impl Shell {
                                     .debug_selector(move || format!("sidebar-navigation-{label}"))
                                     .role(Role::Button)
                                     .map(vorkspace_ui::theme::tab_reachable)
-                                    .aria_label(if unread {
-                                        format!("{label}, new items")
-                                    } else {
-                                        label.into()
-                                    })
+                                    .aria_label(label)
                                     .aria_selected(selected)
                                     .cursor(CursorStyle::Arrow)
                                     .group("rail-action")
@@ -310,11 +264,6 @@ impl Shell {
                                         })),
                                     )
                                     .child(div().flex_1().child(label))
-                                    .when(unread, |row| {
-                                        row.child(
-                                            div().size(px(6.)).rounded_full().bg(accent_color()),
-                                        )
-                                    })
                                     .on_click(move |_, window, cx| {
                                         let _ = clicked.update(cx, |this, cx| {
                                             this.open_sidebar_destination(item, window, cx);

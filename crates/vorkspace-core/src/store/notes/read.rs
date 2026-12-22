@@ -103,23 +103,6 @@ impl Store {
         Ok(notes)
     }
 
-    /// Identity-only view for reconciling recording links.
-    pub fn note_ids(&self) -> Result<HashSet<String>, String> {
-        let Some(columns) = NoteColumns::discover(&self.conn)? else {
-            return Ok(HashSet::new());
-        };
-        let mut query = self
-            .conn
-            .prepare(&format!("SELECT id FROM notes WHERE {}", columns.filter))
-            .map_err(|error| error.to_string())?;
-        let ids = query
-            .query_map([], |row| row.get(0))
-            .map_err(|error| error.to_string())?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(|error| error.to_string());
-        ids
-    }
-
     pub fn get_note(&self, id: &str) -> Result<Option<Note>, String> {
         valid_id(id)?;
         if let Some(columns) = NoteColumns::discover(&self.conn)? {

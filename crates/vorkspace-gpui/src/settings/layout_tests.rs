@@ -490,153 +490,6 @@ fn a_project_setup_command_saves_edits_and_clears(cx: &mut TestAppContext) {
     assert!(saved.is_empty());
 }
 
-#[gpui::test]
-fn summary_picker_saves_effort_and_clears_it_when_changing_models(cx: &mut TestAppContext) {
-    use vorkspace_core::provider::Kind;
-    use vorkspace_meetings::{Meetings, Settings};
-    let directory = tempfile::tempdir().unwrap();
-    let meetings = Meetings::open(directory.path()).unwrap();
-    meetings
-        .save_settings(&Settings {
-            provider: "codex".into(),
-            model: "alpha".into(),
-            ..Default::default()
-        })
-        .unwrap();
-    let window = window(Section::Notes, cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.ctx.data_dir = Some(directory.path().into());
-            let mut beta = catalog_model("beta", "Beta");
-            beta.efforts.clear();
-            beta.default_effort = None;
-            view.discovered_catalogs.insert(
-                (
-                    Kind::Codex,
-                    Default::default(),
-                    vorkspace_core::catalog::generation(Kind::Codex, &Default::default()),
-                ),
-                vec![catalog_model("alpha", "Alpha"), beta].into(),
-            );
-            cx.notify();
-        })
-        .unwrap();
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    let click = |visual: &mut VisualTestContext, selector: &'static str| {
-        let target = visual.debug_bounds(selector).unwrap().center();
-        visual.simulate_click(target, Default::default());
-        visual.run_until_parked();
-    };
-    click(visual, "settings-select-meeting-effort");
-    click(visual, "settings-option-meeting-effort-2");
-    click(visual, "save-meeting-settings");
-    assert_eq!(meetings.settings().unwrap().effort.as_deref(), Some("high"));
-    click(visual, "settings-select-meeting-models");
-    click(visual, "settings-option-meeting-models-2");
-    assert!(
-        visual
-            .debug_bounds("settings-select-meeting-effort")
-            .is_none()
-    );
-    click(visual, "save-meeting-settings");
-    let saved = Meetings::open(directory.path())
-        .unwrap()
-        .settings()
-        .unwrap();
-    assert_eq!(saved.model, "beta");
-    assert_eq!(saved.effort, None);
-    click(visual, "settings-select-meeting-models");
-    click(visual, "settings-option-meeting-models-3");
-    assert!(visual.debug_bounds("summary-custom-model").is_some());
-}
-
-#[gpui::test]
-fn summary_model_selector_scrolls_and_reveals_keyboard_choices(cx: &mut TestAppContext) {
-    use vorkspace_core::provider::Kind;
-    use vorkspace_meetings::{Meetings, Settings};
-    let directory = tempfile::tempdir().unwrap();
-    let meetings = Meetings::open(directory.path()).unwrap();
-    meetings
-        .save_settings(&Settings {
-            provider: "codex".into(),
-            model: "model-0".into(),
-            ..Default::default()
-        })
-        .unwrap();
-    let window = window(Section::Notes, cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.ctx.data_dir = Some(directory.path().into());
-            view.discovered_catalogs.insert(
-                (
-                    Kind::Codex,
-                    Default::default(),
-                    vorkspace_core::catalog::generation(Kind::Codex, &Default::default()),
-                ),
-                (0..30)
-                    .map(|n| catalog_model(&format!("model-{n}"), &format!("Model {n}")))
-                    .collect(),
-            );
-            cx.notify();
-        })
-        .unwrap();
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    let click = |visual: &mut VisualTestContext, selector: &'static str| {
-        let point = visual.debug_bounds(selector).unwrap().center();
-        visual.simulate_click(point, Default::default());
-        visual.run_until_parked();
-    };
-    let visible = |visual: &mut VisualTestContext, selector: &'static str| {
-        let list = visual
-            .debug_bounds("settings-select-scroll-meeting-models")
-            .unwrap();
-        let row = visual.debug_bounds(selector).unwrap();
-        assert!(list.size.height <= px(310.));
-        assert!(
-            row.top() >= list.top() && row.bottom() <= list.bottom(),
-            "{selector}: row={row:?}, list={list:?}"
-        );
-    };
-    click(visual, "settings-select-meeting-models");
-    let list = visual
-        .debug_bounds("settings-select-scroll-meeting-models")
-        .unwrap();
-    visual.simulate_event(gpui::ScrollWheelEvent {
-        position: list.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-2000.))),
-        modifiers: Default::default(),
-        touch_phase: gpui::TouchPhase::Moved,
-    });
-    visual.run_until_parked();
-    visible(visual, "settings-option-meeting-models-30");
-    visible(visual, "settings-option-meeting-models-31");
-    click(visual, "settings-option-meeting-models-31");
-    assert!(visual.debug_bounds("summary-custom-model").is_some());
-
-    // Reopening reveals the selected custom action; the last catalog model
-    // remains reachable just above it and can be saved normally.
-    click(visual, "settings-select-meeting-models");
-    visible(visual, "settings-option-meeting-models-31");
-    visible(visual, "settings-option-meeting-models-30");
-    click(visual, "settings-option-meeting-models-30");
-    click(visual, "save-meeting-settings");
-    assert_eq!(meetings.settings().unwrap().model, "model-29");
-
-    click(visual, "settings-select-meeting-models");
-    visible(visual, "settings-option-meeting-models-30");
-    visual.simulate_keystrokes("home");
-    visual.run_until_parked();
-    visible(visual, "settings-option-meeting-models-0");
-    visual.simulate_keystrokes("end up down");
-    visual.run_until_parked();
-    visible(visual, "settings-option-meeting-models-31");
-    visual.simulate_keystrokes("enter");
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("summary-custom-model").is_some());
-}
-
 /// Native screenshots use disposable data and never start recording or inference.
 #[test]
 #[ignore = "Requires Metal and VORKSPACE_SETTINGS_CAPTURE_DIR"]
@@ -657,7 +510,6 @@ fn native_settings_captures() {
                 .when(self.nav, |d| {
                     d.child(div().w(px(180.)).h_full().flex_shrink_0().child(nav(
                         self.view.read(cx).section,
-                        &self.view.read(cx).visible_sections(),
                         |_, _, _| {},
                         |_, _| {},
                     )))
@@ -668,25 +520,10 @@ fn native_settings_captures() {
     let output =
         std::path::PathBuf::from(std::env::var_os("VORKSPACE_SETTINGS_CAPTURE_DIR").unwrap());
     assert!(output.is_absolute() && output.is_dir());
-    let directory = tempfile::tempdir().unwrap();
-    vorkspace_meetings::Meetings::open(directory.path())
-        .unwrap()
-        .save_settings(&vorkspace_meetings::Settings {
-            provider: "codex".into(),
-            model: "gpt-6.1-terra".into(),
-            effort: Some("high".into()),
-            ..Default::default()
-        })
-        .unwrap();
     for (appearance, light) in [("dark", false), ("light", true)] {
         for (viewport, width, show_nav) in [("wide", 1200., true), ("narrow", 480., false)] {
             for section in Section::ALL {
-                if light
-                    && !matches!(
-                        section,
-                        Section::Notes | Section::Providers | Section::Github | Section::Vox
-                    )
-                {
+                if light && section != Section::Providers {
                     continue;
                 }
                 let prefs = Preferences {
@@ -708,21 +545,8 @@ fn native_settings_captures() {
                 let window = cx
                     .open_window(size(px(width), px(1000.)), |_, cx| {
                         let view = cx.new(|cx| {
-                            let mut view = SettingsView::new(
-                                section,
-                                prefs,
-                                SettingsContext {
-                                    data_dir: Some(directory.path().into()),
-                                    inbox_connections: [
-                                        ("github".into(), (true, "Connected".into())),
-                                        ("gitlab".into(), (false, "Not connected".into())),
-                                        ("jira".into(), (false, "Not connected".into())),
-                                    ]
-                                    .into(),
-                                    ..Default::default()
-                                },
-                                cx,
-                            );
+                            let mut view =
+                                SettingsView::new(section, prefs, SettingsContext::default(), cx);
                             view.discovery_task = None;
                             view.discovery_loading = false;
                             view.discovery.binaries =
@@ -753,25 +577,6 @@ fn native_settings_captures() {
                     .unwrap()
                     .save(output.join(format!("{}-{appearance}-{viewport}.png", section.id())))
                     .unwrap();
-                if section == Section::Connectors {
-                    window
-                        .update(&mut cx, |fixture, _, cx| {
-                            fixture.view.update(cx, |view, cx| {
-                                let mut context = view.ctx.clone();
-                                context.inbox_connectors.set("gitlab", false).unwrap();
-                                context.inbox_connectors.set("jira", false).unwrap();
-                                view.set_context(context, cx);
-                                view.update(cx, |prefs| prefs.todos = false);
-                            });
-                        })
-                        .unwrap();
-                    cx.run_until_parked();
-                    vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
-                    cx.capture_screenshot(window.into())
-                        .unwrap()
-                        .save(output.join(format!("plugins-disabled-{appearance}-{viewport}.png")))
-                        .unwrap();
-                }
             }
         }
     }

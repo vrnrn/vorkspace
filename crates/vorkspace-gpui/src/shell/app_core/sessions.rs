@@ -57,30 +57,11 @@ impl AppCore {
         if saved.is_empty() && deleted.is_empty() {
             return;
         }
-        self.sync_inbox_links(saved.iter().copied(), deleted.iter().copied(), cx);
         self.catalog_revision = self.catalog_revision.wrapping_add(1);
         cx.emit(CatalogChanged {
             source,
             saved,
             deleted,
-        });
-    }
-
-    pub(in crate::shell) fn sync_inbox_links(
-        &self,
-        saved: impl IntoIterator<Item = i64>,
-        deleted: impl IntoIterator<Item = i64>,
-        cx: &mut Context<Self>,
-    ) {
-        let directory = self.directory.clone();
-        self.inbox_links.update(cx, |links, cx| {
-            let rows = &directory.read(cx).rows;
-            let summaries = saved
-                .into_iter()
-                .filter_map(|id| rows.get(&id).map(|record| &record.summary));
-            if links.reconcile(summaries, deleted) {
-                cx.notify();
-            }
         });
     }
 
@@ -285,19 +266,6 @@ impl Shell {
 
     pub(in crate::shell) fn focus_session_window(&self, id: i64, cx: &mut Context<Self>) -> bool {
         self.focus_session_window_with(id, move |shell, window, cx| shell.open(id, window, cx), cx)
-    }
-
-    pub(in crate::shell) fn peer_session_view(
-        &self,
-        id: i64,
-        cx: &Context<Self>,
-    ) -> Option<Entity<Conversation>> {
-        let owner = self
-            .app_core
-            .as_ref()?
-            .read(cx)
-            .other_session_window(id, &cx.weak_entity())?;
-        owner.read(cx).sessions.get(&id).cloned()
     }
 
     pub(in crate::shell) fn focus_session_window_with(

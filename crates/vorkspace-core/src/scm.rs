@@ -8,10 +8,7 @@ use crate::shell_env::{self as shell, expand_home};
 pub(crate) mod text;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::Path;
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +33,7 @@ pub fn terminal_search_path() -> String {
 pub fn resolve_gui_binary(name: &str) -> Option<std::path::PathBuf> {
     shell::resolve_gui_binary(name)
 }
-pub use text::{commit_message_prompt, parse_commit_message, parse_pr_content, pr_content_prompt};
+pub use text::{commit_message_prompt, parse_commit_message};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -63,7 +60,6 @@ pub struct DiffIndex {
     pub default_branch: Option<String>,
     pub ahead: i64,
     pub behind: i64,
-    pub ahead_of_default: i64,
     pub head_pushed: bool,
 }
 
@@ -101,25 +97,6 @@ pub struct StagedContext {
     pub branch: Option<String>,
     pub summary: String,
     pub patch: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RangeContext {
-    pub base: String,
-    pub head: String,
-    pub commit_summary: String,
-    pub diff_summary: String,
-    pub diff_patch: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Pr {
-    pub number: i64,
-    pub title: String,
-    pub url: String,
-    pub state: String,
 }
 
 const HISTORY_DEFAULT: u32 = 200;
@@ -250,95 +227,6 @@ pub fn staged_context(cwd: &Path) -> Result<StagedContext, String> {
         branch: git_branch(root),
         summary,
         patch,
-    })
-}
-
-/// Commits and diff between the default branch and HEAD, for PR text generation.
-pub fn range_context(cwd: &Path) -> Result<RangeContext, String> {
-    let root = expand_home(cwd);
-    let root = root.as_path();
-    let head = git_branch(root).ok_or_else(|| "Not on a branch".to_string())?;
-    let remote = git_remote_name(root);
-    let default_branch = git_default_branch(root, remote.as_deref())
-        .ok_or_else(|| "Could not resolve the default branch".to_string())?;
-    let base_ref = match &remote {
-        Some(remote)
-            if git_ref_exists(root, &format!("refs/remotes/{remote}/{default_branch}")) =>
-        {
-            format!("{remote}/{default_branch}")
-        }
-        _ => default_branch.clone(),
-    };
-    let spec = format!("{base_ref}...HEAD");
-    let commit_summary =
-        git_run(root, &["log", "--format=%s", &format!("{base_ref}..HEAD")]).unwrap_or_default();
-    let diff_summary = git_run(root, &["diff", "--stat", &spec]).unwrap_or_default();
-    let diff_patch = git_run(root, &["diff", "--no-ext-diff", &spec]).unwrap_or_default();
-    if commit_summary.trim().is_empty() && diff_patch.trim().is_empty() {
-        return Err("No commits to include in a pull request".into());
-    }
-    Ok(RangeContext {
-        base: default_branch,
-        head,
-        commit_summary,
-        diff_summary,
-        diff_patch,
-    })
-}
-
-/// Latest pull request for the current branch, if `gh` can see one.
-pub fn pr_status(cwd: &Path) -> Result<Option<Pr>, String> {
-    Ok(pr_status_for(&expand_home(cwd)))
-}
-
-/// Create a GitHub pull request with `gh` and return its URL.
-pub fn pr_create(
-    cwd: &Path,
-    title: &str,
-    body: &str,
-    base: &str,
-    head: &str,
-) -> Result<String, String> {
-    let root = expand_home(cwd);
-    let title = title.trim();
-    if title.is_empty() {
-        return Err("Pull request title cannot be empty".into());
-    }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let body_path = std::env::temp_dir().join(format!("vorkspace-pr-{stamp}.md"));
-    std::fs::write(&body_path, body.trim()).map_err(|e| e.to_string())?;
-    let result = gh_run(
-        &root,
-        &[
-            "pr",
-            "create",
-            "--title",
-            title,
-            "--body-file",
-            &body_path.to_string_lossy(),
-            "--base",
-            base.trim(),
-            "--head",
-            head.trim(),
-        ],
-    );
-    let _ = std::fs::remove_file(&body_path);
-    result.and_then(|output| {
-        output
-            .lines()
-            .rev()
-            .find(|line| line.starts_with("http://") || line.starts_with("https://"))
-            .map(|line| line.trim().to_string())
-            .ok_or_else(|| {
-                if output.trim().is_empty() {
-                    "gh returned no pull request URL".into()
-                } else {
-                    output
-                }
-            })
     })
 }
 
@@ -637,132 +525,6 @@ fn push_for(root: &Path) -> Result<(), String> {
     git_checked(root, &["push", "-u", &remote, "HEAD"])
 }
 
-fn pr_status_for(root: &Path) -> Option<Pr> {
-    let branch = git_branch(root)?;
-    let repo = github_repo_for(root).ok()?;
-    let head = github_pr_head_filter(&repo, &branch)?;
-    let json = gh_run(
-        root,
-        &[
-            "pr",
-            "list",
-            "--head",
-            &head,
-            "--json",
-            "number,title,url,state",
-            "--limit",
-            "20",
-            "--state",
-            "all",
-        ],
-    )
-    .ok()?;
-    parse_gh_pr_list(&json)
-}
-
-fn github_pr_head_filter(repo: &str, branch: &str) -> Option<String> {
-    let (owner, _) = split_github_repo(repo).ok()?;
-    Some(format!("{owner}:{branch}"))
-}
-
-fn github_repo_for(root: &Path) -> Result<String, String> {
-    let json = gh_run(root, &["repo", "view", "--json", "nameWithOwner"])?;
-    #[derive(Deserialize)]
-    struct View {
-        #[serde(rename = "nameWithOwner")]
-        name_with_owner: String,
-    }
-    let view: View = serde_json::from_str(&json).map_err(|error| error.to_string())?;
-    let slug = view.name_with_owner.trim();
-    if slug.is_empty() || !slug.contains('/') {
-        return Err("GitHub did not return a repository".into());
-    }
-    Ok(slug.to_string())
-}
-
-fn split_github_repo(slug: &str) -> Result<(String, String), String> {
-    let slug = slug.trim();
-    let Some((owner, name)) = slug.split_once('/') else {
-        return Err("GitHub did not return a repository".into());
-    };
-    let owner = owner.trim();
-    let name = name.trim();
-    if owner.is_empty()
-        || name.is_empty()
-        || name.contains('/')
-        || owner.chars().any(char::is_whitespace)
-        || name.chars().any(char::is_whitespace)
-    {
-        return Err("GitHub did not return a repository".into());
-    }
-    Ok((owner.to_string(), name.to_string()))
-}
-
-fn parse_gh_pr_list(json: &str) -> Option<Pr> {
-    #[derive(Deserialize)]
-    struct Row {
-        number: i64,
-        title: String,
-        url: String,
-        state: String,
-    }
-    let rows: Vec<Row> = serde_json::from_str(json).ok()?;
-    let mut best: Option<Pr> = None;
-    for row in rows {
-        let pr = Pr {
-            number: row.number,
-            title: row.title,
-            url: row.url,
-            state: row.state.to_lowercase(),
-        };
-        if pr.state == "open" {
-            return Some(pr);
-        }
-        if best.is_none() {
-            best = Some(pr);
-        }
-    }
-    best
-}
-
-fn gh_run(root: &Path, args: &[&str]) -> Result<String, String> {
-    let program = shell::resolve_gui_binary("gh")
-        .ok_or_else(|| "GitHub CLI (`gh`) is not installed.".to_string())?;
-    let mut cmd = Command::new(&program);
-    cmd.current_dir(root)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_PAGER", "cat")
-        .env("GIT_PAGER", "cat");
-    shell::apply_gui_env(&mut cmd);
-    crate::process::configure_child(&mut cmd);
-    let output = cmd.output().map_err(|error| {
-        if error.kind() == ErrorKind::NotFound {
-            "GitHub CLI (`gh`) is not installed.".to_string()
-        } else {
-            error.to_string()
-        }
-    })?;
-    if output.status.success() {
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            return Err("gh returned no output".into());
-        }
-        return Ok(text);
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let detail = if !stderr.is_empty() {
-        stderr
-    } else if !stdout.is_empty() {
-        stdout
-    } else {
-        format!("gh {} failed", args.join(" "))
-    };
-    Err(detail)
-}
-
 fn resolve_repo_path(root: &Path, relative: &str) -> Result<String, String> {
     if relative.is_empty()
         || relative.starts_with('/')
@@ -798,7 +560,6 @@ struct Sync {
     default_branch: Option<String>,
     ahead: i64,
     behind: i64,
-    ahead_of_default: i64,
     head_pushed: bool,
 }
 
@@ -828,10 +589,6 @@ fn sync_for(
     } else {
         (0, 0)
     };
-    let ahead_of_default = default_ref
-        .as_deref()
-        .filter(|base| Some(*base) != upstream.as_deref())
-        .map_or(ahead, |base| git_ahead_behind(root, base).0);
     let head_pushed = has_head
         && git_stdout(
             root,
@@ -850,7 +607,6 @@ fn sync_for(
         default_branch,
         ahead,
         behind,
-        ahead_of_default,
         head_pushed,
     }
 }

@@ -5,7 +5,6 @@ use crate::{
     automations::{AutomationRun, DueAutomationRun, Service},
     files::path_key,
     kind::Kind,
-    session_groups::WorkItem,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
@@ -17,7 +16,6 @@ impl Store {
         service: &Service,
         due: &DueAutomationRun,
         settings: &Settings,
-        item: Option<&WorkItem>,
         now: i64,
     ) -> Result<(Session, AutomationRun), String> {
         let automation = &due.automation;
@@ -39,10 +37,8 @@ impl Store {
             service.prepare_session(&self.conn, self.database_path(), &due.run, now, || {
                 let mut session = self.create(&automation.harness, &automation.cwd)?;
                 created = Some(session.id);
-                if due.run.trigger != "event" {
-                    self.title(session.id, &automation.name)?;
-                    session.title.clone_from(&automation.name);
-                }
+                self.title(session.id, &automation.name)?;
+                session.title.clone_from(&automation.name);
                 self.save_agent_preferences(session.id, settings)?;
                 if !self.link_automation_session(
                     session.id,
@@ -50,7 +46,6 @@ impl Store {
                     &automation.harness,
                     &automation.cwd,
                     worktree,
-                    item,
                 )? {
                     return Err(
                         "The automation session changed before preparation completed.".into(),
@@ -73,7 +68,6 @@ impl Store {
         provider: &str,
         project: &str,
         worktree: Option<&str>,
-        item: Option<&WorkItem>,
     ) -> Result<bool, String> {
         if id < 0 {
             return Ok(false);
@@ -115,16 +109,7 @@ impl Store {
         {
             return Ok(false);
         }
-        {
-            let mut fields = vec![("automation_id", Value::String(automation.into()))];
-            if let Some(item) = item {
-                fields.push((
-                    "linked_work_item_json",
-                    Value::String(super::sessions::encode(item)?),
-                ));
-            }
-            self.shared_patch(id, &fields)?;
-        }
+        self.shared_patch(id, &[("automation_id", Value::String(automation.into()))])?;
         if let Some(tx) = tx {
             tx.commit().map_err(|error| error.to_string())?;
         }
@@ -163,9 +148,6 @@ mod tests {
             worktree_cwd: Some("/project-checkout".into()),
             ..Settings::default()
         };
-        let item =
-            crate::session_groups::parse_github_work_item("https://github.com/acme/app/pull/17")
-                .unwrap();
         let observer = rusqlite::Connection::open(&path).unwrap();
         let table = "sessions";
         let count = || {
@@ -193,7 +175,7 @@ mod tests {
                  END;"
             )).unwrap();
         let error = store
-            .create_automation_session(&service, &due, &settings, Some(&item), now)
+            .create_automation_session(&service, &due, &settings, now)
             .unwrap_err();
         assert!(error.contains("root rejected after session"), "{error}");
         assert_eq!(count(), 0);
@@ -208,7 +190,7 @@ mod tests {
             .execute_batch("DROP TRIGGER reject_prepared_root")
             .unwrap();
         let (session, run) = store
-            .create_automation_session(&service, &due, &settings, Some(&item), now)
+            .create_automation_session(&service, &due, &settings, now)
             .unwrap();
         assert_eq!(count(), 1);
         assert_eq!(session.title, "Atomic automation");
@@ -231,11 +213,11 @@ mod tests {
             settings.worktree_cwd
         );
         assert_eq!(
-            store.bot_session(session.id).unwrap().unwrap().work_item,
-            Some(item)
+            store.bot_session(session.id).unwrap().unwrap().title,
+            automation.name
         );
         assert!(store
-            .create_automation_session(&service, &due, &settings, None, now)
+            .create_automation_session(&service, &due, &settings, now)
             .is_err());
         assert_eq!(count(), 1);
 
@@ -243,11 +225,11 @@ mod tests {
         let mut current = due.clone();
         current.run = run.clone();
         assert!(store
-            .create_automation_session(&peer, &current, &settings, None, now)
+            .create_automation_session(&peer, &current, &settings, now)
             .is_err());
         let other = Store::test(&directory.path().join("other.sqlite")).unwrap();
         assert!(other
-            .create_automation_session(&service, &current, &settings, None, now)
+            .create_automation_session(&service, &current, &settings, now)
             .is_err());
         assert!(other.sessions().unwrap().is_empty());
         assert_eq!(count(), 1);
@@ -259,7 +241,7 @@ mod tests {
         assert_eq!(saved_run().session_id, run.session_id);
         assert_eq!(count(), 1);
         assert!(store
-            .create_automation_session(&successor, &current, &settings, None, now + 1)
+            .create_automation_session(&successor, &current, &settings, now + 1)
             .is_err());
         assert_eq!(count(), 1);
     }
@@ -269,14 +251,7 @@ mod tests {
         let store = Store::test(Path::new(":memory:")).unwrap();
         let session = store.create("codex", "/project").unwrap();
         assert!(store
-            .link_automation_session(
-                session.id,
-                "automation-one",
-                "codex",
-                "/project",
-                None,
-                None
-            )
+            .link_automation_session(session.id, "automation-one", "codex", "/project", None,)
             .unwrap());
         assert!(!store
             .link_automation_session(
@@ -285,7 +260,6 @@ mod tests {
                 "codex",
                 "/project",
                 Some("/different-checkout"),
-                None,
             )
             .unwrap());
         let persisted = store.persisted_session_id(session.id).unwrap();

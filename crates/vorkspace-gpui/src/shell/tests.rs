@@ -1496,11 +1496,7 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent(cx: &mut
     assert_eq!(main.size.height, rail.size.height);
     assert!(tabs.left() >= main.left());
     assert!(visual.debug_bounds("right-panel-frame").is_none());
-    for selector in [
-        "classic-tab-explorer",
-        "classic-tab-changes",
-        "classic-tab-to-dos",
-    ] {
+    for selector in ["classic-tab-explorer", "classic-tab-changes"] {
         assert!(visual.debug_bounds(selector).is_some());
     }
     let session_entity = window
@@ -2213,17 +2209,17 @@ fn sidebar_hover_updates_labels_without_rebuilding_the_chat(cx: &mut TestAppCont
     let root = window.root(cx).unwrap();
     let transcript = root.read_with(cx, |s, cx| s.sessions[&active].read(cx).transcript.clone());
     let before = transcript.read_with(cx, |t, _| t.render_passes);
-    let inbox = gpui::VisualTestContext::from_window(window.into(), cx)
-        .debug_bounds("sidebar-navigation-GitHub")
+    let notes = gpui::VisualTestContext::from_window(window.into(), cx)
+        .debug_bounds("sidebar-navigation-Notes")
         .unwrap();
     cx.update_window(window.into(), |_, w, cx| {
-        w.simulate_mouse_move(inbox.center(), cx)
+        w.simulate_mouse_move(notes.center(), cx)
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
         root.read_with(cx, |s, _| s.sidebar.hover),
-        Some(SidebarNavigation::Connector(Connector::Github))
+        Some(SidebarNavigation::Notes)
     );
     let notes = gpui::VisualTestContext::from_window(window.into(), cx)
         .debug_bounds("sidebar-navigation-Notes")
@@ -3253,11 +3249,7 @@ fn explorer_files_share_the_review_pane_and_dirty_close_can_cancel_or_save(
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
-    window
-        .update(cx, |shell, window, cx| {
-            shell.status_menu_action(status_menu::Action::Quit, window, cx);
-        })
-        .unwrap();
+    cx.cx.update(|cx| cx.dispatch_action(&crate::Quit));
     cx.run_until_parked();
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");

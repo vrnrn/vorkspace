@@ -5,7 +5,6 @@ use std::path::Path;
 use vorkspace_core::bot::{Document, Launch, bridge::Call, files, memory};
 use vorkspace_core::time::now_ms;
 enum Effect {
-    Card(Value),
     None,
     Start(Box<super::host_api::AppStart>),
     Groups(String),
@@ -107,7 +106,6 @@ impl Bots {
             None
         };
         let store = self.store.clone();
-        let refresh_todos = call.action.starts_with("todos.") && call.action != "todos.list";
         let work = cx.background_executor().spawn(async move {
             match permit {
                 Some(permit) => permit.run(|| work(store)),
@@ -117,11 +115,6 @@ impl Bots {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                // Legacy migration and recovery receipts can commit before a
-                // later operation fails. Visible boards must see those writes.
-                if refresh_todos {
-                    crate::todos::changed(cx);
-                }
                 let result = match result {
                     Ok((value, Effect::Start(start))) => {
                         this.publish_start(call, bot_id, value, *start, window, cx);
@@ -132,10 +125,7 @@ impl Bots {
                 let result = result.map(|(value, effect)| {
                     match effect {
                         Effect::None => (),
-                        Effect::Card(value) => {
-                            this.hold_card(call.session, &bot_id, value);
-                            this.save(cx);
-                        }
+
                         Effect::Groups(project) => this.owner.apply_groups(project, cx),
                         Effect::Start(_) => unreachable!(),
                     }
@@ -459,10 +449,6 @@ impl Bots {
                     let Some(view)=view else{self.finish_call(call,Err("Session is outside assigned projects".into()),cx);return;};
                     card["title"]=json!(view.read(cx).summary.title);card["state"]=json!(if view.read(cx).responding(){"Working"}else{"Saved"});
                 }
-                if card["type"]=="pr"{
-                    let cwd=bot.projects.first().cloned().unwrap_or_else(||std::env::var("HOME").unwrap_or_else(|_|".".into()));
-                    self.call_work(call,&actor.id,target,move|_|{let metadata=bot::cards::pull_request(&cwd,card["repo"].as_str(),card["number"].as_u64().unwrap())?;for key in ["title","state","url","isDraft","additions","deletions"]{card[key]=metadata[key].clone();}Ok((card.clone(),Effect::Card(card)))},cx);return;
-                }
                 self.hold_card(call.session,&bot.id,card.clone());self.save(cx);Ok(card)
             }
             "artifacts.write"=>{
@@ -472,26 +458,6 @@ impl Bots {
                     if let Some(m)=self.roster.get_mut(&bot.id){if let Some(old)=m.documents.iter_mut().find(|d|d.id==id){*old=document.clone();}else{m.documents.push(document.clone());}}
                     self.hold_card(call.session,&bot.id,json!({"id":bot::new_id(),"type":"document","documentId":id,"title":document.title,"summary":document.summary}));self.save(cx);Ok(json!(document))
                 }}}
-            }
-            "todos.list"|"todos.add"|"todos.update"|"todos.remove"|"todos.publish"|"todos.reconcile"|"todos.retry"|"todos.reconcileEdit"|"todos.retryEdit"|"todos.discardEdit"|"todos.cancelPublish"=>{
-                let project=match bot.project(input.get("project").and_then(Value::as_str)){
-                    Ok(project)=>project,Err(error)=>{self.finish_call(call,Err(error),cx);return;}
-                };
-                let board=vorkspace_core::todos::TodoBoard::Project(project.clone());
-                let bot_id=bot.id.clone();
-                let unambiguous=bot.projects.len()==1;
-                self.call_work(call,&actor.id,target,move|store|{
-                    // A one-project Bot's old board has one unambiguous owner.
-                    // Multiple-project legacy rows wait for an explicit move
-                    // from the To-dos page, not an incidental list request.
-                    if unambiguous && action!="todos.list" { locked(&store)?.assign_legacy_bot_todos(&bot_id,&project)?; }
-                    let mut result=crate::todos::todo_action(&store,&board,&action,&input)?;
-                    if unambiguous && action=="todos.list" {
-                        let legacy=locked(&store)?.list_todos(&vorkspace_core::todos::TodoBoard::Bot(bot_id.clone()))?;
-                        if let Some(object)=result.as_object_mut(){object.insert("legacyItems".into(),json!(legacy));}
-                    }
-                    Ok((result,Effect::None))
-                },cx);return;
             }
             "soul.read"|"soul.update"|"memory.read"|"memory.search"|"memory.add"|"memory.replace"|"memory.remove"|"habits.list"|"habits.add"|"habits.update"|"habits.run"|"habits.remove"|"worktrees.list"|"worktrees.create"=>{
                 self.call_work(call,&actor.id,target.clone(),move |store| Self::app_storage_action(store, root, target, project, action, input),cx);return;

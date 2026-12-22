@@ -211,7 +211,6 @@ mod tests {
             updated_at: 100,
             archived: false,
             pinned: false,
-            work_item: None,
         };
         let working = Status {
             working: true,

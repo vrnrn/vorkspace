@@ -52,18 +52,12 @@ impl Notes {
     pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
         self.add_tag(cx);
         self.persist(true, cx);
-        self.recording.update(cx, |page, cx| page.flush_note(cx));
     }
 
-    /// Preflight a close before Shell releases this editor entity. Failed note
-    /// writes and unfinished recording saves retain the same draft owner.
+    /// Retain the draft owner while edits or an image write are pending.
     pub(crate) fn prepare_close(&mut self, cx: &mut Context<Self>) -> bool {
         self.flush(cx);
-        if self.dirty || self.image_note.is_some() {
-            return false;
-        }
-        self.recording
-            .update(cx, |page, cx| page.prepare_note_close(cx))
+        !self.dirty && self.image_note.is_none()
     }
 
     pub(super) fn persist(&mut self, finalize: bool, cx: &mut Context<Self>) {

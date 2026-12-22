@@ -8,7 +8,6 @@ pub(super) struct SettingsWrites {
 
 #[derive(Default)]
 struct Pending {
-    values: HashMap<&'static str, Arc<str>>,
     layouts: Option<Arc<WindowLayouts>>,
     definitions: Option<Arc<Saved>>,
 }
@@ -24,14 +23,6 @@ impl Pending {
 }
 
 impl SettingsWrites {
-    fn stage<const N: usize>(&self, values: [(&'static str, String); N]) {
-        self.pending
-            .lock()
-            .unwrap()
-            .values
-            .extend(values.into_iter().map(|(key, value)| (key, value.into())));
-    }
-
     pub(super) fn stage_layouts(&self, layouts: WindowLayouts) {
         self.pending.lock().unwrap().layouts = Some(Arc::new(layouts));
     }
@@ -42,7 +33,7 @@ impl SettingsWrites {
 
     fn has_pending(&self) -> bool {
         let pending = self.pending.lock().unwrap();
-        pending.layouts.is_some() || pending.definitions.is_some() || !pending.values.is_empty()
+        pending.layouts.is_some() || pending.definitions.is_some()
     }
 
     pub(super) fn commit_layouts(
@@ -81,7 +72,7 @@ impl SettingsWrites {
                 .transpose()
                 .map_err(|error| error.to_string())?;
             let store = locked(store)?;
-            let snapshot = {
+            {
                 let pending = self.pending.lock().unwrap();
                 // A newer stage or synchronous commit may have won while
                 // encoding. Recheck under the lock that orders publication.
@@ -90,12 +81,8 @@ impl SettingsWrites {
                 {
                     continue;
                 }
-                pending.values.clone()
-            };
-            let mut values: Vec<_> = snapshot
-                .iter()
-                .map(|(&key, value)| (key, value.as_ref()))
-                .collect();
+            }
+            let mut values = Vec::with_capacity(3);
             if let Some(encoded) = &encoded {
                 values.extend(encoded.iter().map(|(key, value)| (*key, value.as_str())));
             }
@@ -107,11 +94,6 @@ impl SettingsWrites {
             }
             store.save_settings(&values)?;
             let mut pending = self.pending.lock().unwrap();
-            pending.values.retain(|key, current| {
-                !snapshot
-                    .get(key)
-                    .is_some_and(|saved| Arc::ptr_eq(current, saved))
-            });
             if pending.matches_layout(layouts.as_ref()) {
                 pending.layouts = None;
             }
@@ -129,15 +111,6 @@ impl AppCore {
         let store = self.store.clone();
         cx.background_executor()
             .spawn(async move { writes.flush(&store) })
-    }
-
-    pub(super) fn stage_settings<const N: usize>(
-        &mut self,
-        values: [(&'static str, String); N],
-        cx: &mut Context<Self>,
-    ) {
-        self.writes.stage(values);
-        self.flush_settings(cx);
     }
 
     pub(super) fn flush_settings(&mut self, cx: &mut Context<Self>) {

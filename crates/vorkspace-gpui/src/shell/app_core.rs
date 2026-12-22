@@ -14,7 +14,6 @@
 //! Leases name the window that holds them and are re-validated at every
 //! claim: a lease whose window closed is free. A window also releases the lease
 //! when it drops the loaded conversation.
-mod inbox_feed;
 mod layouts;
 mod notifications;
 mod preferences;
@@ -35,7 +34,6 @@ use gpui::{AppContext as _, EventEmitter, WeakEntity};
 use serde::{Deserialize, Serialize};
 
 const STORE_KEY: &str = "vorkspaces";
-const AUTOMATION_EVENTS_KEY: &str = "native-automation-inbox-retries";
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,7 +46,6 @@ struct Saved {
 pub(crate) struct PreparedCore {
     saved: Saved,
     pub(crate) layouts: WindowLayouts,
-    automation_events: HashMap<String, vorkspace_core::inbox::Item>,
     data_dir: Option<std::path::PathBuf>,
     roster: Option<PreparedRoster>,
     reminders: Vec<vorkspace_core::store::Reminder>,
@@ -62,19 +59,9 @@ impl PreparedCore {
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
-        let automation_events = store
-            .setting(AUTOMATION_EVENTS_KEY)
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_str::<Vec<vorkspace_core::inbox::Item>>(&raw).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|item| (item.key(), item))
-            .collect();
         Self {
             saved,
             layouts,
-            automation_events,
             data_dir: store.data_dir().map(std::path::Path::to_path_buf),
             roster: Some(PreparedRoster::read(store)),
             reminders: store.reminders().unwrap_or_default(),
@@ -98,17 +85,11 @@ pub(crate) struct AppCore {
     scheduler: Option<WeakEntity<Shell>>,
     scheduler_clock: Option<gpui::Task<()>>,
     reminders: reminders::ReminderSchedule,
-    pub(super) github_activity: Entity<crate::notifications::github_activity::GithubActivity>,
-    inbox_links: Entity<crate::inbox::SessionLinks>,
-    inbox_feed: Option<Entity<crate::inbox::InboxFeed>>,
-    linked_activity_clock: Option<gpui::Task<()>>,
-    linked_activity_started_at: u64,
     pub(super) notification_permission: crate::notifications::delivery::Permission,
     notification_permission_probe: Option<gpui::Task<()>>,
     notification_clicks: Option<gpui::Task<()>>,
     automation_service: Option<super::automation_runs::ServiceHandle>,
     automation_opening: Option<gpui::Task<()>>,
-    automation_events: HashMap<String, vorkspace_core::inbox::Item>,
     dock_badges: HashMap<u64, usize>,
     idle_protection: HashMap<u64, HashSet<i64>>,
     pub(super) directory: Entity<SessionDirectory>,
@@ -188,7 +169,6 @@ impl AppCore {
         let PreparedCore {
             saved,
             layouts,
-            automation_events,
             data_dir,
             roster,
             reminders,
@@ -218,11 +198,8 @@ impl AppCore {
             None => SharedRoster::install(store.clone(), cx),
         };
         let checkouts = cx.new(|_| crate::git_status::CheckoutCatalog::default());
-        let github_activity = cx.new(|_| Default::default());
-        let inbox_links = cx.new(|_| Default::default());
         let directory = cx.new(|_| SessionDirectory::default());
         let core = cx.new(|cx: &mut Context<AppCore>| {
-            AppCore::observe_linked_activity(&github_activity, cx);
             cx.subscribe(&bot_roster, |core, _, event: &MembershipChanged, cx| {
                 core.reconcile_bots(
                     event.vorkspace.as_deref().unwrap_or_default(),
@@ -249,17 +226,11 @@ impl AppCore {
                 scheduler: None,
                 scheduler_clock: None,
                 reminders: reminders::ReminderSchedule::new(reminders),
-                github_activity,
-                inbox_links,
-                inbox_feed: None,
-                linked_activity_clock: None,
-                linked_activity_started_at: vorkspace_core::time::now_ms(),
                 notification_permission: crate::notifications::delivery::Permission::Unsupported,
                 notification_permission_probe: None,
                 notification_clicks: None,
                 automation_service: None,
                 automation_opening: None,
-                automation_events,
                 dock_badges: HashMap::new(),
                 idle_protection: HashMap::new(),
                 directory,
@@ -528,7 +499,6 @@ impl Shell {
         if self.reconcile_project_admission(&core, cx) {
             self.sync_git(cx);
         }
-        self.sync_inbox_scope(cx);
         self.observations.push(cx.observe(&core, |this, core, cx| {
             let definitions_changed = this.take_shared_vorkspaces(&core, cx);
             if this.take_shared_window_state(&core, cx) || definitions_changed {
@@ -556,7 +526,6 @@ impl Shell {
                 core.keep_visible_agents(window, HashSet::new());
                 if !core.windows.iter().any(|window| window.upgrade().is_some()) {
                     core.scheduler_clock = None;
-                    core.linked_activity_clock = None;
                     core.notification_clicks = None;
                     core.reminders.stop_discovery();
                 }
@@ -645,7 +614,6 @@ impl Shell {
         {
             self.sync_git(cx);
         }
-        self.sync_inbox_scope(cx);
         if let Some(dialog) = self.project_settings.vorkspace_dialog.as_mut() {
             let retargeted = !self
                 .workspace

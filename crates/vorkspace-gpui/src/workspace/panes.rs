@@ -6,7 +6,6 @@ use super::*;
 pub(crate) enum AppPane {
     App(AppView),
     Note(String),
-    ConnectorItem(Box<vorkspace_core::inbox::Item>),
     Bot(String),
     BotDocument { bot: String, document: String },
     Terminal { id: u64, cwd: String },
@@ -22,7 +21,6 @@ impl AppPane {
 
     pub fn same_resource(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::ConnectorItem(a), Self::ConnectorItem(b)) => a.detail_key() == b.detail_key(),
             (Self::Terminal { id: a, .. }, Self::Terminal { id: b, .. }) if *a != 0 => a == b,
             _ => self == other,
         }
@@ -88,13 +86,6 @@ impl Workspace {
                             == vorkspace_core::files::path_key(&worktree))))
             .then_some(id)
         }) {
-            if let (Some(pane), AppPane::ConnectorItem(current)) =
-                (self.app_panes.get_mut(&id), &content)
-                && let AppPane::ConnectorItem(cached) = &mut pane.content
-                && current.updated_ms() >= cached.updated_ms()
-            {
-                *cached = current.clone();
-            }
             return Some(id);
         }
         let id = self.fresh_pane_id()?;
@@ -144,7 +135,6 @@ impl Workspace {
                     cwd.clone(),
                 ),
                 TitleTab::Search => (AppPane::Search, self.project.clone(), self.project.clone()),
-                TitleTab::App(AppView::Inbox) => continue,
                 TitleTab::App(view) => (
                     AppPane::App(*view),
                     self.project.clone(),

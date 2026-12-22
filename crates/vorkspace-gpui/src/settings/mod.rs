@@ -1,7 +1,6 @@
 //! Settings pages, their navigation rail, and page-header actions.
 use vorkspace_ui::radius;
 mod data;
-mod dictation;
 mod keymap;
 #[cfg(test)]
 mod layout_tests;
@@ -42,50 +41,18 @@ pub(crate) struct ArchivedSession {
 }
 
 /// What Settings shows about the workspace around it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SettingsContext {
     pub bots: Vec<BotSetting>,
-    pub vox_error: Option<String>,
-    pub vox_devices: Vec<(String, String)>,
     /// The selected project, or empty outside one.
     pub cwd: String,
     pub project_label: String,
     pub archived: Vec<ArchivedSession>,
     pub archived_projects: Vec<String>,
-    /// Projects the Worktrees, Providers and Inbox pages offer.
+    /// Projects the Worktrees and Providers pages offer.
     pub projects: Vec<(String, String)>,
     pub session_checkouts: Vec<String>,
     pub quick_error: Option<String>,
-    pub inbox_connections: HashMap<String, (bool, String)>,
-    pub inbox_connection_revision: u64,
-    pub inbox_connectors: vorkspace_core::inbox::Connectors,
-    pub data_dir: Option<std::path::PathBuf>,
-    pub jira_filter: vorkspace_core::inbox::JiraFilter,
-    pub jira_projects: Vec<(String, String)>,
-    pub hidden_jira_projects: Vec<String>,
-    pub inbox_bots: vorkspace_core::inbox::BotDefaults,
-}
-impl PartialEq for SettingsContext {
-    fn eq(&self, other: &Self) -> bool {
-        self.vox_error == other.vox_error
-            && self.vox_devices == other.vox_devices
-            && self.bots == other.bots
-            && self.cwd == other.cwd
-            && self.project_label == other.project_label
-            && self.archived == other.archived
-            && self.archived_projects == other.archived_projects
-            && self.projects == other.projects
-            && self.session_checkouts == other.session_checkouts
-            && self.quick_error == other.quick_error
-            && self.inbox_connections == other.inbox_connections
-            && self.inbox_connection_revision == other.inbox_connection_revision
-            && self.inbox_connectors == other.inbox_connectors
-            && self.data_dir == other.data_dir
-            && self.jira_filter == other.jira_filter
-            && self.jira_projects == other.jira_projects
-            && self.hidden_jira_projects == other.hidden_jira_projects
-            && self.inbox_bots == other.inbox_bots
-    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BotSetting {
@@ -100,16 +67,8 @@ pub(crate) struct BotSetting {
 
 pub(crate) enum SettingsEvent {
     WhatsNew,
-    VoxReset,
-    VoxMemory,
     CheckHarnessUpdates,
     NotificationPermission(crate::notifications::delivery::Permission),
-    ManageInboxProvider(String),
-    InboxConnectorEnabled(String, bool),
-    JiraFilter(vorkspace_core::inbox::JiraFilter),
-    JiraProject(String, bool),
-    InboxBot(String, String),
-    RefreshInbox,
     Changed {
         before: Box<Preferences>,
         after: Box<Preferences>,
@@ -252,8 +211,6 @@ pub(crate) struct SettingsView {
     recording_preview: String,
     recorder_focus: FocusHandle,
     recording_error: Option<String>,
-    dictation_words_input: Entity<Input>,
-    dictation_words_error: Option<String>,
     management: Option<management::Editor>,
     management_generation: u64,
     binary_anchors: RefCell<HashMap<vorkspace_core::provider::Kind, AnchorSlot>>,
@@ -270,9 +227,6 @@ pub(crate) struct SettingsView {
     worktree_sizes_task: Option<Task<()>>,
     selected_project: String,
     mcp_filter: String,
-    inbox: pages::InboxState,
-    meeting_editor: Option<pages::connectors::MeetingEditor>,
-    meeting_toggle_error: Option<String>,
     skill_preview: Option<std::path::PathBuf>,
     skill_preview_text: Option<Result<std::sync::Arc<skill_document::DocumentData>, String>>,
     skill_preview_generation: u64,
@@ -296,7 +250,6 @@ impl Focusable for SettingsView {
 }
 
 struct SettingsInputs {
-    dictation_words_input: Entity<Input>,
     search: Entity<Input>,
     keybinding_filter: Entity<Input>,
     accent_custom: Entity<Input>,
@@ -308,11 +261,6 @@ struct SettingsInputs {
 
 impl SettingsInputs {
     fn create(prefs: &Preferences, cx: &mut Context<SettingsView>) -> Self {
-        let dictation_words_input = cx.new(|cx| {
-            let mut input = Input::memory_fact("Custom words", cx);
-            input.set_text(prefs.dictation_words.clone(), cx);
-            input
-        });
         let search = cx.new(|cx| {
             let mut input = Input::field("Search settings", "Search settings", content(0.35), cx);
             input.set_font_size(12.);
@@ -351,7 +299,6 @@ impl SettingsInputs {
             input
         });
         Self {
-            dictation_words_input,
             search,
             keybinding_filter,
             accent_custom,
@@ -363,7 +310,6 @@ impl SettingsInputs {
     }
     fn subscribe(&self, cx: &mut Context<SettingsView>) -> Vec<Subscription> {
         let Self {
-            dictation_words_input,
             search,
             keybinding_filter,
             accent_custom,
@@ -373,10 +319,6 @@ impl SettingsInputs {
             ..
         } = self;
         let mut subscriptions = vec![
-            cx.subscribe(dictation_words_input, |this, _, _: &input::Changed, cx| {
-                this.dictation_words_error = None;
-                cx.notify();
-            }),
             cx.subscribe(model_filter, |this, _, _: &input::Changed, cx| {
                 this.model_active = None;
                 this.model_scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -416,7 +358,7 @@ impl SettingsInputs {
         ];
         if let Some(center) = crate::accounts::get(cx) {
             subscriptions.push(cx.observe(&center, |this, _, cx| {
-                if matches!(this.section, Section::Providers | Section::Notes) {
+                if matches!(this.section, Section::Providers) {
                     this.load_catalogs(false, cx);
                 }
                 cx.notify();
@@ -447,12 +389,9 @@ impl SettingsView {
         if let Some(center) = crate::accounts::get(cx) {
             center.update(cx, |center, _| center.hide_emails());
         }
-        let helper = crate::background_helper::ensure(cx);
-        cx.observe(&helper, |_, _, cx| cx.notify()).detach();
         let inputs = SettingsInputs::create(&prefs, cx);
         let subscriptions = inputs.subscribe(cx);
         let SettingsInputs {
-            dictation_words_input,
             search,
             keybinding_filter,
             accent_custom,
@@ -497,8 +436,6 @@ impl SettingsView {
             recording_preview: String::new(),
             recorder_focus: cx.focus_handle(),
             recording_error: None,
-            dictation_words_input,
-            dictation_words_error: None,
             management: None,
             management_generation: 0,
             binary_anchors: RefCell::default(),
@@ -515,9 +452,6 @@ impl SettingsView {
             worktree_sizes_task: None,
             selected_project,
             mcp_filter: "all".into(),
-            inbox: pages::InboxState::default(),
-            meeting_editor: None,
-            meeting_toggle_error: None,
             skill_preview: None,
             skill_preview_text: None,
             skill_preview_generation: 0,
@@ -551,7 +485,7 @@ impl SettingsView {
     fn discovery_page(section: Section) -> Option<data::DiscoveryPage> {
         use data::DiscoveryPage;
         match section {
-            Section::Providers | Section::Notes => Some(DiscoveryPage::Providers),
+            Section::Providers => Some(DiscoveryPage::Providers),
             Section::Skills => Some(DiscoveryPage::Skills),
             Section::Mcp => Some(DiscoveryPage::Mcp),
             Section::Worktrees => Some(DiscoveryPage::Worktrees),
@@ -669,75 +603,25 @@ impl SettingsView {
     }
     pub(crate) fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
-            let navigation_changed = ["github", "gitlab", "jira"].into_iter().any(|provider| {
-                self.ctx.inbox_connectors.enabled(provider)
-                    != ctx.inbox_connectors.enabled(provider)
-            });
-            if self.ctx.inbox_connection_revision != ctx.inbox_connection_revision
-                || self.ctx.inbox_connectors != ctx.inbox_connectors
-            {
-                self.inbox.revision += 1;
-            }
             self.ctx = ctx;
-            if navigation_changed {
-                self.select_section(self.section, cx);
-                self.search_active = 0;
-            }
             cx.notify();
         }
     }
     pub(crate) fn set_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
         if &self.prefs != prefs {
-            let navigation_changed =
-                self.prefs.notes != prefs.notes || self.prefs.todos != prefs.todos;
-            if self.dictation_words_input.read(cx).content.as_ref() == self.prefs.dictation_words
-                && self.prefs.dictation_words != prefs.dictation_words
-            {
-                self.dictation_words_input.update(cx, |input, cx| {
-                    input.set_text(prefs.dictation_words.clone(), cx)
-                });
-            }
             self.prefs = prefs.clone();
-            if navigation_changed {
-                self.select_section(self.section, cx);
-                self.search_active = 0;
-            }
             self.notification_deadline(cx);
             cx.notify();
         }
     }
-    fn section_available(&self, section: Section) -> bool {
-        match section {
-            Section::Github => self.ctx.inbox_connectors.enabled("github"),
-            Section::Gitlab => self.ctx.inbox_connectors.enabled("gitlab"),
-            Section::Jira => self.ctx.inbox_connectors.enabled("jira"),
-            Section::Notes => self.prefs.notes,
-            Section::Todos => self.prefs.todos,
-            _ => true,
-        }
-    }
-    pub(crate) fn visible_sections(&self) -> Vec<Section> {
-        Section::ALL
-            .into_iter()
-            .filter(|section| self.section_available(*section))
-            .collect()
-    }
     fn search_results(&self) -> Vec<model::SearchResult> {
         model::search(&self.search_query)
-            .into_iter()
-            .filter(|result| self.section_available(result.section))
-            .collect()
     }
     pub(crate) fn section(&self) -> Section {
         self.section
     }
 
     pub(crate) fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        let section = if self.section_available(section) {
-            section
-        } else {
-            Section::Connectors
-        };
         if self.section != section {
             let previous_discovery = Self::discovery_page(self.section);
             if let Some(center) = crate::accounts::get(cx) {
@@ -748,8 +632,6 @@ impl SettingsView {
             self.section = section;
             if Self::discovery_page(section) != previous_discovery {
                 self.refresh(cx);
-            } else if matches!(section, Section::Providers | Section::Notes) {
-                self.load_catalogs(false, cx);
             }
             self.select_open = None;
             self.models_open = None;
@@ -1146,7 +1028,6 @@ impl SettingsView {
 /// SettingsNav: the rail body while Settings is open.
 pub(crate) fn nav(
     section: Section,
-    visible: &[Section],
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
     back: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -1158,7 +1039,7 @@ pub(crate) fn nav(
         .size_full()
         .flex()
         .flex_col()
-        .child(nav_sections(section, visible, select))
+        .child(nav_sections(section, select))
         .child(
             div()
                 .flex_shrink_0()
@@ -1182,7 +1063,6 @@ pub(crate) fn nav(
 
 fn nav_sections(
     section: Section,
-    visible: &[Section],
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     div()
@@ -1198,11 +1078,9 @@ fn nav_sections(
             let order: Vec<Section> = model::GROUPS
                 .iter()
                 .flat_map(|(_, sections)| sections.iter())
-                .filter(|item| visible.contains(item))
                 .copied()
                 .collect();
             let selected = order.iter().position(|item| *item == section);
-            let visible = visible.to_vec();
             vorkspace_ui::glide::GlideList::new(
                 "settings-nav-glide",
                 selected,
@@ -1228,26 +1106,22 @@ fn nav_sections(
                                         .text_color(content(0.35))
                                         .child(*group),
                                 )
-                                .children(
-                                    sections.iter().filter(|item| visible.contains(item)).map(
-                                        |&item| {
-                                            let select = select.clone();
-                                            let index = order
-                                                .iter()
-                                                .position(|other| *other == item)
-                                                .unwrap_or(usize::MAX);
-                                            nav_row(
-                                                format!("settings-nav-{}", item.id()).into(),
-                                                item.label(),
-                                                item.icon(),
-                                                item == section,
-                                                ready,
-                                            )
-                                            .child(glide.probe(index))
-                                            .on_click(move |_, window, cx| select(item, window, cx))
-                                        },
-                                    ),
-                                )
+                                .children(sections.iter().map(|&item| {
+                                    let select = select.clone();
+                                    let index = order
+                                        .iter()
+                                        .position(|other| *other == item)
+                                        .unwrap_or(usize::MAX);
+                                    nav_row(
+                                        format!("settings-nav-{}", item.id()).into(),
+                                        item.label(),
+                                        item.icon(),
+                                        item == section,
+                                        ready,
+                                    )
+                                    .child(glide.probe(index))
+                                    .on_click(move |_, window, cx| select(item, window, cx))
+                                }))
                                 .into_any_element()
                         })
                         .collect()

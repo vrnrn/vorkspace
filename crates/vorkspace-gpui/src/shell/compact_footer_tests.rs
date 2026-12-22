@@ -4,7 +4,7 @@ use crate::{
     accounts::Key, popover::AnchorSlot, resource_pressure::ResourceMonitor,
     usage_footer::UsageFooter,
 };
-use gpui::{TestAppContext, VisualTestContext, WindowHandle, size};
+use gpui::{TestAppContext, VisualTestContext, WindowHandle, rgb, size};
 use std::time::{Duration, Instant};
 use vorkspace_core::{store::Store, usage::Snapshot};
 

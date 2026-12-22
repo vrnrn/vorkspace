@@ -87,33 +87,14 @@ impl Notes {
     }
 
     fn shareable_note(&self, cx: &App) -> Option<Note> {
-        let mut note = self.draft(cx)?;
-        if self.show_recording {
-            let recording = self.recording.read(cx);
-            if !recording.is_for_note(&note.id) {
-                return None;
-            }
-            note.body = recording.selected_text()?.to_owned();
-        }
+        let note = self.draft(cx)?;
         (!note.body.trim().is_empty()).then_some(note)
     }
 
     fn detail(&self, note: &Note, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let source = note.source_session_id.clone();
-        let attached = self.recordings.contains_key(&note.id);
-        let recording_ready = self.recording.read(cx).is_for_note(&note.id);
-        let can_add = if self.show_recording {
-            recording_ready
-                && self
-                    .recording
-                    .read(cx)
-                    .selected_text()
-                    .is_some_and(|text| !text.trim().is_empty())
-        } else {
-            !self.body.read(cx).content.trim().is_empty()
-        };
-        let can_delete = self.image_note.as_ref() != Some(&note.id)
-            && (!attached || (recording_ready && self.recording.read(cx).can_delete_note()));
+        let can_add = !self.body.read(cx).content.trim().is_empty();
+        let can_delete = self.image_note.as_ref() != Some(&note.id);
         let open_tab = self.pinned.is_none();
         let tab_note_id = note.id.clone();
         let project = page::action("note-move-project", "Move note to project", true)
@@ -267,14 +248,7 @@ impl Notes {
                         )
                     }),
             );
-        let actions = if recording_ready {
-            self.recording.update(cx, |page, cx| {
-                page.note_controls(actions.into_any_element(), self.show_recording, cx)
-            })
-        } else {
-            actions.into_any_element()
-        };
-        let tabs = self.detail_tabs(attached, cx);
+        let tabs = self.detail_tabs(cx);
         let editor = self.detail_editor(cx);
         div()
             .id("note-detail")
@@ -335,16 +309,12 @@ impl Notes {
                             .child(actions),
                     )
                     .child(tabs)
-                    .child(if self.show_recording && recording_ready {
-                        self.recording.read(cx).note_content()
-                    } else {
-                        editor.into_any_element()
-                    }),
+                    .child(editor),
             )
             .into_any_element()
     }
 
-    fn detail_tabs(&self, attached: bool, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn detail_tabs(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         div()
             .id("note-sections")
             .role(Role::TabList)
@@ -364,14 +334,11 @@ impl Notes {
                             "note-preview"
                         },
                         label,
-                        !self.show_recording && self.source == source,
+                        self.source == source,
                     )
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.source = source;
-                        this.show_recording = false;
-                        this.recording
-                            .update(cx, |page, cx| page.hide_note_content(cx));
                         if let Some(id) = &this.selected {
                             this.modes.insert(id.clone(), source);
                         }
@@ -385,33 +352,6 @@ impl Notes {
                     }))
                 }),
             )
-            .when(attached, |d| {
-                d.children(
-                    [(false, "Summary"), (true, "Transcript")].map(|(transcript, label)| {
-                        page::tab(
-                            if transcript {
-                                "note-transcript"
-                            } else {
-                                "note-summary"
-                            },
-                            label,
-                            self.show_recording
-                                && self.recording.read(cx).transcript_selected() == transcript,
-                        )
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.flush(cx);
-                            if this.dirty {
-                                return;
-                            }
-                            this.show_recording = true;
-                            this.recording
-                                .update(cx, |page, cx| page.note_section(transcript, cx));
-                            cx.notify();
-                        }))
-                    }),
-                )
-            })
     }
 
     fn detail_editor(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
@@ -584,9 +524,6 @@ impl Notes {
                                         .items_center()
                                         .gap_2()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .when(self.recordings.contains_key(&note.id), |d| {
-                                            d.child(icon("mic", page::ICON_SIZE))
-                                        })
                                         .child(div().flex_1().min_w_0().truncate().child(
                                             if note.title.is_empty() {
                                                 "Untitled".into()
@@ -696,16 +633,6 @@ impl gpui::Render for Notes {
         let show_list =
             self.pinned.is_none() && (!narrow || self.show_list || self.selected.is_none());
         let show_detail = self.pinned.is_some() || !narrow || !show_list;
-        if show_detail
-            && self.show_recording
-            && self
-                .selected
-                .as_deref()
-                .is_some_and(|id| self.recording.read(cx).is_for_note(id))
-        {
-            self.recording
-                .update(cx, |page, cx| page.focus_pending(window, cx));
-        }
         let list = show_list.then(|| self.library(narrow, cx));
         let detail = show_detail.then(|| {
             if let Some(note) = self.selected_note() {

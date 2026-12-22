@@ -91,7 +91,7 @@ fn terminal_is_not_a_sidebar_item_and_a_plain_new_tab_click_opens_a_session(
     let options = visual.debug_bounds("sidebar-options").unwrap();
     visual.simulate_click(options.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("menu-action-sidebar-github").is_some());
+    assert!(visual.debug_bounds("menu-action-sidebar-notes").is_some());
     assert!(
         visual
             .debug_bounds("menu-action-sidebar-terminal")
@@ -498,20 +498,20 @@ fn terminal_tabs_restore_duplicate_cwd_identity_order_and_fresh_lazy_shells(
     let (window, _, _) = super::super::tests::window(cx);
     let (saved, store, first, second, old) = window
         .update(cx, |shell, w, cx| {
-            shell.open_connector(Connector::Github, w, cx);
-            let connector = shell.pages.connector_pages[&Connector::Github].clone();
-            shell.open_connector(Connector::Github, w, cx);
-            assert_eq!(shell.pages.connector_pages[&Connector::Github], connector);
-            let connector_pane = shell.workspace.active.unwrap();
+            shell.open_notes(w, cx);
+            let page = shell.page_tabs.notes.clone();
+            shell.open_notes(w, cx);
+            assert_eq!(shell.page_tabs.notes, page);
+            let notes_pane = shell.workspace.active.unwrap();
             assert_eq!(
                 shell
                     .workspace
                     .title_order
                     .iter()
-                    .filter(|tab| **tab == TitleTab::Workspace(connector_pane))
+                    .filter(|tab| **tab == TitleTab::Workspace(notes_pane))
                     .count(),
                 1,
-                "opening a connector twice reuses its tab"
+                "opening Notes twice reuses its tab"
             );
             shell.open_terminal_tab(w, cx);
             let first = shell.active_title_tab(cx).unwrap();
@@ -588,7 +588,7 @@ fn terminal_tabs_restore_duplicate_cwd_identity_order_and_fresh_lazy_shells(
             let newest = shell.active_title_tab(cx).unwrap();
             assert_ne!(newest, first);
             assert_ne!(newest, second);
-            assert_eq!(shell.workspace.title_order.iter().filter(|tab| matches!(tab, TitleTab::Workspace(id) if matches!(shell.workspace.app_panes.get(id).map(|pane| &pane.content), Some(AppPane::App(app_views::AppView::Connector(Connector::Github)))))).count(), 1);
+            assert_eq!(shell.workspace.title_order.iter().filter(|tab| matches!(tab, TitleTab::Workspace(id) if matches!(shell.workspace.app_panes.get(id).map(|pane| &pane.content), Some(AppPane::App(app_views::AppView::Notes))))).count(), 1);
         })
         .unwrap();
 }

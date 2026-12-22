@@ -347,9 +347,7 @@ impl Conversation {
         self.transcript
             .update(cx, |t, cx| t.set_pending(pending, cx));
     }
-    pub(crate) fn voice_composer_ready(&self) -> bool {
-        !self.user_read_only() && self.history_ready() && !self.account_switching
-    }
+
     pub(crate) fn bot_ready(&self, cx: &App) -> bool {
         self.history_ready()
             && !self.turn_in_flight()
@@ -482,7 +480,7 @@ impl Conversation {
             return Ok(());
         }
         // Row offsets are merely hints. Card IDs and the captured value own
-        // refresh identity, including PR metadata fetched before a later edit.
+        // refresh identity when a newer edit arrives.
         let current = card_at(self.transcript.read(cx).source_rows(), index, id);
         if current.as_ref().map(|(_, card)| card) != Some(&expected)
             || value["id"].as_str() != Some(id)

@@ -663,7 +663,6 @@ impl Store {
                 ("has_user_message", user_presence.as_str()),
                 ("archived", "0"),
                 ("pinned", "0"),
-                ("linked_work_item_json", "NULL"),
                 ("sidebar_hidden", "0"),
             ]
             .into_iter()
@@ -675,6 +674,7 @@ impl Store {
             " INDEXED BY sessions_cwd_cover_idx"
         } else { "" };
         let mut filters = vec!["1=1".to_string()];
+        // Older databases can contain private Inbox conversations.
         if self.shared.columns.contains("inbox_ask") {
             filters.push("id NOT IN (SELECT id FROM sessions WHERE inbox_ask IS NOT NULL)".into());
         }
@@ -692,7 +692,7 @@ impl Store {
         while let Some(row) = sql(rows.next())? {
             let original: String = sql(row.get(0))?;
             let id = self.shared_register(&original)?;
-            if sql(row.get::<_, bool>(10))? {
+            if sql(row.get::<_, bool>(9))? {
                 hidden.insert(id);
             }
             originals.insert(id, original);
@@ -706,7 +706,6 @@ impl Store {
                 has_messages: sql(row.get(6))?,
                 archived: sql(row.get(7))?,
                 pinned: sql(row.get(8))?,
-                work_item: sql(row.get::<_, Option<String>>(9))?.and_then(|raw| parse(&raw).ok()),
             });
         }
         // Keep the source sidebar's compatibility exception for hidden
@@ -748,7 +747,6 @@ impl Store {
             updated_at: now as u64,
             archived: false,
             pinned: false,
-            work_item: None,
         })
     }
     /// Add native turn receipts to their original saved prompt objects.

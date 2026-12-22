@@ -46,8 +46,6 @@ const SURFACES: &[(&str, Open)] = &[
         shell.select_classic_sidebar(SidebarTab::Graph, window, cx)
     }),
     ("notes", |shell, window, cx| shell.open_notes(window, cx)),
-    ("todos", |shell, window, cx| shell.open_todos(window, cx)),
-    ("inbox", |shell, window, cx| shell.open_inbox(window, cx)),
     ("automations", |shell, window, cx| {
         shell.open_automations(window, cx)
     }),

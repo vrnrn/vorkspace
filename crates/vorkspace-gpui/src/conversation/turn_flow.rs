@@ -271,9 +271,6 @@ impl Conversation {
                 return;
             }
         }
-        if self.prepare_ticket_context(cx) {
-            return;
-        }
         self.submit_turn_input(cx);
     }
 
@@ -474,7 +471,6 @@ impl Conversation {
         let mut composer_origin = None;
         match source {
             PromptSource::Composer { origin } => {
-                settings.ticket_context = self.ticket_context.ready.take().map(Into::into);
                 settings.attachments = self.attachments.clone();
                 composer_origin = Some(origin);
             }

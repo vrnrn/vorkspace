@@ -26,15 +26,11 @@ Closing the window keeps the app running in the menu bar, and clicking its Dock 
 
 Changing a setting or choosing a model updates the shared preferences once. Other windows pick up the change and keep their own zoom. If two windows change different settings, both choices are saved.
 
-Open Bots in the main app window. Click the macOS menu bar icon or press ⌘⇧C to find recently copied text and images. Search finds text; image thumbnails show what you copied. Hover over an image for one second to show its larger preview; moving away hides that pane. Choosing an item puts its original contents back on the clipboard, ready for your usual Paste command. New meeting and Settings are also in this menu. New meeting opens a blank note with recording controls. During recording, Stop recording replaces New meeting. Quick Composer still has its global shortcut.
+Open Bots in the main window. Closing the last window hides it. Click the Dock icon to return, or use your Quick Composer shortcut to start a message. Use Quit to exit the app.
 
-Clipboard history keeps at most 50 items in memory. A small helper app keeps it running after you quit vorkspace, so copies keep being saved and ⌘⇧C keeps working. History disappears when you choose Quit in the clipboard menu, turn it off, log out, or update the app. After logging out, it starts again the next time you open vorkspace. When clipboard history and dictation are off and no note is recording, clicking the app's menu bar icon brings the window back. Clipboard history also has a memory limit, so large images can make older items leave sooner. Very large copies are skipped. Clear history removes the app's saved copies and leaves your current system clipboard alone. Turning clipboard history off in the Clipboard group in General settings clears it and stops watching for copies. When history is off, the helper’s menu shows New meeting (or Stop recording), Settings and Quit. Search looks flat until you click or begin typing in it. Password-manager copies marked private are ignored.
+Rust translates desktop Copilot requests. Small JavaScript helpers handle editor language tools. Their working time is limited, and time spent waiting for other apps does not count against it. The app draws Notes and Markdown previews directly. HTML previews run in a separate browser view and cannot send commands to the app.
 
-The app checks whether the clipboard changed twice a second. It makes small image previews in the background, one at a time, and never saves a clipboard history file.
-
-Rust controls Vox calls and translates desktop Copilot requests. Small JavaScript helpers handle editor language tools and voice audio. The editor helpers get a limited amount of working time, and time spent waiting while other apps keep the computer busy does not count against it. Empty conversations show the composer, and session titles stay still. Notes, recordings and their summaries are drawn by the app itself. Vox audio and HTML previews use separate browser surfaces, and HTML previews cannot send commands to the app.
-
-Notes, Automations, connector pages, Todos and Search share [one compact design](native-pages.md). The same controls use the same sizes and colors. Narrow windows keep navigation usable without throwing away the selected item or unfinished text.
+Notes, Automations and Search share [one compact design](native-pages.md). The same controls use the same sizes and colors. Narrow windows keep navigation usable without throwing away the selected item or unfinished text.
 
 The [repository map](repository.md) shows where each part lives. Embedded helper code has its own folder; the scripts folder contains developer tools.
 
@@ -64,7 +60,7 @@ Side questions keep their own replies and unfinished drafts. You can switch betw
 
 Long indexed Bot chats opened from the Bot panel first show their newest messages. Scroll up or choose Load earlier messages to read older parts without losing your place. If the saved chat changes elsewhere, the app reloads it when you request another page; if loading fails temporarily, you can retry. Before a Bot runs or a message changes, the app loads the complete chat so older messages stay safe. Other kinds of history keep their existing loading behavior.
 
-Bots, sessions, terminals, notes, GitHub/GitLab/Jira items, Search, Automations and To-dos open in tabs. Different notes and items can stay open independently. Opening the same item again takes you back to its existing tab and unfinished work.
+Bots, sessions, terminals, notes, Search and Automations open in tabs. Each open note has its own tab. Reopening a note takes you back to its unfinished work.
 
 Click a project to return to its workspace.
 
@@ -78,7 +74,7 @@ When an agent mentions a file, clicking it opens that file. If the agent wrote a
 
 Corners follow the same size-based pattern throughout the app: small controls have tighter curves, while cards, menus and floating panels have softer corners. Highlights and borders follow the shape of the item they belong to. Native Mac window corners, circular buttons and Bot faces keep their own shapes.
 
-Sidebar rows and top tabs have simple rounded highlights when hovered or selected. Those highlights stay separate from the curved pane edges. Explorer, Changes and To-dos sit beside the rail on the left; your sessions are listed in the rail itself. When the rail is folded down to icons it keeps the same order: your vorkspace, the navigation icons, every Bot, and a Sessions button that unfolds the rail. The compact rail and top navigation use one continuous background. [Project to-dos](todos.md) work on their own without GitHub; linking them to GitHub issues is optional. Bots use those project boards too.
+Sidebar rows and top tabs have simple rounded highlights when hovered or selected. Those highlights stay separate from the curved pane edges. Explorer and Changes sit beside the rail on the left. The rail lists your sessions. When the rail is folded down to icons it keeps the same order: your vorkspace, the navigation icons, every Bot, and a Sessions button that unfolds the rail. The compact rail and top navigation use one continuous background.
 
 Hold Command and click the **+** in a project's tab bar to open a new terminal, starting in your selected project or worktree folder. A plain click, or ⌘T, starts a session instead. You can keep several independent shells in the same folder. The [Ghostty terminal engine](terminal.md) understands their output and keyboard input; Vorkspace draws the terminal inside the app. Click a terminal tab at the top to return to that exact shell. Switching tabs keeps its output and commands running; selecting a different folder never moves an existing shell. Closing its tab ends only that shell, with a warning if a command is running. After quitting and reopening the app, saved terminal tabs start new shells in their saved starting folders when selected. Running programs and old terminal output do not survive quitting. The smaller terminal dock and its shortcuts still work separately.
 
@@ -95,8 +91,6 @@ Panels reuse saved drawing work while nothing changes. When a sidebar starts ope
 The app works with VoiceOver and the keyboard. VoiceOver says when a session finishes or needs you, Tab reaches tabs and the main buttons, and spinners stop when Reduce Motion is on.
 
 Each Mac window remembers which mouse pointer it should show. It updates the pointer straight away and puts it back if macOS resets it. Web and video panes are drawn by macOS itself, so whenever one moves, hides, or appears, the window recalculates where its own pointer rules apply.
-
-The background app is named **vorkspace helper**. It remains available after the main app quits while clipboard history or dictation is enabled. It also runs during meeting recordings and sends recording updates and transcript text to the main app. Clipboard history stays in the helper.
 
 Optional [Codebase Memory](codebase.md) uses a local helper engine to map a project’s symbols and calls. The app decides which projects may use it, keeps each checkout separate, and stops the work when you disable it.
 

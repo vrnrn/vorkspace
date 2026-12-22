@@ -1,19 +1,7 @@
 use super::*;
 
-fn item(provider: &str, number: i64, title: &str) -> vorkspace_core::inbox::Item {
-    vorkspace_core::inbox::Item {
-        provider: provider.into(),
-        kind: "issue".into(),
-        repo: "team/repo".into(),
-        number,
-        title: title.into(),
-        updated_at: "2026-11-01T10:00:00Z".into(),
-        ..Default::default()
-    }
-}
-
 #[test]
-fn app_and_review_panes_share_negative_ids_and_items_keep_resource_identity() {
+fn app_and_review_panes_share_negative_ids_and_keep_resource_identity() {
     let mut workspace = Workspace::default();
     workspace.review_owners.insert(-1, 17);
     let note = workspace
@@ -24,45 +12,6 @@ fn app_and_review_panes_share_negative_ids_and_items_keep_resource_identity() {
         )
         .unwrap();
     assert_eq!(note, -2);
-    let first = workspace
-        .app_pane(
-            AppPane::ConnectorItem(Box::new(item("github", 41, "Original title"))),
-            "/work".into(),
-            "/work".into(),
-        )
-        .unwrap();
-    let same = workspace
-        .app_pane(
-            AppPane::ConnectorItem(Box::new(vorkspace_core::inbox::Item {
-                title: "Updated title".into(),
-                updated_at: "2026-11-02T10:00:00Z".into(),
-                ..item("github", 41, "Original title")
-            })),
-            "/another".into(),
-            "/another".into(),
-        )
-        .unwrap();
-    assert_eq!(same, first);
-    let AppPane::ConnectorItem(current) = &workspace.app_panes[&first].content else {
-        panic!("connector descriptor lost its item");
-    };
-    assert_eq!(current.title, "Updated title");
-    let second = workspace
-        .app_pane(
-            AppPane::ConnectorItem(Box::new(item("github", 42, "Another issue"))),
-            "/work".into(),
-            "/work".into(),
-        )
-        .unwrap();
-    let other_provider = workspace
-        .app_pane(
-            AppPane::ConnectorItem(Box::new(item("gitlab", 41, "Other provider"))),
-            "/work".into(),
-            "/work".into(),
-        )
-        .unwrap();
-    assert_ne!(first, second);
-    assert_ne!(first, other_provider);
     let document = AppPane::BotDocument {
         bot: "bot-a".into(),
         document: "doc-a".into(),
@@ -148,7 +97,15 @@ fn mixed_session_note_bot_terminal_and_document_layout_survives_restore() {
     workspace
         .scope_focus
         .insert("stale".into(), TitleTab::Workspace(-999));
-    let saved = serde_json::to_string(&workspace).unwrap();
+    let mut saved = serde_json::to_value(&workspace).unwrap();
+    saved["title_order"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"App": "Todos"}));
+    saved["scope_focus"]["obsolete"] = serde_json::json!({"App": {"Connector":"github"}});
+    saved["app_panes"]["-789"] =
+        serde_json::json!({"content":{"App":"Todos"},"project":"/work","worktree":"/work"});
+    let saved = saved.to_string();
     let mut restored = Workspace::restore(Some(&saved), &[(17, "/work".into())], "/work");
     assert_eq!(restored.tabs, [17]);
     assert_eq!(restored.title_order, [TitleTab::Workspace(17)]);
@@ -157,6 +114,8 @@ fn mixed_session_note_bot_terminal_and_document_layout_survives_restore() {
     assert_eq!(restored.tab_focus(17), document);
     assert_eq!(restored.scope_focus["/work"], TitleTab::Workspace(17));
     assert!(!restored.scope_focus.contains_key("stale"));
+    assert!(!restored.scope_focus.contains_key("obsolete"));
+    assert!(!restored.app_panes.contains_key(&-789));
     assert!(restored.session_for_pane(note).is_none());
     assert_eq!(restored.session_for_pane(17), Some(17));
 

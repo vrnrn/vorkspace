@@ -4,7 +4,7 @@ use super::{Bot, Message, Peer, Roster};
 /// How many Bot-to-Bot forwards a request may take before it stops.
 pub const MAX_HOPS: u8 = 4;
 
-/// A Bot by ID, name or mascot, as agents and voice commands refer to it.
+/// A Bot by ID, name or mascot, as agents refer to it.
 pub fn resolve<'a>(roster: &'a Roster, query: &str) -> Result<&'a Bot, String> {
     if let Some(bot) = roster.get(query) {
         return Ok(bot);

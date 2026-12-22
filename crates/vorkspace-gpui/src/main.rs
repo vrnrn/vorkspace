@@ -4,7 +4,6 @@ mod app_menu;
 mod assets;
 mod automations;
 mod avatar;
-mod background_helper;
 mod background_settings;
 mod bot_header;
 mod bots;
@@ -24,11 +23,9 @@ mod framework_tests;
 mod git_status;
 mod git_tools;
 mod image_lightbox;
-mod inbox;
 mod input;
 mod launch;
 mod markdown;
-mod meetings;
 mod menu_bar;
 #[cfg(test)]
 mod metal_tests;
@@ -52,11 +49,9 @@ mod shell;
 mod sound;
 mod syntax;
 mod terminal;
-mod todos;
 mod transcript;
 mod usage_footer;
 mod visuals;
-mod vox;
 mod workspace;
 
 use gpui::{
@@ -88,13 +83,8 @@ fn request_exit(exit: Exit, cx: &mut App) {
         return;
     }
     cx.set_global(exit);
-    if matches!(exit, Exit::Quit) {
-        background_helper::app_quitting(cx);
-    }
-    let voice = vox::shutdown(cx);
     let codebase = codebase::service(cx).ok();
     cx.spawn(async move |cx| {
-        voice.await;
         cx.background_executor()
             .spawn(async move {
                 if let Some(service) = codebase {
@@ -229,7 +219,7 @@ fn restore_workspace_windows(
         let cwd = if explicit_cwd && Some(entry.id) == layouts.focused {
             fallback.cwd.clone()
         } else {
-            serde_json::from_str::<workspace::Workspace>(&entry.workspace)
+            workspace::Workspace::decode(&entry.workspace)
                 .map(|workspace| workspace.project)
                 .unwrap_or_else(|_| fallback.cwd.clone())
         };
@@ -261,11 +251,6 @@ fn restore_workspace_windows(
 }
 
 fn main() {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("VORKSPACE_VOX_PREVIEW").is_some() {
-        vox::preview::run();
-        return;
-    }
     let Some(launch::Startup {
         db,
         sessions,

@@ -25,7 +25,6 @@ pub use commands::{
 mod attachments;
 mod claude;
 mod codex;
-mod codex_text;
 mod compaction;
 mod follow_up;
 mod frames;
@@ -50,13 +49,9 @@ mod questions;
 mod rewind;
 mod runner;
 mod tasks;
-mod text_output;
 pub use rewind::{prepare_rewind, supports_rewind, PreparedRewind, RewindError};
 pub(crate) use runner::catalog_for;
-pub use runner::{
-    run, run_restricted_text, run_text, run_text_with_timeout, run_with_controls,
-    supports_text_only,
-};
+pub use runner::{run, run_text, run_with_controls};
 use runner::{run_operation, Operation};
 #[cfg(test)]
 mod text_tests;
@@ -189,7 +184,6 @@ struct Protocol {
     visible_question: Option<String>,
     async_question_items: std::collections::HashSet<String>,
     async_answers: HashMap<String, (Value, String, Value, crate::agent::Question)>,
-    restricted_output: Option<text_output::Output>,
 }
 impl Protocol {
     fn new(request: Request) -> Self {
@@ -230,13 +224,9 @@ impl Protocol {
             visible_question: None,
             async_question_items: Default::default(),
             async_answers: HashMap::new(),
-            restricted_output: None,
         }
     }
     fn text(&mut self, key: &str, text: &str, snapshot: bool, events: &mut Vec<Event>) {
-        if self.restricted_output.is_some() {
-            return;
-        }
         let already = self.emitted.entry(key.to_owned()).or_default();
         let text = if snapshot {
             snapshot_remainder(already, text)
@@ -276,9 +266,6 @@ impl Protocol {
         let mut activity_events = Vec::new();
         if self.activity(&v, &mut activity_events) {
             return Ok(activity_events.into());
-        }
-        if let Some(output) = &mut self.restricted_output {
-            output.receive(&v)?;
         }
         if let Some(events) = self.steer_response(&v) {
             return Ok(events.into());

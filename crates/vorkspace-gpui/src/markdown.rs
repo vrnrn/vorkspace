@@ -4,7 +4,7 @@ mod accessibility;
 mod document;
 mod search;
 use crate::syntax::HighlightedDocument;
-pub(crate) use document::{Document, document_row};
+pub(crate) use document::Document;
 use gpui::Window;
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::automations::{claim_inbox_events, claim_inbox_events_retry, AutomationTrigger};
+use crate::automations::AutomationTrigger;
 use chrono::{Local, TimeZone};
 
 fn local_at(value: &str) -> i64 {
@@ -19,19 +19,6 @@ fn save(service: &mut Service, triggers: Vec<AutomationTrigger>) -> Automation {
     service
         .save_definition(draft, DefinitionRevision::New)
         .unwrap()
-}
-fn item(number: i64) -> crate::inbox::Item {
-    crate::inbox::Item {
-        provider: "github".into(),
-        kind: "pr".into(),
-        repo: "acme/app".into(),
-        project_path: "/repo".into(),
-        number,
-        title: format!("Change {number}"),
-        url: format!("https://github.com/acme/app/pull/{number}"),
-        created_at: "2026-09-19T10:00:00Z".into(),
-        ..Default::default()
-    }
 }
 
 #[test]
@@ -245,17 +232,17 @@ fn stale_editors_cannot_replace_or_delete_a_newer_definition() {
 }
 
 #[test]
-fn retired_connectors_cannot_be_saved_claimed_or_recovered_for_dispatch() {
+fn only_time_triggers_can_be_saved_and_retired_runs_never_dispatch() {
     let directory = tempfile::tempdir().unwrap();
     let mut service = Service::open(&directory.path().join("sessions.sqlite")).unwrap();
-    let supported = save(
-        &mut service,
-        vec![AutomationTrigger::new("jira", "issue_created")],
-    );
+    let supported = save(&mut service, vec![AutomationTrigger::new("daily")]);
     let now = now_millis();
-    for provider in ["linear", "azuredevops"] {
+    for provider in ["github", "gitlab", "jira"] {
         let mut draft = AutomationUpsert::from_automation(&supported);
-        draft.triggers = Some(vec![AutomationTrigger::new(provider, "issue_created")]);
+        draft.triggers = Some(vec![AutomationTrigger {
+            kind: provider.into(),
+            ..AutomationTrigger::new("daily")
+        }]);
         draft.sync_triggers(now);
         assert_eq!(
             service
@@ -263,40 +250,41 @@ fn retired_connectors_cannot_be_saved_claimed_or_recovered_for_dispatch() {
                 .unwrap_err(),
             "Invalid automation trigger."
         );
-        let claim = AutomationEventClaim {
-            event_key: format!("{provider}:issue:42"),
-            event_kind: provider.into(),
-            event: "issue_created".into(),
-            scheduled_for: now,
-            prompt: "Historical issue prompt".into(),
-        };
-        assert_eq!(
-            service.claim_event(&supported.id, claim, now).unwrap_err(),
-            "Invalid automation trigger."
-        );
-        let old_run = new_event_run(
-            &supported.id,
-            &format!("{provider}:issue:42"),
-            provider,
-            "issue_created",
-            now,
-            now,
-            "Historical issue prompt",
-        );
+        let old_run = new_run(&supported.id, "event", now, now, "Historical issue prompt");
         write_run(&service.conn, &old_run).unwrap();
     }
     assert!(service.recover(now, now + 1).unwrap().is_empty());
     let history = service.runs(&supported.id).unwrap();
-    assert_eq!(history.len(), 2);
+    assert_eq!(history.len(), 3);
     assert!(history.iter().all(|run| run.status == "cancelled"
-        && run.error.as_deref() == Some("This connector is no longer supported.")));
-    assert_eq!(service.list().unwrap().len(), 1);
+        && run.error.as_deref() == Some("This trigger is no longer supported.")));
+
+    // A saved event alone must not fall back to the default weekday schedule.
+    let legacy = AutomationTrigger {
+        kind: "github".into(),
+        ..AutomationTrigger::new("weekdays")
+    };
+    let mut saved = supported.clone();
+    saved.next_run_at = now;
+    saved.triggers = Some(vec![legacy.clone()]);
+    write_automation(&service.conn, &saved).unwrap();
+    assert_eq!(service.list().unwrap()[0].trigger_label(), "Manual only");
+    assert!(service.claim_due(now).unwrap().is_empty());
+
+    saved.triggers = Some(vec![legacy, AutomationTrigger::new("daily")]);
+    write_automation(&service.conn, &saved).unwrap();
+    let due = service.claim_due(now).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].run.trigger, "scheduled");
+    assert_eq!(due[0].automation.trigger_label(), "Daily at 09:00");
+    assert!(service.claim_due(now).unwrap().is_empty());
 }
+
 #[test]
 fn schedules_skip_weekends_and_advance_exact_occurrence_boundaries() {
     let hourly = AutomationTrigger {
         minute: 15,
-        ..AutomationTrigger::new("time", "hourly")
+        ..AutomationTrigger::new("hourly")
     };
     assert_eq!(
         hourly.next_at(local_at("2026-09-19T10:20:00")),
@@ -306,14 +294,14 @@ fn schedules_skip_weekends_and_advance_exact_occurrence_boundaries() {
         hourly.next_at(local_at("2026-09-19T10:15:00")),
         local_at("2026-09-19T11:15:00")
     );
-    let weekdays = AutomationTrigger::new("time", "weekdays");
+    let weekdays = AutomationTrigger::new("weekdays");
     assert_eq!(
         weekdays.next_at(local_at("2026-09-18T10:00:00")),
         local_at("2026-09-21T09:00:00")
     );
     let daily = AutomationTrigger {
         time: "18:00".into(),
-        ..AutomationTrigger::new("time", "daily")
+        ..AutomationTrigger::new("daily")
     };
     assert_eq!(
         daily.next_at(local_at("2026-09-19T10:00:00")),
@@ -326,79 +314,6 @@ fn schedules_skip_weekends_and_advance_exact_occurrence_boundaries() {
     assert_eq!(
         next_run_at(&[weekdays, daily], local_at("2026-09-19T10:00:00")),
         local_at("2026-09-19T18:00:00")
-    );
-}
-
-#[test]
-fn inbox_claims_filter_projects_repositories_and_actors_and_dedupe_across_reopen() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("sessions.sqlite");
-    let mut service = Service::open(&path).unwrap();
-    let trigger = AutomationTrigger {
-        repos: vec!["ACME/App".into()],
-        ..AutomationTrigger::new("github", "pull_request_opened")
-    };
-    let automation = save(&mut service, vec![trigger]);
-    let mut wrong = item(1);
-    wrong.project_path = "/another".into();
-    assert!(claim_inbox_events(&mut service, &[wrong], now_millis())
-        .unwrap()
-        .is_empty());
-    let mut wrong = item(2);
-    wrong.repo = "acme/other".into();
-    assert!(claim_inbox_events(&mut service, &[wrong], now_millis())
-        .unwrap()
-        .is_empty());
-    let claims = claim_inbox_events(&mut service, &[item(3), item(3)], now_millis()).unwrap();
-    assert_eq!(claims.len(), 1);
-    assert_eq!(
-        claims[0].run.event_key.as_deref(),
-        Some("github:pr:acme/app:3")
-    );
-    assert!(claims[0]
-        .run
-        .prompt
-        .as_deref()
-        .unwrap()
-        .contains("Work on this GitHub pull request:"));
-    drop(service);
-    let mut service = Service::open(&path).unwrap();
-    assert!(claim_inbox_events(&mut service, &[item(3)], now_millis())
-        .unwrap()
-        .is_empty());
-    let mut draft = AutomationUpsert::from_automation(&automation);
-    draft.triggers.as_mut().unwrap()[0].actor = "someone".into();
-    draft.sync_triggers(now_millis());
-    service
-        .save_definition(draft, DefinitionRevision::Saved(automation.updated_at))
-        .unwrap();
-    assert!(claim_inbox_events(&mut service, &[item(4)], now_millis())
-        .unwrap()
-        .is_empty());
-}
-
-#[test]
-fn failed_event_in_batch_keeps_successes_dispatchable_and_failed_item_retryable() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut service = Service::open(&directory.path().join("sessions.sqlite")).unwrap();
-    save(
-        &mut service,
-        vec![AutomationTrigger::new("github", "pull_request_opened")],
-    );
-    let mut invalid = item(2);
-    invalid.url = "x".repeat(MAX_PROMPT + 10_001);
-    let (claims, retry) =
-        claim_inbox_events_retry(&mut service, &[item(1), invalid], now_millis()).unwrap();
-    assert_eq!(claims.len(), 1);
-    assert_eq!(retry.len(), 1);
-    assert_eq!(retry[0].number, 2);
-    let (claims, retry) =
-        claim_inbox_events_retry(&mut service, &[item(1), item(2)], now_millis()).unwrap();
-    assert_eq!(claims.len(), 1);
-    assert!(retry.is_empty());
-    assert_eq!(
-        claims[0].run.event_key.as_deref(),
-        Some("github:pr:acme/app:2")
     );
 }
 
@@ -448,78 +363,11 @@ fn recovery_returns_pending_prompts_and_cancels_interrupted_running_runs() {
 }
 
 #[test]
-fn legacy_claim_backfill_commits_with_its_marker_and_preserves_pending_runs() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("sessions.sqlite");
-    let mut service = Service::open(&path).unwrap();
-    let automation = save(
-        &mut service,
-        vec![AutomationTrigger::new("github", "pull_request_opened")],
-    );
-    let mut legacy = new_event_run(
-        &automation.id,
-        "github:pr:acme/app:42",
-        "github",
-        "pull_request_opened",
-        1,
-        1,
-        "Old launch prompt",
-    );
-    legacy.status = "succeeded".into();
-    legacy.completed_at = Some(2);
-    write_run(&service.conn, &legacy).unwrap();
-    let pending = service
-        .run_now(&automation.id, automation.updated_at, 3)
-        .unwrap()
-        .run;
-    service
-        .conn
-        .execute_batch(
-            "DELETE FROM automation_migrations;
-         CREATE TRIGGER reject_migration BEFORE INSERT ON automation_migrations
-         BEGIN SELECT RAISE(ABORT, 'interrupted migration'); END;",
-        )
-        .unwrap();
-    service
-        .conn
-        .execute(
-            "INSERT INTO automation_runs (id, automation_id, created_at, run_json)
-         VALUES ('broken-history', ?1, 0, 'unreadable')",
-            [&automation.id],
-        )
-        .unwrap();
-    assert!(Service::open(&path).is_err());
-    assert!(!claims_backfilled(&service.conn).unwrap());
-    let claims: i64 = service
-        .conn
-        .query_row("SELECT count(*) FROM automation_event_claims", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(claims, 0);
-    service
-        .conn
-        .execute_batch("DROP TRIGGER reject_migration;")
-        .unwrap();
-    drop(service);
-
-    let mut service = Service::open(&path).unwrap();
-    assert!(claims_backfilled(&service.conn).unwrap());
-    assert!(claim_inbox_events(&mut service, &[item(42)], 4)
-        .unwrap()
-        .is_empty());
-    let recovered = service.recover(4, 5).unwrap();
-    assert_eq!(recovered.len(), 1);
-    assert_eq!(recovered[0].run.id, pending.id);
-    assert_eq!(recovered[0].run.prompt, pending.prompt);
-}
-
-#[test]
 fn due_poll_preserves_successful_claims_when_a_later_transaction_fails() {
     let directory = tempfile::tempdir().unwrap();
     let mut service = Service::open(&directory.path().join("sessions.sqlite")).unwrap();
-    let mut healthy = save(&mut service, vec![AutomationTrigger::new("time", "daily")]);
-    let mut failing = save(&mut service, vec![AutomationTrigger::new("time", "daily")]);
+    let mut healthy = save(&mut service, vec![AutomationTrigger::new("daily")]);
+    let mut failing = save(&mut service, vec![AutomationTrigger::new("daily")]);
     let now = now_millis();
     healthy.next_run_at = now - 1;
     failing.next_run_at = now - 1;

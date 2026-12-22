@@ -1,9 +1,8 @@
 //! Owns automation storage, transactional admission and recovery.
 use super::schema::{ensure_schema, RECOVERABLE_RUN};
 use super::{
-    has_time_trigger, new_id, next_run_at, normalize_triggers, now_millis, trigger_from_fields,
-    validate_id, validate_upsert, Automation, AutomationEventClaim, AutomationRun,
-    AutomationUpsert, DueAutomationRun, MAX_PROMPT,
+    new_id, next_run_at, normalize_triggers, now_millis, trigger_from_fields, validate_id,
+    validate_upsert, Automation, AutomationRun, AutomationUpsert, DueAutomationRun,
 };
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Path;
@@ -12,7 +11,6 @@ mod execution;
 
 const MAX_RUNS_PER_AUTOMATION: i64 = 100;
 
-const EVENT_CLAIMS_BACKFILL: &str = "event-claims-v1";
 const DEFINITION_TRIGGERS: &str = "definition-triggers-v1";
 const DEFINITION_CHANGED: &str =
     "This automation changed in another view. Use Reset to load the saved version.";
@@ -27,55 +25,6 @@ impl DefinitionRevision {
     fn of(saved: Option<&Automation>) -> Self {
         saved.map_or(Self::New, |value| Self::Saved(value.updated_at))
     }
-}
-
-fn claims_backfilled(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM automation_migrations WHERE name = ?1)",
-        [EVENT_CLAIMS_BACKFILL],
-        |row| row.get(0),
-    )
-}
-
-fn prepare_storage(conn: &mut Connection) -> rusqlite::Result<()> {
-    ensure_schema(conn)?;
-    if claims_backfilled(conn)? {
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if claims_backfilled(&tx)? {
-        return tx.commit();
-    }
-    // Backfill claims from pre-ledger run history. Invalid legacy rows should not
-    // prevent the session store from opening.
-    let mut statement =
-        tx.prepare("SELECT automation_id, created_at, run_json FROM automation_runs")?;
-    let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
-    let mut insert = tx.prepare(
-        "INSERT OR IGNORE INTO automation_event_claims
-         (automation_id, event_key, created_at) VALUES (?1, ?2, ?3)",
-    )?;
-    for row in rows {
-        let (automation_id, created_at, raw) = row?;
-        if let Ok(run) = serde_json::from_str::<AutomationRun>(&raw) {
-            if let Some(event_key) = run.event_key {
-                insert.execute(params![automation_id, event_key, created_at])?;
-            }
-        }
-    }
-    drop(insert);
-    drop(statement);
-    tx.execute(
-        "INSERT INTO automation_migrations(name) VALUES (?1)",
-        [EVENT_CLAIMS_BACKFILL],
-    )?;
-    tx.commit()
 }
 
 fn triggers_converted(conn: &Connection) -> rusqlite::Result<bool> {
@@ -112,7 +61,6 @@ fn with_triggers(raw: &str) -> Result<String, String> {
     let trigger = trigger_from_fields(
         &saved.id,
         &saved.trigger_kind,
-        &saved.trigger_event,
         &saved.schedule_kind,
         saved.minute,
         &saved.time,
@@ -263,47 +211,7 @@ fn new_run(
         status: "pending".into(),
         session_id: None,
         error: None,
-        event_key: None,
-        event_kind: None,
-        event: None,
         prompt: Some(prompt.to_string()),
-    }
-}
-
-fn new_event_run(
-    automation_id: &str,
-    event_key: &str,
-    event_kind: &str,
-    event: &str,
-    scheduled_for: i64,
-    now: i64,
-    prompt: &str,
-) -> AutomationRun {
-    let mut run = new_run(automation_id, "event", scheduled_for, now, prompt);
-    run.event_key = Some(event_key.to_string());
-    run.event_kind = Some(event_kind.to_string());
-    run.event = Some(event.to_string());
-    run
-}
-
-fn validate_event_key(value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.len() > 400
-        || !value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'/' | b'.')
-        })
-    {
-        return Err("Invalid automation event key.".into());
-    }
-    Ok(())
-}
-
-fn has_event_trigger(automation: &Automation, kind: &str, event: &str) -> bool {
-    match &automation.triggers {
-        Some(triggers) => triggers
-            .iter()
-            .any(|trigger| trigger.kind == kind && trigger.event == event),
-        None => false,
     }
 }
 
@@ -389,7 +297,7 @@ impl Service {
             .map_err(|e| e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e| e.to_string())?;
-        prepare_storage(&mut conn).map_err(|e| e.to_string())?;
+        ensure_schema(&conn).map_err(|e| e.to_string())?;
         convert_definition_triggers(&mut conn, path)?;
         Ok(Self {
             conn,
@@ -449,7 +357,6 @@ impl Service {
             reuse_session: automation.reuse_session,
             runtime_mode: automation.runtime_mode,
             trigger_kind: automation.trigger_kind,
-            trigger_event: automation.trigger_event.trim().to_string(),
             schedule_kind: automation.schedule_kind,
             minute: automation.minute,
             time: automation.time,
@@ -534,18 +441,11 @@ impl Service {
                 apply_run_summary(&mut automation, &run);
                 write_automation(&tx, &automation)?;
             }
-            // Historical runs remain visible, but a retired connector's queued
-            // event must not be dispatched again after restart.
-            if run.status == "pending"
-                && run.trigger == "event"
-                && !run
-                    .event_kind
-                    .as_deref()
-                    .is_some_and(|kind| crate::inbox::PROVIDERS.contains(&kind))
-            {
+            // A pending run must still have a supported source after restart.
+            if run.status == "pending" && !matches!(run.trigger.as_str(), "scheduled" | "manual") {
                 run.status = "cancelled".into();
                 run.completed_at = Some(now);
-                run.error = Some("This connector is no longer supported.".into());
+                run.error = Some("This trigger is no longer supported.".into());
                 apply_run_summary(&mut automation, &run);
                 write_run(&tx, &run)?;
                 write_automation(&tx, &automation)?;
@@ -556,22 +456,6 @@ impl Service {
                 run.status = "cancelled".into();
                 run.completed_at = Some(now);
                 run.error = Some("Interrupted when vorkspace last stopped.".into());
-                apply_run_summary(&mut automation, &run);
-                write_run(&tx, &run)?;
-                write_automation(&tx, &automation)?;
-                changed_automation_ids.push(run.automation_id.clone());
-                continue;
-            }
-            if run.trigger == "event"
-                && run
-                    .prompt
-                    .as_deref()
-                    .is_none_or(|prompt| prompt.trim().is_empty())
-            {
-                run.status = "failed".into();
-                run.completed_at = Some(now);
-                run.error =
-                    Some("The connector event prompt was not available after restart.".into());
                 apply_run_summary(&mut automation, &run);
                 write_run(&tx, &run)?;
                 write_automation(&tx, &automation)?;
@@ -629,7 +513,7 @@ impl Service {
         let tx = self.conn.transaction().map_err(|error| error.to_string())?;
         let current =
             get(&tx, automation_id)?.ok_or_else(|| "Automation not found.".to_string())?;
-        if !has_time_trigger(&current) {
+        if !current.has_schedule() {
             tx.rollback().map_err(|error| error.to_string())?;
             return Ok(None);
         }
@@ -665,65 +549,6 @@ impl Service {
         automation.last_run_at = Some(now);
         automation.last_run_status = Some(run.status.clone());
         automation.last_run_error = run.error.clone();
-        write_run(&tx, &run)?;
-        write_automation(&tx, &automation)?;
-        trim_history(&tx, automation_id)?;
-        tx.commit().map_err(|error| error.to_string())?;
-        Ok(Some(DueAutomationRun { automation, run }))
-    }
-
-    pub(crate) fn claim_event(
-        &mut self,
-        automation_id: &str,
-        claim: AutomationEventClaim,
-        now: i64,
-    ) -> Result<Option<DueAutomationRun>, String> {
-        validate_id(automation_id, "automation")?;
-        validate_event_key(&claim.event_key)?;
-        if !matches!(claim.event_kind.as_str(), "github" | "gitlab" | "jira") {
-            return Err("Invalid automation trigger.".into());
-        }
-        if claim.event.is_empty() || claim.event.len() > 200 {
-            return Err("Invalid automation trigger event.".into());
-        }
-        if claim.prompt.trim().is_empty() || claim.prompt.len() > MAX_PROMPT + 10_000 {
-            return Err("Invalid automation run prompt.".into());
-        }
-        let scheduled_for = if claim.scheduled_for > 0 {
-            claim.scheduled_for
-        } else {
-            now
-        };
-        let tx = self.conn.transaction().map_err(|error| error.to_string())?;
-        let mut automation =
-            get(&tx, automation_id)?.ok_or_else(|| "Automation not found.".to_string())?;
-        if !automation.enabled || !has_event_trigger(&automation, &claim.event_kind, &claim.event) {
-            tx.rollback().map_err(|error| error.to_string())?;
-            return Ok(None);
-        }
-        let claimed = tx
-            .execute(
-                "INSERT OR IGNORE INTO automation_event_claims
-             (automation_id, event_key, created_at) VALUES (?1, ?2, ?3)",
-                params![automation_id, claim.event_key, now],
-            )
-            .map_err(|error| error.to_string())?;
-        if claimed == 0 {
-            tx.rollback().map_err(|error| error.to_string())?;
-            return Ok(None);
-        }
-        let run = new_event_run(
-            automation_id,
-            &claim.event_key,
-            &claim.event_kind,
-            &claim.event,
-            scheduled_for,
-            now,
-            &claim.prompt,
-        );
-        automation.last_run_at = Some(now);
-        automation.last_run_status = Some(run.status.clone());
-        automation.last_run_error = None;
         write_run(&tx, &run)?;
         write_automation(&tx, &automation)?;
         trim_history(&tx, automation_id)?;
@@ -809,14 +634,17 @@ impl Service {
     fn claim_due(&mut self, now: i64) -> Result<Vec<DueAutomationRun>, String> {
         let mut due = Vec::new();
         for mut automation in list(&self.conn, Some(now))? {
-            if !automation.enabled || !has_time_trigger(&automation) {
+            if !automation.enabled || !automation.has_schedule() {
                 continue;
             }
             for _ in 0..100 {
                 if automation.next_run_at > now {
                     break;
                 }
-                let next = next_run_at(&automation.triggers(), automation.next_run_at);
+                let next = next_run_at(
+                    automation.triggers.as_deref().unwrap_or_default(),
+                    automation.next_run_at,
+                );
                 if next <= automation.next_run_at {
                     break;
                 }

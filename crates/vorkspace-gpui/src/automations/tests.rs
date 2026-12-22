@@ -63,7 +63,7 @@ fn narrow_navigation_retains_filter_and_editor(cx: &mut TestAppContext) {
     draft.name = "Weekly review".into();
     draft.prompt = "Summarize recent changes.".into();
     draft.enabled = false;
-    draft.triggers = Some(vec![AutomationTrigger::new("time", "weekly")]);
+    draft.triggers = Some(vec![AutomationTrigger::new("weekly")]);
     service
         .save_definition(draft, DefinitionRevision::New)
         .unwrap();

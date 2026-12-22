@@ -6,12 +6,10 @@ use crate::notifications::{
     delivery::{self, Permission, Target},
     errors,
     file_error::{FileActionError, FileActionErrorEvent},
-    github_activity::{self, GithubActivity, GithubActivityEvent},
     harness_updates::{HarnessUpdates, HarnessUpdatesEvent},
-    linked_activity::{LinkedActivity, LinkedActivityEvent},
     platform, reminders,
 };
-use crate::settings::{Preferences, ProjectNotifications};
+use crate::settings::ProjectNotifications;
 use std::{collections::BTreeSet, time::Duration};
 
 pub(super) struct State {
@@ -21,9 +19,6 @@ pub(super) struct State {
     pub reminders: Entity<reminders::View>,
     pub installed: Entity<InstalledUpdateNotice>,
     pub file_error: Entity<FileActionError>,
-    pub github: Entity<GithubActivity>,
-    linked: HashMap<i64, Entity<LinkedActivity>>,
-    linked_cleanup: HashSet<i64>,
     pub(super) whats_new: Option<(Entity<WhatsNew>, Subscription, FocusHandle)>,
     announcements: approvals::InputAnnouncements,
     #[cfg(test)]
@@ -38,11 +33,7 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn new(
-        workspace: &Workspace,
-        github: Entity<GithubActivity>,
-        cx: &mut Context<Shell>,
-    ) -> Self {
+    pub(super) fn new(workspace: &Workspace, cx: &mut Context<Shell>) -> Self {
         Self {
             region: AnchorSlot::default(),
             harness: cx
@@ -51,9 +42,6 @@ impl State {
             reminders: cx.new(|_| reminders::View::default()),
             installed: cx.new(|_| InstalledUpdateNotice::new(None)),
             file_error: cx.new(|_| FileActionError::new()),
-            github,
-            linked: HashMap::new(),
-            linked_cleanup: HashSet::new(),
             whats_new: None,
             announcements: Default::default(),
             #[cfg(test)]
@@ -70,26 +58,6 @@ impl State {
 }
 
 impl Shell {
-    pub(super) fn chime_inbox_activity(
-        &self,
-        connectors: &vorkspace_core::inbox::Connectors,
-        changed: &[vorkspace_core::inbox::Item],
-        cx: &App,
-    ) {
-        let preferences = cx
-            .try_global::<Preferences>()
-            .unwrap_or(&self.workspace.preferences);
-        if crate::notifications::inbox::should_chime(
-            preferences,
-            connectors,
-            changed,
-            self.notification_state.sounds_enabled_at,
-            vorkspace_core::time::now_ms(),
-        ) {
-            crate::sound::play(crate::sound::Cue::LinkedActivity, self.store.clone());
-        }
-    }
-
     pub(super) fn refresh_notification_permission(&self, cx: &mut Context<Self>) {
         if let Some(core) = &self.app_core {
             core.update(cx, |core, cx| core.refresh_notification_permission(cx));
@@ -147,7 +115,6 @@ impl Shell {
     }
 
     pub(super) fn bind_notices(&mut self, cx: &mut Context<Self>) {
-        self.bind_linked_activity(cx);
         self.observations.push(cx.subscribe(
             &self.notification_state.harness,
             |this, _, event, cx| {
@@ -905,227 +872,6 @@ impl Shell {
             );
         }
         elements
-    }
-}
-
-impl Shell {
-    fn bind_linked_activity(&mut self, cx: &mut Context<Self>) {
-        self.observations.push(cx.subscribe(
-            &self.notification_state.github,
-            |this, _, event, cx| {
-                if matches!(event, GithubActivityEvent::Changed { .. }) {
-                    this.sync_linked_activity(cx);
-                    cx.notify();
-                }
-            },
-        ));
-        if let Some(core) = &self.app_core {
-            core.update(cx, |core, cx| core.start_linked_activity(cx));
-        }
-    }
-
-    pub(super) fn complete_linked_cleanup(
-        &mut self,
-        id: i64,
-        succeeded: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.notification_state.linked_cleanup.remove(&id) {
-            return;
-        }
-        if let Some(notice) = self.notification_state.linked.get(&id) {
-            notice.update(cx, |notice, cx| notice.finish_cleanup(cx));
-        }
-        if succeeded {
-            self.notification_state
-                .github
-                .update(cx, |feed, cx| feed.acknowledge(id, cx));
-        }
-    }
-
-    fn linked_activity_allowed(&self, card: &github_activity::Card) -> bool {
-        let project = format!(
-            "repository:github.com/{}",
-            card.item.repo.trim().to_lowercase()
-        );
-        let category = if card.item.kind == "pr" {
-            "pullRequests"
-        } else {
-            "issues"
-        };
-        let occurred = u64::try_from(card.updated_at).ok();
-        occurred.is_some()
-            && self.workspace.preferences.allows_notification_project(
-                &project,
-                category,
-                occurred,
-                vorkspace_core::time::now_ms(),
-            )
-    }
-
-    pub(super) fn should_chime_linked_activity(
-        &self,
-        card: &github_activity::Card,
-        started_at: u64,
-    ) -> bool {
-        let occurred = u64::try_from(card.updated_at).unwrap_or(0);
-        self.linked_activity_allowed(card)
-            && self.workspace.preferences.sounds
-            && occurred >= self.notification_state.sounds_enabled_at
-            && occurred >= started_at
-    }
-
-    fn linked_card(&self, id: i64, cx: &App) -> Option<github_activity::Card> {
-        let chat = self.notification_chat(id, cx);
-        let current = chat
-            .as_ref()
-            .map(|chat| &chat.read(cx).summary)
-            .or_else(|| self.session_summary(id, cx))?;
-        self.notification_state
-            .github
-            .read(cx)
-            .cards
-            .get(&id)
-            .filter(|card| {
-                !current.archived
-                    && current.work_item.as_ref() == Some(&card.item)
-                    && card.updated_at as u64 > current.updated_at
-                    && self.linked_activity_allowed(card)
-            })
-            .cloned()
-    }
-
-    fn sync_linked_activity(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<_> = self.notification_state.linked.keys().copied().collect();
-        for id in ids {
-            let card = self.linked_card(id, cx);
-            let can_cleanup = self.session_summary(id, cx).is_some_and(|s| !s.archived);
-            if let Some(notice) = self.notification_state.linked.get(&id) {
-                notice.update(cx, |notice, cx| {
-                    notice.set_snapshot(card, can_cleanup, can_cleanup, cx)
-                });
-            }
-        }
-    }
-
-    /// The pane host places the card inside the corresponding chat surface.
-    pub(super) fn linked_notice(
-        &mut self,
-        id: i64,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<LinkedActivity>> {
-        let card = self.linked_card(id, cx)?;
-        let can_cleanup = self.session_summary(id, cx).is_some_and(|s| !s.archived);
-        if let Some(notice) = self.notification_state.linked.get(&id) {
-            notice.update(cx, |notice, cx| {
-                notice.set_snapshot(Some(card), can_cleanup, can_cleanup, cx)
-            });
-            return Some(notice.clone());
-        }
-        let notice = cx.new(|cx| {
-            let mut notice = LinkedActivity::new();
-            notice.set_snapshot(Some(card), can_cleanup, can_cleanup, cx);
-            notice
-        });
-        self.observations
-            .push(cx.subscribe(&notice, |this, _, event, cx| {
-                this.handle_linked_activity(event.clone(), cx)
-            }));
-        self.notification_state.linked.insert(id, notice.clone());
-        Some(notice)
-    }
-
-    fn handle_linked_activity(&mut self, event: LinkedActivityEvent, cx: &mut Context<Self>) {
-        match event {
-            LinkedActivityEvent::Acknowledge(id) | LinkedActivityEvent::Dismiss(id) => {
-                self.notification_state
-                    .github
-                    .update(cx, |feed, cx| feed.acknowledge(id, cx));
-            }
-            LinkedActivityEvent::OpenUrl(url) => cx.open_url(&url),
-            LinkedActivityEvent::OpenDiscussion(id) => {
-                // A native threaded discussion pane is not implemented yet.
-                if let Some(item) = self
-                    .session_summary(id, cx)
-                    .and_then(|s| s.work_item.as_ref())
-                {
-                    cx.open_url(&item.url);
-                }
-            }
-            LinkedActivityEvent::AddToChat(id, prompt) => {
-                cx.spawn(async move |this, cx| {
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        this.close_settings(window, cx);
-                        let opened_bot = this.bots.clone().is_some_and(|bots| {
-                            bots.update(cx, |m, cx| m.open_notification_session(id, window, cx))
-                        });
-                        if !opened_bot {
-                            this.open(id, window, cx);
-                        }
-                        if let Some(view) = this.notification_chat(id, cx) {
-                            let input = view.read(cx).input.clone();
-                            if !input.read(cx).is_composing() {
-                                input.update(cx, |input, cx| {
-                                    let draft = input.content.to_string();
-                                    let separator = if draft.is_empty() || draft.ends_with("\n\n") {
-                                        ""
-                                    } else if draft.ends_with('\n') {
-                                        "\n"
-                                    } else {
-                                        "\n\n"
-                                    };
-                                    input.set_text(
-                                        format!("{draft}{separator}{}\n\n", prompt.trim()),
-                                        cx,
-                                    );
-                                });
-                                window.focus(&input.focus_handle(cx), cx);
-                            }
-                        }
-                        window.activate_window();
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            LinkedActivityEvent::Archive(id) => {
-                self.toggle_archive(id, cx);
-                if self.archiving.contains(&id) {
-                    self.notification_state.linked_cleanup.insert(id);
-                } else if let Some(notice) = self.notification_state.linked.get(&id) {
-                    notice.update(cx, |notice, cx| notice.finish_cleanup(cx));
-                }
-            }
-            LinkedActivityEvent::Delete(id) => {
-                cx.spawn(async move |this, cx| {
-                    let prompt = this.update_in(cx, |_, window, cx| {
-                        window.prompt(
-                            gpui::PromptLevel::Warning,
-                            "Delete this conversation permanently?",
-                            Some("Its messages and saved settings will be removed."),
-                            &["Delete", "Cancel"],
-                            cx,
-                        )
-                    });
-                    let confirmed = match prompt {
-                        Ok(prompt) => matches!(prompt.await, Ok(0)),
-                        Err(_) => false,
-                    };
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if confirmed {
-                            this.delete_session(id, window, cx);
-                        }
-                        if this.deleting.contains(&id) {
-                            this.notification_state.linked_cleanup.insert(id);
-                        } else if let Some(notice) = this.notification_state.linked.get(&id) {
-                            notice.update(cx, |notice, cx| notice.finish_cleanup(cx));
-                        }
-                    });
-                })
-                .detach();
-            }
-        }
-        cx.notify();
     }
 }
 

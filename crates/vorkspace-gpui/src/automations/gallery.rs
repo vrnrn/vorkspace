@@ -63,7 +63,7 @@ impl Automations {
             "automation-scratch",
             "Start from scratch",
             "plus",
-            "Write your own instructions and choose a trigger.",
+            "Write instructions and run them manually or on a schedule.",
             None,
         )
         .debug_selector(|| "automation-scratch".into())
@@ -85,8 +85,6 @@ impl Automations {
                     "lock" => "lock",
                     "file" => "file",
                     "check" => "check",
-                    "pr" => "git-pull-request",
-                    "inbox" => "inbox",
                     "terminal" => "terminal",
                     "note" => "note",
                     "gauge" => "gauge",
@@ -96,10 +94,7 @@ impl Automations {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(trigger_mark(
-                        template.trigger["kind"].as_str().unwrap_or("time"),
-                        page::ICON_SIZE,
-                    ))
+                    .child(icon("clock", page::ICON_SIZE).text_color(page::secondary_ink()))
                     .child(template.trigger_label.clone());
                 gallery_card(
                     SharedString::from(format!("template-{}", template.id)),

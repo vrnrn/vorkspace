@@ -7,7 +7,7 @@ mod attachments;
 pub(crate) mod bot_state;
 pub use bot_state::describe_worktrees;
 mod bots;
-pub(crate) mod inbox_preferences;
+
 pub use bot_state::root as bot_root;
 mod composer_draft;
 mod follow_up;
@@ -19,7 +19,7 @@ pub use local_submissions::{
 };
 mod managed_sessions;
 mod notes;
-pub use notes::NoteRecording;
+
 mod peer_history;
 mod session_folders;
 mod session_metadata;
@@ -35,7 +35,7 @@ mod side_threads;
 mod turn_history;
 pub use native_history::{NativeHistoryRequest, NativeHistoryResult};
 pub use turn_history::{recovery_text, RecoveredTurn, TurnHistory};
-pub(crate) mod todos;
+
 pub use crate::data_location::vorkspace_database;
 pub use crate::session::native_model;
 use crate::transcript::{Row, Transcript};
@@ -270,22 +270,7 @@ impl Store {
     pub fn set_archived(&self, id: i64, archived: bool) -> Result<(), String> {
         self.shared_patch(id, &[("archived", serde_json::json!(archived))])
     }
-    pub fn set_work_item(
-        &self,
-        id: i64,
-        item: Option<&crate::session_groups::WorkItem>,
-    ) -> Result<(), String> {
-        self.shared_patch(
-            id,
-            &[(
-                "linked_work_item_json",
-                item.map(sessions::encode)
-                    .transpose()?
-                    .map(serde_json::Value::String)
-                    .unwrap_or(serde_json::Value::Null),
-            )],
-        )
-    }
+
     /// Deletes the conversation, its settings and reminder for good.
     pub fn delete(&mut self, id: i64) -> Result<(), String> {
         self.delete_checked(id, None)

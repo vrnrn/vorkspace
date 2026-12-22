@@ -369,8 +369,7 @@ fn development_dir() -> Result<PathBuf, String> {
     Ok(home.join("Library/Application Support/vorkspace Native Development"))
 }
 
-// The bundle runs this binary directly so macOS can admit its menu bar item.
-// Info.plist selects the database mode that a launcher flag would have carried.
+// Finder launches the executable directly, so Info.plist supplies its default data mode.
 fn bundle_uses_desktop_data() -> Option<bool> {
     let exe = std::env::current_exe().ok()?;
     let plist = std::fs::read_to_string(exe.parent()?.parent()?.join("Info.plist")).ok()?;

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use vorkspace_core::{
     accounts, bot, checkpoint, native_history as provider_history, orchestration, process,
-    ticket_context, worktree_management, worktree_setup,
+    worktree_management, worktree_setup,
 };
 use vorkspace_core::{
     agent::{Approval, BotContext, ConfigurationPatch, Handoff, Question, TurnInfo, TurnMetrics},
@@ -179,14 +179,6 @@ impl RunningTurn {
             self.history_loaded = true;
             self.start = self.transcript.rows.len();
         }
-        settings.ticket_context_data_dir = locked(&self.store)?.data_dir().map(Path::to_path_buf);
-        settings.ticket_context = Some(ticket_context::admit(
-            &self.input.prompt,
-            settings.ticket_context_data_dir.as_deref(),
-            Path::new(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd)),
-            &self.cancel,
-            settings.ticket_context.take(),
-        )?);
         if let Err(error) = self.submissions.reserve_initial(
             &self.input.prompt,
             settings,

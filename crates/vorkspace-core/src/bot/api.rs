@@ -21,7 +21,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "codebase.configure" => "project enabled worktreeCwd",
         "codebase.query" => "project worktreeCwd tool arguments",
         "workspace.open" => {
-            "project kind sessionId noteId provider itemKey bot document path placement targetPaneId"
+            "project kind sessionId noteId bot document path placement targetPaneId"
         }
         "workspace.focus" => "project paneId",
         "workspace.close" => "project paneId confirmRunning expectedProcess",
@@ -35,16 +35,6 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "notes.list" => "project limit offset",
         "notes.read" => "project id noteId",
         "notes.write" => "project id noteId title body tags",
-        "todos.list" => "project",
-        "todos.add" => "title description attachments dependencies status github project",
-        "todos.update" => "id title description attachments dependencies status before project",
-        "todos.remove" => "id project",
-        "todos.publish" | "todos.reconcile" => "id project",
-        "todos.retry" => "id project confirmNoIssue",
-        "todos.reconcileEdit" => "id project",
-        "todos.retryEdit" => "id project confirmNoEffect",
-        "todos.discardEdit" => "id project confirmChecked",
-        "todos.cancelPublish" => "id project confirmNoIssue",
         "minions.hire" => "name role specialties project",
         "minions.fire" => "minion",
         "minions.retry" | "minions.discard" => "minion messageId",
@@ -69,8 +59,6 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if !fields.split_whitespace().any(|f| f == key) {
             return Err(format!("{action} does not take {key}"));
         }
-        // `before` is a to-do's ID here and a page cursor everywhere else.
-        let todo_before = action == "todos.update" && key == "before";
         if [
             "draft",
             "reveal",
@@ -78,10 +66,6 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "existing",
             "enabled",
             "expectReply",
-            "github",
-            "confirmNoIssue",
-            "confirmNoEffect",
-            "confirmChecked",
             "confirmRunning",
             "confirmStopped",
         ]
@@ -90,52 +74,44 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err(format!("{key} must be true or false"));
         }
-        if !todo_before
-            && ["before", "limit", "offset", "maxChars", "number", "index"].contains(&key.as_str())
+        if ["before", "limit", "offset", "maxChars", "number", "index"].contains(&key.as_str())
             && value.as_u64().is_none()
         {
             return Err(format!("{key} must be a non-negative integer"));
         }
-        if (todo_before
-            || ![
-                "draft",
-                "reveal",
-                "notifyOnComplete",
-                "existing",
-                "enabled",
-                "expectReply",
-                "github",
-                "confirmNoIssue",
-                "confirmNoEffect",
-                "confirmChecked",
-                "confirmRunning",
-                "confirmStopped",
-                "before",
-                "limit",
-                "offset",
-                "maxChars",
-                "number",
-                "index",
-                "id",
-                "sessionId",
-                "besideSessionId",
-                "paneId",
-                "tabId",
-                "targetPaneId",
-                "sashPath",
-                "ratio",
-                "arguments",
-                "modelSettings",
-                "schedule",
-                "tags",
-                "specialties",
-                "options",
-                "members",
-                "to",
-                "attachments",
-                "dependencies",
-            ]
-            .contains(&key.as_str()))
+        if ![
+            "draft",
+            "reveal",
+            "notifyOnComplete",
+            "existing",
+            "enabled",
+            "expectReply",
+            "confirmRunning",
+            "confirmStopped",
+            "before",
+            "limit",
+            "offset",
+            "maxChars",
+            "number",
+            "index",
+            "id",
+            "sessionId",
+            "besideSessionId",
+            "paneId",
+            "tabId",
+            "targetPaneId",
+            "sashPath",
+            "ratio",
+            "arguments",
+            "modelSettings",
+            "schedule",
+            "tags",
+            "specialties",
+            "options",
+            "members",
+            "to",
+        ]
+        .contains(&key.as_str())
             && !value.is_string()
         {
             return Err(format!("{key} must be text"));
@@ -192,35 +168,6 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         })
     }) {
         return Err("tags must be an array of up to 32 short strings".into());
-    }
-    for (key, limit) in [
-        ("attachments", crate::todos::MAX_ATTACHMENTS),
-        ("dependencies", crate::todos::MAX_DEPENDENCIES),
-    ] {
-        if input.get(key).is_some_and(|value| {
-            value.as_array().is_none_or(|values| {
-                values.len() > limit
-                    || values.iter().any(|value| {
-                        value
-                            .as_str()
-                            .is_none_or(|text| text.trim().is_empty() || text.len() > 4096)
-                    })
-            })
-        }) {
-            return Err(format!(
-                "{key} must be an array of up to {limit} nonempty references"
-            ));
-        }
-    }
-    if action.starts_with("todos.")
-        && input.get("status").is_some_and(|value| {
-            value
-                .as_str()
-                .and_then(crate::todos::TodoStatus::from_id)
-                .is_none()
-        })
-    {
-        return Err("status must be todo, inProgress, inReview or done".into());
     }
     if input.get("specialties").is_some_and(|v| {
         v.as_array().is_none_or(|a| {
@@ -296,11 +243,9 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
             let required = match kind {
                 "session" => Some("sessionId"),
                 "note" => Some("noteId"),
-                "connector" => Some("provider"),
-                "item" => Some("itemKey"),
                 "bot" | "botDocument" => Some("bot"),
                 "file" => Some("path"),
-                "notes" | "todos" | "automations" | "terminal" | "search" | "codebase" => None,
+                "notes" | "automations" | "terminal" | "search" | "codebase" => None,
                 _ => return Err("Unknown workspace pane kind".into()),
             };
             if let Some(key) = required {
@@ -321,8 +266,6 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
             let allowed = match kind {
                 "session" => &["sessionId"][..],
                 "note" => &["noteId"],
-                "connector" => &["provider"],
-                "item" => &["itemKey"],
                 "bot" => &["bot"],
                 "botDocument" => &["bot", "document"],
                 "file" => &["path"],
@@ -388,7 +331,6 @@ pub fn is_read_only(action: &str) -> bool {
             | "folders.list"
             | "notes.list"
             | "notes.read"
-            | "todos.list"
             | "minions.list"
             | "worktrees.list"
             | "artifacts.list"
@@ -400,11 +342,9 @@ pub fn is_read_only(action: &str) -> bool {
     )
 }
 
-/// What a minion may do with its parent's capability: share memory and the
-/// board, read, and take notes; never start work or change its parent.
+/// Minions may share memory, read, and take notes. They cannot start work or change the parent.
 pub fn minion_allowed(action: &str) -> bool {
     action.starts_with("memory.")
-        || action.starts_with("todos.")
         || action.starts_with("notes.")
         || matches!(
             action,
@@ -519,9 +459,7 @@ mod tests {
         .is_ok());
     }
     #[test]
-    fn before_is_a_todo_id_or_a_page_cursor_by_action() {
-        assert!(validate("todos.update", &json!({"id":"a","before":"b"})).is_ok());
-        assert!(validate("todos.update", &json!({"id":"a","before":3})).is_err());
+    fn before_is_a_numeric_page_cursor() {
         assert!(validate("bots.read", &json!({"bot":"b","before":3})).is_ok());
         assert!(validate("bots.read", &json!({"bot":"b","before":"3"})).is_err());
         assert!(validate("sessions.read", &json!({"sessionId":1,"before":"3"})).is_err());
@@ -533,7 +471,11 @@ mod tests {
         assert!(minion_allowed("workspace.list"));
         assert!(!is_read_only("workspace.open"));
         assert!(!minion_allowed("workspace.close"));
-        assert!(validate("workspace.open", &json!({"kind":"item","itemKey":"github:repo:pr:1","placement":"right","targetPaneId":-4})).is_ok());
+        assert!(validate(
+            "workspace.open",
+            &json!({"kind":"note","noteId":"x","placement":"right","targetPaneId":-4})
+        )
+        .is_ok());
         assert!(validate(
             "workspace.open",
             &json!({"kind":"botDocument","bot":"bot-id","document":"doc-id"})
@@ -541,7 +483,7 @@ mod tests {
         .is_ok());
         assert!(validate(
             "workspace.open",
-            &json!({"kind":"item","itemKey":"key","bot":"other"})
+            &json!({"kind":"note","noteId":"key","bot":"other"})
         )
         .is_err());
         assert!(validate(

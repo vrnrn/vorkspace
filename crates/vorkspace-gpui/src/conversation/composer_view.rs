@@ -24,10 +24,7 @@ impl Conversation {
         if self.cancel_edit_last_turn(cx) {
             return;
         }
-        if self.responding()
-            || self.ticket_context.pending()
-            || self.composer_draft.waiting_to_submit()
-        {
+        if self.responding() || self.composer_draft.waiting_to_submit() {
             self.stop(cx);
         }
     }
@@ -35,12 +32,6 @@ impl Conversation {
         if self.composer_draft.cancel_waiting_send() {
             self.notification_cancelled = true;
             cx.emit(SessionChanged::Settled);
-            cx.notify();
-        }
-        let ticket_pending = self.ticket_context.pending();
-        self.ticket_context.cancel();
-        if ticket_pending {
-            self.status = "Ready".into();
             cx.notify();
         }
         if !self.responding() {
@@ -765,22 +756,19 @@ impl Conversation {
 
     // ComposerAction: a solid submit, dimmed while empty; Stop while busy.
     pub(super) fn action(&self, has_value: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let ticket_pending = self.ticket_context.pending();
         let bot = self.settings.bot.is_some();
         let busy = !bot
             && (self.composer_draft.waiting_to_submit()
-                || ticket_pending
                 || (self.responding() && (!has_value || self.composer_version_offered())));
         let offering = self.composer_version_offered()
             || self
                 .composer_draft
                 .lane_pending(composer_draft::ComposerLane::Shelf);
         let draft = self.draft_active(cx);
-        let enabled = ticket_pending
-            || (!self.attaching
-                && (!self.preparing_worktree || self.turn_in_flight())
-                && (busy || (has_value && self.loaded && !offering))
-                && (busy || !draft || (self.follow_ups.state.draft.is_none())));
+        let enabled = !self.attaching
+            && (!self.preparing_worktree || self.turn_in_flight())
+            && (busy || (has_value && self.loaded && !offering))
+            && (busy || !draft || self.follow_ups.state.draft.is_none());
         let accent = primary_action(enabled);
         vorkspace_ui::theme::keyboard_reachable(div().id("send-or-stop"), enabled)
             .debug_selector(|| "send-or-stop".into())

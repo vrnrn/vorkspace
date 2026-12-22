@@ -43,7 +43,7 @@ jobs:
       - run: npm run check
         env:
           NEXTEST_PROFILE: ci
-      - run: cargo build --locked -p vorkspace-gpui -p vorkspace-helper --profile verify
+      - run: cargo build --locked -p vorkspace-gpui --profile verify
       - name: Package and verify native app signature
         run: |
           version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')

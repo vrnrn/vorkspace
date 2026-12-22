@@ -27,13 +27,6 @@ pub(super) struct QueueEdit {
 }
 
 impl Conversation {
-    pub(crate) fn voice_send(
-        &mut self,
-        text: String,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        self.accept_external_message(text, None, cx)
-    }
     pub(crate) fn app_send(&mut self, text: String, cx: &mut Context<Self>) -> Result<(), String> {
         if self.history_partial {
             self.load_complete(cx);

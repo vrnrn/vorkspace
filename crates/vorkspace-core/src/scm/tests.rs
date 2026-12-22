@@ -1,6 +1,6 @@
 use super::*;
 use crate::shell_env::path_to_js;
-use std::path::PathBuf;
+use std::{path::PathBuf, process::Command, time::SystemTime};
 
 fn tmp() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
@@ -864,10 +864,7 @@ fn sync_counts_unpushed_commits() {
     assert_eq!(index.remote.as_deref(), Some("origin"));
     assert_eq!(index.upstream.as_deref(), Some("origin/main"));
     assert_eq!(index.default_branch.as_deref(), Some("main"));
-    assert_eq!(
-        (index.ahead, index.behind, index.ahead_of_default),
-        (1, 0, 1)
-    );
+    assert_eq!((index.ahead, index.behind), (1, 0));
     assert!(!index.head_pushed);
     push(repo).unwrap();
     let index = super::diff_index(repo).unwrap();
@@ -876,28 +873,19 @@ fn sync_counts_unpushed_commits() {
 }
 
 #[test]
-fn feature_branch_without_upstream_counts_and_ranges() {
+fn feature_branch_without_upstream_counts_and_publishes() {
     let (repo, origin) = (tmp(), tmp());
     let repo = repo.path();
     assert!(init_git_commit(repo, &[("a.txt", "alpha\n")]));
     with_origin(repo, origin.path());
     assert!(git(repo, &["checkout", "-b", "feature"]));
-    assert_eq!(
-        range_context(repo).unwrap_err(),
-        "No commits to include in a pull request"
-    );
     std::fs::write(repo.join("a.txt"), "beta\n").unwrap();
     stage_file(repo, "a.txt").unwrap();
     commit(repo, "feature work", false).unwrap();
     let index = index(repo);
     assert_eq!(index.branch.as_deref(), Some("feature"));
     assert_eq!(index.upstream, None);
-    assert_eq!((index.ahead, index.ahead_of_default), (1, 1));
-    let range = range_context(repo).unwrap();
-    assert_eq!(range.base, "main");
-    assert_eq!(range.head, "feature");
-    assert!(range.commit_summary.contains("feature work"));
-    assert!(range.diff_patch.contains("+beta"));
+    assert_eq!(index.ahead, 1);
     // First push sets the upstream.
     push(repo).unwrap();
     assert_eq!(
@@ -963,49 +951,6 @@ fn sync_pulls_then_pushes() {
     assert!(b.join("c.txt").exists());
     sync(&a).unwrap();
     assert!(a.join("b.txt").exists());
-}
-
-#[test]
-fn parse_gh_pr_list_prefers_open() {
-    let json = r#"[{"number":2,"title":"Old","url":"https://example.com/2","state":"MERGED"},{"number":3,"title":"Now","url":"https://example.com/3","state":"OPEN"}]"#;
-    let pr = parse_gh_pr_list(json).unwrap();
-    assert_eq!(pr.number, 3);
-    assert_eq!(pr.state, "open");
-    let pr = parse_gh_pr_list(
-        r#"[{"number":2,"title":"Old","url":"u","state":"MERGED"},{"number":1,"title":"Older","url":"u","state":"CLOSED"}]"#,
-    )
-    .unwrap();
-    assert_eq!((pr.number, pr.state.as_str()), (2, "merged"));
-    assert_eq!(parse_gh_pr_list("[]"), None);
-}
-
-#[test]
-fn pr_head_filter_qualifies_branch_with_repo_owner() {
-    assert_eq!(
-        github_pr_head_filter("acme/widget", "feature/x").as_deref(),
-        Some("acme:feature/x")
-    );
-    assert_eq!(github_pr_head_filter("bad", "feature"), None);
-}
-
-#[test]
-fn split_github_repo_reads_owner_and_name() {
-    assert_eq!(
-        split_github_repo(" acme/widget ").unwrap(),
-        ("acme".into(), "widget".into())
-    );
-    assert!(split_github_repo("acme").is_err());
-    assert!(split_github_repo("acme/a/b").is_err());
-    assert!(split_github_repo("ac me/widget").is_err());
-}
-
-#[test]
-fn pr_create_rejects_empty_title() {
-    let dir = tmp();
-    assert_eq!(
-        pr_create(dir.path(), "  ", "", "main", "feature").unwrap_err(),
-        "Pull request title cannot be empty"
-    );
 }
 
 fn git_cmd_path(cmd: &Command) -> Vec<PathBuf> {

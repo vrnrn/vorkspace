@@ -368,49 +368,7 @@ fn search_repaints_keep_placeholder_still_and_long_queries_scroll_horizontally(
         );
     }
 }
-#[gpui::test]
-fn secret_fields_preserve_unicode_value_and_mask_drawing_ime_and_clipboard(
-    cx: &mut TestAppContext,
-) {
-    let window = field(cx, true);
-    let secret = "päss🙂e\u{301}";
-    replace(window, secret, cx);
-    window
-        .update(cx, |input, window, cx| {
-            input.set_secret();
-            let rendered = input.render(window, cx).into_element();
-            assert_eq!(
-                gpui::Element::a11y_role(&rendered),
-                Some(Role::PasswordInput)
-            );
-            input.select_all(&SelectAll, window, cx);
-            assert_eq!(input.content.as_ref(), secret);
-            let (display, _) = input.display_text();
-            assert!(!display.is_empty());
-            assert!(display.chars().all(|ch| ch == '*'));
-            let units = secret.encode_utf16().count();
-            let mut actual = None;
-            assert_eq!(
-                input.text_for_range(0..units, &mut actual, window, cx),
-                Some("*".repeat(units))
-            );
-            assert_eq!(actual, Some(0..units));
-            cx.write_to_clipboard(ClipboardItem::new_string("existing clipboard".into()));
-            input.copy(&Copy, window, cx);
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().as_deref(),
-                Some("existing clipboard")
-            );
-            input.secret = false;
-            assert_eq!(input.display_text().0.as_ref(), secret);
-            input.copy(&Copy, window, cx);
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().as_deref(),
-                Some(secret)
-            );
-        })
-        .unwrap();
-}
+
 #[gpui::test]
 fn ime_replacement_and_grapheme_deletion(cx: &mut TestAppContext) {
     let window = cx.update(|cx| {
@@ -604,10 +562,10 @@ fn synthetic_paste_reaches_focused_input_without_moving_focus(cx: &mut TestAppCo
         .update(cx, |input, window, cx| {
             assert!(input.focus.is_focused(window));
             cx.write_to_clipboard(ClipboardItem::new_string(
-                "synthetic dictation fixture".into(),
+                "synthetic insertion fixture".into(),
             ));
             input.paste(&Paste, window, cx);
-            assert_eq!(input.content.as_ref(), "synthetic dictation fixture");
+            assert_eq!(input.content.as_ref(), "synthetic insertion fixture");
             assert!(input.focus.is_focused(window));
         })
         .unwrap();

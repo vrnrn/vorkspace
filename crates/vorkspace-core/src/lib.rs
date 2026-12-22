@@ -16,7 +16,6 @@ pub mod files;
 pub mod follow_up;
 pub mod git;
 pub mod harness_updates;
-pub mod inbox;
 pub(crate) mod js_text;
 pub(crate) mod kind;
 pub(crate) mod limit;
@@ -37,10 +36,7 @@ pub mod session_title;
 pub(crate) mod shell_env;
 pub use shell_env::home as user_home;
 pub mod store;
-pub(crate) mod ticket_admission;
-pub mod ticket_context;
 pub mod time;
-pub mod todos;
 pub mod tool;
 pub mod transcript;
 pub mod usage;
@@ -58,8 +54,6 @@ pub mod mcp;
 
 pub mod worktree_management;
 pub mod worktree_setup;
-
-pub mod voice;
 
 mod historical;
 

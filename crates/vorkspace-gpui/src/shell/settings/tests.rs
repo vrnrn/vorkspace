@@ -223,15 +223,8 @@ fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session(cx: &mut
         "settings-nav-mcp",
         "settings-nav-skills",
         "settings-nav-bots",
-        "settings-nav-connectors",
-        "settings-nav-github",
-        "settings-nav-gitlab",
-        "settings-nav-jira",
-        "settings-nav-notes",
-        "settings-nav-todos",
         "settings-nav-archive",
         "settings-nav-worktrees",
-        "settings-nav-vox",
     ];
     assert_eq!(selectors.len(), Section::ALL.len());
     for (section, selector) in Section::ALL.into_iter().zip(selectors) {
@@ -591,7 +584,7 @@ fn disabling_notes_retains_its_document_view(cx: &mut TestAppContext) {
         .update(cx, |shell, w, cx| {
             shell.open_notes(w, cx);
             let page_id = shell.page_tabs.notes.as_ref().unwrap().entity_id();
-            shell.open_settings(Section::Notes, w, cx);
+            shell.open_settings(Section::General, w, cx);
             (
                 page_id,
                 shell.pages.settings.clone().unwrap(),

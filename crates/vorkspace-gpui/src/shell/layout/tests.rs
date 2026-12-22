@@ -178,16 +178,12 @@ fn the_active_tab_has_a_separate_rounded_highlight(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn connector_pages_keep_title_tabs_and_settings_keeps_its_header_over_them(
-    cx: &mut TestAppContext,
-) {
+fn notes_keeps_title_tabs_and_settings_keeps_its_header_over_them(cx: &mut TestAppContext) {
     vorkspace_ui::clock::use_test_clock(cx);
     let (window, _, _) = window(cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     window
-        .update(visual, |shell, w, cx| {
-            shell.open_connector(crate::workspace::Connector::Github, w, cx)
-        })
+        .update(visual, |shell, w, cx| shell.open_notes(w, cx))
         .unwrap();
     visual.run_until_parked();
     assert!(visual.debug_bounds("title-tab-strip").is_some());
@@ -299,7 +295,7 @@ fn hidden_workspace_panes_do_not_leave_a_resize_hitbox_over_global_surfaces(
         })
         .unwrap();
 
-    for surface in ["GitHub", "Notes", "Search", "Bot", "Settings"] {
+    for surface in ["Notes", "Search", "Bot", "Settings"] {
         window
             .update(visual, |shell, window, cx| {
                 if shell.pages.settings.is_some() {
@@ -308,7 +304,6 @@ fn hidden_workspace_panes_do_not_leave_a_resize_hitbox_over_global_surfaces(
                 shell.open(session, window, cx);
                 shell.set_sidebar_visible(true, cx);
                 match surface {
-                    "GitHub" => shell.open_inbox(window, cx),
                     "Notes" => shell.open_notes(window, cx),
                     "Search" => shell.open_app_search(window, cx),
                     "Bot" => manager.update(cx, |manager, cx| manager.open(&bot, window, cx)),
@@ -381,20 +376,15 @@ fn original_workspace_tabs_fit_sidebar_widths_and_keep_their_actions(cx: &mut Te
             .unwrap();
         visual.run_until_parked();
         let sidebar = visual.debug_bounds("sidebar-frame").unwrap();
-        let selectors = [
-            "classic-tab-explorer",
-            "classic-tab-changes",
-            "classic-tab-to-dos",
-        ];
+        let selectors = ["classic-tab-explorer", "classic-tab-changes"];
         let tabs = selectors.map(|selector| visual.debug_bounds(selector).unwrap());
         assert_eq!(sidebar.size.width, px(width));
         assert!(tabs[0].left() >= sidebar.left());
         assert!(tabs[0].right() <= tabs[1].left());
-        assert!(tabs[1].right() <= tabs[2].left());
-        assert!(tabs[2].right() <= sidebar.right());
+        assert!(tabs[1].right() <= sidebar.right());
         assert!(tabs.iter().all(|tab| tab.size.width > px(0.)));
         assert!(visual.debug_bounds("right-panel-frame").is_none());
-        for (index, expected) in [SidebarTab::Files, SidebarTab::Changes, SidebarTab::Todos]
+        for (index, expected) in [SidebarTab::Files, SidebarTab::Changes]
             .into_iter()
             .enumerate()
         {

@@ -8,13 +8,10 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, ScrollHandle,
-    SharedString, Subscription, Window, div, prelude::*, px, rgb,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use serde::Deserialize;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use vorkspace_core::{
     automations::{
         self, Automation, AutomationRun, AutomationTrigger, AutomationUpsert, DefinitionRevision,
@@ -33,25 +30,6 @@ mod screenshots;
 mod storage;
 #[cfg(test)]
 mod tests;
-mod trigger_menu;
-
-/// Event providers and schedules are separate from agent harness branding.
-fn trigger_mark(kind: &str, side: f32) -> AnyElement {
-    if kind == "gitlab" {
-        return gpui::img("inbox-gitlab-color.svg")
-            .size(px(side))
-            .flex_shrink_0()
-            .object_fit(gpui::ObjectFit::Contain)
-            .into_any_element();
-    }
-    let (path, color) = match kind {
-        "time" => ("clock", page::secondary_ink()),
-        "github" => ("inbox-github", page::secondary_ink()),
-        "jira" => ("inbox-jira", rgb(0x2684ff).into()),
-        _ => ("zap", page::secondary_ink()),
-    };
-    icon(path, side).text_color(color).into_any_element()
-}
 
 pub(crate) enum Event {
     Close,
@@ -73,19 +51,11 @@ struct Template {
     trigger: serde_json::Value,
     trigger_label: String,
 }
-struct TriggerFields {
-    id: String,
-    time: Entity<Input>,
-    repos: Entity<Input>,
-    actor: Entity<Input>,
-    _subscriptions: [Subscription; 3],
-}
 struct Editor {
     draft: AutomationUpsert,
     name: Entity<Input>,
     prompt: Entity<Input>,
     completion: Entity<crate::composer::composer_completion::Completion>,
-    fields: Vec<TriggerFields>,
     saved_revision: DefinitionRevision,
     edits: u64,
     dirty: bool,
@@ -108,7 +78,6 @@ enum Choice {
     Conversation,
     Grace,
     AddTrigger,
-    TriggerEvent(String),
     Schedule(String),
     Time(String),
     Minute(String),
@@ -157,9 +126,6 @@ pub(crate) struct Automations {
     project_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     trigger_anchor: AnchorSlot,
-    trigger_menu: Option<Entity<trigger_menu::TriggerMenu>>,
-    trigger_subscription: Option<Subscription>,
-    trigger_connections: HashMap<String, bool>,
     request_generation: u64,
     refresh_generation: u64,
 }
@@ -222,9 +188,6 @@ impl Automations {
             project_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             trigger_anchor: AnchorSlot::default(),
-            trigger_menu: None,
-            trigger_subscription: None,
-            trigger_connections: HashMap::new(),
             request_generation: 0,
             refresh_generation: 0,
         };
@@ -263,7 +226,6 @@ impl Automations {
         self.history = false;
         self.confirm_delete = false;
         self.choice = None;
-        self.trigger_menu = None;
         self.models = None;
         self.project_picker = None;
         self.error = None;
@@ -274,7 +236,6 @@ impl Automations {
         self.narrow_detail = false;
         self.confirm_delete = false;
         self.choice = None;
-        self.trigger_menu = None;
         self.models = None;
         self.project_picker = None;
         window.focus(&self.filter.focus_handle(cx), cx);
@@ -300,9 +261,11 @@ impl Automations {
         if let Some(template) = template {
             draft.name = template.name;
             draft.prompt = template.prompt;
-            let kind = template.trigger["kind"].as_str().unwrap_or("time");
-            let event = template.trigger["event"].as_str().unwrap_or("weekdays");
-            let mut trigger = AutomationTrigger::new(kind, event);
+            let mut trigger = AutomationTrigger::new(
+                template.trigger["scheduleKind"]
+                    .as_str()
+                    .unwrap_or("weekdays"),
+            );
             if let Some(value) = template.trigger["time"].as_str() {
                 trigger.time = value.into();
             }
@@ -404,99 +367,24 @@ impl Automations {
             name,
             prompt,
             completion,
-            fields: Vec::new(),
             saved_revision: revision,
             edits: 0,
             dirty: revision == DefinitionRevision::New,
             _subscriptions: subscriptions,
         });
-        self.rebuild_trigger_fields(cx);
         self.gallery = false;
         self.history = false;
         self.confirm_delete = false;
         self.choice = None;
-        self.trigger_menu = None;
         self.models = None;
         self.project_picker = None;
         self.error = None;
-    }
-    fn rebuild_trigger_fields(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.editor else {
-            return;
-        };
-        let triggers = editor.draft.triggers.clone().unwrap_or_default();
-        editor
-            .fields
-            .retain(|fields| triggers.iter().any(|t| t.id == fields.id));
-        for trigger in triggers {
-            if editor.fields.iter().any(|f| f.id == trigger.id) {
-                continue;
-            }
-            let field = |label: &str, placeholder: &str, text: String, cx: &mut Context<Self>| {
-                cx.new(|cx| {
-                    let mut input = Input::field(
-                        label.to_string(),
-                        placeholder.to_string(),
-                        page::secondary_ink(),
-                        cx,
-                    );
-                    input.set_text(text, cx);
-                    input
-                })
-            };
-            let time = field("Trigger time", "09:00", trigger.time, cx);
-            let repos = field(
-                "Trigger repositories",
-                "Any repository",
-                trigger
-                    .repos
-                    .iter()
-                    .chain(std::iter::once(&trigger.repo))
-                    .filter(|s| !s.is_empty())
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                cx,
-            );
-            let actor = field("Trigger actor", "Anyone", trigger.actor, cx);
-            let subscriptions = [&time, &repos, &actor].map(|input| {
-                cx.subscribe(input, |this, _, _: &input::Changed, cx| {
-                    if let Some(e) = &mut this.editor {
-                        e.mark_dirty();
-                    }
-                    cx.notify();
-                })
-            });
-            editor.fields.push(TriggerFields {
-                id: trigger.id,
-                time,
-                repos,
-                actor,
-                _subscriptions: subscriptions,
-            });
-        }
     }
     fn collected(&self, cx: &App) -> Option<AutomationUpsert> {
         let editor = self.editor.as_ref()?;
         let mut draft = editor.draft.clone();
         draft.name = editor.name.read(cx).content.trim().to_string();
         draft.prompt = editor.prompt.read(cx).content.to_string();
-        for trigger in draft.triggers.get_or_insert_with(Vec::new) {
-            if let Some(fields) = editor.fields.iter().find(|f| f.id == trigger.id) {
-                trigger.time = fields.time.read(cx).content.trim().to_string();
-                trigger.repo.clear();
-                trigger.repos = fields
-                    .repos
-                    .read(cx)
-                    .content
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                trigger.actor = fields.actor.read(cx).content.trim().to_string();
-            }
-        }
         draft.sync_triggers(vorkspace_core::time::now_ms() as i64);
         Some(draft)
     }
@@ -628,7 +516,6 @@ impl Automations {
         window.focus(&picker.read(cx).search_focus(cx), cx);
         self.models = Some(picker);
         self.choice = None;
-        self.trigger_menu = None;
         cx.notify();
     }
     fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -662,7 +549,6 @@ impl Automations {
         window.focus(&picker.read(cx).search_focus(cx), cx);
         self.project_picker = Some(picker);
         self.choice = None;
-        self.trigger_menu = None;
         cx.notify();
     }
     fn browse_project(&mut self, cx: &mut Context<Self>) {
@@ -832,19 +718,21 @@ impl Automations {
                             move |this, _, window, cx| this.open_selection(id.clone(), window, cx),
                         )),
                     )
-                    .child(
-                        div().absolute().right(px(10.)).top(px(8.)).child(
-                            editor::toggle(
-                                SharedString::from(format!("toggle-{toggle_id}")),
-                                enabled,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.toggle(toggle_id.clone(), revision, !enabled, cx)
-                                },
-                            )),
-                        ),
-                    ),
+                    .when(automation.has_schedule(), |row| {
+                        row.child(
+                            div().absolute().right(px(10.)).top(px(8.)).child(
+                                editor::toggle(
+                                    SharedString::from(format!("toggle-{toggle_id}")),
+                                    enabled,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.toggle(toggle_id.clone(), revision, !enabled, cx)
+                                    },
+                                )),
+                            ),
+                        )
+                    }),
             );
         }
         div()
@@ -916,12 +804,10 @@ impl Render for Automations {
                     if this.confirm_delete {
                         this.confirm_delete = false;
                     } else if this.choice.is_some()
-                        || this.trigger_menu.is_some()
                         || this.models.is_some()
                         || this.project_picker.is_some()
                     {
                         this.choice = None;
-                        this.trigger_menu = None;
                         this.models = None;
                         this.project_picker = None;
                         window.focus(&this.focus, cx);
@@ -986,12 +872,6 @@ impl Render for Automations {
                         .child(error),
                 )
             });
-        if let Some(menu) = &self.trigger_menu {
-            root = root.child(
-                menu.read(cx)
-                    .popover(Anchor::Slot(self.trigger_anchor.clone()), cx),
-            );
-        }
         if let Some(menu) = &self.choice {
             let weak = cx.weak_entity();
             let field = menu.field.clone();

@@ -37,9 +37,7 @@ Customization belongs to the vorkspace. Under **Look**, **Icon letters** accepts
 
 ## Sidebar toggle
 
-The project sidebar (Explorer, Changes, To-dos) is a persistent toggle: the folder button beside the rail toggle in the top bar, or ⇧⌘B. It stays as left over Bot panes, app pages and empty projects, and it is never collapsed automatically to make room for a split; a split is admitted only if it fits beside it. Only Settings hides it while open. Its header has a project picker and a project actions button for settings, Finder, archive and delete. The picker can also switch worktrees. The top bar has no back or forward buttons; ⌘[ and ⌘] still step through visits.
-
-Connector lists show items for the visible vorkspace. Background issue and pull request polling covers registered local projects across vorkspaces, so switching views does not reset the automation event baseline.
+The project sidebar (Explorer and Changes) is a persistent toggle: the folder button beside the rail toggle in the top bar, or ⇧⌘B. It stays as left over Bot panes, app pages and empty projects, and it is never collapsed automatically to make room for a split; a split is admitted only if it fits beside it. Only Settings hides it while open. Its header has a project picker and a project actions button for settings, Finder, archive and delete. The picker can also switch worktrees. The top bar has no back or forward buttons; ⌘[ and ⌘] still step through visits.
 
 The rail's options menu no longer has an Activity switch. The expanded rail lists working sessions first, and the compact rail keeps its strip of working agents.
 
@@ -55,6 +53,6 @@ The rail's options menu no longer has an Activity switch. The expanded rail list
 - A conversation has one live owner. Opening it in another window raises its owner. Once the owner closes, another window can load the saved conversation. Session metadata changes reach the other windows without opening their transcripts.
 - The native Dock badge and the agent app bridge are shared. The bridge routes a call to the window running the calling session, falling back to the oldest window.
 
-**Window → Close Window** (⇧⌘W) checks for active work and prompts before discarding unsaved file edits. Notes must finish saving before the window closes. The last window honors **Close to Tray** when enabled.
+**Window → Close Window** (⇧⌘W) checks for active work and prompts before discarding unsaved file edits. Notes must finish saving before the window closes. Closing the last saved window hides it until you reopen it from the Dock.
 
 Note editors compare each save with the version they loaded. If the note changed elsewhere, the editor keeps its draft and offers **Save a Copy** or **Discard and Reload**.

@@ -55,7 +55,6 @@ mod session_rail;
 mod settings;
 mod shortcuts;
 mod sidebar_list;
-pub(crate) mod status_menu;
 mod terminal_dock;
 mod terminal_tabs;
 mod title_tabs;
@@ -65,7 +64,6 @@ mod titlebar_tests;
 mod ui_parity_tests;
 mod vorkspace_dialog;
 mod vorkspaces;
-mod vox;
 mod windows;
 mod worktrees;
 pub(crate) use windows::{WindowLayouts, additional_window_bounds};
@@ -85,15 +83,13 @@ use crate::{
     right_panel::RightPanel,
     terminal::{Terminal, TerminalEvent},
     usage_footer::UsageFooter,
-    workspace::{
-        Connector, DockSide, SidebarNavigation, TitleTab, VisitHistory, Workspace, project_name,
-    },
+    workspace::{DockSide, SidebarNavigation, TitleTab, VisitHistory, Workspace, project_name},
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
     FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels,
     Point, Role, ScrollHandle, SharedString, StyleRefinement, Subscription, Window, actions, div,
-    prelude::*, px, rgb, rgba,
+    prelude::*, px, rgba,
 };
 use session_groups::local_reminder_label;
 use std::{
@@ -146,10 +142,6 @@ actions!(
         OpenSettings,
         GoToFile,
         OpenCommandPalette,
-        ShowInbox,
-        ShowGitHub,
-        ShowGitLab,
-        ShowJira,
         ShowNotes,
         ShowAutomations,
         OpenAppearance,
@@ -477,7 +469,6 @@ struct SessionPreview {
 
 pub(crate) struct Shell {
     bots: Option<Entity<crate::bots::Bots>>,
-    vox: Option<Entity<crate::vox::Vox>>,
     quick_open: Option<quick_open::Open>,
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
     orchestrations: HashMap<i64, orchestration::Run>,
@@ -507,8 +498,6 @@ pub(crate) struct Shell {
     deleting: HashSet<i64>,
     session_removal_epoch: u64,
     page_tabs: PageTabs,
-    /// The project sidebar's board; it follows the current project.
-    project_todos: Option<Entity<crate::todos::TodoBoardView>>,
     /// Minion sessions' context and capability, shared with Bots.
     team_histories: crate::conversation::TeamHistories,
     bot_conversations: crate::bots::BotConversations,
@@ -692,8 +681,7 @@ impl Shell {
         });
         let worktree_focus = workspace.worktree_focus.clone();
         let directory = app_core.read(cx).directory.clone();
-        let github_activity = app_core.read(cx).github_activity.clone();
-        let notification_state = notifications::State::new(&workspace, github_activity, cx);
+        let notification_state = notifications::State::new(&workspace, cx);
         let owner = cx.weak_entity();
         let live_agents = cx.new(|_| live_agents::LiveAgents::new(owner));
 
@@ -708,7 +696,6 @@ impl Shell {
 
         let mut this = Self {
             bots: None,
-            vox: None,
             quick_open: None,
             image_lightbox: None,
             orchestrations: HashMap::new(),
@@ -738,17 +725,12 @@ impl Shell {
                 notes: None,
                 codebase_tabs: HashMap::new(),
                 note_tabs: HashMap::new(),
-                item_tabs: HashMap::new(),
                 bot_document_tabs: HashMap::new(),
                 bot_pane_views: HashMap::new(),
-                todos_page: None,
             },
-            project_todos: None,
             team_histories: Default::default(),
             bot_conversations: Default::default(),
             pages: AppPages {
-                inbox: None,
-                connector_pages: HashMap::new(),
                 automations: None,
                 active_app_view: None,
                 active_terminal_tab: None,
@@ -882,7 +864,6 @@ impl Shell {
         this.bind_initial_bots(&bots, cx);
         this.bots = Some(bots);
         this.prune_deleted_bot_tabs(cx);
-        this.initial_voice_view(cx);
         this.bind_notices(cx);
         this.init_app_bridge(cx);
         this.initial_session_order(summaries, cx);
@@ -985,40 +966,6 @@ impl Shell {
         }));
     }
 
-    fn initial_voice_view(&mut self, cx: &mut Context<Self>) {
-        let this = self;
-        let voice_owner: crate::vox::Host = std::rc::Rc::new(cx.weak_entity());
-        crate::vox::set_workspace_toggle(
-            |cx| {
-                let Some(target) = workspace_target(cx) else {
-                    return;
-                };
-                let _ = target.update(cx, |root, window, cx| {
-                    if let Ok(shell) = root.downcast::<Shell>() {
-                        shell.update(cx, |shell, cx| shell.toggle_vox(window, cx));
-                    }
-                });
-            },
-            cx,
-        );
-        this.vox = Some(cx.new(|_| {
-            crate::vox::Vox::new(
-                voice_owner,
-                this.store.clone(),
-                &this.workspace.preferences,
-                this.workspace.project.clone(),
-            )
-        }));
-        if let Some(voice) = &this.vox {
-            crate::vox::register(voice, &this.workspace.preferences, cx);
-            this.observations.push(cx.observe(voice, |this, _, cx| {
-                this.sync_settings(cx);
-                this.project_rail_frame.update(cx, |_, cx| cx.notify());
-                cx.notify();
-            }));
-        }
-    }
-
     fn initial_session_order(&mut self, summaries: &[Session], cx: &mut Context<Self>) {
         let this = self;
         for summary in summaries {
@@ -1092,7 +1039,6 @@ impl Shell {
                 })
                 .collect(),
             renaming: None,
-            link_dialog: None,
             group_writes: None,
             selected_sessions: HashSet::new(),
             selection_anchor: None,
@@ -1474,7 +1420,6 @@ impl Shell {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.archiving.remove(&id);
                 this.finish_session_metadata(&[id], cx);
-                this.complete_linked_cleanup(id, archived && result.is_ok(), cx);
                 match result {
                     Ok(()) => {
                         this.edit_session_record(id, cx, |row| row.summary.archived = archived);
@@ -1699,8 +1644,6 @@ impl Shell {
                 this.window.quit_prompted = false;
                 if matches!(answer, Ok(0)) {
                     crate::quit(cx);
-                } else {
-                    crate::background_helper::quit_cancelled(cx);
                 }
             });
         })
@@ -1762,13 +1705,8 @@ impl Shell {
         self.git.update(cx, |git, cx| git.resume(cx));
         if let Some(panel) = &self.right_panel {
             let panel = panel.read(cx);
-            let (explorer, changes, history) = (
-                panel.explorer.clone(),
-                panel.changes.clone(),
-                panel.history.clone(),
-            );
+            let (explorer, history) = (panel.explorer.clone(), panel.history.clone());
             explorer.update(cx, |e, cx| e.resume(cx));
-            changes.update(cx, |c, cx| c.resume(cx));
             history.update(cx, |h, cx| h.resume(cx));
         }
     }
@@ -1779,7 +1717,6 @@ impl Shell {
         self.workspace.worktree_focus = self.worktree_focus.clone();
         self.workspace.normalize_title_order();
         self.sync_git(cx);
-        self.sync_inbox_scope(cx);
         self.update_chat_visibility(cx);
         self.update_usage_provider(cx);
         self.invalidate_chrome(cx);
@@ -2848,16 +2785,6 @@ impl Shell {
             .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
                 this.open_quick_open(true, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ShowInbox, window, cx| this.open_inbox(window, cx)))
-            .on_action(cx.listener(|this, _: &ShowGitHub, window, cx| {
-                this.open_connector(Connector::Github, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowGitLab, window, cx| {
-                this.open_connector(Connector::Gitlab, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ShowJira, window, cx| {
-                this.open_connector(Connector::Jira, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &ShowNotes, window, cx| this.open_notes(window, cx)))
             .on_action(cx.listener(|this, _: &ShowAutomations, window, cx| {
                 this.open_automations(window, cx)
@@ -2879,9 +2806,6 @@ impl Shell {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(crate::settings::Section::General, window, cx)
             }))
-            .on_action(|_: &crate::background_helper::Toggle, _, cx| {
-                crate::background_helper::toggle(cx)
-            })
             .on_action(
                 cx.listener(|this, _: &session_groups::RenameSidebarItem, window, cx| {
                     this.rename_sidebar_item(window, cx)
@@ -3001,10 +2925,6 @@ impl Shell {
                 }
                 if this.pages.search.is_some() {
                     this.close_app_search(window, cx);
-                    return;
-                }
-                if this.sidebar.link_dialog.is_some() {
-                    this.close_link_dialog(window, cx);
                     return;
                 }
                 if this.project_settings.background_dialog.is_some() {
@@ -3232,7 +3152,6 @@ impl Shell {
                     .clone()
                     .and_then(|bots| bots.read(cx).creation_surface(window)),
             )
-            .children(self.link_modal(window, cx))
             .children(self.resource_modal(window, cx))
             .children(self.quick_open_modal(window, cx))
             .children(self.notice_modals(window, cx))
@@ -3361,7 +3280,7 @@ mod app_menu_tests {
                 })
                 .unwrap()
         };
-        for label in ["GitHub", "Notes", "Appearance…"] {
+        for label in ["Notes", "Appearance…"] {
             let command = action(label);
             window
                 .update(visual, |_, native, cx| {
@@ -3441,15 +3360,13 @@ mod app_menu_tests {
             .update(cx, |_, window, _| window.activate_window())
             .unwrap();
         cx.run_until_parked();
-        cx.update(|cx| cx.dispatch_action(&super::ShowInbox));
+        cx.update(|cx| cx.dispatch_action(&super::ShowNotes));
         cx.run_until_parked();
         workspace
             .update(cx, |shell, _, _| {
                 assert_eq!(
                     shell.pages.active_app_view,
-                    Some(crate::workspace::AppView::Connector(
-                        crate::workspace::Connector::Github
-                    ))
+                    Some(crate::workspace::AppView::Notes)
                 );
             })
             .unwrap();

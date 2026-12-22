@@ -5,9 +5,6 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub vox_enabled: bool,
-    pub vox_silent: bool,
-    pub vox_microphone: serde_json::Value,
     // General
     pub sounds: bool,
     pub notifications: bool,
@@ -17,14 +14,8 @@ pub struct Preferences {
     pub file_view_mode: String,
     pub tab_animations: bool,
     pub notes: bool,
-    pub todos: bool,
     pub quick_composer: bool,
-    pub clipboard_history: bool,
-    pub dictation_enabled: bool,
-    pub dictation_microphone: String,
-    pub dictation_words: String,
     pub working_agents: bool,
-    pub close_to_tray: bool,
     // Appearance
     pub theme: String,
     pub workspace_theme: String,
@@ -84,7 +75,6 @@ pub struct Preferences {
     pub bots: bool,
     /// Experimental: Bots may spawn minions that share their memory.
     pub minions: bool,
-    pub bot_menu_bar_icon: bool,
     // Archive
     pub show_archived: bool,
     // Keybindings: a changed shortcut, or `None` for a disabled one.
@@ -117,9 +107,6 @@ fn deserialize_ui_scale<'de, D: serde::Deserializer<'de>>(
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            vox_enabled: false,
-            vox_silent: false,
-            vox_microphone: serde_json::json!({"id":"builtin","label":"built-in microphone"}),
             sounds: true,
             notifications: false,
             project_notifications: serde_json::json!({}),
@@ -128,14 +115,8 @@ impl Default for Preferences {
             file_view_mode: "preview".into(),
             tab_animations: false,
             notes: true,
-            todos: true,
             quick_composer: false,
-            clipboard_history: true,
-            dictation_enabled: false,
-            dictation_microphone: "system".into(),
-            dictation_words: String::new(),
             working_agents: true,
-            close_to_tray: true,
             theme: "dark".into(),
             workspace_theme: "default".into(),
             accent_color: None,
@@ -183,7 +164,6 @@ impl Default for Preferences {
             provider_efforts: HashMap::new(),
             bots: true,
             minions: false,
-            bot_menu_bar_icon: true,
             show_archived: false,
             keybindings: HashMap::new(),
         }

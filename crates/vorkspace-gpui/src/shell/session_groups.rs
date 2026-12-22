@@ -2,7 +2,7 @@
 use super::*;
 use chrono::{Local, NaiveDateTime, TimeZone};
 use vorkspace_core::session_groups::{
-    FolderDestination, format_reminder, parse_github_work_item, reminder_at, reminder_presets,
+    FolderDestination, format_reminder, reminder_at, reminder_presets,
 };
 use vorkspace_ui::radius;
 
@@ -66,13 +66,6 @@ impl RenameTarget {
 pub(super) struct Renaming {
     pub(super) target: RenameTarget,
     input: Entity<input::Input>,
-    _events: Vec<Subscription>,
-}
-pub(super) struct LinkDialog {
-    id: i64,
-    input: Entity<input::Input>,
-    error: Option<SharedString>,
-    editing: bool,
     _events: Vec<Subscription>,
 }
 
@@ -258,16 +251,6 @@ impl Shell {
                         MenuAction::new("copy-vorkspace-session-id", "vorkspace session ID"),
                     ])
                     .into(),
-                MenuAction::new(
-                    "link-work-item",
-                    if summary.work_item.is_some() {
-                        "Edit GitHub issue or PR link…"
-                    } else {
-                        "Link GitHub issue or PR…"
-                    },
-                )
-                .icon("external-link")
-                .into(),
             ]);
         }
         items.extend(self.session_folder_menu(&ids, &summary.cwd, cx));
@@ -348,7 +331,6 @@ impl Shell {
             "folder-unfile" if self.one_folder_project(&ids, &summary.cwd, cx) => {
                 self.move_session_folder(summary.cwd, ids, FolderDestination::Unfiled, cx);
             }
-            "link-work-item" => self.open_link_dialog(id, window, cx),
             "reminder:cancel" => {
                 let occurrences: Vec<_> = self
                     .reminders(cx)
@@ -482,7 +464,6 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.deleting.remove(&id);
                 this.release_session_deletion(id, cx);
-                this.complete_linked_cleanup(id, result.is_ok(), cx);
                 match result {
                     Ok(()) => this.forget_session(id, cx),
                     Err(error) => this.report_session_delete_error(id, &error),
@@ -669,294 +650,6 @@ impl Shell {
                         .child(renaming.input.clone()),
                 )
                 .into_any(),
-        )
-    }
-
-    /// SessionCard's linked issue or PR; Cmd/Ctrl-click and click both open it.
-    pub(super) fn work_item_badge(&self, id: i64, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let item = self.session_metadata(id, cx).summary.work_item.clone()?;
-        let noun = if item.kind == "pr" { "PR" } else { "issue" };
-        let url = item.url.clone();
-        Some(
-            div()
-                .id(("work-item", id as usize))
-                .role(Role::Link)
-                .aria_label(format!("Open {noun} #{}", item.number))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .px(px(2.))
-                .rounded(px(radius::SMALL))
-                .text_size(px(11.))
-                .text_color(rgb(ACCENT))
-                .child(
-                    icon(
-                        if item.kind == "pr" {
-                            "git-pull-request"
-                        } else {
-                            "circle-dot"
-                        },
-                        12.,
-                    )
-                    .text_color(rgb(ACCENT)),
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.open_url(&url);
-                }))
-                .into_any(),
-        )
-    }
-
-    fn open_link_dialog(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_preview(cx);
-        let initial = self.session_metadata(id, cx).summary.work_item.clone();
-        let input = cx.new(|cx| {
-            input::Input::field(
-                "GitHub issue or pull request URL",
-                "https://github.com/owner/repo/pull/123",
-                content(0.3),
-                cx,
-            )
-        });
-        if let Some(item) = &initial {
-            let url = item.url.clone();
-            input.update(cx, |i, cx| i.set_text(url, cx));
-        }
-        let events = vec![
-            cx.subscribe_in(
-                &input,
-                window,
-                |this, _, _: &input::Submitted, window, cx| this.save_link(true, window, cx),
-            ),
-            cx.subscribe(&input, |this, _, _: &input::Changed, cx| {
-                if let Some(dialog) = &mut this.sidebar.link_dialog
-                    && dialog.error.take().is_some()
-                {
-                    cx.notify();
-                }
-            }),
-        ];
-        window.focus(&input.read(cx).focus_handle(cx), cx);
-        self.sidebar.link_dialog = Some(LinkDialog {
-            id,
-            input,
-            error: None,
-            editing: initial.is_some(),
-            _events: events,
-        });
-        cx.notify();
-    }
-    pub(super) fn close_link_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.link_dialog.take().is_some() {
-            self.focus_active(window, cx);
-            cx.notify();
-        }
-    }
-    /// Saves the parsed link, or with `keep` false, removes it.
-    fn save_link(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .sidebar
-            .link_dialog
-            .as_ref()
-            .is_some_and(|dialog| !self.session_available_here(dialog.id, cx))
-        {
-            self.error =
-                Some("Open the conversation in its window to change its work item.".into());
-            self.close_link_dialog(window, cx);
-            return;
-        }
-        let Some(dialog) = &mut self.sidebar.link_dialog else {
-            return;
-        };
-        let id = dialog.id;
-        let item = if keep {
-            match parse_github_work_item(dialog.input.read(cx).content.trim()) {
-                Some(item) => Some(item),
-                None => {
-                    dialog.error = Some("Enter a valid GitHub issue or pull request URL.".into());
-                    cx.notify();
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        self.edit_session_metadata(vec![id], SessionEdit::Link(item), cx);
-        self.invalidate_chrome(cx);
-        self.close_link_dialog(window, cx);
-    }
-    /// LinkSessionWorkItemDialog, centred over the window.
-    pub(super) fn link_modal(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let dialog = self.sidebar.link_dialog.as_ref()?;
-        let title = self.session_metadata(dialog.id, cx).display_title();
-        let viewport = window.viewport_size();
-        let width = 384f32.min(viewport.width.as_f32() - 24.);
-        let anchor = Anchor::Point(gpui::point(
-            px((viewport.width.as_f32() - width) / 2.),
-            px((viewport.height.as_f32() / 2. - 120.).max(16.)),
-        ));
-        let weak = cx.weak_entity();
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .map(vorkspace_ui::theme::tab_reachable)
-                .cursor(CursorStyle::Arrow)
-                .px_3()
-                .py_1p5()
-                .rounded(px(radius::CONTROL))
-                .text_size(px(12.))
-                .child(label)
-        };
-        let field = div()
-            .h(px(36.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .rounded(px(radius::CONTROL))
-            .border_1()
-            .border_color(if dialog.error.is_some() {
-                rgba(0xf8717199).into()
-            } else {
-                content(0.1)
-            })
-            .bg(content(0.05))
-            .text_size(px(13.))
-            .text_color(content(1.))
-            .child(dialog.input.clone());
-        Some(
-            div()
-                .absolute()
-                .size_full()
-                .bg(vorkspace_ui::fluid::scrim(0.4))
-                .child(
-                    popover("link-work-item-modal", anchor)
-                        .modal_surface()
-                        .width(width)
-                        .gap(0.)
-                        .priority(60)
-                        .on_dismiss(move |window, cx| {
-                            let _ = weak.update(cx, |this, cx| this.close_link_dialog(window, cx));
-                        })
-                        .child(
-                            div()
-                                .id("link-work-item-dialog")
-                                .role(Role::Dialog)
-                                .aria_label(if dialog.editing {
-                                    "Edit GitHub link"
-                                } else {
-                                    "Link GitHub issue or PR"
-                                })
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .px_4()
-                                        .pt_4()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(14.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(content(1.))
-                                                .child(if dialog.editing {
-                                                    "Edit GitHub link"
-                                                } else {
-                                                    "Link GitHub issue or PR"
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(content(0.5))
-                                                .truncate()
-                                                .child(title),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .p_4()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_4()
-                                        .text_size(px(12.))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(content(0.8))
-                                                        .child("Issue or pull request URL"),
-                                                )
-                                                .child(field)
-                                                .child(match &dialog.error {
-                                                    Some(error) => div()
-                                                            .id("link-error")
-                                                        .role(Role::Alert)
-                                                        .aria_label(error.clone())
-                                                        .text_size(px(11.))
-                                                        .text_color(vorkspace_ui::theme::danger())
-                                                        .child(error.clone()),
-                                                    None => div()
-                                                            .id("link-help")
-                                                        .text_size(px(11.))
-                                                        .text_color(content(0.45))
-                                                        .child(
-                                                            "Paste the full github.com URL. The linked item will appear on the session card.",
-                                                        ),
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_end()
-                                                .gap_2()
-                                                .when(dialog.editing, |d| {
-                                                    d.child(
-                                                        button("link-remove", "Remove link")
-                                                            .mr_auto()
-                                                            .text_color(vorkspace_ui::theme::danger())
-                                                            .hover(|s| s.bg(vorkspace_ui::fluid::wash(rgba(0xf871711a).into())))
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                this.save_link(false, window, cx)
-                                                            })),
-                                                    )
-                                                })
-                                                .child(
-                                                    button("link-cancel", "Cancel")
-                                                        .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.close_link_dialog(window, cx)
-                                                        })),
-                                                )
-                                                .child(
-                                                    button(
-                                                        "link-save",
-                                                        if dialog.editing { "Update link" } else { "Link" },
-                                                    )
-                                                    .bg(rgb(ACCENT))
-                                                    .text_color(gpui::white())
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .hover(|s| s.opacity(0.9))
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.save_link(true, window, cx)
-                                                    })),
-                                                ),
-                                        ),
-                                ),
-                        ),
-                )
-                .into_any_element(),
         )
     }
 }

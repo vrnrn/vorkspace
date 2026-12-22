@@ -1,5 +1,4 @@
-//! The sidebar's session grouping: folders, reminders and work-item URL
-//! parsing, without their storage.
+//! Session folders and sidebar reminders, independent of storage.
 use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 
@@ -226,64 +225,6 @@ pub fn format_reminder(at: NaiveDateTime) -> String {
     at.format("%a, %b %-d, %-H:%M").to_string()
 }
 
-/// A work item linked to a session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkItem {
-    /// "issue" or "pr".
-    pub kind: String,
-    pub repo: String,
-    pub number: u64,
-    pub url: String,
-}
-
-/// parseGithubWorkItemUrl: the first github.com issue or pull request URL.
-pub fn parse_github_work_item(text: &str) -> Option<WorkItem> {
-    let name = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-    };
-    let lower = text.to_ascii_lowercase();
-    for (start, _) in lower.match_indices("github.com/") {
-        let scheme = &lower[..start];
-        if !(scheme.ends_with("https://") || scheme.ends_with("http://")) {
-            continue;
-        }
-        let mut parts = text[start + "github.com/".len()..].splitn(4, '/');
-        let (Some(owner), Some(repo), Some(kind), Some(rest)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let kind = match kind.to_ascii_lowercase().as_str() {
-            "pull" => "pr",
-            "issues" => "issue",
-            _ => continue,
-        };
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        // `\b` after the number: it must not run on into a word.
-        let after = rest[digits.len()..].chars().next();
-        if !name(owner) || !name(repo) || after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
-            continue;
-        }
-        let Some(number) = digits.parse::<u64>().ok().filter(|&n| n > 0) else {
-            continue;
-        };
-        let repo = format!("{owner}/{repo}");
-        let url = format!(
-            "https://github.com/{repo}/{}/{number}",
-            if kind == "pr" { "pull" } else { "issues" }
-        );
-        return Some(WorkItem {
-            kind: kind.into(),
-            repo,
-            number,
-            url,
-        });
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,33 +290,5 @@ mod tests {
         assert_eq!(presets[0].1, "In 1 hour (20:00)");
         assert!(!presets[2].2, "this evening has passed");
         assert_eq!(format_reminder(monday_noon), "Mon, Oct 19, 12:05");
-    }
-
-    #[test]
-    fn github_links_parse_issues_and_pull_requests() {
-        assert_eq!(
-            parse_github_work_item("see https://github.com/acme/app/pull/123/files"),
-            Some(WorkItem {
-                kind: "pr".into(),
-                repo: "acme/app".into(),
-                number: 123,
-                url: "https://github.com/acme/app/pull/123".into(),
-            })
-        );
-        assert_eq!(
-            parse_github_work_item("HTTP://GitHub.com/a/b/Issues/7")
-                .unwrap()
-                .url,
-            "https://github.com/a/b/issues/7"
-        );
-        for bad in [
-            "https://github.com/acme/app/pull/0",
-            "https://github.com/acme/app/commit/1",
-            "https://github.com/acme/app/pull/12abc",
-            "github.com/acme/app/pull/1",
-            "https://gitlab.com/acme/app/pull/1",
-        ] {
-            assert_eq!(parse_github_work_item(bad), None, "{bad}");
-        }
     }
 }

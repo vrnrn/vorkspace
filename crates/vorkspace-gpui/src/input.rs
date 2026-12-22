@@ -179,7 +179,6 @@ pub struct Input {
     height: f32,
     single_line: bool,
     read_only: bool,
-    secret: bool,
     max_chars: Option<usize>,
     centered: bool,
     placeholder: SharedString,
@@ -225,10 +224,6 @@ impl Input {
         }
     }
 
-    /// Keep authentication text out of drawing, accessibility and clipboard.
-    pub(crate) fn set_secret(&mut self) {
-        self.secret = true;
-    }
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             code: None,
@@ -236,7 +231,6 @@ impl Input {
             height: MIN_HEIGHT,
             single_line: false,
             read_only: false,
-            secret: false,
             max_chars: None,
             centered: false,
             placeholder: "Ask, build, or describe a change…".into(),
@@ -313,17 +307,7 @@ impl Input {
         input.max_height = 124.;
         input
     }
-    /// InboxComments' two-row textarea grows within the discussion page.
-    pub(crate) fn inbox_comment(cx: &mut Context<Self>) -> Self {
-        let mut input = Self::commit_message(cx);
-        input.label = "Comment".into();
-        input.placeholder = "Leave a comment (⌘↩)".into();
-        input.placeholder_alpha = Some(0.6);
-        input.height = 40.;
-        input.min_height = 40.;
-        input.max_height = 144.;
-        input
-    }
+
     /// AutomationEditor uses a proportional, naturally growing prompt field.
     pub(crate) fn automation_instructions(cx: &mut Context<Self>) -> Self {
         let mut input = Self::commit_message(cx);
@@ -1024,7 +1008,7 @@ impl Input {
         }
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.secret && !self.selection.is_empty() {
+        if !self.selection.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selection.clone()].into(),
             ));
@@ -1097,8 +1081,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::TextInputConfiguration {
-        let enabled = !self.secret
-            && !self.single_line
+        let enabled = !self.single_line
             && self.inline_commands
             && self.code.is_none()
             && cx
@@ -1120,11 +1103,7 @@ impl EntityInputHandler for Input {
     ) -> Option<String> {
         let r = self.range8(r);
         *actual = Some(self.range16(r.clone()));
-        Some(if self.secret {
-            "*".repeat(self.content[r].encode_utf16().count())
-        } else {
-            self.content[r].into()
-        })
+        Some(self.content[r].into())
     }
     fn selected_text_range(
         &mut self,
@@ -1608,20 +1587,14 @@ impl Render for Input {
         div()
             .id("native-composer")
             .relative()
-            .role(if self.secret {
-                Role::PasswordInput
-            } else if self.single_line {
+            .role(if self.single_line {
                 Role::TextInput
             } else {
                 Role::MultilineTextInput
             })
             .aria_label(self.label.clone())
             .aria_read_only(self.read_only)
-            .aria_value(if self.secret {
-                "*".repeat(self.content.chars().count()).into()
-            } else {
-                self.content.clone()
-            })
+            .aria_value(self.content.clone())
             .when(!self.read_only, |d| {
                 d.on_a11y_action(gpui::AccessibleAction::SetValue, move |data, window, cx| {
                     if let Some(gpui::accesskit::ActionData::Value(value)) = data {

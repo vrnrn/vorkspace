@@ -357,15 +357,9 @@ impl SettingsView {
                     | "notifications"
                     | "tab-animations"
                     | "notes"
-                    | "todos"
-                    | "vox-enabled"
-                    | "vox-silent"
                     | "bot-minions"
                     | "quick-composer"
-                    | "clipboard-history"
-                    | "dictation-enabled"
                     | "working-agents"
-                    | "close-to-tray"
                     | "main-pane-glass"
                     | "show-excluded-files"
                     | "anchor-prompts"
@@ -376,7 +370,6 @@ impl SettingsView {
                     | "mask-emails"
                     | "claude-hooks"
                     | "bots-enabled"
-                    | "bot-menu-bar-icon"
                     | "show-archived"
             )
         })

@@ -580,7 +580,10 @@ fn sidebar_recovers_only_hidden_launches_of_listed_callers_without_history_reads
         .unwrap();
     store
         .conn
-        .execute("UPDATE sessions SET inbox_ask='ask' WHERE id='inbox'", [])
+        .execute_batch(
+            "ALTER TABLE sessions ADD COLUMN inbox_ask TEXT;
+                        UPDATE sessions SET inbox_ask='ask' WHERE id='inbox';",
+        )
         .unwrap();
     let schema_version: i64 = store
         .conn

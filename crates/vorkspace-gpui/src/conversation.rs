@@ -27,7 +27,6 @@ mod session_load;
 #[cfg(test)]
 mod submission_tests;
 mod team_history;
-mod ticket_context;
 mod title;
 pub(crate) mod turn_driver;
 mod turn_flow;
@@ -204,7 +203,6 @@ pub(crate) struct Conversation {
     _command_removal: Subscription,
     _draft_observation: Subscription,
     composer_draft: composer_draft::State,
-    ticket_context: ticket_context::State,
     _draft_quit: Subscription,
     _input_focus: Option<[Subscription; 2]>,
     draft_has_value: bool,
@@ -422,11 +420,6 @@ impl Conversation {
             this.clear_mode(event.0, cx)
         });
         let draft_observation = cx.observe(&input, |this, input, cx| {
-            let content = input.read(cx).content.clone();
-            if this.ticket_context.edited(&content) && this.status == "Loading ticket context…" {
-                this.status = "Ready".into();
-                cx.notify();
-            }
             let has_value = input.read(cx).has_message_text();
             if this.draft_has_value != has_value {
                 this.draft_has_value = has_value;
@@ -511,7 +504,6 @@ impl Conversation {
             _command_removal: command_removal,
             _draft_observation: draft_observation,
             composer_draft: draft_state,
-            ticket_context: Default::default(),
             _draft_quit: draft_quit,
             _input_focus: None,
             draft_has_value: false,

@@ -83,7 +83,6 @@ impl Store {
             self.shared_has_user_message()?,
             self.shared_field("archived", "0"),
             self.shared_field("pinned", "0"),
-            self.shared_field("linked_work_item_json", "NULL"),
         ]
         .join(",");
         self.conn
@@ -101,9 +100,6 @@ impl Store {
                         has_messages: row.get(5)?,
                         archived: row.get(6)?,
                         pinned: row.get(7)?,
-                        work_item: row
-                            .get::<_, Option<String>>(8)?
-                            .and_then(|raw| serde_json::from_str(&raw).ok()),
                     })
                 },
             )

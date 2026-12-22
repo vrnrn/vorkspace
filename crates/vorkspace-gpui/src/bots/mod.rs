@@ -234,7 +234,6 @@ pub(crate) struct Bots {
     /// Outbox messages the user queued: they wait for the running reply
     /// instead of being steered into it.
     held: HashSet<String>,
-    card_refresh: HashMap<String, u64>,
 }
 impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
@@ -496,7 +495,6 @@ impl Bots {
             inflight: HashMap::new(),
             dispatch_claims: HashSet::new(),
             held,
-            card_refresh: HashMap::new(),
         };
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {
@@ -637,21 +635,7 @@ impl Bots {
         self.ensure_chat(id, cx);
         self.chats.get(id).cloned()
     }
-    /// Vox can read and edit the live composer in another window. The Bot's
-    /// owning manager still controls its provider and transcript.
-    pub(crate) fn chat_for_vox(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Conversation>> {
-        if let Some(owner) = self
-            .other_chat_owner(id, cx)
-            .and_then(|owner| owner.upgrade())
-        {
-            return owner.read(cx).chats.get(id).cloned();
-        }
-        self.chat_for_action(id, cx)
-    }
+
     pub(crate) fn set_visible_panes(
         &mut self,
         visible: HashSet<String>,
@@ -679,6 +663,7 @@ impl Bots {
         transcript.update(cx, |view, cx| view.visible(shown, cx));
     }
     /// Queue an application message through the Bot's ordinary outbox.
+    #[cfg(test)]
     pub(crate) fn send_message(
         &mut self,
         id: &str,
@@ -1991,7 +1976,6 @@ impl Bots {
         &mut self,
         id: &str,
         width: f32,
-        linked: Option<Entity<crate::notifications::linked_activity::LinkedActivity>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -2082,16 +2066,7 @@ impl Bots {
                             chat.set_bot_header_action(header_action);
                         });
                         d.child(div().flex_1().min_h_0().child(chat))
-                    })
-                    .children(linked.map(|notice| {
-                        div()
-                            .absolute()
-                            .top_3()
-                            .right(px(if show_island && !wide { 52. } else { 12. }))
-                            .w(px(320.))
-                            .max_w_full()
-                            .child(notice)
-                    })),
+                    }),
             )
             .when(show_island && wide, |d| d.child(self.island_lane(&bot, cx)))
             .when(show_island && !wide && !overlay, |d| {
@@ -2140,6 +2115,6 @@ impl gpui::Render for Bots {
         let Some(id) = self.active.clone() else {
             return div().into_any_element();
         };
-        self.render_bot_pane(&id, window.viewport_size().width.as_f32(), None, window, cx)
+        self.render_bot_pane(&id, window.viewport_size().width.as_f32(), window, cx)
     }
 }

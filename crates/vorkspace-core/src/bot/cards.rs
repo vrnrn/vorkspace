@@ -10,13 +10,12 @@ pub fn parse(v: &Value) -> Result<Value, String> {
     let kind = v
         .get("type")
         .and_then(Value::as_str)
-        .ok_or("Card type must be pr, session, choices or habit")?;
+        .ok_or("Card type must be session, choices or habit")?;
     let allowed = match kind {
-        "pr" => vec!["repo", "number", "note"],
         "session" => vec!["sessionId", "note"],
         "choices" => vec!["options"],
         "habit" => vec!["name", "instructions", "schedule"],
-        _ => return Err("Card type must be pr, session, choices or habit".into()),
+        _ => return Err("Card type must be session, choices or habit".into()),
     };
     if v.as_object()
         .ok_or("Provide a card object")?
@@ -26,25 +25,6 @@ pub fn parse(v: &Value) -> Result<Value, String> {
         return Err(format!("Unexpected {kind} card field"));
     }
     let mut result = match kind {
-        "pr" => {
-            let number = v
-                .get("number")
-                .and_then(Value::as_u64)
-                .filter(|n| *n > 0)
-                .ok_or("Provide a positive PR number")?;
-            let repo = v.get("repo").map(|_| text(v, "repo", 140)).transpose()?;
-            if repo.as_ref().is_some_and(|r| {
-                r.split('/').count() != 2
-                    || !r
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
-                    || r.starts_with('/')
-                    || r.ends_with('/')
-            }) {
-                return Err("repo must be owner/name".into());
-            }
-            json!({"type":"pr","number":number,"repo":repo})
-        }
         "session" => {
             let session = v
                 .get("sessionId")
@@ -84,37 +64,14 @@ pub fn parse(v: &Value) -> Result<Value, String> {
     }
     Ok(result)
 }
-pub fn pull_request(cwd: &str, repo: Option<&str>, number: u64) -> Result<Value, String> {
-    let binary = crate::shell_env::resolve_gui_binary("gh").ok_or("GitHub CLI not found")?;
-    let mut cmd = std::process::Command::new(binary);
-    cmd.current_dir(cwd).args([
-        "pr",
-        "view",
-        &number.to_string(),
-        "--json",
-        "title,state,url,isDraft,additions,deletions",
-    ]);
-    if let Some(repo) = repo {
-        cmd.args(["--repo", repo]);
-    }
-    cmd.env("GH_PROMPT_DISABLED", "1");
-    crate::shell_env::apply_gui_env(&mut cmd);
-    crate::process::configure_child(&mut cmd);
-    let output = cmd.output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr)
-            .chars()
-            .take(1000)
-            .collect());
-    }
-    serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn cards_validate_fields_and_do_not_accept_arbitrary_links_or_commands() {
-        assert!(parse(&json!({"type":"pr","repo":"owner/repo;echo x","number":1})).is_err());
+        assert!(
+            parse(&json!({"type":"session","sessionId":1,"url":"https://example.com/"})).is_err()
+        );
         assert!(parse(&json!({"type":"choices","options":["a"],"command":"rm"})).is_err());
         assert!(parse(&json!({"type":"choices","options":["a","b","c","d","e"]})).is_err());
         assert_eq!(

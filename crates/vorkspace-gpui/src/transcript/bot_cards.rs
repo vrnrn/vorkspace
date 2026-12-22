@@ -173,14 +173,12 @@ pub(crate) fn render(
         .as_str()
         .or_else(|| value["name"].as_str())
         .unwrap_or(match kind {
-            "pr" => "Pull request",
             "habit" => "Suggested habit",
             _ => "",
         })
         .to_string();
     let card = value.clone();
     let glyph = match kind {
-        "pr" => "git-pull-request",
         "habit" => "clock",
         _ => "file",
     };
@@ -217,19 +215,6 @@ pub(crate) fn render(
                 )
             },
         )
-        .when(kind == "pr", |d| {
-            d.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(content(0.5))
-                    .child(format!(
-                        "{} #{} · {}",
-                        value["repo"].as_str().unwrap_or_default(),
-                        value["number"],
-                        value["state"].as_str().unwrap_or("GitHub")
-                    )),
-            )
-        })
         .when(kind == "habit", |d| {
             d.child(
                 div().text_size(px(12.)).text_color(content(0.5)).child(
@@ -261,11 +246,11 @@ pub(crate) fn render(
                     }),
             )
         })
-        .when(kind != "choices", |d| {
+        .when(kind == "habit", |d| {
             d.child(
                 crate::controls::bot_button(
                     "bot-card-open",
-                    if kind == "habit" && value["started"] != true {
+                    if value["started"] != true {
                         "Start habit"
                     } else {
                         "Open"
