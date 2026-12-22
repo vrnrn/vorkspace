@@ -30,7 +30,6 @@ pub(super) struct SidebarState {
 
 pub(super) struct PageTabs {
     pub(super) notes: Option<Entity<Notes>>,
-    pub(super) codebase_tabs: HashMap<i64, Entity<crate::codebase::Page>>,
     pub(super) note_tabs: HashMap<i64, Entity<Notes>>,
     pub(super) bot_document_tabs: HashMap<i64, Entity<crate::bots::BotDocumentPane>>,
     pub(super) bot_pane_views: HashMap<i64, Entity<app_panes::BotPaneView>>,
@@ -61,21 +60,16 @@ pub(crate) struct WindowState {
     pub(super) glass: Option<bool>,
     pub(super) blur: Option<u32>,
     pub(super) quit_prompted: bool,
-    pub(super) layout: u64,
-    pub(super) closing: bool,
     pub(super) native_window: Option<gpui::WindowHandle<Shell>>,
-    pub(super) native_title: String,
     /// The sidebar collapsed itself to make room; it returns with the room.
     pub(super) viewport_width: f32,
     pub(super) viewport_height: f32,
     pub(crate) render_passes: usize,
 }
 
-pub(crate) struct ProjectSettingsState {
-    pub(super) background_dialog: Option<project_settings::OpenBackground>,
-    /// Project settings: one project's appearance, background, Codebase
-    /// Memory and notifications, in the same dialog frame as a Bot's.
-    pub(crate) vorkspace_dialog: Option<vorkspace_dialog::VorkspaceDialog>,
+pub(super) struct ProjectSettingsState {
+    pub(super) path: String,
+    pub(super) focus: FocusHandle,
 }
 
 pub(super) struct ProjectRailState {
@@ -85,7 +79,6 @@ pub(super) struct ProjectRailState {
     pub(super) list_ids: std::rc::Rc<Vec<i64>>,
     /// The rail's title search field is showing.
     pub(super) search_open: bool,
-    pub(super) vorkspace_anchor: AnchorSlot,
 }
 
 pub(super) struct TabStripState {

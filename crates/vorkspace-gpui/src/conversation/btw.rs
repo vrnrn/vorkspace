@@ -724,12 +724,6 @@ impl Btw {
         }
         self.save(cx);
     }
-    pub(super) fn save_visible_draft(&mut self, cx: &mut Context<Self>) {
-        if self.open {
-            self.capture_draft(cx);
-            self.save(cx);
-        }
-    }
     fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = &self.active
             && let Some(cancel) = self.cancel.get(id)
@@ -1088,12 +1082,6 @@ impl Render for Btw {
 }
 
 impl Conversation {
-    pub(crate) fn save_side_question_draft(&mut self, cx: &mut Context<Self>) {
-        if let Some(sheet) = &self.btw {
-            sheet.update(cx, |sheet, cx| sheet.save_visible_draft(cx));
-        }
-    }
-
     fn btw_target(&self, cx: &App) -> Option<Target> {
         if !self.history_ready()
             || self.settings.bot.is_some()

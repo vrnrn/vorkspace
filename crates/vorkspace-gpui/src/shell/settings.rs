@@ -368,7 +368,6 @@ impl Shell {
             == (Removal::Discard {
                 delete_sessions: true,
             });
-        self.active_worktree_removals += 1;
         let check_cwd = cwd.clone();
         let work = cx.background_executor().spawn(async move {
             let project = Path::new(&check_cwd);
@@ -385,7 +384,6 @@ impl Shell {
                 Ok(path) => path,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.active_worktree_removals -= 1;
                         done(this, Err(error), cx);
                     });
                     return;
@@ -393,11 +391,6 @@ impl Shell {
             };
             let admitted = this.update_in(cx, |this, window, cx| {
                 let guard = worktrees::RemovalGuard::claim(&path)?;
-                if this.other_window_uses_worktree(&path, cx) {
-                    return Err(
-                        "Close the other window using this worktree before removing it.".into(),
-                    );
-                }
                 if this.terminals_using(&path, cx) {
                     return Err("Close the terminals using this worktree first.".to_owned());
                 }
@@ -457,7 +450,6 @@ impl Shell {
                 Ok(Ok(admitted)) => admitted,
                 Ok(Err(error)) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.active_worktree_removals -= 1;
                         done(this, Err(error), cx);
                     });
                     return;
@@ -527,7 +519,6 @@ impl Shell {
                         if let Some(view) = this.sessions.get(&summary.id) {
                             view.update(cx, |v, cx| v.worktree_deleted(summary, settings, cx));
                         }
-                        this.publish_session_summary(id, cx);
                     }
                     this.worktree_focus
                         .retain(|_, focus| !is_equal_or_inside(&focus.path, &path));
@@ -541,7 +532,6 @@ impl Shell {
                         }
                     }
                 });
-                this.active_worktree_removals -= 1;
                 done(this, result, cx);
             });
             drop(guard);

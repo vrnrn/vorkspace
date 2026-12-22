@@ -1,4 +1,4 @@
-//! Edit the background owned by a vorkspace or Bot.
+//! Edit a Bot's chat background.
 use crate::{
     popover::{Align, Anchor, AnchorSlot, popover},
     project_background::ProjectBackground,
@@ -45,32 +45,9 @@ fn button(
         .child(label)
 }
 
-pub(crate) enum Owner {
-    Vorkspace { id: String, label: String },
-    Bot { id: String, label: String },
-}
-impl Owner {
-    fn asset_namespace(&self) -> String {
-        match self {
-            Self::Vorkspace { id, .. } => format!("vorkspace:{id}"),
-            Self::Bot { id, .. } => format!("bot:{id}"),
-        }
-    }
-
-    fn label(&self) -> &str {
-        match self {
-            Self::Vorkspace { label, .. } | Self::Bot { label, .. } => label,
-        }
-    }
-
-    fn scope_description(&self) -> &'static str {
-        match self {
-            Self::Vorkspace { .. } => {
-                "An image here takes precedence over the global background in this vorkspace."
-            }
-            Self::Bot { .. } => "An image here appears behind this Bot's chat.",
-        }
-    }
+pub(crate) struct Owner {
+    pub id: String,
+    pub label: String,
 }
 
 pub(crate) struct BackgroundDialog {
@@ -146,7 +123,7 @@ impl BackgroundDialog {
             multiple: false,
             prompt: Some("Choose background image".into()),
         });
-        let namespace = self.owner.asset_namespace();
+        let namespace = format!("bot:{}", self.owner.id);
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             let result = match picker.await {
@@ -709,7 +686,7 @@ impl Render for BackgroundDialog {
                                     .text_color(content(0.5))
                                     .child(format!(
                                         "Choose a background image for {}",
-                                        self.owner.label()
+                                        self.owner.label
                                     )),
                             ),
                     )
@@ -789,7 +766,7 @@ impl Render for BackgroundDialog {
                                     .text_size(px(11.))
                                     .line_height(px(17.875))
                                     .text_color(content(0.45))
-                                    .child(self.owner.scope_description()),
+                                    .child("An image here appears behind this Bot’s chat."),
                             )
                             .when_some(error, |d, error| {
                                 d.child(
@@ -842,7 +819,7 @@ mod tests {
         ));
         let dialog = cx.new(|cx| {
             BackgroundDialog::new(
-                Owner::Vorkspace {
+                Owner {
                     id: "fixture".into(),
                     label: "Fixture".into(),
                 },

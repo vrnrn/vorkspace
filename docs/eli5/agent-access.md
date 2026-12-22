@@ -13,7 +13,6 @@ For the full reference, see [Agent access with /operator](../agent-access.md).
 Once you type `/operator` in a thread, that agent can:
 
 - **Start new agent tabs (`sessions.start`)**: For example, you can say *"/operator open two tabs—one to check the backend and one to check the UI"* and it will create new tabs for you.
-- **Explore project code**: With [Codebase Memory](codebase.md) enabled for a project, agents can find symbols, read source previews and follow calls. A chat uses its own working copy’s map. Read-only chats and Minions can search, but cannot enable it or start indexing.
 - **Create Git worktrees (`worktrees.create`)**: It can set up fresh branch folders so multiple agents can work in parallel without stepping on each other's code.
 - **Check on other tabs (`sessions.list`, `sessions.read`)**: It can look at your other sessions in the project and read their recent replies.
 - **Arrange workspace tabs (`workspace.list`, `workspace.open`, `workspace.focus`, `workspace.close`, `workspace.move`, `workspace.detach`, `workspace.reorder`, `workspace.resize`)**: It can see which panes are open, open a note, Bot, document, terminal, Search, file, or chat, then select, tile, reorder, resize, or close those panes. It can move one pane or a whole tiled tab, using the same room limits as dragging panes yourself. If a terminal is running a process, the agent must inspect the process and explicitly confirm that exact process before closing it.
@@ -37,7 +36,7 @@ Saved memory is for lasting things: your preferences, decisions, constraints and
 
 When you open a Bot, Vorkspace gives it a working folder at `~/.vorkspace/bots/<name>`. Inside are its personality and instructions (`SOUL.md`), short saved memories (`MEMORY.md`), and longer notes (`memory/`). The folder points to the Bot's existing files, so editing them there changes the same files you see in Bot settings. Nothing is copied or cleared. Renaming the Bot keeps its existing folder, and duplicate names get a unique suffix.
 
-`SESSION.md` tells you how to reopen the same Codex or Claude conversation from a terminal, using the right account. The provider still keeps its conversation history in its normal location. The Bot can continue working on its assigned projects under the permissions you selected. `AGENTS.md` tells an outside agent where to read the Bot's instructions and memory; you can edit this file.
+`SESSION.md` tells you how to reopen the same Codex or Claude conversation from a terminal, using the right account. After you change folders, use the updated command in that file. A command you copied earlier still lists the old folders. The provider keeps its conversation history in its normal location. The Bot can continue working on its assigned projects under the permissions you selected. `AGENTS.md` tells an outside agent where to read the Bot's instructions and memory; you can edit this file.
 
 Messages you add to the current Codex or Claude session through an outside CLI appear in the same Bot chat. Vorkspace checks when you open the Bot, about every 10 seconds while it is idle, and before sending another message. Repeated checks do not duplicate messages or replace your draft. In Fresh session mode, `SESSION.md` always points to the newest provider session.
 

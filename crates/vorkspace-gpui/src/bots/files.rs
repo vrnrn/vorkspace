@@ -276,9 +276,6 @@ impl Bots {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.focus_chat_window(id, cx) {
-            return;
-        }
         let identity = |bot: &Bot| (bot.session_id, bot.unavailable_session.clone());
         let Some(expected) = self.roster.get(id).map(identity) else {
             return;
@@ -296,9 +293,6 @@ impl Bots {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                if this.focus_chat_window(&id, cx) {
-                    return;
-                }
                 let committed = this.shared_roster.read(cx).committed();
                 if this.loading_chats.contains(&id)
                     || this.roster.get(&id).map(identity) != Some(expected.clone())
@@ -308,9 +302,6 @@ impl Bots {
                         "The conversation changed while the reset was open. Try again.".into(),
                     );
                     this.changed(cx);
-                    return;
-                }
-                if !this.claim_chat(&id, cx) {
                     return;
                 }
                 this.stop_chat(&id, cx);

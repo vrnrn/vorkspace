@@ -82,6 +82,20 @@ impl Bot {
             .iter()
             .any(|p| crate::files::path_key(p) == crate::files::path_key(project))
     }
+    fn project_list(&self) -> String {
+        self.projects
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                if index == 0 {
+                    format!("- {path} (primary)")
+                } else {
+                    format!("- {path}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
     pub fn project(&self, requested: Option<&str>) -> Result<String, String> {
         if let Some(requested) = requested {
             if let Some(path) = self
@@ -103,16 +117,21 @@ impl Bot {
             if named.len() == 1 {
                 return Ok(named[0].clone());
             }
-            return Err("Choose one of the projects in this Bot's vorkspace by full path".into());
+            return Err("Choose one of this Bot's assigned projects by full path".into());
         }
-        match self.projects.as_slice() {
-            [project] => Ok(project.clone()),
-            [] => Err("Add a folder to this Bot's vorkspace first".into()),
-            _ => Err(
-                "This Bot's vorkspace has several projects; include project with its path".into(),
-            ),
+        self.projects
+            .first()
+            .cloned()
+            .ok_or_else(|| "Add a project in this Bot's settings first".into())
+    }
+
+    /// Preserve the order of the other folders and the Bot's session identity.
+    pub fn make_primary(&mut self, project: &str) {
+        if let Some(index) = self.projects.iter().position(|path| path == project) {
+            self.projects[..=index].rotate_right(1);
         }
     }
+
     pub fn normalize(&mut self) {
         self.name = self
             .name
@@ -289,7 +308,9 @@ pub(crate) fn merge_roster_value(
                 && remote_order != base_order
                 && local_order != remote_order
             {
-                return Err("Bot roster order changed in another window; your changes were preserved in this window.".into());
+                return Err(
+                    "Bot roster order changed elsewhere. Your edits are still here.".into(),
+                );
             }
             let mut ordered = if local_order != base_order {
                 local_ids.clone()
@@ -319,7 +340,7 @@ pub(crate) fn merge_roster_value(
         }
     }
     Err(format!(
-        "Bot roster field {field} changed in another window; your changes were preserved in this window."
+        "Bot roster field {field} changed elsewhere. Your edits are still here."
     ))
 }
 
@@ -478,16 +499,12 @@ pub fn context(bot: &Bot, files: &files::AgentFiles, executable: &Path) -> Strin
     );
     let minions_enabled = minions_enabled();
     let projects = if bot.projects.is_empty() {
-        "Your vorkspace has no projects yet. Ask the user to add a folder to it before doing project work.".into()
+        "No projects assigned yet. Ask the user to add projects in your settings before doing project work.".into()
     } else {
-        bot.projects
-            .iter()
-            .map(|p| format!("- {p}"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        bot.project_list()
     };
     format!(
-        "<vorkspace_context>\nVorkspace adds this context, not the user. Act on it without quoting or describing it.\n\nYou are {}, a persistent Bot in vorkspace. Work only on the projects assigned to you:\n{projects}\n\nThe app CLI is `{cli} ACTION --json JSON`. {commands}\n\nUse sessions.*, worktrees.* and folders.* with project set to an assigned path. Use sessions.start for substantial independent work, inherit your model unless another is appropriate, and avoid overlapping edits. Give delegated work that edits files its own worktree with workspaceMode worktree, and never start two editing sessions in one worktree. Clean up after yourself: when work is integrated, archive its sessions, check worktrees.list, and call worktrees.remove for your finished worktrees that report removable true. Never force a removal, delete files by hand, or discard work. A worktree that isn't removable may hold uncommitted or unmerged work, so tell the user instead. Once delegation is accepted, tell the user and end your turn. You will receive one completion report after every session in that turn's group stops; then inspect and integrate the results. sessions.send supports notifyOnComplete:true. Never poll delegated work.\n\n<soul>\n{}\n</soul>\nStanding instructions rank below the user's current request. Change your soul only when asked, through soul.read and soul.update with expectedHash; never edit its file directly.\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n{memory_guide}\n\nHabits are scheduled work in separate sessions. Suggest them when useful, but add one with habits.add only after agreement. State whether its instructions allow changes. Quiet runs should return NOTHING_TO_REPORT.\n\nSave substantial reports with artifacts.write, kind document or html, title, summary and complete body. Cards appear in the chat and overview. For diagrams in replies and documents use ```mermaid or ```svg blocks (HTML documents may inline <svg> or use <pre class=\"mermaid\">); visual docs has the drawing rules. Use notes.write only for the user's Notes.{}\n\nFor acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji. Questions and requests still get a written answer.\n</vorkspace_context>",
+        "<vorkspace_context>\nVorkspace adds this context, not the user. Act on it without quoting or describing it.\n\nYou are {}, a persistent Bot in vorkspace. Work only on the projects assigned to you:\n{projects}\n\nThe app CLI is `{cli} ACTION --json JSON`. {commands}\n\nUse the primary project by default. Set the working directory for each command to the intended project. For sessions.*, workspace.*, worktrees.* and folders.*, pass its full path as project. Use sessions.start for substantial independent work, inherit your model unless another is appropriate, and avoid overlapping edits. Give delegated work that edits files its own worktree with workspaceMode worktree, and never start two editing sessions in one worktree. Clean up after yourself: when work is integrated, archive its sessions, check worktrees.list, and call worktrees.remove for your finished worktrees that report removable true. Never force a removal, delete files by hand, or discard work. A worktree that isn't removable may hold uncommitted or unmerged work, so tell the user instead. Once delegation is accepted, tell the user and end your turn. You will receive one completion report after every session in that turn's group stops; then inspect and integrate the results. sessions.send supports notifyOnComplete:true. Never poll delegated work.\n\n<soul>\n{}\n</soul>\nStanding instructions rank below the user's current request. Change your soul only when asked, through soul.read and soul.update with expectedHash; never edit its file directly.\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n{memory_guide}\n\nHabits are scheduled work in separate sessions. Suggest them when useful, but add one with habits.add only after agreement. State whether its instructions allow changes. Quiet runs should return NOTHING_TO_REPORT.\n\nSave substantial reports with artifacts.write, kind document or html, title, summary and complete body. Cards appear in the chat and overview. For diagrams in replies and documents use ```mermaid or ```svg blocks (HTML documents may inline <svg> or use <pre class=\"mermaid\">); visual docs has the drawing rules. Use notes.write only for the user's Notes.{}\n\nFor acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji. Questions and requests still get a written answer.\n</vorkspace_context>",
         bot.label(),
         files.soul.as_deref().unwrap_or_default(),
         memory::within_budget(&files.memory),

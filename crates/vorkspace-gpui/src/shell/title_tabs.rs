@@ -5,8 +5,7 @@ use vorkspace_core::files::path_key;
 use vorkspace_ui::radius;
 
 impl Shell {
-    /// Bot and terminal tabs share their controls and geometry. The Bot
-    /// runtime stays with its manager when this tab is switched or closed.
+    /// Terminal tabs use the same controls as regular tabs.
     pub(super) fn simple_title_tab(
         &self,
         tab: &TitleTab,
@@ -21,15 +20,6 @@ impl Shell {
                 cwd.clone(),
                 icon("terminal", 14.).into_any_element(),
             ),
-            TitleTab::Bot { id, worktree, .. } => {
-                let bot = self.bots.as_ref()?.read(cx).presentation_bot(id)?;
-                (
-                    format!("bot-title-tab-{id}"),
-                    bot.label(),
-                    worktree.clone(),
-                    crate::avatar::bot_avatar(&bot, "idle", 16., true),
-                )
-            }
             _ => return None,
         };
         let tab = tab.clone();
@@ -179,13 +169,6 @@ impl Shell {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn click_bot_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.tabs.skip_tab_click) {
-            return;
-        }
-        self.open_title_tab(&self.bot_tab(id.into()), window, cx);
-    }
     pub(super) fn tab_scope(&self) -> String {
         format!(
             "{}\0{}",
@@ -194,15 +177,8 @@ impl Shell {
         )
     }
 
-    #[cfg(test)]
-    pub(super) fn bot_tab(&self, id: String) -> TitleTab {
-        TitleTab::Bot {
-            id,
-            project: self.workspace.project.clone(),
-            worktree: self.working_copy().into(),
-        }
-    }
-
+    // Project selection changes the explorer and the target for new sessions.
+    // It never hides another project's open tabs.
     pub(super) fn visible_tabs(&self, cx: &App) -> Vec<TitleTab> {
         self.workspace
             .title_order
@@ -210,28 +186,11 @@ impl Shell {
             .filter(|tab| match tab {
                 TitleTab::Terminal { .. } => true,
                 TitleTab::Workspace(tab) => {
-                    self.workspace.tabs.contains(tab)
-                        && self
-                            .workspace
-                            .layout(*tab)
-                            .leaf_ids()
-                            .iter()
-                            .all(|id| self.pane_in_scope(*id, cx))
-                        && self.workspace.layout(*tab).leaf_ids().iter().any(|id| {
-                            self.workspace
-                                .app_panes
-                                .get(id)
-                                .is_none_or(|pane| self.app_pane_available(&pane.content, cx))
-                        })
-                }
-                TitleTab::Bot {
-                    id,
-                    project,
-                    worktree,
-                } => {
-                    path_key(project) == path_key(&self.workspace.project)
-                        && path_key(worktree) == path_key(self.working_copy())
-                        && self.app_pane_available(&crate::workspace::AppPane::Bot(id.clone()), cx)
+                    self.available_tab_focus(*tab, cx).is_some()
+                        && (self.workspace.project_archive.is_empty()
+                            || self.tab_layout_scope(*tab, cx).is_none_or(|(project, _)| {
+                                self.workspace.is_project_available(project)
+                            }))
                 }
                 TitleTab::Search | TitleTab::App(_) => false,
             })
@@ -260,19 +219,7 @@ impl Shell {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let keep = |tab: &TitleTab| !matches!(tab, TitleTab::Bot { id, .. } if bots.confirmed_missing(id, cx));
-        let before = (
-            self.workspace.title_order.len(),
-            self.workspace.scope_focus.len(),
-        );
-        self.workspace.title_order.retain(&keep);
-        self.workspace.scope_focus.retain(|_, tab| keep(tab));
-        let changed = !missing.is_empty()
-            || before
-                != (
-                    self.workspace.title_order.len(),
-                    self.workspace.scope_focus.len(),
-                );
+        let changed = !missing.is_empty();
         for pane in missing {
             // Remove only this leaf; unrelated sessions and drafts in the same
             // tab retain their layout and ownership.
@@ -330,6 +277,12 @@ impl Shell {
             return;
         }
         if !self.workspace.title_order.contains(&tab) {
+            if tab
+                .session()
+                .is_some_and(|id| !self.workspace.tabs.contains(&id))
+            {
+                return;
+            }
             self.workspace.title_order.push(tab.clone());
         }
         self.workspace.scope_focus.insert(self.tab_scope(), tab);
@@ -386,15 +339,20 @@ impl Shell {
                     review.update(cx, |r, cx| r.focus_active(window, cx));
                 }
             }
-            TitleTab::Bot { id, .. } => {
-                if self.app_pane_available(&crate::workspace::AppPane::Bot(id.clone()), cx)
-                    && let Some(bots) = self.bots.clone()
-                {
-                    bots.update(cx, |m, cx| m.open(id, window, cx));
-                }
-            }
         }
     }
+    pub(super) fn tab_matches_selection(&self, tab: i64, cx: &App) -> bool {
+        self.workspace.layouts.get(&tab).map_or_else(
+            || self.pane_in_scope(tab, cx),
+            |layout| {
+                layout
+                    .leaf_ids()
+                    .into_iter()
+                    .all(|id| self.pane_in_scope(id, cx))
+            },
+        )
+    }
+
     pub(super) fn restore_scope_tab(
         &mut self,
         allow_bot: bool,
@@ -404,16 +362,14 @@ impl Shell {
         let tab = self.workspace.scope_focus.get(&self.tab_scope()).cloned();
         if let Some(tab) = tab.filter(|tab| {
             (allow_bot
-                || !match tab {
-                    TitleTab::Bot { .. } => true,
-                    TitleTab::Workspace(id) => self.is_bot_pane(self.workspace.tab_focus(*id)),
-                    _ => false,
-                })
+                || !tab
+                    .session()
+                    .is_some_and(|id| self.is_bot_pane(self.workspace.tab_focus(id))))
+                && tab
+                    .session()
+                    .is_none_or(|id| self.tab_matches_selection(id, cx))
                 && self.visible_tabs(cx).contains(tab)
         }) {
-            if matches!(tab, TitleTab::Bot { .. }) {
-                self.workspace.active = None;
-            }
             self.open_title_tab(&tab, window, cx);
             return true;
         }
@@ -573,7 +529,11 @@ impl Shell {
     }
 
     pub(super) fn reorder_title_tab(&mut self, tab: &TitleTab, to: usize, cx: &App) {
-        let mut visible = self.visible_tabs(cx);
+        self.reorder_tabs(self.visible_tabs(cx), tab, to);
+    }
+
+    /// Keep tabs outside the caller's view in their existing slots.
+    pub(super) fn reorder_tabs(&mut self, mut visible: Vec<TitleTab>, tab: &TitleTab, to: usize) {
         let Some(from) = visible.iter().position(|entry| entry == tab) else {
             return;
         };

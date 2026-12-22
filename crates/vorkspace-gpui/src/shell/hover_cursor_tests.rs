@@ -23,7 +23,7 @@ fn hover_cursor_composer_through_session_and_bot_shell(cx: &mut TestAppContext) 
                         manager.dismiss_settings(window, cx);
                         manager.active.clone().unwrap()
                     });
-                    shell.click_bot_tab(&bot, window, cx);
+                    manager.update(cx, |manager, cx| manager.open(&bot, window, cx));
                     shell.invalidate_chrome(cx);
                     cx.notify();
                 })

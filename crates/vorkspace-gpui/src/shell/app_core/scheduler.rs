@@ -1,4 +1,4 @@
-//! Scheduler ownership across window handoffs.
+//! Schedule work while the app is open, including when its window is hidden.
 use super::super::automation_runs::ServiceHandle;
 use super::*;
 
@@ -15,38 +15,17 @@ impl AppCore {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(30))
                     .await;
-                if !cx.update(|cx| {
-                    let Some(core) = core.upgrade() else {
-                        return false;
-                    };
-                    let (scheduler, sidebars) = {
-                        let core = core.read(cx);
-                        let windows: Vec<_> = core
-                            .windows
-                            .iter()
-                            .filter_map(WeakEntity::upgrade)
-                            .filter(|window| !window.read(cx).window.closing)
-                            .collect();
-                        let scheduler = core
-                            .scheduler
-                            .as_ref()
-                            .and_then(WeakEntity::upgrade)
-                            .filter(|window| !window.read(cx).window.closing)
-                            .or_else(|| windows.first().cloned());
-                        let sidebars = windows
-                            .into_iter()
-                            .filter(|window| window.read(cx).workspace.sidebar_visible)
-                            .collect::<Vec<_>>();
-                        (scheduler, sidebars)
-                    };
-                    if let Some(scheduler) = scheduler {
-                        scheduler.update(cx, Shell::poll_automations);
-                    }
-                    for window in sidebars {
-                        window.update(cx, |shell, cx| shell.redraw_sidebar(cx));
-                    }
-                    true
-                }) {
+                let active = cx.update(|cx| {
+                    let shell = core.upgrade()?.read(cx).shell()?;
+                    shell.update(cx, |shell, cx| {
+                        shell.poll_automations(cx);
+                        if shell.workspace.sidebar_visible {
+                            shell.redraw_sidebar(cx);
+                        }
+                    });
+                    Some(())
+                });
+                if active.is_none() {
                     break;
                 }
             }
@@ -77,32 +56,5 @@ impl AppCore {
             }));
         }
         None
-    }
-
-    /// The requesting window takes a vacant or stale scheduler lease.
-    fn claim_scheduler(&mut self, shell: &WeakEntity<Shell>) -> bool {
-        match &self.scheduler {
-            Some(holder) if holder.upgrade().is_some() => holder == shell,
-            _ => {
-                self.scheduler = Some(shell.clone());
-                true
-            }
-        }
-    }
-
-    pub(super) fn release_scheduler(&mut self, shell: &WeakEntity<Shell>) {
-        if self.scheduler.as_ref() == Some(shell) {
-            self.scheduler = None;
-        }
-    }
-}
-
-impl Shell {
-    pub(in crate::shell) fn holds_scheduler(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(core) = self.app_core.clone() else {
-            return true;
-        };
-        let me = cx.weak_entity();
-        core.update(cx, |core, _| core.claim_scheduler(&me))
     }
 }

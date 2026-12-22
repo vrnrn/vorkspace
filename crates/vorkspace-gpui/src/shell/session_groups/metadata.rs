@@ -129,7 +129,7 @@ impl Shell {
                     EditFailure { error, durable }
                 })
             },
-            move |shell, result, ids, cx| {
+            move |shell, result, _, cx| {
                 if let Err(mut failure) = result {
                     for (id, original) in before {
                         let value = failure.durable.remove(&id).unwrap_or(original);
@@ -141,7 +141,6 @@ impl Shell {
                         failure.error
                     ));
                 }
-                shell.publish_session_summaries(ids, cx);
                 shell.invalidate_chrome(cx);
                 cx.notify();
             },

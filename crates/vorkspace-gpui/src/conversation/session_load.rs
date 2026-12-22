@@ -447,7 +447,7 @@ impl Conversation {
                         && this.follow_ups.state.messages.iter().any(|m| {
                             m.error
                                 .as_deref()
-                                .is_some_and(|e| e.contains("another window"))
+                                .is_some_and(|e| e.contains("changed elsewhere"))
                         })
                     {
                         this.follow_ups.state.paused = false;
@@ -455,7 +455,7 @@ impl Conversation {
                             if message
                                 .error
                                 .as_deref()
-                                .is_some_and(|e| e.contains("another window"))
+                                .is_some_and(|e| e.contains("changed elsewhere"))
                             {
                                 message.error = None;
                             }

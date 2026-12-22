@@ -72,7 +72,7 @@ impl Shell {
         }
     }
 
-    /// Sessions across the vorkspace's projects: running first, then the latest.
+    /// Sessions across all projects: running first, then the latest.
     pub(super) fn rail_sessions_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let launches = self.session_launchers(cx);
         let (sessions, total) = self.rail_sessions(&launches, cx);

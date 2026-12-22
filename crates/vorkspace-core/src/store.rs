@@ -93,7 +93,7 @@ fn validate_bot_claim(raw: &str, bot: &str, message: &crate::bot::Message) -> Re
         != Some(serde_json::to_value(message).map_err(|e| e.to_string())?)
         || message.error.is_some()
     {
-        return Err("Bot outbox changed in another window; reopen it before sending.".into());
+        return Err("Bot outbox changed elsewhere. Reopen it before sending.".into());
     }
     Ok(())
 }

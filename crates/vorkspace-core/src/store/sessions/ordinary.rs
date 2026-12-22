@@ -132,7 +132,7 @@ mod tests {
         assert!(store
             .write_rows(session.id, start, &transcript.rows[start..])
             .unwrap_err()
-            .contains("changed in another window"));
+            .contains("changed elsewhere"));
         drop(store);
         let reopened = Store::open_vorkspace(&path).unwrap();
         let id = reopened.resolve_session_id(&original).unwrap();

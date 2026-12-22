@@ -181,7 +181,7 @@ impl Conversation {
             "{}. {error} Your composer was preserved.",
             destination.failure()
         ));
-        if error.contains("another window") {
+        if error.contains("changed elsewhere") {
             self.refresh_if_stale(cx);
         }
         cx.notify();

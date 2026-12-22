@@ -14,11 +14,11 @@ A finished turn tells the composer whether it completed, stopped, or failed. Cha
 
 `embedded/editor` contains JavaScript tools for editing and formatting code. `scripts` contains developer tools for building, testing, measuring, and packaging the app. `crates/vorkspace-gpui/fixtures` contains example visuals, while `vendor` and `licenses` keep dependency code and its legal notices.
 
-Windows share one place for their saved layouts, which chats they have open, and which window handles scheduled work. One background writer saves the newest layouts and a copy of the focused window that older versions can read. Before an action that needs a saved layout, the app waits for that save. Notes keeps the code that saves your writing separate from the code that draws the list and editor.
+The main window remembers your projects, tabs and splits. One background writer saves the latest layout. The app checks that important changes such as archiving a project reached disk before showing the result. Notes handles saving separately from the list and editor.
 
 Renaming a chat or editing a draft updates its entry in the list. The app checks project files when an action can change them, such as a reply finishing or a chat moving to another worktree. The chat can update a status label while keeping the messages already on screen.
 
-Two windows looking at the same working folder share one check for file changes. Each window can still choose a different folder or worktree. A file change refreshes all the windows looking at that folder.
+The title bar and Changes panel use the same check for changes in a folder. Each checkout keeps its own results.
 
 The launch code picks the data folder and reads saved state before the first window opens. Quit and restart use the same shutdown code and give pending Bot saves and reminder changes time to finish.
 

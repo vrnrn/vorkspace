@@ -74,7 +74,8 @@ fn identity_projects_order_and_hidden_sessions_survive_restart() {
         .clone();
     assert!(roster.get(&a).unwrap().project(Some("app")).is_err());
     assert!(roster.get(&a).unwrap().project(Some("/outside")).is_err());
-    assert!(roster.get(&a).unwrap().project(None).is_err());
+    assert_eq!(roster.get(&a).unwrap().project(None).unwrap(), "/one/app");
+    roster.get_mut(&a).unwrap().make_primary("/two/app");
     assert_eq!(roster.get(&b).unwrap().project(None).unwrap(), "/one/app");
     roster.reorder(&[b.clone(), a.clone()]);
     roster.hidden_sessions.push(17);
@@ -84,6 +85,12 @@ fn identity_projects_order_and_hidden_sessions_survive_restart() {
         saved.bots.iter().map(|m| &m.id).collect::<Vec<_>>(),
         vec![&b, &other, &a]
     );
+    assert_eq!(saved.get(&a).unwrap().project(None).unwrap(), "/two/app");
+    assert_eq!(
+        saved.get(&a).unwrap().project(Some("/one/app")).unwrap(),
+        "/one/app"
+    );
+    assert_eq!(saved.get(&b).unwrap().projects, ["/one/app"]);
     assert_eq!(saved.hidden_sessions, vec![17]);
     assert_ne!(saved.bots[0].mascot, saved.bots[1].mascot);
 }
@@ -601,7 +608,7 @@ fn concurrent_edits_to_the_same_queued_message_are_rejected() {
     a.get_mut("bot").unwrap().outbox[0].text = "first edit".into();
     b.get_mut("bot").unwrap().outbox[0].text = "second edit".into();
     a.save(&first).unwrap();
-    assert!(b.save(&second).unwrap_err().contains("another window"));
+    assert!(b.save(&second).unwrap_err().contains("changed elsewhere"));
     assert_eq!(b.get("bot").unwrap().outbox[0].text, "second edit");
     drop(first);
     drop(second);
@@ -688,7 +695,8 @@ fn minions_resolve_to_their_parent_and_share_its_context() {
     assert!(context.contains("You are Scout, a persistent Minion in Oppy's team"));
     assert!(context.contains("Be brief."));
     assert!(context.contains("- Uses cargo"));
-    assert!(context.contains("Live parent project scope: /work"));
+    assert!(context
+        .contains("Live parent project scope (use the primary by default):\n- /work (primary)"));
 }
 
 #[test]

@@ -28,27 +28,6 @@ impl Render for BotPaneView {
 }
 
 impl Shell {
-    pub(super) fn open_owned_bot(
-        &mut self,
-        bot: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.workspace.bot_hidden_in_vorkspace(bot)
-            && let Some(vorkspace) = self
-                .workspace
-                .vorkspaces
-                .iter()
-                .find(|vorkspace| vorkspace.bots.iter().any(|id| id == bot))
-                .map(|vorkspace| vorkspace.id.clone())
-        {
-            self.switch_vorkspace(&vorkspace, window, cx);
-        }
-        if let Some(manager) = self.bots.clone() {
-            manager.update(cx, |manager, cx| manager.open(bot, window, cx));
-        }
-    }
-
     fn bot_pane_body(
         &mut self,
         pane: i64,
@@ -110,7 +89,6 @@ impl Shell {
         self.panes.preparing_panes = true;
         for leaf in self.workspace.layout(tab).leaf_ids() {
             let ready = match self.workspace.app_panes.get(&leaf).map(|p| &p.content) {
-                Some(AppPane::Codebase) => self.page_tabs.codebase_tabs.contains_key(&leaf),
                 Some(AppPane::Note(_)) => self.page_tabs.note_tabs.contains_key(&leaf),
 
                 Some(AppPane::BotDocument { .. }) => {
@@ -179,9 +157,7 @@ impl Shell {
                 .iter()
                 .filter_map(
                     |id| match self.workspace.app_panes.get(id).map(|p| &p.content) {
-                        Some(AppPane::Bot(id)) if !self.workspace.bot_hidden_in_vorkspace(id) => {
-                            Some(id.clone())
-                        }
+                        Some(AppPane::Bot(id)) => Some(id.clone()),
                         _ => None,
                     },
                 )
@@ -230,23 +206,30 @@ impl Shell {
         pane: i64,
         cx: &'a App,
     ) -> Option<(&'a str, &'a str)> {
-        let tab = self.workspace.tab_of(pane).unwrap_or(pane);
-        self.workspace
-            .layout(tab)
-            .leaf_ids()
-            .into_iter()
-            .find_map(|id| {
-                let (project, worktree) = self.pane_layout_anchor(id, cx)?;
-                let worktree = if self.workspace.session_for_pane(id).is_some() {
-                    self.workspace
-                        .tab_workspaces
-                        .get(&tab)
-                        .map_or(worktree, String::as_str)
-                } else {
-                    worktree
-                };
-                Some((project, worktree))
-            })
+        self.tab_layout_scope(self.workspace.tab_of(pane).unwrap_or(pane), cx)
+    }
+
+    pub(super) fn tab_layout_scope<'a>(
+        &'a self,
+        tab: i64,
+        cx: &'a App,
+    ) -> Option<(&'a str, &'a str)> {
+        let scope = |id| {
+            let (project, worktree) = self.pane_layout_anchor(id, cx)?;
+            let worktree = if self.workspace.session_for_pane(id).is_some() {
+                self.workspace
+                    .tab_workspaces
+                    .get(&tab)
+                    .map_or(worktree, String::as_str)
+            } else {
+                worktree
+            };
+            Some((project, worktree))
+        };
+        match self.workspace.layouts.get(&tab) {
+            Some(layout) => layout.leaf_ids().into_iter().find_map(scope),
+            None => scope(tab),
+        }
     }
 
     pub(super) fn app_pane_id(&self, content: &AppPane) -> Option<i64> {
@@ -313,52 +296,6 @@ impl Shell {
         }));
     }
 
-    pub(super) fn open_codebase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !crate::codebase::enabled(&self.workspace.project, cx) {
-            return;
-        }
-        self.prepare_app_view(self.app_pane_id(&AppPane::Codebase), window, cx);
-        if let Some(id) = self.admit_app_pane(AppPane::Codebase) {
-            self.open_app_pane(id, window, cx);
-        }
-    }
-
-    pub(super) fn configure_codebase(
-        &mut self,
-        project: String,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let service = match crate::codebase::service(cx) {
-            Ok(s) => s,
-            Err(e) => {
-                self.error = Some(e);
-                cx.notify();
-                return;
-            }
-        };
-        let enabled = !service.enabled(&project);
-        let target = project.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { service.configure(&target, enabled) });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(()) if enabled && this.workspace.project == project => {
-                        this.open_codebase(window, cx)
-                    }
-                    Ok(()) => (),
-                    Err(error) => this.error = Some(error),
-                }
-                this.invalidate_chrome(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn admit_app_pane(&mut self, content: AppPane) -> Option<i64> {
         let worktree = self.working_copy().to_owned();
         let id = self
@@ -400,7 +337,6 @@ impl Shell {
                 .map(|view| view.read(cx).title())
                 .unwrap_or_else(|| "Document".into()),
             AppPane::Terminal { cwd, .. } => format!("Terminal · {}", project_name(cwd)),
-            AppPane::Codebase => "Codebase".into(),
             AppPane::Search => "Search".into(),
             AppPane::Review => self
                 .workspace
@@ -419,7 +355,6 @@ impl Shell {
             Some(AppPane::Bot(_)) => "bot",
             Some(AppPane::BotDocument { .. } | AppPane::Review) => "file",
             Some(AppPane::Terminal { .. }) => "terminal",
-            Some(AppPane::Codebase) => "network",
             Some(AppPane::Search) => "search",
             None => "file",
         }
@@ -444,7 +379,6 @@ impl Shell {
         match pane {
             AppPane::Bot(id) | AppPane::BotDocument { bot: id, .. } => {
                 self.workspace.preferences.bots
-                    && !self.workspace.bot_hidden_in_vorkspace(id)
                     && self
                         .bots
                         .as_ref()
@@ -463,21 +397,12 @@ impl Shell {
         let layout_scope = self
             .app_layout_scope(id, cx)
             .map(|(project, worktree)| (project.to_owned(), worktree.to_owned()));
-        if !self.allow_project_entry(&pane.project, cx)
-            || !self.allow_project_entry(&pane.worktree, cx)
+        if matches!(pane.content, AppPane::Terminal { .. })
+            && (!self.allow_project_entry(&pane.project, cx)
+                || !self.allow_project_entry(&pane.worktree, cx))
             || layout_scope.is_some_and(|(project, worktree)| {
                 !self.allow_project_entry(&project, cx) || !self.allow_project_entry(&worktree, cx)
             })
-        {
-            return;
-        }
-        if matches!(&pane.content, AppPane::Bot(bot) | AppPane::BotDocument { bot, .. } if self.workspace.bot_hidden_in_vorkspace(bot))
-        {
-            return;
-        }
-        if let AppPane::Bot(bot) = &pane.content
-            && let Some(manager) = self.bots.clone()
-            && manager.update(cx, |manager, cx| manager.focus_chat_window(bot, cx))
         {
             return;
         }
@@ -492,26 +417,6 @@ impl Shell {
             return;
         }
         match pane.content {
-            AppPane::Codebase => {
-                self.prepare_app_view(Some(id), window, cx);
-                self.leave_app_views(cx);
-                self.workspace.project = pane.project.clone();
-                match self.page_tabs.codebase_tabs.entry(id) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        let view = cx
-                            .new(|cx| crate::codebase::Page::new(pane.project, pane.worktree, cx));
-                        entry.insert(view);
-                    }
-                    std::collections::hash_map::Entry::Occupied(entry) => {
-                        entry.get().update(cx, |view, cx| view.activate(false, cx));
-                    }
-                }
-                self.workspace.open(id);
-                self.remember_title_tab(TitleTab::Workspace(
-                    self.workspace.tab_of(id).unwrap_or(id),
-                ));
-                self.finish_app_pane_open(window, cx);
-            }
             AppPane::App(view) => self.open_title_tab(&TitleTab::App(view), window, cx),
             AppPane::Note(note) => self.open_note_tab(note, window, cx),
 
@@ -521,7 +426,6 @@ impl Shell {
             AppPane::Bot(bot) => {
                 self.prepare_app_view(Some(id), window, cx);
                 self.leave_app_views(cx);
-                self.workspace.project = pane.project;
                 self.workspace.open(id);
                 self.remember_title_tab(TitleTab::Workspace(
                     self.workspace.tab_of(id).unwrap_or(id),
@@ -562,12 +466,6 @@ impl Shell {
             );
         }
         Some(match pane {
-            AppPane::Codebase => self
-                .page_tabs
-                .codebase_tabs
-                .get(&id)?
-                .clone()
-                .into_any_element(),
             AppPane::Note(_) => self
                 .page_tabs
                 .note_tabs
@@ -613,11 +511,6 @@ impl Shell {
         };
         let content = pane.content.clone();
         match &content {
-            AppPane::Codebase => {
-                if let Some(view) = self.page_tabs.codebase_tabs.get(&id) {
-                    view.update(cx, |view, cx| view.set_width(width, cx));
-                }
-            }
             AppPane::Bot(bot) => {
                 self.bot_pane_body(id, bot.clone(), cx);
                 if let Some(view) = self.page_tabs.bot_pane_views.get(&id) {
@@ -709,7 +602,7 @@ impl Shell {
                 library.update(cx, |view, cx| {
                     view.set_context(
                         self.workspace.project.clone(),
-                        self.workspace.vorkspace_projects(),
+                        self.workspace.projects.clone(),
                         cx,
                     );
                 });
@@ -722,7 +615,7 @@ impl Shell {
             view.update(cx, |view, cx| {
                 view.set_context(
                     self.workspace.project.clone(),
-                    self.workspace.vorkspace_projects(),
+                    self.workspace.projects.clone(),
                     cx,
                 );
             });
@@ -770,7 +663,6 @@ impl Shell {
         {
             self.workspace.app_panes.remove(&id);
         }
-        self.page_tabs.codebase_tabs.remove(&id);
         self.page_tabs.bot_pane_views.remove(&id);
         if let Some(view) = self.page_tabs.bot_document_tabs.remove(&id) {
             view.update(cx, |v, cx| v.set_active(false, cx));
@@ -839,9 +731,6 @@ impl Shell {
             crate::bots::OpenWorkspacePane::Session { bot, .. }
             | crate::bots::OpenWorkspacePane::Document { bot, .. } => bot,
         };
-        if self.workspace.bot_hidden_in_vorkspace(bot) {
-            return;
-        }
         let target = self.app_pane_id(&AppPane::Bot(bot.clone()));
         let opened = match request {
             crate::bots::OpenWorkspacePane::Session { session, .. } => {
@@ -859,6 +748,7 @@ impl Shell {
         if let Some(target) =
             target.filter(|target| *target != id && self.workspace.tab_of(*target).is_some())
             && self.workspace.tab_of(id) != self.workspace.tab_of(target)
+            && self.placement_project_fits(DragSource::Pane(id), target, cx)
             && self.placement_allowed(DragSource::Pane(id), target, Edge::Right)
         {
             self.workspace.place(id, target, Edge::Right);

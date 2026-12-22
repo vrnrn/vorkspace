@@ -248,7 +248,7 @@ impl Shell {
     }
 
     pub(super) fn start_native_notifications(&mut self, cx: &mut Context<Self>) {
-        self.set_window_badge(0, cx);
+        crate::notifications::platform::set_dock_badge(0);
         if let Some(core) = &self.app_core {
             core.update(cx, |core, cx| core.start_native_notifications(cx));
         }
@@ -337,7 +337,7 @@ impl Shell {
         );
         if badge != self.notification_state.badge {
             self.notification_state.badge = badge;
-            self.set_window_badge(badge, cx);
+            crate::notifications::platform::set_dock_badge(badge);
         }
         for (session, input) in self.notification_state.announcements.reconcile(snapshots) {
             if let Ok(id) = session.session_id.parse()
@@ -407,7 +407,6 @@ impl Shell {
                     return false;
                 };
                 self.workspace.preferences.bots
-                    && !self.workspace.bot_hidden_in_vorkspace(bot)
                     && self.bots.as_ref().is_some_and(|manager| {
                         manager.read(cx).pane_notification_session(bot, cx) == Some(id)
                     })
@@ -623,28 +622,10 @@ impl Shell {
     }
 
     pub(super) fn open_notice_target(&mut self, target: Target, cx: &mut Context<Self>) {
-        let core = self.app_core.clone();
         cx.spawn(async move |this, cx| {
-            let id = match target {
-                Target::Session(id) | Target::Reminder { session_id: id, .. } => id,
-            };
-            let owner = cx
-                .update(|cx| {
-                    core.as_ref()?
-                        .read(cx)
-                        .session_owner(id, cx)
-                        .map(|owner| owner.downgrade())
-                })
-                .filter(|owner| owner != &this);
-            let show = |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                shell.show_notice_target(target, window, cx)
-            };
-            if owner
-                .and_then(|owner| owner.update_in(cx, show).ok())
-                .is_none()
-            {
-                let _ = this.update_in(cx, show);
-            }
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.show_notice_target(target, window, cx);
+            });
         })
         .detach();
     }

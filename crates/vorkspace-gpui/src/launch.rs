@@ -1,9 +1,5 @@
 //! Resolve the invocation and prepare startup state before GPUI starts.
-use crate::{
-    fixtures,
-    shell::{PreparedCore, WindowLayouts},
-    workspace::Workspace,
-};
+use crate::{fixtures, shell::PreparedCore, workspace::Workspace};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -194,9 +190,7 @@ pub(crate) struct Startup {
     pub sessions: Vec<Session>,
     pub metadata: SessionSidebarMetadata,
     pub core: PreparedCore,
-    pub saved: Option<String>,
-    pub cwd: String,
-    pub explicit_cwd: bool,
+    pub workspace: Workspace,
     pub diagnostics_path: Option<PathBuf>,
 }
 
@@ -269,10 +263,8 @@ fn prepare_startup(mut db: Store, database: &Path, options: Options) -> Result<S
         eprintln!("Cannot read workspace settings: {error}");
         None
     });
-    let layouts = WindowLayouts::load_with_single_window(&db, saved.as_deref());
-    let core = PreparedCore::read(&db, layouts);
+    let core = PreparedCore::read(&db);
     let mut sessions = db.sessions()?;
-    let explicit_cwd = options.cwd.is_some();
     let cwd = launch_cwd(
         options.cwd,
         matches!(options.source, DataSource::Desktop(_)),
@@ -287,18 +279,12 @@ fn prepare_startup(mut db: Store, database: &Path, options: Options) -> Result<S
         sessions.push(db.create("codex", &cwd)?);
     }
     let workspace = Workspace::restore_sessions(saved.as_deref(), &sessions, &cwd);
-    let mut projects = workspace.projects;
-    if !workspace.project.is_empty() && !projects.contains(&workspace.project) {
-        projects.push(workspace.project);
-    }
     Ok(Startup {
-        metadata: db.session_sidebar_metadata(&projects),
+        metadata: db.session_sidebar_metadata(&workspace.projects),
         db: Arc::new(Mutex::new(db)),
         sessions,
         core,
-        saved,
-        cwd,
-        explicit_cwd,
+        workspace,
         diagnostics_path: std::path::absolute(database)
             .ok()
             .and_then(|path| path.parent().map(|root| root.join("diagnostics"))),
@@ -318,13 +304,7 @@ fn launch_cwd(
             .and_then(|state| {
                 state["project"]
                     .as_str()
-                    // An empty saved vorkspace deliberately has no launch project.
-                    .filter(|project| {
-                        !project.is_empty()
-                            || state["active_vorkspace"]
-                                .as_str()
-                                .is_some_and(|id| !id.is_empty())
-                    })
+                    .filter(|project| !project.is_empty())
                     .map(str::to_owned)
             });
         if let Some(project) = saved_project.or_else(|| {

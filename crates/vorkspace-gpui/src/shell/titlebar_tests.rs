@@ -89,7 +89,6 @@ fn assert_titlebar(
                     .map(|tab| match tab {
                         TitleTab::Workspace(id) => format!("title-tab-{id}"),
                         TitleTab::Terminal { id, .. } => format!("terminal-title-tab-{id}"),
-                        TitleTab::Bot { id, .. } => format!("bot-title-tab-{id}"),
                         TitleTab::Search | TitleTab::App(_) => {
                             panic!("sidebar page appeared in the title strip: {tab:?}")
                         }

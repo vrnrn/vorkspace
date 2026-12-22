@@ -145,7 +145,7 @@ impl Shell {
         Sources {
             summaries: summaries.into_values().collect(),
             live,
-            projects: self.workspace.vorkspace_projects(),
+            projects: self.workspace.projects.clone(),
             recent: self
                 .workspace
                 .recent_files
@@ -193,19 +193,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.bots.as_ref().is_some_and(|bots| {
-            bots.read(cx)
-                .roster
-                .of_session(id)
-                .is_some_and(|bot| self.workspace.bot_hidden_in_vorkspace(&bot.id))
-        }) {
-            self.error = Some("This Bot belongs to another vorkspace.".into());
-            cx.notify();
-            return;
-        }
-        if self.reveal_search_in_owner(id, jump.clone(), cx) {
-            return;
-        }
         if let Some(view) = self.ensure_session(id, cx) {
             self.open(id, window, cx);
             if self.workspace.active == Some(id)
@@ -245,9 +232,6 @@ impl Shell {
                 if this.navigation_revision != revision {
                     return;
                 }
-                if this.reveal_search_in_owner(id, jump.clone(), cx) {
-                    return;
-                }
                 match result {
                     Ok(summary) => {
                         if let Some(view) = this.add_loaded(summary, cx) {
@@ -269,20 +253,6 @@ impl Shell {
         .detach();
     }
 
-    fn reveal_search_in_owner(
-        &self,
-        id: i64,
-        jump: Option<(usize, String)>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.focus_session_window_with(
-            id,
-            move |owner, window, cx| {
-                owner.open_search_session(id, jump.clone(), window, cx);
-            },
-            cx,
-        )
-    }
     pub(super) fn sync_bot_search(&mut self, cx: &mut Context<Self>) {
         let Some(search) = self
             .pages
@@ -689,7 +659,8 @@ mod tests {
                 );
                 assert_eq!(editor.read(cx).input.read(cx).content, "Project B");
                 shell.select_project(a.path().to_string_lossy().into_owned(), w, cx);
-                assert!(!shell.visible_tabs(cx).contains(&TitleTab::Workspace(pane)));
+                assert_eq!(shell.workspace.project, a.path().to_string_lossy());
+                assert!(shell.visible_tabs(cx).contains(&TitleTab::Workspace(pane)));
                 shell.open(pane, w, cx);
                 assert_eq!(shell.workspace.project, b_project);
                 assert_eq!(shell.working_copy(), b_cwd);

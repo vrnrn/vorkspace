@@ -89,7 +89,7 @@ fn native_history_append_preserves_rich_prefix_and_extends_indexed_boundaries() 
             assert!(store
                 .write_rows(id, start, &stale.rows[start..])
                 .unwrap_err()
-                .contains("changed in another window"));
+                .contains("changed elsewhere"));
             drop(store);
 
             let store = Store::open_vorkspace(&path).unwrap();
@@ -449,7 +449,7 @@ fn scalar_guards_reject_external_raw_and_normalized_edits_but_allow_metadata() {
         assert!(store
             .write_rows(id, from, &transcript.rows[from..])
             .unwrap_err()
-            .contains("changed in another window"));
+            .contains("changed elsewhere"));
         assert_eq!(store.shared_blocks(id).unwrap(), saved);
         drop(store);
         drop(external);

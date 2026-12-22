@@ -6,7 +6,6 @@ impl Bots {
     /// A saved queue owns work independently of which Bot is visible. Loading
     /// through ensure_chat checks submission receipts before any dispatch.
     pub(super) fn resume_pending_work(&mut self, cx: &mut Context<Self>) {
-        let shared = self.shared_roster.read(cx);
         let recipients = self
             .roster
             .bots
@@ -19,13 +18,11 @@ impl Bots {
                         || bot.outbox.first().is_some_and(|first| {
                             first.error.is_none()
                                 && self.persisted_messages.contains(&first.id)
-                                && ((shared.live_message(&first.id)
-                                    && shared.chat_owner(&bot.id).is_none())
-                                    || bot.outbox.iter().any(|message| {
-                                        message.peer.is_some()
-                                            && message.error.is_none()
-                                            && self.persisted_messages.contains(&message.id)
-                                    }))
+                                && bot.outbox.iter().any(|message| {
+                                    message.peer.is_some()
+                                        && message.error.is_none()
+                                        && self.persisted_messages.contains(&message.id)
+                                })
                         }))
             })
             .map(|bot| bot.id.clone())

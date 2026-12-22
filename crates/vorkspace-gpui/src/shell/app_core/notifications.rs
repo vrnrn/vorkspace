@@ -1,9 +1,6 @@
 //! Native notification delivery and permission checks.
 use super::*;
-use crate::notifications::{
-    delivery::{Permission, Target},
-    platform,
-};
+use crate::notifications::{delivery::Permission, platform};
 
 impl AppCore {
     pub(in crate::shell) fn start_native_notifications(&mut self, cx: &mut Context<Self>) {
@@ -17,14 +14,11 @@ impl AppCore {
         let clicks = platform::clicks();
         self.notification_clicks = Some(cx.spawn(async move |core, cx| {
             while let Ok(target) = clicks.recv().await {
-                let id = match target {
-                    Target::Session(id) | Target::Reminder { session_id: id, .. } => id,
-                };
                 let routed = cx.update(|cx| {
                     let Some(core) = core.upgrade() else {
                         return false;
                     };
-                    let Some(shell) = core.read(cx).route(id, cx) else {
+                    let Some(shell) = core.read(cx).shell() else {
                         return false;
                     };
                     shell.update(cx, |shell, cx| shell.open_notice_target(target, cx));

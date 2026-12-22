@@ -125,7 +125,7 @@ impl Shell {
         }
         if let Some(notes) = &self.page_tabs.notes {
             let cwd = self.workspace.project.clone();
-            let projects = self.workspace.vorkspace_projects();
+            let projects = self.workspace.projects.clone();
             notes.update(cx, |notes, cx| {
                 notes.set_context(cwd, projects, cx);
                 notes.refresh(cx);
@@ -147,7 +147,7 @@ impl Shell {
         );
         if self.pages.automations.is_none() {
             let cwd = self.workspace.project.clone();
-            let projects = self.workspace.vorkspace_projects();
+            let projects = self.workspace.projects.clone();
             let view = cx.new(|cx| automations::Automations::new(service, cwd, projects, cx));
             view.update(cx, |view, _| view.set_database(self.store.clone()));
             self.pages.view_events.push(cx.subscribe_in(
@@ -176,7 +176,7 @@ impl Shell {
         }
         if let Some(view) = &self.pages.automations {
             let cwd = self.workspace.project.clone();
-            let projects = self.workspace.vorkspace_projects();
+            let projects = self.workspace.projects.clone();
             view.update(cx, |view, cx| {
                 view.set_context(cwd, projects, cx);
                 view.refresh(cx);

@@ -890,6 +890,7 @@ impl Render for ProjectPicker {
                             .flex_1()
                             .max_w(px(112.))
                             .truncate()
+                            .text_ellipsis_start()
                             .font_family(vorkspace_ui::fonts::MONO)
                             .text_size(px(11.))
                             .text_color(content(0.4))

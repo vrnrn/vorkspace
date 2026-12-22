@@ -398,6 +398,7 @@ impl Bots {
             .is_some_and(|draft| draft.bot.id == bot.id);
         let narrow = window.viewport_size().width < px(780.);
         let name = self.general_name_field(bot, creating, cx);
+        let add = bot.id.clone();
         let (model, provider, mode, model_options) = self.general_model_values(cx);
         let access_icon = match mode {
             AccessMode::FullAccess => "shield-alert",
@@ -455,10 +456,15 @@ impl Bots {
                     .child(identity)
                     .child(model_controls),
             )
+            .child(heading(
+                "Projects",
+                Some("One conversation across these folders. The primary folder is the default for project work."),
+            ))
+            .child(self.general_project_card(bot, add, cx))
             .child(heading("Sessions it starts", None))
             .child(card().child(switch_setting(
                 "Show sessions in sidebar",
-                "Sessions it starts appear in the Sessions list.",
+                "Sessions it starts appear in the Sessions list for its projects.",
                 self.switch(
                     "bot-show-started",
                     "Show sessions in sidebar",
@@ -773,6 +779,159 @@ impl Bots {
         )
     }
 
+    fn general_project_row(
+        bot: &Bot,
+        project: &str,
+        ix: usize,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let remove = project.to_owned();
+        let owner = bot.id.clone();
+        let label = crate::workspace::project_name(project);
+        let pretty = crate::panel_kit::home_relative(std::path::Path::new(project));
+        let primary = remove.clone();
+        let target = owner.clone();
+        div()
+            .id(("bot-project", ix))
+            .aria_description(project.to_owned())
+            .debug_selector(move || format!("bot-project-{ix}"))
+            .min_h(px(48.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .when(ix > 0, |d| d.border_t_1().border_color(content(0.04)))
+            .child(
+                div()
+                    .size(px(32.))
+                    .flex_shrink_0()
+                    .rounded(px(radius::CONTAINER))
+                    .bg(content(0.05))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::project_mark::project_icon(project, 16.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                            .text_color(content(0.9))
+                            .truncate()
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(content(0.4))
+                            .truncate()
+                            .text_ellipsis_start()
+                            .child(pretty),
+                    ),
+            )
+            .when(ix == 0, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(content(0.55))
+                        .child("Primary"),
+                )
+            })
+            .when(ix != 0, |row| {
+                row.child(
+                    crate::controls::button(
+                        ("bot-primary", ix),
+                        format!("Make {project} primary"),
+                        true,
+                    )
+                    .debug_selector(move || format!("bot-primary-{ix}"))
+                    .flex_shrink_0()
+                    .rounded(px(radius::CONTROL))
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.))
+                    .text_color(content(0.65))
+                    .hover(|s| s.text_color(content(1.)).bg(content(0.08)))
+                    .child("Make primary")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_settings_bot(&target, |bot| bot.make_primary(&primary), cx);
+                    })),
+                )
+            })
+            .child(
+                crate::controls::icon_button(
+                    ("bot-remove-project", ix),
+                    format!("Remove {project} from this Bot"),
+                    true,
+                )
+                .debug_selector(move || format!("bot-remove-project-{ix}"))
+                .text_color(content(0.55))
+                .hover(|s| s.text_color(content(1.)).bg(content(0.08)))
+                .child(icon("close", 14.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit_settings_bot(
+                        &owner,
+                        |bot| bot.projects.retain(|path| path != &remove),
+                        cx,
+                    );
+                })),
+            )
+    }
+
+    fn general_project_card(&self, bot: &Bot, add: String, cx: &Context<Self>) -> Div {
+        card()
+            .children(
+                bot.projects
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, project)| Self::general_project_row(bot, project, ix, cx)),
+            )
+            .child(
+                div()
+                    .id("bot-add-project")
+                    .debug_selector(|| "bot-add-project".into())
+                    .role(Role::Button)
+                    .map(vorkspace_ui::theme::tab_reachable)
+                    .cursor_pointer()
+                    .aria_label("Add project")
+                    .h(px(44.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_size(px(13.))
+                    .text_color(content(0.55))
+                    .hover(|s| {
+                        s.bg(vorkspace_ui::fluid::hover(0.04))
+                            .text_color(content(1.))
+                    })
+                    .when(!bot.projects.is_empty(), |d| {
+                        d.border_t_1().border_color(content(0.04))
+                    })
+                    .child(self.projects_anchor.probe())
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .rounded(px(radius::CONTAINER))
+                            .border_1()
+                            .border_color(content(0.15))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("plus", 14.)),
+                    )
+                    .child("Add project")
+                    .on_click(cx.listener(move |this, _, w, cx| this.pick_project(&add, w, cx))),
+            )
+    }
+
     pub(super) fn switch(
         &self,
         id: &'static str,
@@ -1079,6 +1238,109 @@ impl Bots {
         });
         cx.notify();
     }
+    pub(super) fn pick_project(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.settings_bot(id) else {
+            return;
+        };
+        let projects = self
+            .owner
+            .projects(cx)
+            .into_iter()
+            .filter(|p| !current.works_on(p))
+            .collect::<Vec<_>>();
+        if projects.is_empty() {
+            self.browse_project(id, cx);
+            return;
+        }
+        let bot = id.to_string();
+        let mut items: Vec<MenuItem> = projects
+            .iter()
+            .enumerate()
+            .map(|(ix, path)| {
+                MenuAction::new(
+                    format!("project:{ix}"),
+                    crate::workspace::project_name(path),
+                )
+                .icon("folder")
+                .icon_color(rgb(vorkspace_core::project_appearance::project_color(path)).into())
+                .description(crate::panel_kit::home_relative(std::path::Path::new(path)))
+                .into()
+            })
+            .collect();
+        items.push(MenuItem::Separator);
+        items.push(MenuAction::new("browse", "Choose folders…").into());
+        let menu = cx.new(|cx| {
+            Menu::new("Add project", items, window, cx)
+                .style(MenuStyle::Composer)
+                .width(300.)
+        });
+        let picked = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
+            this.picker = None;
+            if let MenuEvent::Picked(action, _) = event {
+                if action == "browse" {
+                    this.browse_project(&bot, cx);
+                } else if let Some(path) = action
+                    .strip_prefix("project:")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|ix| projects.get(ix))
+                {
+                    this.assign_projects(&bot, vec![path.clone()], cx);
+                }
+            }
+            cx.notify();
+        });
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.projects_anchor.clone()),
+            width: 300.,
+            align: crate::popover::Align::Start,
+            _events: vec![picked],
+        });
+        cx.notify();
+    }
+    fn assign_projects(&mut self, id: &str, folders: Vec<String>, cx: &mut Context<Self>) {
+        let Some(bot) = self.settings_bot(id) else {
+            return;
+        };
+        if folders.iter().all(|path| bot.works_on(path)) {
+            return;
+        }
+        self.edit_settings_bot(id, |bot| bot.projects.extend(folders), cx);
+    }
+
+    fn browse_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add folders".into()),
+        });
+        let id = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let selection = picked.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.settings_identity().as_deref() != Some(&id) {
+                    return;
+                }
+                match selection {
+                    Ok(Ok(Some(paths))) => {
+                        let folders = paths
+                            .into_iter()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .collect();
+                        this.assign_projects(&id, folders, cx);
+                    }
+                    Ok(Ok(None)) => {}
+                    error => {
+                        this.error = Some(format!("Could not add folders: {error:?}"));
+                        this.changed(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn open_bot_settings(
         &mut self,
         id: &str,
@@ -1108,7 +1370,7 @@ impl Bots {
         };
         let view = cx.new(|cx| {
             BackgroundDialog::new(
-                crate::background_settings::Owner::Bot {
+                crate::background_settings::Owner {
                     id: id.to_owned(),
                     label: bot.label(),
                 },

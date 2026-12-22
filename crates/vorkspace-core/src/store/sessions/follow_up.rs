@@ -176,7 +176,7 @@ impl Store {
             .get(&id)
             .is_some_and(|expected| expected != &raw)
         {
-            return Err("The message queue changed in another window. Reopen it before saving; its data was preserved.".into());
+            return Err("The message queue changed elsewhere. Reopen it before saving. Its data was preserved.".into());
         }
         let old: Vec<Value> = parse(&raw)?;
         let messages = state

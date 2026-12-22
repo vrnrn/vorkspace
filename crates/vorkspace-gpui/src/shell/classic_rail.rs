@@ -175,18 +175,14 @@ impl Shell {
             .live_agents
             .update(cx, |activity, _| activity.hide());
 
-        // The rail lists the vorkspace's sessions rather than its projects;
-        // projects are picked from the sidebar header within the vorkspace.
         let bots = self.bots.clone().map(|bots| {
             bots.update(cx, |bots, cx| {
                 div().child(bots.rail(None, cx)).into_any_element()
             })
         });
         let navigation = self.sidebar_navigation(cx);
-        let switcher = self.vorkspace_switcher(cx);
         let sessions = self.rail_sessions_section(cx);
         rail = rail
-            .child(div().flex_shrink_0().child(switcher))
             .child(
                 div()
                     .id("classic-project-rail-scroll")
@@ -336,13 +332,7 @@ impl Shell {
         rail: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let hidden_bots = self.workspace.hidden_bots();
-        let (_, vorkspace_name) = self
-            .workspace
-            .active_vorkspace()
-            .map(|v| (v.id.clone(), v.name.clone()))
-            .unwrap_or_default();
-        // Every Bot in the vorkspace, as the expanded rail lists them.
+        // Match Bot order in the expanded rail.
         let pinned_bots: Vec<_> = {
             self.bots
                 .as_ref()
@@ -353,7 +343,7 @@ impl Shell {
                         .roster
                         .bots
                         .iter()
-                        .filter(|bot| !bot.is_minion() && !hidden_bots.contains(&bot.id))
+                        .filter(|bot| !bot.is_minion())
                         .map(|bot| {
                             let id = bot.id.clone();
                             let selected = manager.active.as_ref() == Some(&id);
@@ -385,7 +375,7 @@ impl Shell {
                 .unwrap_or_default()
         };
         // The Sessions button marks finished replies or work in progress
-        // anywhere in the vorkspace.
+        // across all projects.
         let listed = self.sidebar_session_ids(cx);
         let unread = listed.iter().any(|id| self.unseen_finished.contains(id));
         let working = listed.iter().any(|id| {
@@ -405,37 +395,6 @@ impl Shell {
                 .flex_col()
                 .items_center()
                 .gap_1p5()
-                // The vorkspace leads the icon rail as it does the full one.
-                .child(
-                    div()
-                        .id("classic-compact-vorkspace")
-                        .debug_selector(|| "classic-compact-vorkspace".into())
-                        .role(Role::Button)
-                        .aria_label(format!("Vorkspace {vorkspace_name}. Switch vorkspace"))
-                        .map(vorkspace_ui::theme::tab_reachable)
-                        .size(px(32.))
-                        .rounded(px(radius::CONTROL))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
-                        .child(super::vorkspaces::vorkspace_mark(
-                            &self
-                                .workspace
-                                .active_vorkspace()
-                                .cloned()
-                                .unwrap_or_default(),
-                            20.,
-                        ))
-                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                            this.open_menu(
-                                MenuTarget::Vorkspace,
-                                Anchor::Point(event.position()),
-                                window,
-                                cx,
-                            );
-                        })),
-                )
                 .children(
                     std::iter::once(None)
                         .chain(self.visible_sidebar_navigation(cx).into_iter().map(Some))
@@ -461,7 +420,7 @@ impl Shell {
                                 }))
                         }),
                 )
-                // Then the vorkspace's Bots and its Sessions, in the expanded
+                // Then Bots and Sessions, in the expanded
                 // rail's order. Sessions opens the rail itself.
                 .when(!pinned_bots.is_empty(), |d| {
                     d.child(div().h_px().w(px(24.)).bg(content(0.08)))

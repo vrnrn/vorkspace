@@ -867,6 +867,15 @@ fn native_compaction_preserves_the_thread_and_refreshes_context_after_restart() 
     let (store, summary, mut settings) = fixture(root);
     settings.bot.as_mut().unwrap().bot.compaction_mode = CompactionMode::Native;
     let bot_context = settings.bot.as_ref().unwrap();
+    // Finish with an old launch context and a newer, committed folder list.
+    let mut current = bot_context.bot.clone();
+    current.name = "Compass".into();
+    current.session_id = Some(summary.id);
+    let primary = root.join("current").to_string_lossy().into_owned();
+    current.projects = vec![primary.clone()];
+    let mut roster = Roster::default();
+    roster.create(current.clone()).unwrap();
+    roster.save(&locked(&store).unwrap()).unwrap();
     let mut initial_pointer = summary.clone();
     initial_pointer.provider_id = None;
     bot::home::write_session(root, &bot_context.bot, &initial_pointer, &settings.account).unwrap();
@@ -959,10 +968,12 @@ for line in sys.stdin:
         assert_eq!(finished.binding, ProviderBinding::Unchanged);
         if turn == 2 {
             std::fs::remove_dir(&pointer_path).unwrap();
-            bot::home::write_session(root, &bot_context.bot, &summary, &settings.account).unwrap();
+            bot::home::write_session(root, &current, &summary, &settings.account).unwrap();
         }
         let pointer = std::fs::read_to_string(&pointer_path).unwrap();
         assert!(pointer.contains("-- durable-bot-thread"));
+        assert!(pointer.contains(&format!("- {primary} (primary)")));
+        assert_eq!(pointer.matches("--add-dir").count(), 1);
         let store = locked(&store).unwrap();
         assert_eq!(
             store.sessions().unwrap()[0].provider_id,

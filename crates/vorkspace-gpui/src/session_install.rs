@@ -1,21 +1,16 @@
 //! Keep a new durable session private until its creator installs its view.
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone, Default)]
 pub(crate) struct Registry(Arc<Mutex<HashMap<i64, Arc<()>>>>);
 
 impl Registry {
-    pub(crate) fn begin(&self, pending: &Arc<AtomicUsize>) -> Install {
-        pending.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn begin(&self) -> Install {
         Install {
             registry: self.clone(),
-            pending: pending.clone(),
             id: None,
             ticket: Arc::new(()),
         }
@@ -56,7 +51,6 @@ impl Registry {
 
 pub(crate) struct Install {
     registry: Registry,
-    pending: Arc<AtomicUsize>,
     id: Option<i64>,
     ticket: Arc<()>,
 }
@@ -75,7 +69,6 @@ impl Install {
     }
 
     /// Admission and publication are synchronous from this point in the UI.
-    /// Keep the preparation count until this ticket leaves the callback.
     pub(crate) fn expose(&mut self) {
         if let Some(id) = self.id.take() {
             let mut pending = self.registry.0.lock().unwrap();
@@ -118,7 +111,6 @@ impl Install {
 impl Drop for Install {
     fn drop(&mut self) {
         self.expose();
-        self.pending.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -132,11 +124,10 @@ mod tests {
     fn a_replaced_installation_cannot_be_exposed_or_deleted_by_its_previous_ticket() {
         let mut store = Store::test(Path::new(":memory:")).unwrap();
         let registry = Registry::default();
-        let pending = Arc::new(AtomicUsize::new(0));
-        let mut old = registry.begin(&pending);
+        let mut old = registry.begin();
         let id = store.create("codex", "/project").unwrap().id;
         old.track(id);
-        let mut new = registry.begin(&pending);
+        let mut new = registry.begin();
         new.track(id);
         assert!(!registry.permits(id, Some(&old)));
         assert!(old.discard(&mut store, id).is_err());

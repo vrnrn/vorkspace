@@ -136,9 +136,7 @@ impl Store {
                 || turn_revision != cursor.turn_revision
                 || position_revision != cursor.position_revision
             {
-                return Err(
-                    "Indexed history changed in another window; reload the conversation".into(),
-                );
+                return Err("Indexed history changed elsewhere. Reload the conversation".into());
             }
         }
         let guard = IndexedHistoryCursor {

@@ -21,38 +21,22 @@ struct Setup {
     store: Database,
 }
 
-fn peer_window(s: &Setup, cx: &mut TestAppContext) -> WindowHandle<Shell> {
-    let (store, project) = (s.store.clone(), s.project.clone());
-    let peer = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new(|cx| Shell::new(store, vec![], project, None, cx))
-        })
-        .unwrap()
-    });
-    cx.run_until_parked();
-    peer
-}
-
 #[gpui::test]
-fn a_peer_reports_to_a_bot_conversation_parked_in_another_window(cx: &mut TestAppContext) {
+fn a_report_reaches_a_bot_when_its_tab_is_closed(cx: &mut TestAppContext) {
     let s = setup_bot(cx);
     close_bot_pane(&s, cx);
-    let peer = peer_window(&s, cx);
     s.manager.read_with(cx, |bots, cx| {
         assert!(bots.active.is_none());
         assert!(bots.chats[&s.id].read(cx).ready_for_external(cx));
     });
-    peer.update(cx, |shell, _, cx| {
-        shell.bot_manager().update(cx, |bots, cx| {
-            bots.roster
-                .get_mut(&s.id)
-                .unwrap()
-                .pending_reports
-                .push("A report from the peer window".into());
-            bots.save(cx);
-        });
-    })
-    .unwrap();
+    s.manager.update(cx, |bots, cx| {
+        bots.roster
+            .get_mut(&s.id)
+            .unwrap()
+            .pending_reports
+            .push("Worker report".into());
+        bots.save(cx);
+    });
     cx.run_until_parked();
     s.manager.read_with(cx, |bots, cx| {
         assert!(
@@ -60,101 +44,10 @@ fn a_peer_reports_to_a_bot_conversation_parked_in_another_window(cx: &mut TestAp
                 .read(cx)
                 .bot_rows(cx)
                 .iter()
-                .any(|row| row.text == "A report from the peer window")
+                .any(|row| row.text == "Worker report")
         );
         assert!(bots.roster.get(&s.id).unwrap().pending_reports.is_empty());
     });
-}
-
-#[gpui::test]
-fn ordinary_bot_work_survives_its_owning_window_closing_after_save(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    close_bot_pane(&s, cx);
-    let peer = peer_window(&s, cx);
-    let manager = peer.update(cx, |shell, _, _| shell.bot_manager()).unwrap();
-    s.manager.update(cx, |bots, cx| {
-        bots.chats[&s.id].update(cx, |view, _| view.set_running_for_test(true))
-    });
-    manager.update(cx, |bots, cx| {
-        bots.enqueue_held(
-            &s.id,
-            "Deliver after handoff".into(),
-            vec![],
-            false,
-            true,
-            Some("handoff-message".into()),
-            None,
-            None,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-    manager.read_with(cx, |bots, _| assert!(!bots.chats.contains_key(&s.id)));
-    {
-        // Simulate an admitted send with an unknown result. Recovery should
-        // open the chat, but must not attempt a second provider submission.
-        let db = locked(&s.store).unwrap();
-        let saved = Roster::load(&db).unwrap();
-        let message = &saved.get(&s.id).unwrap().outbox[0];
-        assert!(
-            db.claim_bot_message(&s.id, message, "original-owner")
-                .unwrap()
-        );
-    }
-    drop(s.manager);
-    cx.update_window(s.window.into(), |_, window, _| window.remove_window())
-        .unwrap();
-    cx.run_until_parked();
-    manager.update(cx, |bots, cx| bots.resume_pending_work(cx));
-    cx.run_until_parked();
-    manager.read_with(cx, |bots, cx| {
-        assert_eq!(bots.chats[&s.id].read(cx).summary.id, s.session);
-        let message = &bots.roster.get(&s.id).unwrap().outbox[0];
-        assert!(
-            message
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("uncertain"))
-        );
-    });
-}
-
-#[gpui::test]
-fn confirming_reset_does_not_replace_a_chat_that_opened_in_another_window(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    close_bot_pane(&s, cx);
-    s.manager.update(cx, |bots, cx| {
-        bots.stop_chat(&s.id, cx);
-        bots.release_chat(&s.id, cx);
-    });
-    let peer = peer_window(&s, cx);
-    s.window
-        .update(cx, |_, window, cx| {
-            s.manager
-                .update(cx, |bots, cx| bots.reset_conversation(&s.id, window, cx));
-        })
-        .unwrap();
-    cx.run_until_parked();
-    let manager = peer
-        .update(cx, |shell, _, cx| {
-            let manager = shell.bot_manager();
-            manager.update(cx, |bots, cx| bots.ensure_chat(&s.id, cx));
-            manager
-        })
-        .unwrap();
-    cx.run_until_parked();
-    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
-    assert_eq!(visual.pending_prompt().unwrap().0, "Reset conversation?");
-    visual.simulate_prompt_answer("Reset");
-    visual.run_until_parked();
-    manager.read_with(visual, |bots, cx| {
-        assert_eq!(bots.chats[&s.id].read(cx).summary.id, s.session);
-    });
-    let db = locked(&s.store).unwrap();
-    assert_eq!(
-        Roster::load(&db).unwrap().get(&s.id).unwrap().session_id,
-        Some(s.session)
-    );
 }
 
 #[gpui::test]
@@ -190,19 +83,14 @@ fn detaching_a_chat_drops_its_subscriptions_even_if_a_pane_still_holds_it(cx: &m
 }
 
 #[gpui::test]
-fn retiring_a_minion_revokes_the_permit_and_stops_its_chat_in_the_peer_window(
-    cx: &mut TestAppContext,
-) {
+fn retiring_a_minion_revokes_the_permit_and_stops_its_chat(cx: &mut TestAppContext) {
     let s = setup(cx);
-    let peer = peer_window(&s, cx);
-    let manager = peer.update(cx, |shell, _, _| shell.bot_manager()).unwrap();
-    for bots in [&s.manager, &manager] {
-        bots.update(cx, |bots, cx| {
-            let mut prefs = bots.prefs.clone();
-            prefs.minions = true;
-            bots.set_preferences(prefs, cx);
-        });
-    }
+    let manager = &s.manager;
+    manager.update(cx, |bots, cx| {
+        let mut prefs = bots.prefs.clone();
+        prefs.minions = true;
+        bots.set_preferences(prefs, cx);
+    });
     let hired = call_as(
         &s,
         s.session,
@@ -565,7 +453,6 @@ fn cold_peer_recovery_loads_inactive_recipients_and_pauses_submitted_work(cx: &m
                 owner,
                 prefs,
                 Some("cold-sender".into()),
-                None,
                 AnchorSlot::default(),
                 cx,
             )
@@ -1107,13 +994,10 @@ fn live_habit_page_slides_inside_settings_and_back_without_recreating_fields(
     );
 }
 #[gpui::test]
-fn a_closed_creation_window_rehomes_the_same_unsaved_bot(cx: &mut TestAppContext) {
+fn opening_new_bot_twice_keeps_the_same_unsaved_draft(cx: &mut TestAppContext) {
     let s = setup(cx);
-    let creation_window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::EmptyView))
-            .unwrap()
-    });
-    let id = creation_window
+    let id = s
+        .window
         .update(cx, |_, window, cx| {
             s.manager.update(cx, |m, cx| {
                 m.create(vec![s.project.clone()], window, cx);
@@ -1124,10 +1008,6 @@ fn a_closed_creation_window_rehomes_the_same_unsaved_bot(cx: &mut TestAppContext
                 id
             })
         })
-        .unwrap();
-    cx.run_until_parked();
-    creation_window
-        .update(cx, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
     s.window
@@ -1141,7 +1021,6 @@ fn a_closed_creation_window_rehomes_the_same_unsaved_bot(cx: &mut TestAppContext
         .update(cx, |_, window, cx| {
             s.manager.update(cx, |m, cx| {
                 let draft = m.creation.as_ref().unwrap();
-                assert_eq!(draft.window.window_id(), window.window_handle().window_id());
                 assert_eq!(draft.bot.id, id);
                 assert_eq!(draft.bot.name, "Recovered bot");
                 assert_eq!(draft.soul, "Keep my unsaved soul");
@@ -1829,6 +1708,149 @@ fn settings_picker_submenu_overflow_preserves_bot_setup(cx: &mut TestAppContext)
         assert!(manager.picker.is_none());
         assert!(manager.creation.is_some());
     });
+}
+
+#[gpui::test]
+fn bot_folder_edits_preserve_the_chat_and_only_publish_saved_assignments(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let secondary = format!("{}/second", s.project);
+    let canceled = format!("{}/canceled", s.project);
+    locked(&s.store)
+        .unwrap()
+        .provider_id(s.session, "folder-edit-thread")
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1400.), px(1400.)));
+    let chat = s.manager.update(visual, |m, cx| {
+        m.edit_settings_bot(
+            &s.id,
+            |bot| {
+                bot.projects
+                    .extend([secondary.clone(), format!("{secondary}/")]);
+            },
+            cx,
+        );
+        m.chats[&s.id].clone()
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("bot-project-2").is_none());
+    for selector in ["bot-primary-1", "bot-remove-project-1"] {
+        let button = visual.debug_bounds(selector).unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        s.manager.read_with(visual, |m, cx| {
+            assert_eq!(m.chats[&s.id], chat);
+            let view = chat.read(cx);
+            assert_eq!(view.summary.id, s.session);
+            assert_eq!(
+                view.settings
+                    .bot
+                    .as_ref()
+                    .unwrap()
+                    .bot
+                    .project(None)
+                    .unwrap(),
+                secondary
+            );
+        });
+    }
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert_eq!(
+        saved.get(&s.id).unwrap().projects,
+        std::slice::from_ref(&secondary)
+    );
+    let pointer = std::fs::read_to_string(s.root.join(&s.id).join("SESSION.md")).unwrap();
+    assert!(pointer.contains(&format!("- {secondary} (primary)")));
+    let command = pointer
+        .lines()
+        .find(|s| s.contains("folder-edit-thread"))
+        .unwrap();
+    assert!(command.contains(&secondary));
+    assert_eq!(command.matches("--add-dir").count(), 1);
+    s.window
+        .update(visual, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.create(vec![canceled.clone()], window, cx);
+                m.cancel_creation(window, cx);
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    s.window
+        .update(visual, |shell, _, _| {
+            assert!(shell.workspace.has_project(&secondary));
+            assert!(shell.workspace.has_project(&s.project));
+            assert!(!shell.workspace.has_project(&canceled));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn settings_picker_project_overflow_preserves_bot_setup(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    vorkspace_ui::clock::use_test_clock(cx);
+    let projects: Vec<_> = (0..16)
+        .map(|i| format!("{}/project-{i}", s.project))
+        .collect();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(gpui::size(px(1400.), px(2400.)));
+    s.window
+        .update(visual, |shell, _, cx| {
+            shell.workspace.projects = projects.clone();
+            cx.notify();
+        })
+        .unwrap();
+    for creating in [false, true] {
+        if creating {
+            s.window
+                .update(visual, |_, window, cx| {
+                    s.manager
+                        .update(cx, |manager, cx| manager.create(Vec::new(), window, cx));
+                })
+                .unwrap();
+        }
+        visual.run_until_parked();
+        let anchor = s
+            .manager
+            .read_with(visual, |m, _| m.projects_anchor.get().unwrap());
+        visual.simulate_click(anchor.center(), Default::default());
+        visual.run_until_parked();
+        let dialog = visual.debug_bounds("bot-settings-dialog").unwrap();
+        let surface = s.manager.read_with(visual, |m, cx| {
+            m.picker
+                .as_ref()
+                .unwrap()
+                .menu
+                .read(cx)
+                .surface_region()
+                .get()
+                .unwrap()
+        });
+        let (index, click) = (0..projects.len())
+            .find_map(|i| {
+                let selector = Box::leak(format!("menu-action-project:{i}").into_boxed_str());
+                let row = visual.debug_bounds(selector)?;
+                let click = row.center();
+                (click.y > dialog.bottom() && surface.contains(&click)).then_some((i, click))
+            })
+            .expect("a long project list must extend below the settings dialog");
+        visual.simulate_click(click, Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("bot-settings-dialog").is_some());
+        s.manager.read_with(visual, |manager, _| {
+            assert!(manager.picker.is_none());
+            let bot = if creating {
+                &manager
+                    .creation
+                    .as_ref()
+                    .expect("the draft must survive")
+                    .bot
+            } else {
+                manager.roster.get(&s.id).unwrap()
+            };
+            assert!(bot.projects.contains(&projects[index]));
+        });
+    }
 }
 
 #[gpui::test]

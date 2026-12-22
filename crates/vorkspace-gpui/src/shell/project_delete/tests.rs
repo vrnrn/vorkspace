@@ -95,15 +95,15 @@ fn failure_after_one_delete_reports_exact_partial_result() {
     );
 }
 #[test]
-fn bot_conversations_block_deletion_but_vorkspace_access_does_not() {
+fn bot_folders_and_conversation_owners_block_project_deletion() {
     let mut roster = vorkspace_core::bot::Roster::default();
     let mut bot = vorkspace_core::bot::Bot::default();
-    // Every Bot of the vorkspace reaches the project; that alone holds nothing.
     bot.projects.push("/project".into());
     bot.session_id = Some(7);
     roster.bots.push(bot);
-    assert!(check_bots(&roster, &[3]).is_ok());
-    assert!(check_bots(&roster, &[7]).is_err());
+    assert!(check_bots(&roster, "/other", &[3]).is_ok());
+    assert!(check_bots(&roster, "/project", &[3]).is_err());
+    assert!(check_bots(&roster, "/other", &[7]).is_err());
 }
 #[test]
 fn symlink_alias_to_project_is_refused() {
@@ -178,28 +178,21 @@ fn confirmed_empty_project_removal_survives_workspace_restore(cx: &mut gpui::Tes
         .unwrap();
 }
 #[gpui::test]
-fn archiving_selected_project_requires_an_assigned_destination(cx: &mut gpui::TestAppContext) {
+fn archiving_selected_project_requires_another_open_project(cx: &mut gpui::TestAppContext) {
     let (window, _, _) = crate::shell::tests::window(cx);
     window
         .update(cx, |shell, window, cx| {
             let current = shell.workspace.project.clone();
-            let vorkspace = shell.workspace.active_vorkspace.clone();
             let other = "/work/another-project";
-            shell
-                .workspace
-                .remove_project_from_vorkspace(&vorkspace, other);
+            shell.workspace.projects.retain(|p| p == &current);
             assert!(shell.workspace.is_project_available(other));
             shell.archive_project(&current, window, cx);
             assert_eq!(shell.workspace.project, current);
             assert!(shell.workspace.is_project_available(&current));
 
-            let destination = shell.workspace.create_vorkspace("Destination");
-            shell
-                .workspace
-                .add_project_to_vorkspace(&destination, other);
+            shell.workspace.add_project(other);
             shell.archive_project(&current, window, cx);
             assert_eq!(shell.workspace.project, other);
-            assert_eq!(shell.workspace.active_vorkspace, destination);
             assert!(!shell.workspace.is_project_available(&current));
         })
         .unwrap();

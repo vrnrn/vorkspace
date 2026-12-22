@@ -9,14 +9,13 @@ pub(crate) enum AppPane {
     Bot(String),
     BotDocument { bot: String, document: String },
     Terminal { id: u64, cwd: String },
-    Codebase,
     Search,
     Review,
 }
 
 impl AppPane {
     pub fn project_scoped(&self) -> bool {
-        matches!(self, Self::Bot(_) | Self::Review | Self::Codebase)
+        matches!(self, Self::Review)
     }
 
     pub fn same_resource(&self, other: &Self) -> bool {
@@ -121,11 +120,6 @@ impl Workspace {
             }
             let (content, project, worktree) = match &tab {
                 TitleTab::Workspace(_) => continue,
-                TitleTab::Bot {
-                    id,
-                    project,
-                    worktree,
-                } => (AppPane::Bot(id.clone()), project.clone(), worktree.clone()),
                 TitleTab::Terminal { id, cwd } => (
                     AppPane::Terminal {
                         id: *id,

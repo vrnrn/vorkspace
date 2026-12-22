@@ -67,7 +67,7 @@ fn deleting_a_note_checks_peer_drafts_and_the_saved_revision(cx: &mut TestAppCon
                 notes
                     .error
                     .as_ref()
-                    .is_some_and(|error| error.contains("changed in another window"))
+                    .is_some_and(|error| error.contains("changed elsewhere"))
             );
         })
         .unwrap();

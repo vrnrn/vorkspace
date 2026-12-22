@@ -240,9 +240,9 @@ fn publish_session(
     };
     let context = super::load_files(root, bot)?;
     let text = format!(
-        "{marker}# Bot session\n\nBot: {}\nProvider: {}\nWorking directory: {}\n\n{resume}\n\nThe transcript stays in the provider's native storage; this file points to that same session. Finish the current Bot turn before resuming outside Vorkspace. Completed messages in this Codex or Claude session sync into the same Bot chat on open, while idle, and before the next managed turn. Finish the external turn before sending in Vorkspace. Fresh-session rollover keeps older native sessions in provider history; this file points to the current one.\n\nSoul and memory: `{}` (`SOUL.md`, `MEMORY.md`, `memory/`). The named workspace is an alias to the existing Bot files; no history or memory is copied. Minions read their parent's soul and memory.\n\nAssigned projects:\n{}\n",
+        "{marker}# Bot session\n\nBot: {}\nProvider: {}\nWorking directory: {}\n\n{resume}\n\nThe transcript stays in the provider's native storage; this file points to that same session. Finish the current Bot turn before resuming outside Vorkspace. Completed messages in this Codex or Claude session sync into the same Bot chat on open, while idle, and before the next managed turn. Finish the external turn before sending in Vorkspace. Fresh-session rollover keeps older native sessions in provider history; this file points to the current one.\n\nSoul and memory: `{}` (`SOUL.md`, `MEMORY.md`, `memory/`). The working directory links to the Bot’s original files. History and memory stay in place. Minions read their parent's soul and memory.\n\nAssigned projects:\n{}\n",
         bot.label(), kind.label(), session.cwd, context.dir,
-        bot.projects.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n")
+        bot.project_list()
     );
     if previous.as_deref() == Some(&text) {
         return Ok(());

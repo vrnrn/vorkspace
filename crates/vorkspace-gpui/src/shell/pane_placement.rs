@@ -259,6 +259,22 @@ impl Shell {
         .detach();
     }
 
+    /// A tab may be keyed by a global pane such as a Bot while one of its
+    /// siblings binds the layout to a project. Check the entire dragged tab.
+    pub(super) fn placement_project_fits(&self, source: DragSource, target: i64, cx: &App) -> bool {
+        let Some((project, _)) = self.app_layout_scope(target, cx) else {
+            return true;
+        };
+        match source {
+            DragSource::Tab(tab) => {
+                self.split_project_fits(&self.workspace.layout(tab), project, cx)
+            }
+            _ => self
+                .pane_layout_anchor(source.session(), cx)
+                .is_none_or(|(owner, _)| path_key(owner) == path_key(project)),
+        }
+    }
+
     fn split_project_fits(&self, layout: &PaneNode, project: &str, cx: &App) -> bool {
         let project = path_key(project);
         layout.leaf_ids().into_iter().all(|id| {
@@ -558,11 +574,7 @@ impl Shell {
         if let Some((target, edge)) = drag.over
             && drag.insert.is_none()
         {
-            if let DragSource::Session(id) = drag.source
-                && let Some(tab) = self.workspace.tab_of(target)
-                && let Some((project, _)) = self.pane_layout_anchor(id, cx)
-                && !self.split_project_fits(&self.workspace.layout(tab), project, cx)
-            {
+            if !self.placement_project_fits(drag.source, target, cx) {
                 self.error = Some(SPLIT_PROJECT_MISMATCH.into());
                 cx.notify();
                 return;

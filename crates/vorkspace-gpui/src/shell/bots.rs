@@ -4,20 +4,58 @@ use crate::bots::host_api::BotsHost;
 use serde_json::Value;
 use vorkspace_core::session_groups::Groups;
 impl Shell {
+    pub(super) fn include_bot_projects(&mut self, roster: &crate::bots::SharedRoster) -> bool {
+        let Some(roster) = roster.committed() else {
+            return false;
+        };
+        let before = self.workspace.projects.len();
+        for bot in &roster.bots {
+            if bot.is_minion() {
+                continue;
+            }
+            for path in &bot.projects {
+                if !self.workspace.projects.contains(path)
+                    && self.workspace.is_project_available(path)
+                {
+                    self.workspace.add_project(path);
+                }
+            }
+        }
+        self.workspace.projects.len() != before
+    }
+
     #[cfg(test)]
     pub(crate) fn bot_manager(&self) -> Entity<crate::bots::Bots> {
         self.bots.as_ref().unwrap().clone()
     }
-    /// Where a clicked file link really is. Links arrive resolved against
-    /// their writer's folder; a missing one is looked for under the focused
-    /// checkout, the vorkspace's projects and every open chat's folder.
+    /// Project selection does not change the meaning of a Bot's links.
+    pub(super) fn active_bot_projects<'a>(&'a self, cx: &'a App) -> &'a [String] {
+        let Some(pane) = self
+            .workspace
+            .active
+            .and_then(|id| self.workspace.app_panes.get(&id))
+        else {
+            return &[];
+        };
+        let (crate::workspace::AppPane::Bot(id)
+        | crate::workspace::AppPane::BotDocument { bot: id, .. }) = &pane.content
+        else {
+            return &[];
+        };
+        self.bots
+            .as_ref()
+            .and_then(|bots| bots.read(cx).roster.get(id))
+            .map_or(&[], |bot| &bot.projects)
+    }
+
     pub(super) fn reachable_link(&self, path: String, checkout: &str, cx: &App) -> String {
         let chats = self
             .sessions
             .values()
             .chain(self.bots.iter().flat_map(|bots| bots.read(cx).open_chats()));
-        let mut folders = vec![checkout.to_owned()];
-        folders.extend(self.workspace.vorkspace_projects());
+        let mut folders = self.active_bot_projects(cx).to_vec();
+        folders.push(checkout.to_owned());
+        folders.extend(self.workspace.projects.iter().cloned());
         folders.extend(
             chats.filter_map(|chat| chat.read(cx).transcript.read(cx).file_link_base.clone()),
         );
@@ -47,11 +85,7 @@ impl Shell {
         leaves
             .iter()
             .find_map(|id| match &self.workspace.app_panes.get(id)?.content {
-                crate::workspace::AppPane::Bot(id)
-                    if !self.workspace.bot_hidden_in_vorkspace(id) =>
-                {
-                    Some(id.clone())
-                }
+                crate::workspace::AppPane::Bot(id) => Some(id.clone()),
                 _ => None,
             })
     }
@@ -115,8 +149,10 @@ impl Shell {
 
 /// The shell's half of the contract `Bots` depends on.
 impl BotsHost for gpui::WeakEntity<Shell> {
-    fn open_owned_bot(&self, id: &str, window: &mut Window, cx: &mut App) {
-        let _ = self.update(cx, |shell, cx| shell.open_owned_bot(id, window, cx));
+    fn projects(&self, cx: &App) -> Vec<String> {
+        self.upgrade()
+            .map(|shell| shell.read(cx).workspace.projects.clone())
+            .unwrap_or_default()
     }
     fn remove_worktree(
         &self,

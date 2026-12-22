@@ -3,14 +3,11 @@
 //! pane keeps its split tree in `layouts` and its last focused pane in
 //! `focused`. `active` is always the focused pane.
 mod panes;
-mod vorkspaces;
 pub(crate) use panes::{AppPane, AppPaneState};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf};
-pub(crate) use vorkspaces::{VorkspaceDef, move_bot, reconcile_bots};
 
 static NEXT_TERMINAL_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -32,15 +29,13 @@ impl AppView {
 /// Persist strings so unknown IDs can be discarded without losing the workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SidebarNavigation {
-    Codebase,
     Notes,
     Automations,
 }
 impl SidebarNavigation {
-    pub const ALL: [Self; 3] = [Self::Codebase, Self::Notes, Self::Automations];
+    pub const ALL: [Self; 2] = [Self::Notes, Self::Automations];
     pub fn id(self) -> &'static str {
         match self {
-            Self::Codebase => "codebase",
             Self::Notes => "notes",
             Self::Automations => "automations",
         }
@@ -50,14 +45,12 @@ impl SidebarNavigation {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Codebase => "Codebase",
             Self::Notes => "Notes",
             Self::Automations => "Automations",
         }
     }
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Codebase => "network",
             Self::Notes => "note",
             Self::Automations => "zap",
         }
@@ -93,26 +86,18 @@ pub(crate) enum TitleTab {
         id: u64,
         cwd: String,
     },
-    Bot {
-        id: String,
-        project: String,
-        worktree: String,
-    },
 }
 
 impl TitleTab {
     /// Search and app views are sidebar pages. Older workspaces may still
     /// list them alongside session, terminal and Bot tabs.
     pub fn in_strip(&self) -> bool {
-        matches!(
-            self,
-            Self::Workspace(_) | Self::Terminal { .. } | Self::Bot { .. }
-        )
+        matches!(self, Self::Workspace(_) | Self::Terminal { .. })
     }
     pub fn session(&self) -> Option<i64> {
         match self {
             Self::Workspace(id) => Some(*id),
-            Self::Bot { .. } | Self::Search | Self::App(_) | Self::Terminal { .. } => None,
+            Self::Search | Self::App(_) | Self::Terminal { .. } => None,
         }
     }
 }
@@ -226,18 +211,6 @@ pub(crate) struct Workspace {
     pub docks: HashMap<String, TerminalDock>,
     pub preferences: vorkspace_ui::preferences::Preferences,
     pub session_filters: vorkspace_core::session_filters::Filters,
-    /// Named sets of projects and Bots. Folders and Bots keep their own data;
-    /// a vorkspace only decides what this window lists.
-    pub vorkspaces: Arc<Vec<VorkspaceDef>>,
-    pub active_vorkspace: String,
-    /// The project each vorkspace last showed, so switching back returns there.
-    pub vorkspace_project: HashMap<String, String>,
-    /// Bots already placed in a vorkspace once; a new one joins the active.
-    pub seen_bots: Arc<HashSet<String>>,
-    /// Folders first discovered during `restore`, carried into `AppCore` when
-    /// shared vorkspaces load.
-    #[serde(skip)]
-    pub restored_new_projects: Vec<String>,
 }
 
 /// Where a project's terminal dock sits.
@@ -394,11 +367,6 @@ impl Default for Workspace {
             docks: Default::default(),
             preferences: vorkspace_ui::preferences::Preferences::default(),
             session_filters: Default::default(),
-            vorkspaces: Arc::default(),
-            active_vorkspace: String::new(),
-            vorkspace_project: HashMap::new(),
-            seen_bots: Arc::default(),
-            restored_new_projects: Vec::new(),
         }
     }
 }
@@ -615,21 +583,7 @@ impl Workspace {
             state.project = state.projects.first().cloned().unwrap_or_default();
             state.active = None;
         }
-        let known_before_restore: HashSet<String> = state
-            .projects
-            .iter()
-            .map(|p| vorkspace_core::files::path_key(p))
-            .collect();
-        let legacy_vorkspace = state.vorkspaces.is_empty();
-        state.ensure_vorkspaces();
-        if state
-            .project_archive
-            .get(&vorkspace_core::files::path_key(cwd))
-            != Some(&true)
-            && !state
-                .deleted_projects
-                .contains(&vorkspace_core::files::path_key(cwd))
-        {
+        if state.is_project_available(cwd) {
             state.add_project(cwd);
         }
         let open: HashSet<_> = state.open_sessions().into_iter().collect();
@@ -645,9 +599,7 @@ impl Workspace {
                 .session_for_pane(active)
                 .and_then(|id| sessions.get(&id))
             {
-                if state.is_project_available(project)
-                    && (legacy_vorkspace || state.vorkspace_has_project(project))
-                {
+                if state.is_project_available(project) {
                     state.project = project.to_owned();
                     state.project_focus.insert(project.to_owned(), active);
                 } else {
@@ -656,21 +608,16 @@ impl Workspace {
             } else if state.app_panes.get(&active).is_some_and(|pane| {
                 pane.content.project_scoped()
                     && !pane.project.is_empty()
-                    && !state.vorkspace_has_project(&pane.project)
+                    && !state.is_project_available(&pane.project)
             }) {
                 state.active = None;
             }
         }
-        if legacy_vorkspace && !state.project.is_empty() {
+        if state.is_project_available(&state.project) {
             state.add_project(&state.project.clone());
+        } else {
+            state.project = state.projects.first().cloned().unwrap_or_default();
         }
-        state.reconcile_project_scope();
-        state.restored_new_projects = state
-            .projects
-            .iter()
-            .filter(|p| !known_before_restore.contains(&vorkspace_core::files::path_key(p)))
-            .cloned()
-            .collect();
         state
     }
     /// Reorder the visible shortcuts while leaving hidden ones in their slots.
@@ -738,37 +685,31 @@ impl Workspace {
             .remove(&vorkspace_core::files::path_key(path));
         self.add_project(path);
     }
-    pub fn add_project(&mut self, path: &str) {
-        // A folder the app has never seen joins the vorkspace in view,
-        // whether it came from a dialog or an agent command.
-        if self.register_project(path) {
-            let active = self.active_vorkspace.clone();
-            self.join_vorkspace(&active, path);
-        }
-    }
-    /// Lists `path` as a known project without placing it in any vorkspace.
-    /// Returns whether it was new to the app.
-    pub(crate) fn register_project(&mut self, path: &str) -> bool {
-        if path.is_empty() {
-            return false;
-        }
+    pub(crate) fn is_project_available(&self, path: &str) -> bool {
         let key = vorkspace_core::files::path_key(path);
-        if self.deleted_projects.contains(&key) {
-            return false;
-        }
-        if self.project_archive.contains_key(&key) {
-            self.project_archive.insert(key.clone(), false);
-        }
-        if self
-            .projects
+        !path.is_empty()
+            && !self.deleted_projects.contains(&key)
+            && self.project_archive.get(&key) != Some(&true)
+    }
+
+    pub(crate) fn has_project(&self, path: &str) -> bool {
+        let key = vorkspace_core::files::path_key(path);
+        self.projects
             .iter()
             .any(|p| vorkspace_core::files::path_key(p) == key)
-        {
-            return false;
-        }
-        self.projects.push(path.into());
-        true
     }
+
+    pub fn add_project(&mut self, path: &str) {
+        let key = vorkspace_core::files::path_key(path);
+        if path.is_empty() || self.deleted_projects.contains(&key) {
+            return;
+        }
+        self.project_archive.remove(&key);
+        if !self.has_project(path) {
+            self.projects.push(path.into());
+        }
+    }
+
     pub fn session_for_pane(&self, id: i64) -> Option<i64> {
         self.review_owners
             .get(&id)
@@ -1111,17 +1052,17 @@ impl Workspace {
     }
 
     pub fn normalize_title_order(&mut self) {
-        self.tab_workspaces.retain(|tab, _| self.tabs.contains(tab));
-        let pane_tabs = self
-            .tabs
-            .iter()
-            .flat_map(|tab| {
-                self.layout(*tab)
-                    .leaf_ids()
-                    .into_iter()
-                    .map(|id| (id, *tab))
-            })
-            .collect::<HashMap<_, _>>();
+        // A single tab may own multiple panes. Index them once when saving or
+        // restoring, without cloning layout trees or building single-leaf lists.
+        let mut pane_tabs = HashMap::with_capacity(self.tabs.len());
+        for &tab in &self.tabs {
+            pane_tabs.insert(tab, tab);
+            if let Some(layout) = self.layouts.get(&tab) {
+                pane_tabs.extend(layout.leaf_ids().into_iter().map(|id| (id, tab)));
+            }
+        }
+        self.tab_workspaces
+            .retain(|tab, _| pane_tabs.get(tab) == Some(tab));
         for entry in self
             .title_order
             .iter_mut()
@@ -1133,15 +1074,13 @@ impl Workspace {
                 *id = *tab;
             }
         }
-        let mut seen = HashSet::new();
-        self.title_order.retain(|tab| {
-            tab.in_strip()
-                && tab.session().is_none_or(|id| self.tabs.contains(&id))
-                && seen.insert(tab.clone())
-        });
-        self.scope_focus.retain(|_, tab| {
-            tab.in_strip() && tab.session().is_none_or(|id| self.tabs.contains(&id))
-        });
+        let valid = |tab: &TitleTab| {
+            tab.in_strip() && tab.session().is_none_or(|id| pane_tabs.contains_key(&id))
+        };
+        let mut seen = HashSet::with_capacity(self.title_order.len());
+        self.title_order
+            .retain(|tab| valid(tab) && seen.insert(tab.clone()));
+        self.scope_focus.retain(|_, tab| valid(tab));
         for id in &self.tabs {
             let tab = TitleTab::Workspace(*id);
             if seen.insert(tab.clone()) {

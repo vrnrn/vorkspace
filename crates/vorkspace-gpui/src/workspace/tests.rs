@@ -1,67 +1,25 @@
 use super::*;
 
 #[test]
-fn codebase_tabs_retain_independent_project_and_worktree_identity() {
-    let mut workspace = Workspace::default();
-    workspace.add_project("/work/project");
-    let first = workspace
-        .app_pane(
-            AppPane::Codebase,
-            "/work/project".into(),
-            "/work/project".into(),
-        )
-        .unwrap();
-    let second = workspace
-        .app_pane(
-            AppPane::Codebase,
-            "/work/project".into(),
-            "/work/checkout".into(),
-        )
-        .unwrap();
-    let other = workspace
-        .app_pane(
-            AppPane::Codebase,
-            "/work/other".into(),
-            "/work/other".into(),
-        )
-        .unwrap();
-    assert_ne!(first, second);
-    assert_ne!(first, other);
-    assert_eq!(
-        workspace.app_pane(
-            AppPane::Codebase,
-            "/work/project".into(),
-            "/work/project".into()
-        ),
-        Some(first)
-    );
-    workspace.open(first);
-    workspace.open(second);
-    workspace.title_order = vec![TitleTab::Workspace(first), TitleTab::Workspace(second)];
-    let saved = serde_json::to_string(&workspace).unwrap();
-    let restored = Workspace::restore(Some(&saved), &[], "/work/project");
-    assert_eq!(restored.app_panes[&second].worktree, "/work/checkout");
-    assert!(restored.counts_toward_pane_limit(first));
-    assert!(restored.tabs.contains(&first));
-    assert!(restored.tabs.contains(&second));
-}
-
-#[test]
-fn restore_keeps_empty_vorkspace_even_with_an_unrelated_saved_chat() {
-    let mut state = Workspace::default();
-    state.add_project("/work/atlas");
-    state.ensure_vorkspaces();
-    let empty = state.create_vorkspace("Empty");
-    state.active_vorkspace = empty.clone();
-    state.project = "/work/atlas".into();
-    state.open(42);
-
-    let saved = serde_json::to_string(&state).unwrap();
-    let restored = Workspace::restore(Some(&saved), &[(42, "/work/atlas".into())], "");
-    assert_eq!(restored.active_vorkspace, empty);
-    assert!(restored.project.is_empty());
-    assert_eq!(restored.active, None);
-    assert!(restored.tabs.contains(&42));
+fn restoring_a_saved_layout_keeps_all_projects_and_ignores_retired_membership() {
+    let saved = serde_json::json!({
+        "projects": ["/work/atlas", "/work/other"],
+        "project": "/work/other",
+        "tabs": [42, -1, 45],
+        "active": 42,
+        "app_panes": {"-1": {"content":"Codebase", "project":"/work/atlas", "worktree":"/work/atlas"}},
+        "active_vorkspace": "only-other",
+        "vorkspaces": [{"id":"only-other","projects":["/work/other"]}]
+    });
+    let sessions = [(42, "/work/atlas".into()), (45, "/work/other".into())];
+    let restored = Workspace::restore(Some(&saved.to_string()), &sessions, "/work/other");
+    assert_eq!(restored.projects, ["/work/atlas", "/work/other"]);
+    assert_eq!(restored.active, Some(42));
+    assert_eq!(restored.project, "/work/atlas");
+    assert_eq!(restored.tabs, [42, 45]);
+    let state = serde_json::to_value(&restored).unwrap();
+    assert!(state.get("vorkspaces").is_none());
+    assert!(state.get("active_vorkspace").is_none());
 }
 
 #[test]
@@ -78,7 +36,7 @@ fn archived_project_is_not_reopened_by_active_session() {
     state.add_project("/work/old/");
     let saved = serde_json::to_string(&state).unwrap();
     let state = Workspace::restore(Some(&saved), &[(42, "/work/old".into())], "/work/other");
-    assert_eq!(state.project_archive.get("/work/old"), Some(&false));
+    assert!(state.is_project_available("/work/old"));
     assert!(
         state
             .projects
@@ -89,23 +47,16 @@ fn archived_project_is_not_reopened_by_active_session() {
 
 #[test]
 fn terminal_legacy_restore_preserves_other_tabs_and_upgrades_scope_identity() {
-    let raw = r#"{"tabs":[42],"active":42,"project":"/work","title_order":[{"Session":42},{"terminal":{"cwd":"/work"}},{"App":"Notes"},{"App":"Plugins"},{"terminal":{"cwd":"/work"}},{"terminal":{"id":700,"cwd":"/work"}},{"terminal":{"cwd":"/other"}},"Search",{"Bot":{"id":"bot","project":"/work","worktree":"/work"}}],"scope_focus":{"first":{"terminal":{"cwd":"/work"}},"also-first":{"terminal":{"cwd":"/work"}},"other":{"terminal":{"cwd":"/other"}},"modern":{"terminal":{"id":700,"cwd":"/work"}}}}"#;
+    let raw = r#"{"tabs":[42],"active":42,"project":"/work","title_order":[{"Session":42},{"terminal":{"cwd":"/work"}},{"App":"Notes"},{"App":"Plugins"},{"terminal":{"cwd":"/work"}},{"terminal":{"id":700,"cwd":"/work"}},{"terminal":{"cwd":"/other"}},"Search"],"scope_focus":{"first":{"terminal":{"cwd":"/work"}},"also-first":{"terminal":{"cwd":"/work"}},"other":{"terminal":{"cwd":"/other"}},"modern":{"terminal":{"id":700,"cwd":"/work"}}}}"#;
     let workspace = Workspace::restore(Some(raw), &[(42, "/work".into())], "/work");
     // Legacy destinations become workspace pane descriptors in the same order.
-    assert_eq!(workspace.title_order.len(), 8);
+    assert_eq!(workspace.title_order.len(), 7);
     assert_eq!(workspace.title_order[0], TitleTab::Workspace(42));
     assert!(
         workspace
             .title_order
             .iter()
             .all(|tab| matches!(tab, TitleTab::Workspace(_)))
-    );
-    let TitleTab::Workspace(bot) = workspace.title_order[7] else {
-        unreachable!()
-    };
-    assert_eq!(
-        workspace.app_panes[&bot].content,
-        AppPane::Bot("bot".into())
     );
     assert_eq!(workspace.active, Some(42));
     let terminals: Vec<_> = workspace
@@ -164,18 +115,12 @@ fn sidebar_navigation_normalizes_ids_and_preserves_disabled_slots() {
         "sidebar_activity_visible": true,
     });
     let mut state = Workspace::restore(Some(&saved.to_string()), &[], "/work");
-    assert_eq!(
-        state.sidebar_navigation_order,
-        ["notes", "automations", "codebase"]
-    );
-    use SidebarNavigation::{Automations, Codebase, Notes};
-    let available = [Notes, Codebase];
-    assert!(state.reorder_sidebar_navigation(Codebase, Notes, false, &available));
-    assert_eq!(
-        state.sidebar_navigation_order,
-        ["codebase", "automations", "notes"]
-    );
-    assert!(!state.reorder_sidebar_navigation(Automations, Notes, false, &available));
+    assert_eq!(state.sidebar_navigation_order, ["notes", "automations"]);
+    use SidebarNavigation::{Automations, Notes};
+    let available = [Notes, Automations];
+    assert!(state.reorder_sidebar_navigation(Automations, Notes, false, &available));
+    assert_eq!(state.sidebar_navigation_order, ["automations", "notes"]);
+    assert!(!state.reorder_sidebar_navigation(Automations, Notes, false, &[Notes]));
     assert!(!state.reorder_sidebar_navigation(Notes, Notes, true, &available));
     let restored = Workspace::restore(Some(&serde_json::to_string(&state).unwrap()), &[], "/work");
     assert_eq!(
@@ -484,12 +429,6 @@ fn restore_drops_retired_channels_app_pane_without_losing_workspace_state() {
             "-10": { "content": "Channels", "project": "/work/a", "worktree": "/work/a" },
             "-11": { "content": { "App": "Notes" }, "project": "/work/a", "worktree": "/work/a" }
         },
-        "vorkspaces": [{
-            "id": "vk-main",
-            "name": "Main",
-            "projects": ["/work/a"]
-        }],
-        "active_vorkspace": "vk-main"
     })
     .to_string();
     let restored = Workspace::restore(
@@ -500,9 +439,5 @@ fn restore_drops_retired_channels_app_pane_without_losing_workspace_state() {
     assert_eq!(restored.tabs, [1, -11]);
     assert!(!restored.app_panes.contains_key(&-10));
     assert!(restored.app_panes.contains_key(&-11));
-    assert_eq!(
-        restored.vorkspaces[0].projects,
-        ["/work/a", "/work/new-startup-folder"]
-    );
-    assert_eq!(restored.restored_new_projects, ["/work/new-startup-folder"]);
+    assert_eq!(restored.projects, ["/work/a", "/work/new-startup-folder"]);
 }

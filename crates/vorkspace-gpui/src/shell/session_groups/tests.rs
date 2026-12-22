@@ -1,9 +1,7 @@
 use super::*;
 
 #[gpui::test]
-fn a_failed_pin_transaction_reconciles_both_windows_with_durable_values(
-    cx: &mut gpui::TestAppContext,
-) {
+fn a_failed_pin_transaction_restores_both_durable_values(cx: &mut gpui::TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().to_str().unwrap();
     let file = directory.path().join("history.db");
@@ -12,24 +10,20 @@ fn a_failed_pin_transaction_reconciles_both_windows_with_durable_values(
     let second = store.create("codex", project).unwrap();
     let ids = [first.id, second.id];
     let store = Arc::new(Mutex::new(store));
-    let open = |cx: &mut gpui::TestAppContext| {
-        cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| {
-                    Shell::new(
-                        store.clone(),
-                        vec![first.clone(), second.clone()],
-                        project.into(),
-                        None,
-                        cx,
-                    )
-                })
+    let source = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                Shell::new(
+                    store.clone(),
+                    vec![first.clone(), second.clone()],
+                    project.into(),
+                    None,
+                    cx,
+                )
             })
-            .unwrap()
         })
-    };
-    let source = open(cx);
-    let peer = open(cx);
+        .unwrap()
+    });
     let inject = rusqlite::Connection::open(file).unwrap();
     inject
         .execute_batch(&format!(
@@ -48,14 +42,12 @@ fn a_failed_pin_transaction_reconciles_both_windows_with_durable_values(
         })
         .unwrap();
     cx.run_until_parked();
-    for window in [source, peer] {
-        window
-            .update(cx, |shell, _, cx| {
-                assert!(!shell.session_metadata(first.id, cx).summary.pinned);
-                assert!(!shell.session_metadata(second.id, cx).summary.pinned);
-            })
-            .unwrap();
-    }
+    source
+        .update(cx, |shell, _, cx| {
+            assert!(!shell.session_metadata(first.id, cx).summary.pinned);
+            assert!(!shell.session_metadata(second.id, cx).summary.pinned);
+        })
+        .unwrap();
     source
         .update(cx, |shell, _, _| {
             assert!(
@@ -70,21 +62,20 @@ fn a_failed_pin_transaction_reconciles_both_windows_with_durable_values(
 }
 
 #[gpui::test]
-fn a_reminder_survives_a_refused_open_until_its_project_is_reassigned(
-    cx: &mut gpui::TestAppContext,
-) {
+fn a_reminder_survives_a_refused_open_until_its_project_is_restored(cx: &mut gpui::TestAppContext) {
     let (window, reminder_session, current) = crate::shell::tests::window(cx);
-    let (vorkspace, project) = window
+    let project = window
         .update(cx, |shell, _, cx| {
-            let vorkspace = shell.workspace.active_vorkspace.clone();
             let project = shell
                 .session_summary(reminder_session, cx)
                 .unwrap()
                 .cwd
                 .clone();
+            shell.workspace.projects.retain(|path| path != &project);
             shell
                 .workspace
-                .remove_project_from_vorkspace(&vorkspace, &project);
+                .project_archive
+                .insert(vorkspace_core::files::path_key(&project), true);
             shell.persist(cx);
             shell.edit_reminder(
                 app_core::ReminderEdit::Schedule {
@@ -93,7 +84,7 @@ fn a_reminder_survives_a_refused_open_until_its_project_is_reassigned(
                 },
                 cx,
             );
-            (vorkspace, project)
+            project
         })
         .unwrap();
     let open_notice = |cx: &mut gpui::TestAppContext| {
@@ -116,9 +107,7 @@ fn a_reminder_survives_a_refused_open_until_its_project_is_reassigned(
             assert_eq!(shell.workspace.active, Some(current));
             assert_eq!(shell.reminders(cx)[0].session_id, reminder_session);
             assert_eq!(locked(&shell.store).unwrap().reminders().unwrap().len(), 1);
-            shell
-                .workspace
-                .add_project_to_vorkspace(&vorkspace, &project);
+            shell.workspace.restore_project(&project);
             shell.persist(cx);
         })
         .unwrap();

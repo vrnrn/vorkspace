@@ -2,7 +2,7 @@
 
 Notes, Automations and Search share the same compact controls, text sizes, spacing and colors. Page titles are easy to distinguish from content, and secondary details remain readable in light and dark mode. Buttons and tabs use the same sizing and keyboard focus treatment. Corners follow the same pattern across pages: tighter on small controls, softer on cards and panes, and rounder on floating dialogs. Hover highlights keep the shape of the control they belong to.
 
-If an automation changes in another window, Reset loads that saved version into your editor. An older editor cannot overwrite it or run with out-of-date settings. You can keep typing during a save and save the new text again when ready.
+If an automation changes elsewhere, Reset loads that saved version into your editor. An older editor cannot overwrite it or run with out-of-date settings. You can keep typing during a save and save the new text again when ready.
 
 Filters sit quietly in their toolbar until you click or focus them to type. The field background disappears when you move focus elsewhere. Press **+** above the Notes list to create a note. Opening a blank note leaves it unsaved until you add content.
 

@@ -301,7 +301,7 @@ fn copies_keep_running_sessions_and_route_new_tabs_and_splits(cx: &mut TestAppCo
                 "opening a worktree chat keeps its tab in the current workspace"
             );
             shell.open(main_session, w, cx);
-            // A late blank from the other copy cannot take over after returning.
+            // Returning immediately must not write an unused blank for the other copy.
             shell.select_worktree(Some(other.clone()), w, cx);
             shell.select_worktree(None, w, cx);
         })
@@ -310,8 +310,18 @@ fn copies_keep_running_sessions_and_route_new_tabs_and_splits(cx: &mut TestAppCo
     window
         .update(cx, |shell, w, cx| {
             assert_eq!(shell.workspace.active, Some(main_session));
-            assert_eq!(shell.sessions.len(), 3);
+            assert_eq!(shell.sessions.len(), 2);
+            assert_eq!(locked(&shell.store).unwrap().sessions().unwrap().len(), 2);
             shell.select_worktree(Some(other.clone()), w, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, w, cx| {
+            let blank = shell.workspace.active.unwrap();
+            shell.select_worktree(None, w, cx);
+            shell.select_worktree(Some(other.clone()), w, cx);
+            assert_eq!(shell.workspace.active, Some(blank));
             let id = shell
                 .workspace
                 .active

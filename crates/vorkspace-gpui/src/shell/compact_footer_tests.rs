@@ -107,7 +107,7 @@ fn expanded_status_grows_to_fit_and_scrolls_only_when_needed(cx: &mut TestAppCon
     let last = keys.last().unwrap();
     assert!(chrome(window, visual, last).0.get().unwrap().bottom() <= status.bottom());
 
-    visual.simulate_resize(size(px(901.), px(520.)));
+    visual.simulate_resize(size(px(901.), px(456.)));
     settle(visual);
     let status = visual.debug_bounds("rail-footer-status").unwrap();
     let settings = visual.debug_bounds("classic-rail-settings").unwrap();

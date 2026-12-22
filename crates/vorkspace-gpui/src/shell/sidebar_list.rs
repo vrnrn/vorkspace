@@ -4,14 +4,6 @@ use vorkspace_ui::radius;
 
 impl Shell {
     pub(super) fn selected_sidebar_destination(&self) -> Option<SidebarNavigation> {
-        if self
-            .workspace
-            .active
-            .and_then(|id| self.workspace.app_panes.get(&id))
-            .is_some_and(|pane| pane.content == crate::workspace::AppPane::Codebase)
-        {
-            return Some(SidebarNavigation::Codebase);
-        }
         if self.pages.active_terminal_tab.is_some() {
             return None;
         }
@@ -29,21 +21,12 @@ impl Shell {
     ) {
         match item {
             SidebarNavigation::Notes => self.open_notes(window, cx),
-            SidebarNavigation::Codebase => self.open_codebase(window, cx),
             SidebarNavigation::Automations => self.open_automations(window, cx),
         }
     }
 
-    fn available_sidebar_navigation(&self, cx: &App) -> Vec<SidebarNavigation> {
+    fn available_sidebar_navigation(&self, _cx: &App) -> Vec<SidebarNavigation> {
         SidebarNavigation::normalize(&self.workspace.sidebar_navigation_order)
-            .into_iter()
-            .filter(|item| match item {
-                SidebarNavigation::Codebase => {
-                    crate::codebase::enabled(&self.workspace.project, cx)
-                }
-                _ => true,
-            })
-            .collect()
     }
 
     pub(super) fn visible_sidebar_navigation(&self, cx: &App) -> Vec<SidebarNavigation> {
@@ -54,7 +37,6 @@ impl Shell {
                     self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
                 }
                 SidebarNavigation::Automations => self.workspace.sidebar_automations_visible,
-                SidebarNavigation::Codebase => true,
             })
             .collect()
     }
@@ -63,12 +45,10 @@ impl Shell {
         let mut items: Vec<_> = self
             .available_sidebar_navigation(cx)
             .into_iter()
-            .filter(|item| *item != SidebarNavigation::Codebase)
             .map(|item| {
                 let visible = match item {
                     SidebarNavigation::Notes => self.workspace.sidebar_notes_visible,
                     SidebarNavigation::Automations => self.workspace.sidebar_automations_visible,
-                    SidebarNavigation::Codebase => true,
                 };
                 MenuAction::new(format!("sidebar-{}", item.id()), item.label())
                     .icon(item.icon())

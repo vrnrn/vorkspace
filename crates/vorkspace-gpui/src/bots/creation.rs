@@ -12,7 +12,6 @@ pub(super) struct Creation {
     pub soul: String,
     pub catalog: ModelRows,
     pub generation: u64,
-    pub window: gpui::AnyWindowHandle,
     pub previous_focus: Option<gpui::FocusHandle>,
     pub surface: Entity<CreationView>,
 }
@@ -60,11 +59,7 @@ impl Bots {
         self.creation.is_some()
     }
     pub(crate) fn focus_creation(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self
-            .creation
-            .as_ref()
-            .is_some_and(|draft| draft.window.window_id() == window.window_handle().window_id())
-        {
+        if self.creation.is_none() {
             return false;
         }
         if self.picker.is_none()
@@ -89,50 +84,7 @@ impl Bots {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(draft) = &self.creation {
-            let handle = draft.window;
-            let id = draft.bot.id.clone();
-            let requesting_window = window.window_handle();
-            let owner = cx.entity().downgrade();
-            let field = self.fields.get("bot-name").cloned();
-            cx.defer(move |cx| {
-                if !owner
-                    .update(cx, |owner, _| {
-                        owner.creation.as_ref().is_some_and(|draft| {
-                            draft.bot.id == id && draft.window.window_id() == handle.window_id()
-                        })
-                    })
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-                let focused = handle.update(cx, |_, window, cx| {
-                    window.activate_window();
-                    if let Some(field) = field {
-                        window.focus(&field.focus_handle(cx), cx);
-                    }
-                });
-                if focused.is_err() {
-                    let _ = requesting_window.update(cx, |_, window, cx| {
-                        let _ = owner.update(cx, |owner, cx| {
-                            // A cancelled/replaced draft must never be reclaimed by
-                            // a delayed window activation from its predecessor.
-                            if !owner.creation.as_ref().is_some_and(|draft| {
-                                draft.bot.id == id && draft.window.window_id() == handle.window_id()
-                            }) {
-                                return;
-                            }
-                            owner.save_open_file(cx);
-                            let draft = owner.creation.as_mut().unwrap();
-                            draft.window = requesting_window;
-                            draft.previous_focus = window.focused(cx);
-                            window.activate_window();
-                            owner.focus_creation(window, cx);
-                            cx.notify();
-                        });
-                    });
-                }
-            });
+        if self.focus_creation(window, cx) {
             return;
         }
         self.save_open_file(cx);
@@ -164,7 +116,6 @@ impl Bots {
             soul: bot::DEFAULT_SOUL.into(),
             catalog: Default::default(),
             generation: 0,
-            window: window.window_handle(),
             previous_focus: window.focused(cx),
             surface,
         });
@@ -195,9 +146,7 @@ impl Bots {
         let Some(draft) = self.creation.as_ref() else {
             return;
         };
-        if draft.bot.name.trim().is_empty()
-            || draft.window.window_id() != window.window_handle().window_id()
-        {
+        if draft.bot.name.trim().is_empty() {
             return;
         }
         self.save_open_file(cx);
@@ -322,11 +271,8 @@ impl Bots {
         }
     }
 
-    pub(crate) fn creation_surface(&self, window: &Window) -> Option<Entity<CreationView>> {
-        self.creation
-            .as_ref()
-            .filter(|draft| draft.window.window_id() == window.window_handle().window_id())
-            .map(|draft| draft.surface.clone())
+    pub(crate) fn creation_surface(&self) -> Option<Entity<CreationView>> {
+        self.creation.as_ref().map(|draft| draft.surface.clone())
     }
 
     fn render_creation_surface(
@@ -334,10 +280,7 @@ impl Bots {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let draft = self
-            .creation
-            .as_ref()
-            .filter(|draft| draft.window.window_id() == window.window_handle().window_id())?;
+        let draft = self.creation.as_ref()?;
         let bot = draft.bot.clone();
         Some(
             div()

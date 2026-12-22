@@ -216,12 +216,7 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_open_notes(cx: &mut
         .update(visual, |shell, w, cx| {
             assert_eq!(
                 shell.workspace.sidebar_navigation_order,
-                ["codebase", "automations", "notes",]
-            );
-            assert!(
-                !shell
-                    .visible_sidebar_navigation(cx)
-                    .contains(&SidebarNavigation::Codebase)
+                ["automations", "notes"]
             );
             assert!(shell.workspace.sidebar_automations_visible);
             let menu = shell.menu.as_ref().unwrap().menu.clone();
@@ -253,7 +248,7 @@ fn sidebar_grip_drag_reorders_without_toggling_and_preserves_open_notes(cx: &mut
             );
             assert_eq!(
                 shell.workspace.sidebar_navigation_order,
-                ["codebase", "automations", "notes",]
+                ["automations", "notes"]
             );
         })
         .unwrap();

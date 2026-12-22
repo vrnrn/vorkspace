@@ -261,7 +261,7 @@ impl Shell {
                     .mt(px(12.))
                     .child("Open project…")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.workspace.vorkspace_projects().is_empty() {
+                        if this.workspace.projects.is_empty() {
                             this.open_project(cx);
                         } else {
                             this.open_menu(

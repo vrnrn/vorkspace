@@ -418,9 +418,7 @@ impl Store {
                 .unwrap_or(0)
                 .max(0) as u64;
             if current != expected {
-                return Err(
-                    "Composer draft changed in another window; your input was preserved".into(),
-                );
+                return Err("Composer draft changed elsewhere. Your input was preserved".into());
             }
             let cwd = payload["cwd"]
                 .as_str()

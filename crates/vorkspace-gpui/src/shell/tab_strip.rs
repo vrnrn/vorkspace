@@ -1109,7 +1109,7 @@ impl Shell {
             .filter_map(|(ix, tab)| {
                 let element = match tab {
                     TitleTab::Workspace(id) => workspace_elements.remove(id)?,
-                    TitleTab::Terminal { .. } | TitleTab::Bot { .. } => {
+                    TitleTab::Terminal { .. } => {
                         let element = self
                             .simple_title_tab(
                                 tab,

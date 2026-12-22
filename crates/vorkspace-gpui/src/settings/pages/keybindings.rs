@@ -49,12 +49,6 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: "App: New Window",
-        keys: "⌘⇧N",
-        when: "Always",
-        fixed: false,
-    },
-    Binding {
         command: "App: Close Window",
         keys: "⌘⇧W",
         when: "Always",

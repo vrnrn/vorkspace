@@ -100,7 +100,7 @@ impl Writes {
             .map_err(|error| error.to_string())?
             .map(|saved| saved.revision);
         if current != *published {
-            return Err("Side questions changed in another window.".into());
+            return Err("Side questions changed elsewhere.".into());
         }
         store.compare_swap_setting(&key, existing.as_deref(), &value)?;
         *published = Some(snapshot.revision);

@@ -29,8 +29,6 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("split-down", Some(0), (1390., 890.)),
     ("tooltip", Some(0), (551., 271.)),
     ("explorer", Some(0), (1390., 890.)),
-    ("vorkspace-menu", Some(0), (1390., 890.)),
-    ("vorkspace-dialog", Some(0), (1390., 890.)),
     ("first-run", None, (1390., 890.)),
     ("first-run-explorer", None, (1390., 890.)),
     ("first-run-changes", None, (1390., 890.)),
@@ -66,7 +64,6 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("settings-narrow", None, (850., 610.)),
     ("project-appearance-narrow", Some(0), (850., 610.)),
     ("palette-narrow", Some(0), (850., 610.)),
-    ("project-codebase", Some(0), (1390., 890.)),
     ("project-notifications", Some(0), (1390., 890.)),
     // Bots persist in the shared store, so their scenes run last.
     ("bot", Some(0), (1390., 890.)),
@@ -474,17 +471,6 @@ fn fluid_capture() {
                         window,
                         cx,
                     ),
-                    "vorkspace-menu" => {
-                        let side = shell.workspace.create_vorkspace("Side projects");
-                        shell.workspace.add_project_to_vorkspace(&side, project);
-                        shell.open_menu(
-                            MenuTarget::Vorkspace,
-                            Anchor::Slot(shell.rail.vorkspace_anchor.clone()),
-                            window,
-                            cx,
-                        )
-                    }
-                    "vorkspace-dialog" => shell.open_vorkspace_dialog(None, window, cx),
                     "history" => shell.select_classic_sidebar(
                         crate::workspace::SidebarTab::Graph,
                         window,
@@ -542,7 +528,7 @@ fn fluid_capture() {
                             view.update(cx, |view, cx| view.begin_first_template(cx));
                         }
                     }
-                    "project-codebase" | "project-notifications" => {
+                    "project-notifications" => {
                         shell.open_project_settings(project.into(), window, cx)
                     }
                     "typed" => {

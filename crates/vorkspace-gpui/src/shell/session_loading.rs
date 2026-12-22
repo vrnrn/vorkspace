@@ -60,7 +60,6 @@ impl Shell {
                 },
                 cx,
             );
-            self.publish_session_summary(id, cx);
         }
 
         use SessionChanged::*;

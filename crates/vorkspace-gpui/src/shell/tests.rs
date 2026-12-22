@@ -358,9 +358,8 @@ fn usage_footer_follows_active_tabs_and_provider_changes(cx: &mut TestAppContext
             shell.open(a, w, cx);
             assert_eq!(shell.usage_footer.read(cx).kind(), Kind::Codex);
             shell.close(a, w, cx);
-            assert_eq!(shell.workspace.project, "/work/another-project");
-            assert_eq!(shell.workspace.active, None);
-            shell.open(b, w, cx);
+            assert_eq!(shell.workspace.project, "/work/vorkspace");
+            assert_eq!(shell.workspace.active, Some(b));
             assert_eq!(shell.usage_footer.read(cx).kind(), Kind::Claude);
             shell.sessions[&b].update(cx, |conversation, cx| {
                 conversation.summary.provider = "codex".into();
@@ -433,7 +432,7 @@ fn tab_lifecycle_close_all_stays_in_the_selected_project(cx: &mut TestAppContext
         .update(cx, |shell, _, cx| {
             assert_eq!(shell.workspace.project, "/work/another-project");
             assert_eq!(shell.visible_tabs(cx).len(), 1);
-            assert_eq!(shell.workspace.tabs.len(), 2);
+            assert_eq!(shell.workspace.tabs.len(), 1);
             let active = shell.workspace.active.unwrap();
             assert!(![a, b].contains(&active));
             assert!(!shell.sessions[&active].read(cx).summary.has_messages);
@@ -578,14 +577,14 @@ fn tab_lifecycle_close_all_shortcut_keeps_the_project(cx: &mut TestAppContext) {
         .update(cx, |shell, _, cx| {
             assert_eq!(shell.workspace.project, "/work/another-project");
             assert_eq!(shell.visible_tabs(cx).len(), 1);
-            assert_eq!(shell.workspace.tabs.len(), 2);
+            assert_eq!(shell.workspace.tabs.len(), 1);
             let active = shell.workspace.active.unwrap();
             assert!(!shell.sessions[&active].read(cx).summary.has_messages);
         })
         .unwrap();
 }
 #[gpui::test]
-fn tab_lifecycle_close_stays_in_project_and_keeps_running_drafts(cx: &mut TestAppContext) {
+fn tab_lifecycle_close_selects_the_neighbor_and_keeps_running_drafts(cx: &mut TestAppContext) {
     let (window, a, b) = window(cx);
     window
         .update(cx, |shell, w, cx| {
@@ -596,17 +595,21 @@ fn tab_lifecycle_close_stays_in_project_and_keeps_running_drafts(cx: &mut TestAp
                 });
             });
             shell.close(b, w, cx);
-            assert!(shell.focus.is_focused(w));
+            assert!(
+                shell.sessions[&a]
+                    .read(cx)
+                    .input
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
         })
         .unwrap();
     cx.run_until_parked();
     window
         .update(cx, |shell, w, cx| {
-            assert_eq!(shell.workspace.project, "/work/vorkspace");
-            let blank = shell.workspace.active.unwrap();
-            assert_ne!(blank, b);
-            assert_eq!(shell.workspace.tabs, [a, blank]);
-            assert!(!shell.sessions[&blank].read(cx).summary.has_messages);
+            assert_eq!(shell.workspace.project, "/work/another-project");
+            assert_eq!(shell.workspace.active, Some(a));
+            assert_eq!(shell.workspace.tabs, [a]);
             assert!(shell.sessions[&b].read(cx).responding());
             shell.open(b, w, cx);
             assert_eq!(
@@ -622,6 +625,7 @@ fn tab_lifecycle_opening_a_conversation_replaces_the_blank_tab(cx: &mut TestAppC
     window
         .update(cx, |shell, w, cx| {
             shell.sessions[&b].update(cx, |s, _| s.summary.has_messages = true);
+            shell.close(a, w, cx);
             shell.close(b, w, cx);
         })
         .unwrap();
@@ -629,15 +633,15 @@ fn tab_lifecycle_opening_a_conversation_replaces_the_blank_tab(cx: &mut TestAppC
     window
         .update(cx, |shell, w, cx| {
             let blank = shell.workspace.active.unwrap();
-            assert_eq!(shell.workspace.tabs, [a, blank]);
+            assert_eq!(shell.workspace.tabs, [blank]);
             shell.open(b, w, cx);
-            assert_eq!(shell.workspace.tabs, [a, b]);
+            assert_eq!(shell.workspace.tabs, [b]);
             assert_eq!(shell.workspace.active, Some(b));
         })
         .unwrap();
 }
 #[gpui::test]
-fn tab_lifecycle_close_prefers_right_then_left_in_the_same_project(cx: &mut TestAppContext) {
+fn tab_lifecycle_close_prefers_right_then_left_and_respects_close_others(cx: &mut TestAppContext) {
     let (window, a, b) = window(cx);
     window
         .update(cx, |shell, w, cx| {
@@ -664,9 +668,9 @@ fn tab_lifecycle_close_prefers_right_then_left_in_the_same_project(cx: &mut Test
             assert_eq!(shell.workspace.tabs, before);
             assert_eq!(shell.workspace.active, Some(d));
             shell.run_menu(MenuTarget::Tab(a), "others", None, w, cx);
-            assert_eq!(shell.workspace.tabs, [a, d]);
-            assert_eq!(shell.workspace.active, Some(d));
-            assert_eq!(shell.workspace.project, "/work/vorkspace");
+            assert_eq!(shell.workspace.tabs, [a]);
+            assert_eq!(shell.workspace.active, Some(a));
+            assert_eq!(shell.workspace.project, "/work/another-project");
         })
         .unwrap();
 }
@@ -701,7 +705,7 @@ fn tab_lifecycle_project_switches_remember_the_last_focused_tab(cx: &mut TestApp
         .unwrap();
 }
 #[gpui::test]
-fn tab_lifecycle_closing_a_file_only_tab_restores_the_project_chat(cx: &mut TestAppContext) {
+fn tab_lifecycle_closing_a_file_only_tab_restores_the_adjacent_chat(cx: &mut TestAppContext) {
     let (window, a, b) = window(cx);
     window
         .update(cx, |shell, w, cx| {
@@ -725,13 +729,13 @@ fn tab_lifecycle_closing_a_file_only_tab_restores_the_project_chat(cx: &mut Test
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            assert_eq!(shell.workspace.project, "/work/vorkspace");
-            assert!(shell.workspace.tabs.contains(&a));
+            assert_eq!(shell.workspace.project, "/work/another-project");
+            assert_eq!(shell.workspace.active, Some(a));
             assert!(!shell.review.reviews.contains_key(&b));
             let active = shell.workspace.active.unwrap();
             assert_eq!(
                 shell.sessions[&active].read(cx).summary.cwd,
-                "/work/vorkspace"
+                "/work/another-project"
             );
         })
         .unwrap();
@@ -803,20 +807,14 @@ fn header_menu_switches_projects_from_its_picker_flyout(cx: &mut TestAppContext)
 }
 #[gpui::test]
 fn backgrounds_survive_tab_and_notes_switches_until_the_tab_closes(cx: &mut TestAppContext) {
-    use vorkspace_core::project_appearance::{Background, Effect};
     let (window, a, b) = window(cx);
     window
         .update(cx, |shell, _, cx| {
-            let vorkspace = shell.workspace.active_vorkspace.clone();
-            shell
-                .workspace
-                .vorkspace_mut(&vorkspace)
-                .unwrap()
-                .background = Some(Background {
-                path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/vorkspace.png").into(),
-                effect: Effect::Dither,
-                ..Default::default()
-            });
+            let prefs = &mut shell.workspace.preferences;
+            prefs.chat_background =
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/vorkspace.png").into());
+            prefs.chat_background_effect = "dither".into();
+            prefs.chat_background_scope = "all".into();
             cx.notify();
         })
         .unwrap();
@@ -1418,11 +1416,8 @@ fn compact_rail_follows_the_full_rail_and_sessions_opens_it(cx: &mut TestAppCont
         .unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    // Same order as the full rail: vorkspace, navigation, then Sessions.
-    let vorkspace = visual.debug_bounds("classic-compact-vorkspace").unwrap();
     let search = visual.debug_bounds("sidebar-navigation-Search").unwrap();
     let sessions = visual.debug_bounds("classic-compact-sessions").unwrap();
-    assert!(vorkspace.bottom() <= search.top());
     assert!(search.bottom() <= sessions.top());
     // Project tools live in the sidebar; the icon rail has no tab buttons.
     assert!(
@@ -3368,7 +3363,7 @@ fn native_editor_menu_uses_retained_focus_and_respects_a_management_modal(cx: &m
         .update(visual, |shell, window, cx| {
             let input = editor.read(cx).input.clone();
             input.update(cx, |input, cx| input.set_text(source.into(), cx));
-            shell.open_vorkspace_dialog(None, window, cx);
+            shell.open_project_settings(shell.workspace.project.clone(), window, cx);
             assert!(shell.management_modal_focus(cx).is_some());
         })
         .unwrap();
@@ -4084,10 +4079,9 @@ fn closing_and_reopening_tabs_preserves_busy_session_draft_and_history(cx: &mut 
                 });
             });
             shell.close(b, w, cx);
-            assert_eq!(shell.workspace.active, None);
-            assert_eq!(shell.workspace.project, "/work/vorkspace");
+            assert_eq!(shell.workspace.active, Some(a));
+            assert_eq!(shell.workspace.project, "/work/another-project");
             assert!(shell.sessions[&b].read(cx).responding());
-            shell.open(a, w, cx);
             shell.open(b, w, cx);
             assert_eq!(shell.workspace.active, Some(b));
             assert_eq!(

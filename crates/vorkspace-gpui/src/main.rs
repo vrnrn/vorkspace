@@ -8,7 +8,6 @@ mod background_settings;
 mod bot_header;
 mod bots;
 mod card_saves;
-mod codebase;
 mod color_picker;
 mod composer;
 mod controls;
@@ -58,10 +57,7 @@ use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, actions, point, prelude::*, px, size,
 };
-actions!(
-    application,
-    [Quit, Restart, NewWindow, CloseWindow, NextWindow]
-);
+actions!(application, [Quit, Restart, CloseWindow]);
 
 #[derive(Clone, Copy)]
 enum Exit {
@@ -83,13 +79,9 @@ fn request_exit(exit: Exit, cx: &mut App) {
         return;
     }
     cx.set_global(exit);
-    let codebase = codebase::service(cx).ok();
     cx.spawn(async move |cx| {
         cx.background_executor()
             .spawn(async move {
-                if let Some(service) = codebase {
-                    service.shutdown();
-                }
                 vorkspace_core::process::shutdown_all();
             })
             .await;
@@ -135,23 +127,16 @@ fn launch_bounds(cx: &App) -> WindowBounds {
     )
 }
 
-pub(crate) struct WorkspaceWindowStart {
-    pub(crate) cwd: String,
-    pub(crate) saved: Option<String>,
-    pub(crate) layout: Option<u64>,
-    pub(crate) bounds: WindowBounds,
-}
-
-pub(crate) fn open_workspace_window(
+fn open_main_window(
     db: vorkspace_runtime::runtime::Database,
-    sessions: &[vorkspace_core::store::Session],
-    metadata: &vorkspace_core::store::SessionSidebarMetadata,
-    start: WorkspaceWindowStart,
+    sessions: Vec<vorkspace_core::store::Session>,
+    metadata: vorkspace_core::store::SessionSidebarMetadata,
+    state: workspace::Workspace,
     cx: &mut App,
 ) -> gpui::Result<gpui::WindowHandle<shell::Shell>> {
     cx.open_window(
         WindowOptions {
-            window_bounds: Some(start.bounds),
+            window_bounds: Some(launch_bounds(cx)),
             show: false,
             window_min_size: Some(size(px(820.), px(520.))),
             window_background: WindowBackgroundAppearance::Blurred,
@@ -170,17 +155,8 @@ pub(crate) fn open_workspace_window(
             ..Default::default()
         },
         |window, cx| {
-            let shell = cx.new(|cx| {
-                shell::Shell::new_with_metadata(
-                    db,
-                    sessions,
-                    start.cwd,
-                    start.saved,
-                    metadata,
-                    start.layout,
-                    cx,
-                )
-            });
+            let shell =
+                cx.new(|cx| shell::Shell::new_with_metadata(db, &sessions, state, &metadata, cx));
             shell.update(cx, |shell, cx| {
                 shell.initialize_scale(window, cx);
                 shell.focus_active(window, cx);
@@ -197,68 +173,13 @@ pub(crate) fn open_workspace_window(
     )
 }
 
-fn restore_workspace_windows(
-    db: vorkspace_runtime::runtime::Database,
-    sessions: Vec<vorkspace_core::store::Session>,
-    metadata: vorkspace_core::store::SessionSidebarMetadata,
-    mut layouts: shell::WindowLayouts,
-    fallback: WorkspaceWindowStart,
-    explicit_cwd: bool,
-    cx: &mut App,
-) -> gpui::Result<()> {
-    let core = shell::AppCore::get(&db, cx);
-    core.update(cx, |core, cx| {
-        core.reconcile_session_directory(&sessions, &metadata, cx);
-    });
-    // Open the last focused layout last so it comes to the front.
-    layouts
-        .entries
-        .sort_by_key(|entry| Some(entry.id) == layouts.focused);
-    let mut restored = false;
-    for (index, entry) in layouts.entries.into_iter().enumerate() {
-        let cwd = if explicit_cwd && Some(entry.id) == layouts.focused {
-            fallback.cwd.clone()
-        } else {
-            workspace::Workspace::decode(&entry.workspace)
-                .map(|workspace| workspace.project)
-                .unwrap_or_else(|_| fallback.cwd.clone())
-        };
-        let bounds = if index == 0 {
-            fallback.bounds
-        } else {
-            shell::additional_window_bounds(None, index, cx)
-        };
-        match open_workspace_window(
-            db.clone(),
-            &sessions,
-            &metadata,
-            WorkspaceWindowStart {
-                cwd,
-                saved: Some(entry.workspace.to_string()),
-                layout: Some(entry.id),
-                bounds,
-            },
-            cx,
-        ) {
-            Ok(_) => restored = true,
-            Err(error) => eprintln!("Cannot restore workspace window: {error}"),
-        }
-    }
-    if !restored {
-        open_workspace_window(db, &sessions, &metadata, fallback, cx)?;
-    }
-    Ok(())
-}
-
 fn main() {
     let Some(launch::Startup {
         db,
         sessions,
         metadata,
         core,
-        saved,
-        cwd,
-        explicit_cwd,
+        workspace,
         diagnostics_path,
     }) = launch::prepare()
     else {
@@ -299,24 +220,8 @@ fn main() {
             }
         })
         .detach();
-        let layouts = core.layouts.clone();
         shell::AppCore::install(&db, core, cx);
-        let bounds = launch_bounds(cx);
-        restore_workspace_windows(
-            db,
-            sessions,
-            metadata,
-            layouts,
-            WorkspaceWindowStart {
-                cwd,
-                saved,
-                layout: None,
-                bounds,
-            },
-            explicit_cwd,
-            cx,
-        )
-        .expect("open GPUI window");
+        open_main_window(db, sessions, metadata, workspace, cx).expect("open GPUI window");
         cx.activate(true);
     });
 }

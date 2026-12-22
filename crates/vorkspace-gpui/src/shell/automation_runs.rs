@@ -73,15 +73,6 @@ fn service_lock(service: &ServiceHandle) -> Result<std::sync::MutexGuard<'_, Ser
 }
 
 impl Shell {
-    pub(super) fn automation_work_in_progress(&self) -> bool {
-        let state = &self.pages.automation_state;
-        state.polling
-            || !state.running.is_empty()
-            || !state.reserved.is_empty()
-            || !state.pending.is_empty()
-            || state.writes.as_ref().is_some_and(|task| !task.is_ready())
-    }
-
     pub(super) fn initialize_automations(&mut self, cx: &mut Context<Self>) {
         if self.pages.automation_state.opening || self.pages.automation_state.service.is_some() {
             return;
@@ -138,9 +129,6 @@ impl Shell {
     }
 
     pub(super) fn poll_automations(&mut self, cx: &mut Context<Self>) {
-        if !self.holds_scheduler(cx) {
-            return;
-        }
         // A rejected or deferred submission still needs a terminal receipt.
         let sessions: Vec<_> = self
             .pages

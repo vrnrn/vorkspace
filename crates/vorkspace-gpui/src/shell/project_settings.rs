@@ -1,67 +1,14 @@
 use super::*;
 use crate::settings::ProjectNotifications;
-use crate::{
-    background_settings::{BackgroundDialog, Event, Owner},
-    project_background::ProjectBackground,
-    project_mark::project_icon,
-};
+use crate::{project_background::ProjectBackground, project_mark::project_icon};
 
-pub(super) struct OpenBackground {
-    pub(super) view: Entity<BackgroundDialog>,
-    /// The vorkspace whose background this edits; its dialog reopens after.
-    vorkspace: String,
-    _events: Subscription,
-}
 impl Shell {
-    /// Edits a vorkspace's chat background in the background editor, in
-    /// place of the vorkspace dialog, which comes back when it closes.
-    pub(super) fn open_vorkspace_background(
-        &mut self,
-        vorkspace: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(def) = self.workspace.vorkspaces.iter().find(|v| v.id == vorkspace) else {
-            return;
-        };
-        let owner = Owner::Vorkspace {
-            id: vorkspace.clone(),
-            label: def.name.clone(),
-        };
-        let view = cx
-            .new(|cx| BackgroundDialog::new(owner, def.background.clone(), self.store.clone(), cx));
-        let events = cx.subscribe_in(&view, window, {
-            let vorkspace = vorkspace.clone();
-            move |this, _, event: &Event, window, cx| match event {
-                Event::Changed(background) => {
-                    if let Some(v) = this.workspace.vorkspace_mut(&vorkspace) {
-                        v.background = background.clone();
-                    }
-                    this.backgrounds.clear();
-                    this.invalidate_chrome(cx);
-                    this.persist(cx);
-                    cx.notify();
-                }
-                Event::Close => this.close_background_dialog(window, cx),
-            }
-        });
-        let focus = view.focus_handle(cx);
-        self.project_settings.vorkspace_dialog = None;
-        self.project_settings.background_dialog = Some(OpenBackground {
-            view,
-            vorkspace,
-            _events: events,
-        });
-        window.focus(&focus, cx);
-        cx.notify();
-    }
     pub(super) fn project_label(&self, path: &str) -> String {
         crate::workspace::project_name(path)
     }
     pub(super) fn project_mark(&self, path: &str, side: f32) -> AnyElement {
         project_icon(path, side)
     }
-    /// A project's settings live in its vorkspace's dialog, on its own tab.
     pub(super) fn open_project_settings(
         &mut self,
         path: String,
@@ -70,76 +17,154 @@ impl Shell {
     ) {
         self.close_menu(cx);
         self.close_preview(cx);
-        let key = vorkspace_core::files::path_key(&path);
-        let vorkspace = self
-            .workspace
-            .active_vorkspace()
-            .filter(|v| {
-                v.projects
-                    .iter()
-                    .any(|p| vorkspace_core::files::path_key(p) == key)
-            })
-            .or_else(|| {
-                self.workspace.vorkspaces.iter().find(|v| {
-                    v.projects
-                        .iter()
-                        .any(|p| vorkspace_core::files::path_key(p) == key)
-                })
-            })
-            .map(|v| v.id.clone());
-        self.open_vorkspace_dialog(vorkspace, window, cx);
-        if let Some(dialog) = self.project_settings.vorkspace_dialog.as_mut() {
-            dialog.project = Some(path);
-        }
+        let focus = cx.focus_handle();
+        self.navigation_revision += 1;
+        window.focus(&focus, cx);
+        self.project_settings = Some(ProjectSettingsState { path, focus });
         cx.notify();
     }
 
-    pub(super) fn project_codebase_section(
+    pub(super) fn close_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_settings.take().is_some() {
+            self.focus_workspace(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn management_modal_focus(&self, _cx: &App) -> Option<FocusHandle> {
+        self.project_settings
+            .as_ref()
+            .map(|dialog| dialog.focus.clone())
+    }
+
+    pub(super) fn project_settings_modal(
         &self,
-        path: &str,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let on = crate::codebase::enabled(path, cx);
-        let target = path.to_owned();
+    ) -> Option<AnyElement> {
+        let dialog = self.project_settings.as_ref()?;
+        let size = window.viewport_size();
+        let width = 488f32.min(size.width.as_f32() - 24.);
+        let height = 250f32.min(size.height.as_f32() - 32.);
+        let weak = cx.weak_entity();
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .child(
+                    gpui::deferred(
+                        gpui::anchored()
+                            .position(gpui::point(px(0.), px(0.)))
+                            .child(
+                                div()
+                                    .w(size.width)
+                                    .h(size.height)
+                                    .bg(vorkspace_ui::fluid::scrim(0.4))
+                                    .occlude(),
+                            ),
+                    )
+                    .with_priority(59),
+                )
+                .child(
+                    popover(
+                        "project-settings-modal",
+                        Anchor::Point(gpui::point(
+                            px((size.width.as_f32() - width) / 2.),
+                            px((size.height.as_f32() - height) / 2.),
+                        )),
+                    )
+                    .modal_surface()
+                    .without_animation()
+                    .priority(60)
+                    .width(width)
+                    .height(height)
+                    .gap(0.)
+                    .on_dismiss(move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.close_project_settings(window, cx));
+                    })
+                    .child(
+                        div()
+                            .id("project-settings-dialog")
+                            .debug_selector(|| "project-settings-dialog".into())
+                            .role(Role::Dialog)
+                            .aria_label("Project settings")
+                            .text_color(content(1.))
+                            .track_focus(&dialog.focus)
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui::KeyDownEvent, window, cx| {
+                                    if event.keystroke.key == "escape" {
+                                        this.close_project_settings(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .p_6()
+                            .child(self.project_settings_body(&dialog.path, cx)),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn project_settings_body(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         div()
+            .id("project-settings-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_3()
             .child(
                 div()
                     .flex()
-                    .items_start()
-                    .gap_4()
+                    .items_center()
+                    .gap_2()
+                    .mb_1()
+                    .child(self.project_mark(path, 18.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(20.))
-                                    .child("Codebase Memory"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
-                                    .text_color(content(0.5))
-                                    .child("A local index of this project's symbols and calls, for you and its agents. The first use downloads a 48 MB engine."),
-                            ),
+                            .truncate()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.project_label(path)),
                     )
                     .child(
-                        crate::controls::switch(
-                            "project-codebase-switch",
-                            "Codebase Memory",
-                            on,
+                        crate::controls::icon_button(
+                            "close-project-settings",
+                            "Close project settings",
                             true,
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.configure_codebase(target.clone(), window, cx)
+                        .text_color(content(0.6))
+                        .hover(|row| row.bg(content(0.08)).text_color(content(1.)))
+                        .child(icon("close", 14.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_project_settings(window, cx)
                         })),
                     ),
             )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(content(0.45))
+                    .truncate()
+                    .text_ellipsis_start()
+                    .child(crate::panel_kit::home_relative(std::path::Path::new(path))),
+            )
+            .child(
+                div()
+                    .mt_5()
+                    .mb_2()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.55))
+                    .child("Notifications"),
+            )
+            .child(self.project_notifications_section(path, cx))
             .into_any_element()
     }
 
@@ -228,35 +253,19 @@ impl Shell {
     }
 
     pub(super) fn close_background_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let vorkspace = self
-            .project_settings
-            .background_dialog
-            .take()
-            .map(|open| open.vorkspace);
         if let Some(bots) = &self.bots {
             bots.update(cx, |bots, cx| bots.close_background(cx));
         }
-        match vorkspace {
-            Some(id) => self.open_vorkspace_dialog(Some(id), window, cx),
-            None => self.focus_workspace(window, cx),
-        }
+        self.focus_workspace(window, cx);
         cx.notify();
     }
+
     pub(super) fn background_modal(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let view = self
-            .project_settings
-            .background_dialog
-            .as_ref()
-            .map(|open| open.view.clone())
-            .or_else(|| {
-                self.bots
-                    .as_ref()
-                    .and_then(|bots| bots.read(cx).background_dialog())
-            })?;
+        let view = self.bots.as_ref()?.read(cx).background_dialog()?;
         let viewport = window.viewport_size();
         let width = 420f32.min(viewport.width.as_f32() - 24.);
         let height = (view.read(cx).measured_height().unwrap_or(622.) + 2.)
@@ -296,19 +305,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let Some(chat) = chat else {
-            if !self.session_available_here(id, cx) {
-                return crate::bots::conversation_in_other_window(cx.listener(
-                    move |shell, _: &gpui::ClickEvent, window, cx| shell.open(id, window, cx),
-                ));
-            }
             return div().flex_1().min_h_0();
         };
         let empty = !chat.read(cx).summary.has_messages;
         let settings = self
             .workspace
-            .active_vorkspace()
-            .and_then(|v| v.background.clone())
-            .or_else(|| self.workspace.preferences.chat_background_settings())
+            .preferences
+            .chat_background_settings()
             .filter(|background| background.opacity(empty) > 0.);
         chat.update(cx, |session, cx| session.set_classic_layout(cx));
         if settings.is_none() {

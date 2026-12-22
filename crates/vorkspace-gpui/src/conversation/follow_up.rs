@@ -168,7 +168,7 @@ impl Conversation {
                         if let Some(head) = this.follow_ups.state.messages.first_mut() {
                             head.error = Some(this.status.clone());
                         }
-                        if error.contains("another window") {
+                        if error.contains("changed elsewhere") {
                             this.refresh_if_stale(cx);
                         }
                     }

@@ -1,5 +1,4 @@
-//! One app-wide directory for saved session metadata. Live chat entities
-//! still belong to their window, as do tabs, ordering and navigation.
+//! The session index holds only metadata. Transcripts load on demand.
 use super::*;
 use vorkspace_core::store::SessionSidebarMetadata;
 
@@ -23,39 +22,26 @@ pub(super) struct SessionDirectory {
 }
 
 impl SessionDirectory {
-    pub fn reconcile(
-        &mut self,
+    pub(super) fn new(
         sessions: &[Session],
         metadata: &SessionSidebarMetadata,
-        protected: &HashSet<i64>,
         internal: &HashSet<i64>,
-    ) -> Vec<i64> {
-        let mut changed = Vec::new();
-        for summary in sessions {
-            if protected.contains(&summary.id) || internal.contains(&summary.id) {
-                continue;
-            }
-            let checkout = metadata
-                .worktrees
-                .get(&summary.id)
-                .or_else(|| self.rows.get(&summary.id)?.checkout.as_ref());
-            let draft = metadata.drafts.contains(&summary.id);
-            if self.rows.get(&summary.id).is_some_and(|row| {
-                &row.summary == summary && row.checkout.as_ref() == checkout && row.draft == draft
-            }) {
-                continue;
-            }
-            self.rows.insert(
-                summary.id,
-                SessionRecord {
-                    summary: summary.clone(),
-                    checkout: checkout.cloned(),
-                    draft,
-                },
-            );
-            changed.push(summary.id);
-        }
-        changed
+    ) -> Self {
+        let rows = sessions
+            .iter()
+            .filter(|row| !internal.contains(&row.id))
+            .map(|summary| {
+                (
+                    summary.id,
+                    SessionRecord {
+                        summary: summary.clone(),
+                        checkout: metadata.worktrees.get(&summary.id).cloned(),
+                        draft: metadata.drafts.contains(&summary.id),
+                    },
+                )
+            })
+            .collect();
+        Self { rows }
     }
 }
 
@@ -104,7 +90,6 @@ impl Shell {
             .is_some_and(|record| record.checkout.as_ref() != Some(&path))
         {
             self.edit_session_record(id, cx, |row| row.checkout = Some(path));
-            self.publish_session_summary(id, cx);
         }
     }
 

@@ -1558,7 +1558,12 @@ impl Menu {
                 .text_color(content(alpha))
                 .when(
                     matches!(style, MenuStyle::Composer | MenuStyle::Recent),
-                    |d| d.truncate(),
+                    |d| {
+                        d.truncate()
+                            .when(text.starts_with('/') || text.starts_with("~/"), |d| {
+                                d.text_ellipsis_start()
+                            })
+                    },
                 )
                 .child(text)
         });

@@ -53,7 +53,7 @@ fn rail_sessions_list_running_work_across_projects_without_hydrating_history(
         })
         .unwrap();
     assert!(different, "the two sessions belong to different projects");
-    // Both projects are in the vorkspace, so both running sessions are listed.
+    // The rail covers running sessions in both projects.
     assert!(bounds(visual, format!("rail-session-{a}")).is_some());
     assert!(bounds(visual, format!("rail-session-{b}")).is_some());
     // A working session shimmers its title; an idle one draws it plainly.
@@ -407,45 +407,23 @@ fn tool_notifications_update_only_the_receipt_preserving_focus_draft_and_run_clo
 }
 
 #[gpui::test]
-fn switching_vorkspaces_lists_only_their_sessions_and_returns_to_the_last_project(
-    cx: &mut TestAppContext,
-) {
+fn changing_projects_keeps_both_running_sessions_visible(cx: &mut TestAppContext) {
     let (window, a, b) = fixture(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(gpui::size(px(1300.), px(900.)));
     busy(window, a, true, visual);
     busy(window, b, true, visual);
-    let (main, side, a_cwd, b_cwd, before) = window
-        .update(visual, |shell, w, cx| {
-            let a_cwd = shell.session_metadata(a, cx).summary.cwd.clone();
-            let b_cwd = shell.session_metadata(b, cx).summary.cwd.clone();
-            let main = shell.workspace.active_vorkspace.clone();
-            let before = shell.workspace.project.clone();
-            let side = shell.workspace.create_vorkspace("Side");
-            shell.workspace.add_project_to_vorkspace(&side, &b_cwd);
-            shell.switch_vorkspace(&side, w, cx);
-            (main, side, a_cwd, b_cwd, before)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert_ne!(a_cwd, b_cwd);
-    assert!(bounds(visual, format!("rail-session-{a}")).is_none());
-    assert!(bounds(visual, format!("rail-session-{b}")).is_some());
-    window
-        .update(visual, |shell, w, cx| {
-            assert_eq!(shell.workspace.active_vorkspace, side);
-            assert_eq!(shell.workspace.project, b_cwd);
-            assert_eq!(shell.workspace.vorkspace_projects(), vec![b_cwd.clone()]);
-            shell.switch_vorkspace(&main, w, cx);
-        })
-        .unwrap();
-    visual.run_until_parked();
-    // A shared folder's sessions show in every vorkspace that holds it.
-    assert!(bounds(visual, format!("rail-session-{a}")).is_some());
-    assert!(bounds(visual, format!("rail-session-{b}")).is_some());
-    window
-        .update(visual, |shell, _, _| {
-            assert_eq!(shell.workspace.project, before, "back where Main was left")
-        })
-        .unwrap();
+    for target in [b, a] {
+        window
+            .update(visual, |shell, w, cx| {
+                let project = shell.session_metadata(target, cx).summary.cwd.clone();
+                shell.open_project_from_user(project.clone(), w, cx);
+                assert_eq!(shell.workspace.project, project);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        for id in [a, b] {
+            assert!(bounds(visual, format!("rail-session-{id}")).is_some());
+        }
+    }
 }

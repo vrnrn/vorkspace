@@ -820,22 +820,12 @@ impl Conversation {
                         .into_owned()
                 })
                 .unwrap_or_default();
-            let line = if bot.projects.is_empty() {
-                "Add a folder to this vorkspace for me to work on, or just ask me something."
-                    .to_owned()
-            } else {
-                format!(
-                    "I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",
-                    bot.projects
-                        .iter()
-                        .map(|p| std::path::Path::new(p)
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
+            let line = match bot.projects.len() {
+                0 => "Add a folder in my Bot settings, or just ask me something.".to_owned(),
+                1 => format!("I can work in {project}. What would you like to do?"),
+                count => format!(
+                    "I can work across {count} folders. I’ll start in {project} unless you choose another."
+                ),
             };
             // A first message is the hardest; offer three that show what a
             // Bot is for. A click fills the composer, so it can be edited.

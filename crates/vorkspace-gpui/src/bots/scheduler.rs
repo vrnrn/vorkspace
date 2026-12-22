@@ -1274,13 +1274,7 @@ impl Bots {
             self.habit_changed(id, cx);
         }
         self.check_completions(cx);
-        let owner = cx.weak_entity();
-        if self.scheduling
-            || self.active_run.is_some()
-            || !self
-                .shared_roster
-                .update(cx, |roster, _| roster.claim_habits(owner))
-        {
+        if self.scheduling || self.active_run.is_some() {
             return;
         }
         self.scheduling = true;
@@ -1365,14 +1359,7 @@ impl Bots {
         };
         self.active_run = Some(-1);
         self.ensure_chat(id, cx);
-        let other = self
-            .other_chat_owner(id, cx)
-            .and_then(|owner| owner.upgrade());
-        let live = self.chats.get(id).or_else(|| {
-            other
-                .as_ref()
-                .and_then(|manager| manager.read(cx).chats.get(id))
-        });
+        let live = self.chats.get(id);
         let inherited = live.map(|view| {
             let view = view.read(cx);
             (view.summary.provider.clone(), view.bot_execution_settings())

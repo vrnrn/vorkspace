@@ -17,6 +17,10 @@ fn bot_file_link_tiles_beside_its_chat_when_space_allows(cx: &mut TestAppContext
 fn check_bot_file_link(cx: &mut TestAppContext, width: f32, tiled: bool) {
     let (window, _, session) = window(cx);
     let folder = tempfile::tempdir().unwrap();
+    let primary = folder.path().to_string_lossy().into_owned();
+    let other = tempfile::tempdir().unwrap();
+    let secondary = other.path().to_string_lossy().into_owned();
+    std::fs::write(other.path().join("README.md"), "A different file").unwrap();
     let path = folder
         .path()
         .join("README.md")
@@ -27,15 +31,23 @@ fn check_bot_file_link(cx: &mut TestAppContext, width: f32, tiled: bool) {
     visual.simulate_resize(gpui::size(px(width), px(800.)));
     window
         .update(visual, |shell, w, cx| {
-            shell
-                .bot_manager()
-                .update(cx, |m, cx| m.create_named(Vec::new(), w, cx));
+            shell.bot_manager().update(cx, |m, cx| {
+                let mut roots = vec![primary.clone(), secondary.clone()];
+                // A relative link uses the first folder. An absolute link
+                // to the second one must still open the named file.
+                if !tiled {
+                    roots.reverse();
+                }
+                m.create_named(roots, w, cx);
+            });
         })
         .unwrap();
     visual.run_until_parked();
     let (bot, chat) = window
         .update(visual, |shell, w, cx| {
             assert!(shell.bot_active(cx));
+            assert!(shell.workspace.has_project(&primary));
+            assert!(shell.workspace.has_project(&secondary));
             let bot = shell.workspace.active.unwrap();
             let manager = shell.bot_manager();
             assert!(manager.update(cx, |m, cx| m.dismiss_settings(w, cx)));
@@ -56,7 +68,11 @@ fn check_bot_file_link(cx: &mut TestAppContext, width: f32, tiled: bool) {
     window
         .update(visual, |_, w, cx| {
             w.dispatch_action(
-                Box::new(crate::file_link::OpenPath(format!("{path}:2:3"))),
+                Box::new(crate::file_link::OpenPath(if tiled {
+                    "README.md:2:3".to_owned()
+                } else {
+                    format!("{path}:2:3")
+                })),
                 cx,
             );
         })
@@ -101,6 +117,7 @@ fn check_bot_file_link(cx: &mut TestAppContext, width: f32, tiled: bool) {
                 .active_editor()
                 .expect("the file editor is mounted");
             assert_eq!(editor.read(cx).path, path);
+            assert_eq!(shell.workspace.project, primary);
             assert!(
                 editor.read(cx).focus_handle(cx).contains_focused(w, cx),
                 "focus is inside the visible editor"
@@ -643,7 +660,7 @@ fn session_pane_grip_detaches_and_redocks_preserving_chat_and_dirty_files(cx: &m
         bind_keys(cx);
         vorkspace_ui::clock::use_test_clock(cx);
     });
-    let (window, _, session) = window(cx);
+    let (window, other, session) = window(cx);
     let path = std::env::temp_dir().join(format!(
         "vorkspace-chat-pane-drag-{}.txt",
         std::process::id()
@@ -722,7 +739,11 @@ fn session_pane_grip_detaches_and_redocks_preserving_chat_and_dirty_files(cx: &m
             let file = *shell.workspace.review_owners.keys().next().unwrap();
             assert_eq!(
                 shell.visible_tabs(cx),
-                [TitleTab::Workspace(session), TitleTab::Workspace(file)]
+                [
+                    TitleTab::Workspace(other),
+                    TitleTab::Workspace(session),
+                    TitleTab::Workspace(file)
+                ]
             );
             assert_eq!(shell.workspace.active, Some(session));
             assert!(!shell.review.reviews.contains_key(&session));
@@ -855,7 +876,7 @@ fn session_pane_grip_places_chat_on_each_edge_of_its_attached_file(cx: &mut Test
 #[gpui::test]
 fn file_pane_grip_detaches_and_redocks_without_recreating_dirty_editors(cx: &mut TestAppContext) {
     vorkspace_ui::clock::use_test_clock(cx);
-    let (window, _, session) = window(cx);
+    let (window, other, session) = window(cx);
     let path = std::env::temp_dir().join(format!("vorkspace-pane-drag-{}.txt", std::process::id()));
     std::fs::write(&path, "original\n").unwrap();
     let file = path.to_string_lossy().into_owned();
@@ -909,7 +930,7 @@ fn file_pane_grip_detaches_and_redocks_without_recreating_dirty_editors(cx: &mut
     visual.simulate_mouse_move(drop, MouseButton::Left, Default::default());
     window
         .update(visual, |shell, _, _| {
-            assert_eq!(shell.panes.drag.as_ref().unwrap().insert, Some(0));
+            assert_eq!(shell.panes.drag.as_ref().unwrap().insert, Some(1));
         })
         .unwrap();
     visual.simulate_mouse_up(drop, MouseButton::Left, Default::default());
@@ -926,7 +947,11 @@ fn file_pane_grip_detaches_and_redocks_without_recreating_dirty_editors(cx: &mut
             assert!(editor.read(cx).dirty);
             assert_eq!(
                 shell.visible_tabs(cx),
-                [TitleTab::Workspace(pane), TitleTab::Workspace(session)]
+                [
+                    TitleTab::Workspace(other),
+                    TitleTab::Workspace(pane),
+                    TitleTab::Workspace(session)
+                ]
             );
             assert_eq!(
                 shell.tab_copy(pane, cx).headline,

@@ -36,11 +36,11 @@ In GPUI, `conversation` connects the session runtime to input and transcript vie
 
 `launch` resolves the invocation, selects the data source, and prepares persisted state before GPUI creates its first window. The entry point owns the shared quit and restart sequence, including the Bot and reminder write barriers.
 
-`shell/app_core/` owns shared window layouts, session leases, scheduled work and settings publication. The settings writer coalesces immutable window snapshots, encodes the multi-window setting and its focused-window compatibility projection on a worker, and commits the pair together. A synchronous durability barrier uses the same writer when a window or project transition requires the layout to be saved first. `notes/` separates editing and revision-checked saves from library and document rendering.
+`shell/app_core/` owns the session directory, scheduled work, reminders and the settings writer. A single pending layout serves the main window. Ordinary navigation replaces a pending save with its newest snapshot. Durable project changes and background saves use the same database lock. `notes/` separates editing and revision-checked saves from library and document rendering.
 
 Conversation changes carry their cause to the shell. Catalog and draft edits update the relevant summaries. Run transitions also update scheduled work and visibility. Checkout changes, settled runs, and requests that pause the active agent for input can refresh project files. The turn protocol distinguishes incremental rows, authoritative history replacements, and a Bot's admitted history. Status-only updates skip transcript projection.
 
-Each working directory has one Git observation per app store. The checkout catalog owns polling, version checks, the diff index and derived file statuses. Each window selects its own checkout and shares its immutable observation with other windows on the same directory. A mutation invalidates the checkout before its next scan publishes, and warm checkout observations share an app-wide memory budget.
+Each working directory has one Git observation per app store. The checkout catalog owns polling, version checks, the diff index and derived file statuses. The title bar and Changes panel read the same checkout snapshot. A mutation invalidates the checkout before its next scan publishes, and warm checkout observations share an app-wide memory budget.
 
 ## Sources, generated files, and tests
 

@@ -8,7 +8,7 @@ impl Shell {
         cx: &App,
     ) -> vorkspace_core::session_filters::Filters {
         let mut filters = self.workspace.session_filters.clone();
-        let projects = self.workspace.vorkspace_projects();
+        let projects = &self.workspace.projects;
         if projects.len() <= 1 {
             filters.hidden_projects.clear();
         } else {
@@ -21,8 +21,10 @@ impl Shell {
         if let BotFilter::Bot(ref bot_id) = filters.bot {
             let visible = self.bots.as_ref().is_some_and(|manager| {
                 let m = manager.read(cx);
-                !m.vorkspace_hidden.contains(bot_id)
-                    && m.roster.bots.iter().any(|b| &b.id == bot_id)
+                m.roster
+                    .bots
+                    .iter()
+                    .any(|b| !b.is_minion() && &b.id == bot_id)
             });
             if !visible {
                 filters.bot = BotFilter::Any;
@@ -66,7 +68,7 @@ impl Shell {
                     .into(),
             );
         }
-        let projects: Vec<String> = self.workspace.vorkspace_projects();
+        let projects: Vec<String> = self.workspace.projects.clone();
         let keys: std::collections::HashSet<String> = projects
             .iter()
             .map(|p| vorkspace_core::files::path_key(p))
@@ -111,14 +113,13 @@ impl Shell {
         // Single choice: any session, one Bot's, or ones no Bot started.
         let mut bots = vec![(BotFilter::Any, "bot:any".to_string(), "Any".to_string())];
         if let Some(manager) = &self.bots {
-            let hidden = &manager.read(cx).vorkspace_hidden;
             bots.extend(
                 manager
                     .read(cx)
                     .roster
                     .bots
                     .iter()
-                    .filter(|bot| !hidden.contains(&bot.id))
+                    .filter(|bot| !bot.is_minion())
                     .map(|bot| {
                         (
                             BotFilter::Bot(bot.id.clone()),

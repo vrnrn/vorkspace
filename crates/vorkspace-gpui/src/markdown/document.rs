@@ -78,6 +78,7 @@ impl Document {
     }
 
     /// Read-only prose from a provider has no local file authority.
+    #[cfg(test)]
     pub(crate) fn prose(text: &str, empty: &'static str, cx: &mut Context<Self>) -> Self {
         let rows = markdown_model::parse_full_hard_breaks(text)
             .blocks

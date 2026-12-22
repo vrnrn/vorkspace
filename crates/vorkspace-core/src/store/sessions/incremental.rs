@@ -4,7 +4,7 @@
 use super::*;
 
 const CHANGED: &str =
-    "This conversation changed in another window. Reopen it before saving; its data was preserved.";
+    "This conversation changed elsewhere. Reopen it before saving. Its data was preserved.";
 
 /// Prepare every lazy queue/Bot table before a scalar history guard can go live.
 /// Writers also call this inside their own transactions for databases that have

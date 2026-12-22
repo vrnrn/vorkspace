@@ -572,7 +572,7 @@ impl Store {
             ))?;
             let current = self.setting(key)?;
             if current.as_deref() != expected {
-                return Err("Setting changed in another window; your changes were preserved in this window.".into());
+                return Err("Setting changed elsewhere. Your edits are still here.".into());
             }
             incremental::ensure_bookkeeping_schema(&tx)?;
             sql(tx.execute("INSERT INTO native_bot_draft_origins(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value]))?;
@@ -582,10 +582,7 @@ impl Store {
         let _lock = shared.settings.lock()?;
         let mut next = self.shared_settings_snapshot()?;
         if next.get(key).map(String::as_str) != expected {
-            return Err(
-                "Setting changed in another window; your changes were preserved in this window."
-                    .into(),
-            );
+            return Err("Setting changed elsewhere. Your edits are still here.".into());
         }
         #[cfg(any(test, feature = "test-support"))]
         self.check_setting_for_test(key, value, next.get(key).map(String::as_str))?;

@@ -135,7 +135,17 @@ fn check_worktrees(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_bots(roster: &vorkspace_core::bot::Roster, ids: &[i64]) -> Result<(), String> {
+fn check_bots(roster: &vorkspace_core::bot::Roster, path: &str, ids: &[i64]) -> Result<(), String> {
+    if let Some(bot) = roster
+        .bots
+        .iter()
+        .find(|bot| bot.projects.iter().any(|p| within(p, path)))
+    {
+        return Err(format!(
+            "Remove this folder from {}’s Bot settings before deleting the project.",
+            bot.name
+        ));
+    }
     if roster.bots.iter().any(|bot| {
         bot.session_id.is_some_and(|id| ids.contains(&id))
             || bot
@@ -200,8 +210,8 @@ fn delete_saved(
             };
         }
     }
-    if let Err(error) =
-        vorkspace_core::bot::Roster::load(store).and_then(|roster| check_bots(&roster, expected))
+    if let Err(error) = vorkspace_core::bot::Roster::load(store)
+        .and_then(|roster| check_bots(&roster, path, expected))
     {
         return DeleteResult {
             deleted,
@@ -242,49 +252,6 @@ impl Shell {
                 .map(|row| (&row.summary, row.checkout.as_ref().map(Option::as_deref))),
         )
     }
-    pub(super) fn window_uses_project(&self, path: &str, cx: &App) -> bool {
-        self.window_uses_path(path, cx, within)
-    }
-
-    pub(super) fn window_uses_worktree(&self, path: &str, cx: &App) -> bool {
-        self.window_uses_path(path, cx, vorkspace_core::files::is_resolved_inside)
-    }
-
-    fn window_uses_path(&self, path: &str, cx: &App, within: fn(&str, &str) -> bool) -> bool {
-        within(&self.workspace.project, path)
-            || self
-                .worktree_focus
-                .values()
-                .any(|focus| within(&focus.path, path))
-            || self.terminals_using(path, cx)
-            || self
-                .bots
-                .as_ref()
-                .is_some_and(|bots| bots.read(cx).uses_working_copy(path, cx))
-            || self.sessions.values().any(|view| {
-                let session = view.read(cx);
-                within(&session.summary.cwd, path)
-                    || session
-                        .settings
-                        .worktree_cwd
-                        .as_deref()
-                        .is_some_and(|cwd| within(cwd, path))
-            })
-            || self.workspace.app_panes.iter().any(|(id, pane)| {
-                self.workspace.tab_of(*id).is_some()
-                    && (within(&pane.project, path) || within(&pane.worktree, path))
-            })
-            || self
-                .dock
-                .terminals
-                .iter()
-                .any(|(cwd, terminals)| !terminals.is_empty() && within(cwd, path))
-            || self
-                .pending_project_creations
-                .keys()
-                .any(|cwd| within(cwd, path))
-    }
-
     pub(super) fn finish_project_creation(&mut self, key: &str) {
         if let Some(count) = self.pending_project_creations.get_mut(key) {
             *count -= 1;
@@ -303,9 +270,6 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Result<(), String> {
         let key = vorkspace_core::files::path_key(path);
-        if self.other_window_uses_project(path, cx) {
-            return Err("Close the other window using this project before deleting it.".into());
-        }
         if !self
             .workspace
             .projects
@@ -331,7 +295,7 @@ impl Shell {
             );
         }
         if let Some(bots) = &self.bots {
-            check_bots(&bots.read(cx).roster, ids)?;
+            check_bots(&bots.read(cx).roster, path, ids)?;
         }
         if ids.iter().any(|id| {
             self.deleting.contains(id)
@@ -377,18 +341,21 @@ impl Shell {
         }
         drop(service);
         if self
-            .dock.terminals
+            .dock
+            .terminals
             .iter()
             .any(|(p, terms)| within(p, path) && !terms.is_empty())
             || self
                 .workspace
                 .title_order
                 .iter()
-                .any(|tab| matches!(tab, TitleTab::Terminal { cwd, .. } if within(cwd, path)) || matches!(tab, TitleTab::Bot { project, worktree, .. } if within(project, path) || within(worktree, path)))
-            || self.workspace.app_panes.iter().any(|(id, pane)| self.workspace.tab_of(*id).is_some() && match &pane.content {
-                crate::workspace::AppPane::Terminal { cwd, .. } => within(cwd, path),
-                crate::workspace::AppPane::Bot(_) => within(&pane.project, path) || within(&pane.worktree, path),
-                _ => false,
+                .any(|tab| matches!(tab, TitleTab::Terminal { cwd, .. } if within(cwd, path)))
+            || self.workspace.app_panes.iter().any(|(id, pane)| {
+                self.workspace.tab_of(*id).is_some()
+                    && match &pane.content {
+                        crate::workspace::AppPane::Terminal { cwd, .. } => within(cwd, path),
+                        _ => false,
+                    }
             })
             || !before_release && self.worktree_focus.iter().any(|(p, _)| within(p, path))
         {
@@ -402,16 +369,16 @@ impl Shell {
     fn other_project(&self, path: &str) -> Result<String, String> {
         let key = vorkspace_core::files::path_key(path);
         self.workspace
-            .vorkspace_projects()
-            .into_iter()
-            .chain(self.workspace.projects.iter().cloned())
+            .projects
+            .iter()
             .find(|p| {
                 let candidate = vorkspace_core::files::path_key(p);
                 candidate != key
                     && !self.deleting_projects.contains(&candidate)
-                    && self.workspace.vorkspace_for_project(p).is_some()
+                    && self.workspace.is_project_available(p)
             })
-            .ok_or_else(|| "Add another project to a vorkspace before removing this one.".into())
+            .cloned()
+            .ok_or_else(|| "Open another project before removing this one.".into())
     }
 
     /// Selects another project if `path` is selected, so the project being
@@ -475,12 +442,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = vorkspace_core::files::path_key(path);
-        if self.other_window_uses_project(path, cx) {
-            self.error =
-                Some("Close the other window using this project before archiving it.".into());
-            cx.notify();
-            return;
-        }
         let busy = self.directory.read(cx).rows.values().any(|row| {
             (within(&row.summary.cwd, path) || row.worktree().is_some_and(|p| within(p, path)))
                 && self.session_metadata(row.summary.id, cx).busy
@@ -607,7 +568,8 @@ impl Shell {
                 if let Ok(mut db) = locked(&self.store) {
                     db.end_project_deletion(&path);
                 }
-                self.error = Some("A conversation is open in another window.".into());
+                self.error =
+                    Some("A conversation is being updated. Try again when it finishes.".into());
                 cx.notify();
                 return;
             }
@@ -650,7 +612,6 @@ impl Shell {
                 } else {
                     this.workspace.projects.retain(|p| vorkspace_core::files::path_key(p) != key);
                     this.workspace.deleted_projects.insert(key.clone());
-                    this.workspace.purge_project_from_vorkspaces(&path);
                     let rail = this.workspace.project_rail_mut();
                     rail.pinned.remove(&key);
                     rail.assignments.remove(&key);

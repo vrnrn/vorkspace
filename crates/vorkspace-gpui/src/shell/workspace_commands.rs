@@ -32,10 +32,17 @@ impl Shell {
                                 && manager.document_for_pane(bot, document).is_some()
                         })
                 }
-                AppPane::Codebase
-                | AppPane::Bot(_)
-                | AppPane::Terminal { .. }
-                | AppPane::Review => {
+                AppPane::Bot(bot) => {
+                    selected
+                        && self.bots.as_ref().is_some_and(|manager| {
+                            manager
+                                .read(cx)
+                                .roster
+                                .get(bot)
+                                .is_some_and(|bot| bot.works_on(project))
+                        })
+                }
+                AppPane::Terminal { .. } | AppPane::Review => {
                     path_key(&pane.project) == path_key(project)
                         && path_key(&pane.worktree) == path_key(self.working_copy())
                         && self.pane_in_scope(id, cx)
@@ -47,6 +54,16 @@ impl Shell {
         };
         self.has_session(owner, cx)
             && path_key(&self.session_metadata(owner, cx).summary.cwd) == path_key(project)
+    }
+
+    fn project_tabs(&self, project: &str, cx: &App) -> Vec<TitleTab> {
+        self.visible_tabs(cx)
+            .into_iter()
+            .filter(|tab| {
+                tab.session()
+                    .is_some_and(|id| self.check_workspace_tab(id, project, cx).is_ok())
+            })
+            .collect()
     }
 
     fn app_pane_data(&self, id: i64, cx: &App) -> Value {
@@ -73,9 +90,6 @@ impl Shell {
             }
             AppPane::Terminal { id: terminal, cwd } => {
                 json!({"kind":"terminal","terminalId":terminal,"cwd":cwd,"running":self.pages.terminal_tabs.get(terminal).and_then(|view| view.read(cx).foreground_process()),"title":self.pane_title(id,cx)})
-            }
-            AppPane::Codebase => {
-                json!({"kind":"codebase","root":pane.worktree,"title":self.pane_title(id,cx)})
             }
             AppPane::Search => json!({"kind":"search","title":self.pane_title(id,cx)}),
             AppPane::Review => json!({"kind":"file","title":self.pane_title(id,cx)}),
@@ -273,9 +287,9 @@ impl Shell {
                     .map(usize::try_from)
                     .transpose()
                     .map_err(|_| "index is too large")?
-                    .unwrap_or(self.visible_tabs(cx).len());
+                    .unwrap_or(usize::MAX);
                 self.workspace.detach(id, self.workspace.tabs.len());
-                self.reorder_title_tab(&TitleTab::Workspace(id), to, cx);
+                self.reorder_tabs(self.project_tabs(project, cx), &TitleTab::Workspace(id), to);
                 self.panes.motion = None;
                 self.fit_active_pane_width();
                 self.open(id, window, cx);
@@ -284,7 +298,7 @@ impl Shell {
             "workspace.reorder" => {
                 let tab = workspace_id(input, "tabId")?;
                 self.check_workspace_tab(tab, project, cx)?;
-                let visible = self.visible_tabs(cx);
+                let visible = self.project_tabs(project, cx);
                 let entry = TitleTab::Workspace(tab);
                 if !visible.contains(&entry) {
                     return Err("Tab is not visible in the selected project".into());
@@ -296,16 +310,12 @@ impl Shell {
                 if index > visible.len() {
                     return Err("index is outside the visible tab strip".into());
                 }
-                self.reorder_title_tab(&entry, index, cx);
+                let index = index.min(visible.len() - 1);
+                self.reorder_tabs(visible, &entry, index);
                 self.tabs_frame.update(cx, |_, cx| cx.notify());
                 self.persist(cx);
                 self.invalidate_chrome(cx);
                 cx.notify();
-                let index = self
-                    .visible_tabs(cx)
-                    .iter()
-                    .position(|candidate| *candidate == entry)
-                    .ok_or("Tab disappeared while reordering")?;
                 Ok(json!({"tabId":tab,"index":index,"reordered":true}))
             }
             "workspace.resize" => {
@@ -544,7 +554,7 @@ impl Shell {
                 AppPane::App(view) => self.open_title_tab(&TitleTab::App(*view), window, cx),
                 AppPane::Note(id) => self.open_note_tab(id.clone(), window, cx),
 
-                AppPane::Codebase | AppPane::Bot(_) => {
+                AppPane::Bot(_) => {
                     let id = self
                         .workspace
                         .app_pane(
@@ -621,12 +631,6 @@ impl Shell {
     ) -> Result<Option<AppPane>, String> {
         Ok(match kind {
             "session" | "file" => None,
-            "codebase" => {
-                if !crate::codebase::enabled(project, cx) {
-                    return Err("Codebase Memory is disabled for this project".into());
-                }
-                Some(AppPane::Codebase)
-            }
             "notes" => {
                 if !self.workspace.preferences.notes {
                     return Err("Notes are disabled".into());
@@ -723,7 +727,7 @@ mod tests {
 
     #[gpui::test]
     fn operator_reorders_tabs_and_moves_a_mixed_layout_with_ui_admission(cx: &mut TestAppContext) {
-        let (window, _, caller) = super::super::tests::window(cx);
+        let (window, other, caller) = super::super::tests::window(cx);
         window
             .update(cx, |shell, window, cx| {
                 shell.sessions[&caller]
@@ -772,6 +776,7 @@ mod tests {
                 assert_eq!(
                     shell.visible_tabs(cx),
                     [
+                        TitleTab::Workspace(other),
                         TitleTab::Workspace(target_tab),
                         TitleTab::Workspace(source_tab)
                     ]
@@ -851,6 +856,8 @@ mod tests {
                     .unwrap()["paneId"]
                     .as_i64()
                     .unwrap();
+                assert!(!shell.placement_project_fits(DragSource::Tab(foreign), caller, cx));
+                // Inject the disallowed layout directly to check the operator boundary too.
                 shell.workspace.place(foreign, caller, Edge::Bottom);
                 let source_tab = shell.workspace.tab_of(caller).unwrap();
                 let before = shell.workspace.layout(source_tab);

@@ -355,7 +355,7 @@ fn streamed_ordinary_load_retains_rich_payloads_across_append_and_reopen() {
         assert!(store
             .write_rows(id, from, &loaded.rows[from..])
             .unwrap_err()
-            .contains("changed in another window"));
+            .contains("changed elsewhere"));
     }
 }
 
@@ -439,7 +439,7 @@ fn streamed_indexed_bot_load_preserves_projection_and_revision_guards() {
         let error = store
             .write_rows(id, from, &loaded.rows[from..])
             .unwrap_err();
-        assert!(error.contains("changed in another window"), "{error}");
+        assert!(error.contains("changed elsewhere"), "{error}");
     }
 }
 
@@ -475,7 +475,7 @@ fn indexed_bot_stale_older_edit_rejects_append_then_reload_allows_retry() {
     assert!(store
         .write_rows(id, from, &stale.rows[from..])
         .unwrap_err()
-        .contains("changed in another window"));
+        .contains("changed elsewhere"));
     let mut fresh = store.load(id).unwrap();
     assert_eq!(fresh.rows[0].text, "External edit");
     let from = fresh.begin("user");
@@ -870,7 +870,7 @@ fn concurrent_external_changes_are_never_overwritten() {
         )
         .unwrap();
     let error = store.write_rows(id, 0, &t.rows).unwrap_err();
-    assert!(error.contains("changed in another window"));
+    assert!(error.contains("changed elsewhere"));
     assert_eq!(
         store.shared_blocks(id).unwrap(),
         changed.as_array().unwrap().clone()
@@ -973,7 +973,7 @@ fn stale_rich_history_rejects_draft_save_with_bounded_hashing_and_recovers_on_re
     assert!(store
         .save_follow_ups(id, &pending)
         .unwrap_err()
-        .contains("changed in another window"));
+        .contains("changed elsewhere"));
     let hashed = HISTORY_REVISION_HASH_BLOCKS.with(|count| count.get());
     assert!(hashed <= 3 * source.len(), "Hashed {hashed} source blocks");
     assert_eq!(store.shared_blocks(id).unwrap(), source);

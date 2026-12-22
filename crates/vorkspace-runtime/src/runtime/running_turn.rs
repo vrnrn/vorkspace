@@ -788,7 +788,7 @@ impl RunningTurn {
         let bot_snapshot = self.history_loaded && !self.pending.overlap && self.bot.is_some();
         let ordinary_unsaved_recovery =
             self.bot.is_none() && settlement.history_recovery == Some(HistoryRecovery::Unsaved);
-        if let Some(bot) = self.bot.filter(|_| bot_snapshot) {
+        if let Some(bot) = self.bot.filter(|bot| bot_snapshot && !bot.bot.is_minion()) {
             // Publish the pointer from durable state after the turn settles. A
             // delayed provider event must not restore an old account or session.
             let saved = (|| {
@@ -799,8 +799,21 @@ impl RunningTurn {
                 let settings = store.agent_preferences(self.session)?.unwrap_or_default();
                 if session.provider == self.input.summary.provider
                     && settings.account.id == self.account
+                    && settings.worktree_cwd.is_none()
                 {
-                    bot::home::refresh_session(&bot.root, &bot.bot, &session, &settings.account)?;
+                    // Folder assignments can change during a turn. Never restore
+                    // an old --add-dir from the launch context on completion.
+                    let roster = bot::Roster::load(&store)?;
+                    if let Some(current) = roster.get(&bot.bot.id)
+                        && current.session_id == Some(self.session)
+                    {
+                        bot::home::refresh_session(
+                            &bot.root,
+                            current,
+                            &session,
+                            &settings.account,
+                        )?;
+                    }
                 }
                 Ok::<_, String>(())
             })();

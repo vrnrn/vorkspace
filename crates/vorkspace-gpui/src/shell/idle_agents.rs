@@ -27,10 +27,6 @@ impl Shell {
         if let Some(bots) = &self.bots {
             ids.extend(bots.read(cx).visible_idle_sessions(&visible_bots));
         }
-        if let Some(core) = &self.app_core {
-            core.update(cx, |core, _| {
-                core.keep_visible_agents(self.window.layout, ids)
-            });
-        }
+        vorkspace_core::provider::keep_idle_agents(ids.into_iter().collect());
     }
 }

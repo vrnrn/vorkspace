@@ -95,9 +95,7 @@ impl Store {
                         .as_ref()
                         .is_none_or(|draft| draft.id != draft_id)
                 {
-                    return Err(
-                        "Composer changed in another window; your input was preserved".into(),
-                    );
+                    return Err("Composer changed elsewhere. Your input was preserved".into());
                 }
                 // Bot draft editing still uses its original receipt during delivery.
                 self.save_setting(

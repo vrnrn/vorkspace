@@ -269,7 +269,7 @@ impl AppCore {
                                     {
                                         continue;
                                     }
-                                    if let Some(owner) = core.route(reminder.session_id, cx) {
+                                    if let Some(owner) = core.shell() {
                                         fired.push((owner.downgrade(), reminder, summary));
                                     }
                                 }

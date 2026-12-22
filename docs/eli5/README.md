@@ -2,7 +2,7 @@
 
 The [build guide](building.md) explains how to run the app. The [architecture guide](architecture.md) explains which part does what, and the [repository map](repository.md) helps you find its code.
 
-Other guides explain [vorkspaces](vorkspaces.md), [saved data](data-storage.md), [providers](providers.md), [Minions](minions.md), [visuals](visuals.md), [Codebase Memory](codebase.md), [agent access](agent-access.md), [hang diagnostics](hang-diagnostics.md), [installing](install.md), [testing](testing.md), and [updates](updates.md).
+Other guides explain [projects and Bots](projects.md), [saved data](data-storage.md), [providers](providers.md), [Minions](minions.md), [visuals](visuals.md), [agent access](agent-access.md), [hang diagnostics](hang-diagnostics.md), [installing](install.md), [testing](testing.md), and [updates](updates.md).
 
 The [terminal guide](terminal.md) explains shells, terminal tabs, copy and paste, and the included Ghostty library.
 

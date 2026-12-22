@@ -54,7 +54,7 @@ pub(crate) fn file_location(raw: &str, cwd: &str) -> (String, Option<(usize, usi
 
 /// A relative link is resolved against its writer's folder, but an agent
 /// often means a file in another folder it works on: a Bot writes from its
-/// own home about its vorkspace's projects. When the resolved file is missing,
+/// own home about its assigned projects. When the resolved file is missing,
 /// look for the same relative path under the other `folders`, in their order.
 /// A path that names a folder itself (`project/src/main.rs`) is tried beside it.
 pub(crate) fn reroot(

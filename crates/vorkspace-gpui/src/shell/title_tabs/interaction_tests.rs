@@ -209,7 +209,12 @@ fn bot_tabs_share_drag_keyboard_and_close_commands_with_other_tabs(cx: &mut Test
             shell.open(session, w, cx);
             assert_eq!(
                 shell.visible_tabs(cx),
-                [TitleTab::Workspace(session), bot.clone(), terminal.clone()]
+                [
+                    TitleTab::Workspace(other),
+                    TitleTab::Workspace(session),
+                    bot.clone(),
+                    terminal.clone()
+                ]
             );
             (bot, terminal, chat)
         })
@@ -233,9 +238,14 @@ fn bot_tabs_share_drag_keyboard_and_close_commands_with_other_tabs(cx: &mut Test
         .update(visual, |shell, w, cx| {
             assert_eq!(
                 shell.visible_tabs(cx),
-                [bot.clone(), TitleTab::Workspace(session), terminal.clone()]
+                [
+                    TitleTab::Workspace(other),
+                    bot.clone(),
+                    TitleTab::Workspace(session),
+                    terminal.clone()
+                ]
             );
-            shell.activate_tab(0, w, cx);
+            shell.activate_tab(1, w, cx);
         })
         .unwrap();
     visual.run_until_parked();
@@ -269,8 +279,8 @@ fn bot_tabs_share_drag_keyboard_and_close_commands_with_other_tabs(cx: &mut Test
             );
             assert_eq!(shell.active_title_tab(cx), Some(bot.clone()));
             assert!(
-                shell.workspace.tabs.contains(&other),
-                "another project's tabs stay open"
+                !shell.workspace.tabs.contains(&other),
+                "Close Others applies to the whole visible strip"
             );
             assert_eq!(manager.read(cx).chat(), Some(chat.clone()));
         })

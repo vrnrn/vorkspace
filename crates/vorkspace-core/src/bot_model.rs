@@ -66,6 +66,7 @@ pub struct Bot {
     /// Where the pattern sits (see `BOT_PRINTS`); unset reads as ground.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print: Option<String>,
+    /// Ordered project roots. The first one is the default for project actions.
     pub projects: Vec<String>,
     pub show_started_sessions_in_sidebar: bool,
     pub use_sidebar_folders: bool,

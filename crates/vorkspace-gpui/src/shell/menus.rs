@@ -128,11 +128,6 @@ impl Shell {
                             TitleTab::Terminal { cwd, .. } => {
                                 format!("Terminal · {}", project_name(cwd)).into()
                             }
-                            TitleTab::Bot { id, .. } => self
-                                .bots
-                                .as_ref()
-                                .and_then(|bots| bots.read(cx).roster.get(id))
-                                .map_or_else(|| "Bot".into(), |bot| bot.label().into()),
                             TitleTab::Search => "Search".into(),
                             TitleTab::App(_) => "App".into(),
                         };
@@ -151,15 +146,7 @@ impl Shell {
                         (TitleTab::Workspace(*id), self.tab_copy(*id, cx).headline)
                     }
                     MenuTarget::TitleTab(tab) => {
-                        let label = match tab {
-                            TitleTab::Bot { id, .. } => self
-                                .bots
-                                .as_ref()
-                                .and_then(|m| m.read(cx).roster.get(id))
-                                .map(|bot| bot.label())
-                                .unwrap_or_else(|| "Bot".into()),
-                            _ => "Terminal".into(),
-                        };
+                        let label = "Terminal".to_owned();
                         (tab.clone(), label)
                     }
                     _ => unreachable!(),
@@ -247,7 +234,6 @@ impl Shell {
                 228.,
                 MenuStyle::Filter,
             ),
-            MenuTarget::Vorkspace => self.vorkspace_menu_items(),
             MenuTarget::SidebarOptions => (
                 "Sidebar options".into(),
                 self.sidebar_options_menu_items(cx),
@@ -257,11 +243,7 @@ impl Shell {
             // SidebarWorktreeSwitcher's menu under the project header.
             MenuTarget::Header => {
                 let picker = cx.new(|cx| {
-                    ProjectPicker::new(
-                        &self.workspace.vorkspace_projects(),
-                        &self.workspace.project,
-                        cx,
-                    )
+                    ProjectPicker::new(&self.workspace.projects, &self.workspace.project, cx)
                 });
                 events.push(cx.subscribe_in(
                     &picker,
@@ -280,7 +262,7 @@ impl Shell {
                     },
                 ));
                 let focus = picker.read(cx).search_focus(cx);
-                // The project name opens the vorkspace's project picker itself;
+                // The project name opens the project picker;
                 // the worktree Explorer and Changes show stays one row below.
                 let mut items = vec![MenuItem::Custom(picker.into(), focus)];
                 if !self.workspace.project.is_empty() {
@@ -398,7 +380,6 @@ impl Shell {
             }
             MenuTarget::SessionFilter => self.change_session_filter(action, cx),
             MenuTarget::SidebarOptions => self.change_sidebar_option(action, cx),
-            MenuTarget::Vorkspace => self.run_vorkspace_menu(action, window, cx),
             MenuTarget::Tab(id) => {
                 self.run_title_tab_menu(TitleTab::Workspace(id), action, window, cx)
             }
@@ -431,9 +412,7 @@ impl Shell {
                 }
             }
             MenuTarget::Project { path, .. } => {
-                if action == "codebase-enabled" {
-                    self.configure_codebase(path, window, cx);
-                } else if action == "pin" {
+                if action == "pin" {
                     let key = vorkspace_core::files::path_key(&path);
                     let rail = self.workspace.project_rail_mut();
                     if !rail.pinned.remove(&key) {
@@ -461,10 +440,9 @@ impl Shell {
     // Archive only after the workspace has been durably saved. Existing tabs and
     // processes remain owned by their current lifecycle and are never closed here.
     pub(super) fn commit_project_archive(&mut self, next: Workspace, cx: &mut Context<Self>) {
-        if let Err(error) = self.save_window_state(Some(next), true, cx) {
+        if let Err(error) = self.save_window_state(Some(next), cx) {
             self.error = Some(format!("Could not save project archive: {error}"));
         } else {
-            self.share_vorkspaces(cx);
             self.invalidate_chrome(cx);
         }
         cx.notify();

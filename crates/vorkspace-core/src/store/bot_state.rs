@@ -62,13 +62,9 @@ impl Roster {
                 .transpose()
                 .map_err(|e| e.to_string())?
                 .unwrap_or(empty.clone());
-            let remote: serde_json::Value = if current.is_some() {
-                let parsed: Roster = serde_json::from_value(raw.clone())
-                    .map_err(|e| format!("Cannot read Bot roster: {e}"))?;
-                serde_json::to_value(parsed).map_err(|e| e.to_string())?
-            } else {
-                empty.clone()
-            };
+            let previous: Roster = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("Cannot read Bot roster: {e}"))?;
+            let remote = serde_json::to_value(&previous).map_err(|e| e.to_string())?;
             let merged = merge_roster_value(Some(&base), Some(&local), Some(&remote), "roster")?
                 .ok_or("Cannot remove the Bot roster")?;
             let snapshot = Self::with_baseline(merged.clone())?;
@@ -77,13 +73,45 @@ impl Roster {
             match store.compare_swap_setting("bot-roster", current.as_deref(), &merged) {
                 Ok(()) => {
                     *baseline = Some(value);
+                    drop(baseline);
+                    snapshot.refresh_changed_homes(store, &previous);
                     return Ok(snapshot);
                 }
-                Err(error) if error.contains("another window") => continue,
+                Err(error) if error.contains("changed elsewhere") => continue,
                 Err(error) => return Err(error),
             }
         }
-        Err("Bot roster is being changed in another window; your changes were preserved in this window.".into())
+        Err("Bot roster is being changed elsewhere. Your edits are still here.".into())
+    }
+
+    // SESSION.md contains a runnable resume command with the assigned folders.
+    // Only update that derived file after the assignment actually commits.
+    fn refresh_changed_homes(&self, store: &Store, previous: &Self) {
+        for bot in &self.bots {
+            let Some(id) = bot.session_id else { continue };
+            if bot.is_minion()
+                || previous.get(&bot.id).is_none_or(|old| {
+                    old.session_id != Some(id)
+                        || (old.projects == bot.projects && old.name == bot.name)
+                })
+            {
+                continue;
+            }
+            let saved = (|| {
+                let Some(session) = store.bot_session(id)? else {
+                    return Ok(());
+                };
+                let settings = store.agent_preferences(id)?.unwrap_or_default();
+                if settings.worktree_cwd.is_some() {
+                    return Ok(());
+                }
+                crate::bot::home::refresh_session(&root(store), bot, &session, &settings.account)
+            })();
+            if let Err(error) = saved {
+                // The roster is already saved. Never retry it as a failed write.
+                eprintln!("Could not update Bot SESSION.md: {error}");
+            }
+        }
     }
 
     fn with_baseline(value: Value) -> Result<Self, String> {

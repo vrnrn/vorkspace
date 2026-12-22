@@ -562,7 +562,7 @@ impl Notes {
         if self.peer_has_unfinished_note(&id, cx) {
             self.confirm_delete = false;
             self.error = Some(
-                "This note has unfinished edits in another window. Save them before deleting it."
+                "This note has unfinished edits in another editor. Save them before deleting it."
                     .into(),
             );
             cx.notify();
@@ -621,9 +621,8 @@ impl Notes {
         match result {
             Ok(true) => self.forget_note(id, cx),
             Ok(false) => {
-                self.error = Some(
-                    "This note changed in another window. Reload it before deleting it.".into(),
-                );
+                self.error =
+                    Some("This note changed elsewhere. Reload it before deleting it.".into());
                 self.save_conflict |= selected && self.dirty;
             }
             Err(error) => self.error = Some(error),

@@ -119,7 +119,7 @@ fn command_w_parks_bot_work_and_draft_and_restores_conversation(cx: &mut TestApp
         crate::input::bind(cx);
         vorkspace_ui::clock::use_test_clock(cx);
     });
-    let (window, _, session) = window(cx);
+    let (window, other, session) = window(cx);
     window
         .update(cx, |shell, w, cx| {
             shell.bot_manager().update(cx, |bots, cx| {
@@ -136,7 +136,11 @@ fn command_w_parks_bot_work_and_draft_and_restores_conversation(cx: &mut TestApp
             let chat = bots.chat().unwrap();
             assert_eq!(
                 shell.visible_tabs(cx),
-                [TitleTab::Workspace(session), bot_tab.clone()]
+                [
+                    TitleTab::Workspace(other),
+                    TitleTab::Workspace(session),
+                    bot_tab.clone()
+                ]
             );
             chat.update(cx, |chat, cx| {
                 chat.set_running_for_test(true);
@@ -176,7 +180,7 @@ fn command_w_parks_bot_work_and_draft_and_restores_conversation(cx: &mut TestApp
             assert_eq!(shell.active_title_tab(cx), Some(bot_tab));
             assert_eq!(
                 shell.visible_tabs(cx).len(),
-                2,
+                3,
                 "reopening creates one Bot tab"
             );
             assert!(chat.read(cx).responding());
@@ -186,8 +190,8 @@ fn command_w_parks_bot_work_and_draft_and_restores_conversation(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn bot_tabs_restore_order_selection_and_project_scope(cx: &mut TestAppContext) {
-    let (window, _, session) = window(cx);
+fn one_bot_tab_keeps_its_chat_and_order_across_projects_and_restart(cx: &mut TestAppContext) {
+    let (window, other, session) = window(cx);
     window
         .update(cx, |shell, w, cx| {
             shell.bot_manager().update(cx, |m, cx| {
@@ -216,7 +220,6 @@ fn bot_tabs_restore_order_selection_and_project_scope(cx: &mut TestAppContext) {
             )
         })
         .unwrap();
-    // Restore after teardown so the new window can acquire the Bot chat.
     window
         .update(cx, |_, window, _| window.remove_window())
         .unwrap();
@@ -232,19 +235,35 @@ fn bot_tabs_restore_order_selection_and_project_scope(cx: &mut TestAppContext) {
         .update(cx, |shell, w, cx| {
             assert_eq!(
                 shell.visible_tabs(cx),
-                [bot.clone(), TitleTab::Workspace(session)]
+                [
+                    bot.clone(),
+                    TitleTab::Workspace(other),
+                    TitleTab::Workspace(session)
+                ]
             );
             assert_eq!(shell.active_title_tab(cx), Some(bot.clone()));
             let chat = shell.bot_manager().read(cx).chat().unwrap();
             assert!(chat.read(cx).input.focus_handle(cx).is_focused(w));
             shell.open(session, w, cx);
             shell.select_project("/work/another-project".into(), w, cx);
-            assert!(!shell.visible_tabs(cx).contains(&bot));
-            assert!(shell.workspace.title_order.contains(&bot));
+            assert_eq!(shell.workspace.project, "/work/another-project");
+            assert!(shell.visible_tabs(cx).contains(&bot));
+            assert!(
+                shell
+                    .visible_tabs(cx)
+                    .contains(&TitleTab::Workspace(session))
+            );
+            shell.open_title_tab(&bot, w, cx);
+            assert_eq!(shell.workspace.project, "/work/another-project");
+            assert_eq!(shell.bot_manager().read(cx).chat(), Some(chat));
             shell.select_project("/work/vorkspace".into(), w, cx);
             assert_eq!(
                 shell.visible_tabs(cx),
-                [bot.clone(), TitleTab::Workspace(session)]
+                [
+                    bot.clone(),
+                    TitleTab::Workspace(other),
+                    TitleTab::Workspace(session)
+                ]
             );
             shell.open_title_tab(&bot, w, cx);
         })
@@ -253,14 +272,18 @@ fn bot_tabs_restore_order_selection_and_project_scope(cx: &mut TestAppContext) {
     reopened
         .update(cx, |shell, _, cx| {
             assert_eq!(shell.active_title_tab(cx), Some(bot.clone()));
-            assert_eq!(shell.visible_tabs(cx), [bot, TitleTab::Workspace(session)]);
+            let tabs = shell.visible_tabs(cx);
+            assert_eq!(tabs[0], bot);
+            assert_eq!(tabs[1], TitleTab::Workspace(other));
+            assert_eq!(tabs[2], TitleTab::Workspace(session));
+            assert_eq!(tabs.iter().filter(|tab| **tab == bot).count(), 1);
         })
         .unwrap();
 }
 
 #[gpui::test]
 fn rapid_new_tabs_follow_request_order(cx: &mut TestAppContext) {
-    let (window, _, first) = window(cx);
+    let (window, other, first) = window(cx);
     let providers = [Kind::Claude, Kind::Codex, Kind::Claude, Kind::Codex];
     window
         .update(cx, |shell, _, cx| {
@@ -273,9 +296,12 @@ fn rapid_new_tabs_follow_request_order(cx: &mut TestAppContext) {
     window
         .update(cx, |shell, _, cx| {
             let tabs = shell.visible_tabs(cx);
-            assert_eq!(tabs.len(), 5);
-            assert_eq!(tabs[0], TitleTab::Workspace(first));
-            for (tab, provider) in tabs[1..].iter().zip(providers) {
+            assert_eq!(tabs.len(), 6);
+            assert_eq!(
+                tabs[..2],
+                [TitleTab::Workspace(other), TitleTab::Workspace(first)]
+            );
+            for (tab, provider) in tabs[2..].iter().zip(providers) {
                 assert_eq!(
                     shell.sessions[&tab.session().unwrap()]
                         .read(cx)
@@ -388,7 +414,16 @@ fn bot_tab_reconciliation_preserves_hidden_and_unavailable_rosters(cx: &mut Test
             shell.workspace.preferences.bots = false;
             assert!(!shell.prune_deleted_bot_tabs(cx));
             assert!(shell.workspace.title_order.contains(&selected));
-            let stale = shell.bot_tab("deleted-bot".into());
+            let pane = shell
+                .workspace
+                .app_pane(
+                    crate::workspace::AppPane::Bot("deleted-bot".into()),
+                    shell.workspace.project.clone(),
+                    shell.working_copy().into(),
+                )
+                .unwrap();
+            shell.workspace.open(pane);
+            let stale = TitleTab::Workspace(pane);
             shell.remember_title_tab(stale.clone());
             shell
                 .bot_manager()

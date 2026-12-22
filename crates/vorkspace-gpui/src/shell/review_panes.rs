@@ -177,11 +177,23 @@ impl Shell {
                     AppPane::Review => pane.review_bot.clone(),
                     _ => None,
                 });
-            let Some(id) = self.workspace.standalone_review_pane(
-                self.workspace.project.clone(),
-                self.working_copy().to_owned(),
-                bot,
-            ) else {
+            let (project, checkout) = match &tab {
+                crate::git_tools::review::ReviewTab::File { cwd, .. }
+                    if bot.is_some()
+                        && self.workspace.has_project(cwd)
+                        && cwd != self.working_copy() =>
+                {
+                    (cwd.clone(), cwd.clone())
+                }
+                _ => (
+                    self.workspace.project.clone(),
+                    self.working_copy().to_owned(),
+                ),
+            };
+            let Some(id) = self
+                .workspace
+                .standalone_review_pane(project, checkout, bot)
+            else {
                 return;
             };
             id
@@ -251,6 +263,7 @@ impl Shell {
                         .get(origin)
                         .is_some_and(|pane| matches!(pane.content, AppPane::Bot(_)))
                 })
+                && self.placement_project_fits(DragSource::Pane(id), bot, cx)
                 && self.placement_allowed(DragSource::Pane(id), bot, Edge::Right)
             {
                 self.workspace.place(id, bot, Edge::Right);

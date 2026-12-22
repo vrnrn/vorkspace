@@ -426,7 +426,10 @@ impl Shell {
             return;
         }
         if !self.reserve_session_deletion(id, cx) {
-            self.report_session_delete_error(id, "the conversation is open in another window");
+            self.report_session_delete_error(
+                id,
+                "the conversation is being updated. Try again when it finishes",
+            );
             cx.notify();
             return;
         }
@@ -479,7 +482,8 @@ impl Shell {
             return;
         }
         self.remove_session_from_catalog(id, cx);
-        self.publish_session_deletion(id, cx);
+        self.directory
+            .update(cx, |directory, _| directory.rows.remove(&id));
     }
 
     pub(super) fn remove_session_from_catalog(&mut self, id: i64, cx: &mut Context<Self>) {

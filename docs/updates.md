@@ -10,7 +10,7 @@ The manual **Mac release** workflow uses `MACOS_SPARKLE_SIGNING_KEY` with the se
 
 Release preparation writes version-matched notes to `build/release-notes.md`. The native build embeds the complete notes and rejects release-workflow builds with missing, mismatched or oversized notes. An ordinary local build without bundled notes loads the matching published release body when **What's new** opens, using a bounded request to the release endpoint.
 
-The desktop persists its last observed application version in the existing settings store. A version change produces one installed-update notice across windows and subsequent launches, including updates installed by Sparkle. A first launch without an earlier version or a matching installed-update marker stays quiet. Historical installed-update markers are consumed once; they are not required for subsequent native updates.
+The desktop persists its last observed application version in the existing settings store. A version change produces one installed-update notice across subsequent launches, including updates installed by Sparkle. A first launch without an earlier version or a matching installed-update marker stays quiet. Historical installed-update markers are consumed once; they are not required for subsequent native updates.
 
 ## Building an update-enabled app
 

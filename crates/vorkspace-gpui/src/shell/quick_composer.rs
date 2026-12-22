@@ -39,12 +39,12 @@ impl Shell {
             foreground: false,
             browsed_folder: false,
         };
-        let projects = self.workspace.vorkspace_projects();
+        let projects = self.workspace.projects.clone();
         let mut choice = self
             .quick
             .last
             .clone()
-            .filter(|v| self.workspace.vorkspace_has_project(&v.cwd))
+            .filter(|v| self.workspace.has_project(&v.cwd))
             .unwrap_or(initial);
         choice.access = crate::conversation::default_access(cx);
         let store = self.store.clone();
@@ -73,25 +73,31 @@ impl Shell {
         match handle {
             Ok(handle) => {
                 let view = handle.update(cx, |_, _, cx| cx.entity()).unwrap();
-                let vorkspace = self.workspace.active_vorkspace.clone();
                 self.quick.events = Some(cx.subscribe_in(
                     &view,
                     window,
-                    move |this, view, launch: &crate::composer::quick_composer::Launch, window, cx| {
-                        if this.workspace.active_vorkspace != vorkspace {
-                            view.update(cx, |view, cx| view.show_error("The active vorkspace changed. Reopen Quick Composer to choose a project there.", cx));
+                    move |this,
+                          view,
+                          launch: &crate::composer::quick_composer::Launch,
+                          window,
+                          cx| {
+                        if this
+                            .deleting_projects
+                            .contains(&vorkspace_core::files::path_key(&launch.cwd))
+                        {
+                            view.update(cx, |view, cx| {
+                                view.show_error("This project is being deleted.", cx)
+                            });
                             return;
                         }
-                        if this.deleting_projects.contains(&vorkspace_core::files::path_key(&launch.cwd)) {
-                            view.update(cx, |view, cx| view.show_error("This project is being deleted.", cx));
-                            return;
-                        }
-                        if !this.workspace.vorkspace_has_project(&launch.cwd) {
+                        if !this.workspace.has_project(&launch.cwd) {
                             if launch.browsed_folder {
-                                this.workspace.add_project_to_vorkspace(&vorkspace, &launch.cwd);
+                                this.workspace.restore_project(&launch.cwd);
                                 this.persist(cx);
                             } else {
-                                view.update(cx, |view, cx| view.show_error("Choose a project in the current vorkspace.", cx));
+                                view.update(cx, |view, cx| {
+                                    view.show_error("Choose an available project.", cx)
+                                });
                                 return;
                             }
                         }
@@ -112,8 +118,8 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.workspace.vorkspace_has_project(&launch.cwd) {
-            self.error = Some("Choose a project in the current vorkspace.".into());
+        if !self.workspace.has_project(&launch.cwd) {
+            self.error = Some("Choose an available project.".into());
             cx.notify();
             return;
         }
@@ -167,7 +173,7 @@ impl Shell {
                         this.order.insert(0, id);
                         if launch.foreground
                             && this.navigation_revision == navigation_revision
-                            && this.workspace.vorkspace_has_project(&launch.cwd)
+                            && this.workspace.has_project(&launch.cwd)
                         {
                             this.close_settings(window, cx);
                             this.open(id, window, cx);

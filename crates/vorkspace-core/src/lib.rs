@@ -6,7 +6,6 @@ pub mod bot;
 pub(crate) mod bot_model;
 pub mod catalog;
 pub mod checkpoint;
-pub mod codebase;
 pub mod context;
 mod data_location;
 mod database_backup;

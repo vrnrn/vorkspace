@@ -111,14 +111,11 @@ fn project_archive_leaves_the_selected_project_and_refuses_running_work(cx: &mut
     visual.run_until_parked();
     window
         .update(visual, |shell, _, _| {
-            assert_eq!(
-                shell.workspace.project_archive.get("/work/archive"),
-                Some(&false)
-            );
+            assert_eq!(shell.workspace.project_archive.get("/work/archive"), None);
             assert!(shell.workspace.projects.contains(&"/work/archive".into()));
             let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
             let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
-            assert_eq!(saved["project_archive"]["/work/archive"], false);
+            assert!(saved["project_archive"].get("/work/archive").is_none());
         })
         .unwrap();
 }
@@ -431,34 +428,13 @@ fn remove(
 }
 
 #[gpui::test]
-fn a_peer_terminal_prevents_worktree_removal(cx: &mut TestAppContext) {
+fn removing_a_worktree_marks_archived_conversations_using_an_alias(cx: &mut TestAppContext) {
     let (dir, tree) = repository();
     let (window, _, _) = window(cx);
     let project = dir.path().to_string_lossy().into_owned();
     let alias = dir.path().join("checkout-alias");
     std::os::unix::fs::symlink(&tree, &alias).unwrap();
     let alias = alias.to_string_lossy().into_owned();
-    let store = window
-        .update(cx, |shell, _, _| shell.store.clone())
-        .unwrap();
-    let cwd = project.clone();
-    let peer = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new(|cx| Shell::new(store, Vec::new(), cwd, None, cx))
-        })
-        .unwrap()
-    });
-    cx.run_until_parked();
-    peer.update(cx, |shell, _, cx| {
-        let terminal = cx.new(|cx| crate::terminal::Terminal::new(alias.clone(), cx));
-        shell.pages.terminal_tabs.insert(1, terminal);
-    })
-    .unwrap();
-    let error = remove(window, project.clone(), format!("{tree}/."), cx).unwrap_err();
-    assert!(error.contains("other window"), "{error}");
-    assert!(std::path::Path::new(&tree).is_dir());
-    peer.update(cx, |shell, _, _| shell.pages.terminal_tabs.clear())
-        .unwrap();
     let archived = window
         .update(cx, |shell, _, _| {
             let db = locked(&shell.store).unwrap();
@@ -565,7 +541,7 @@ fn stale_settings_event_preserves_a_newer_remembered_choice(cx: &mut TestAppCont
             let published = cx.global::<vorkspace_ui::preferences::Preferences>();
             assert_eq!(published.default_access, preferences.default_access);
             assert_eq!(published.autosave, preferences.autosave);
-            assert_eq!(published.ui_scale, 100);
+            assert_eq!(published.ui_scale, preferences.ui_scale);
         })
         .unwrap();
     let store = locked(&store).unwrap();

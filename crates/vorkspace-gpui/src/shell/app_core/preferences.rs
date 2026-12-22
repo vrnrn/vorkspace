@@ -7,44 +7,38 @@ impl AppCore {
         &mut self,
         workspace: &Workspace,
         cx: &mut Context<Self>,
-    ) -> Arc<WindowShared> {
-        let shared = self
-            .layouts
-            .shared
-            .get_or_insert_with(|| Arc::new(WindowShared::from_workspace(workspace)))
-            .clone();
+    ) {
         let owner = cx.weak_entity();
         if crate::preference_writes::install(
             cx.entity_id(),
             move |cx, edit| {
-                let _ = owner.update(cx, |core, cx| core.remember_preference(edit, cx));
+                let before = cx.global::<Preferences>().clone();
+                let mut after = before.clone();
+                edit(&mut after);
+                if before == after {
+                    return;
+                }
+                // A picker may be called from inside the shell's own update.
+                // Apply only its changed fields once the shell can be borrowed.
+                let _ = owner.update(cx, |core, cx| core.publish_preferences(&after, false, cx));
+                let shell = owner.upgrade().and_then(|core| core.read(cx).shell());
+                if let Some(shell) = shell {
+                    cx.defer(move |cx| {
+                        shell.update(cx, |shell, cx| {
+                            shell.workspace.preferences.apply_edits(&before, &after);
+                            shell.apply_preferences(cx);
+                            shell.sync_settings(cx);
+                            shell.persist(cx);
+                            cx.notify();
+                        });
+                    });
+                }
             },
             cx,
         ) {
-            vorkspace_core::cli::initialize(&shared.preferences.binary_paths);
-            self.publish_preferences(&shared.preferences, true, cx);
+            vorkspace_core::cli::initialize(&workspace.preferences.binary_paths);
+            self.publish_preferences(&workspace.preferences, true, cx);
         }
-        shared
-    }
-
-    pub(super) fn remember_preference(
-        &mut self,
-        edit: impl FnOnce(&mut Preferences),
-        cx: &mut Context<Self>,
-    ) {
-        let Some(shared) = &mut self.layouts.shared else {
-            return;
-        };
-        let mut preferences = shared.preferences.clone();
-        edit(&mut preferences);
-        if preferences == shared.preferences {
-            return;
-        }
-        Arc::make_mut(shared).preferences = preferences;
-        let shared = shared.clone();
-        self.stage_layouts(cx);
-        self.publish_preferences(&shared.preferences, false, cx);
-        cx.notify();
     }
 
     pub(super) fn publish_preferences(

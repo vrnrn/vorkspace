@@ -23,7 +23,7 @@ mod panel_stack;
 mod panels;
 mod peers;
 mod roster;
-pub(crate) use roster::{MembershipChanged, PreparedRoster, SharedRoster};
+pub(crate) use roster::{PreparedRoster, SharedRoster};
 mod scheduler;
 mod search;
 #[cfg(test)]
@@ -58,34 +58,6 @@ use vorkspace_core::{
 };
 use vorkspace_runtime::runtime::{Database, locked};
 use vorkspace_ui::theme::*;
-pub(crate) fn conversation_in_other_window(
-    open: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .justify_center()
-        .items_center()
-        .gap_2()
-        .text_color(content(0.65))
-        .child("This conversation is open in another window.")
-        .child(
-            div()
-                .id("show-conversation-window")
-                .role(Role::Button)
-                .px_3()
-                .py_1()
-                .rounded(px(radius::SMALL))
-                .bg(content(0.08))
-                .hover(|button| button.bg(content(0.13)))
-                .cursor_pointer()
-                .on_click(open)
-                .child("Show conversation"),
-        )
-}
-
 fn load_backing_chat(
     db: &vorkspace_core::store::Store,
     root: &std::path::Path,
@@ -168,10 +140,6 @@ pub(crate) struct Bots {
     shared_roster: Entity<SharedRoster>,
     roster_revision: u64,
     pending_roster_writes: usize,
-    vorkspace: Option<String>,
-    /// Bots placed in another vorkspace, hidden from this window's rail.
-    /// A Bot created a moment ago is not here, so it shows at once.
-    pub(crate) vorkspace_hidden: HashSet<String>,
     pub(crate) active: Option<String>,
     chats: attachments::Chats,
     visible_panes: HashSet<String>,
@@ -208,6 +176,7 @@ pub(crate) struct Bots {
     habit_ui: scheduler::HabitUi,
     picker: Option<OpenPicker>,
     settings_anchor: AnchorSlot,
+    projects_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
@@ -393,7 +362,6 @@ impl Bots {
         owner: std::rc::Rc<dyn host_api::BotsHost>,
         prefs: vorkspace_ui::preferences::Preferences,
         active: Option<String>,
-        vorkspace: Option<String>,
         notice_region: AnchorSlot,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -435,8 +403,6 @@ impl Bots {
             shared_roster,
             roster_revision,
             pending_roster_writes: 0,
-            vorkspace,
-            vorkspace_hidden: HashSet::new(),
             active: None,
             chats: attachments::Chats::default(),
             visible_panes: HashSet::new(),
@@ -476,6 +442,7 @@ impl Bots {
             habit_ui: scheduler::HabitUi::default(),
             picker: None,
             settings_anchor: AnchorSlot::default(),
+            projects_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
             menu: None,
@@ -542,17 +509,6 @@ impl Bots {
                 .iter()
                 .any(|m| m.habit_sessions.contains(&id))
     }
-    pub(crate) fn has_active_work(&self, cx: &App) -> bool {
-        self.scheduling
-            || self.active_run.is_some()
-            || !self.running.is_empty()
-            || !self.loading_chats.is_empty()
-            || self.chats.values().any(|chat| {
-                let chat = chat.read(cx);
-                chat.external_submission_pending()
-            })
-    }
-
     pub(crate) fn uses_working_copy(&self, path: &str, cx: &App) -> bool {
         self.chats
             .values()
@@ -726,11 +682,6 @@ impl Bots {
         cx.emit(Changed);
         cx.notify();
     }
-    pub(crate) fn set_vorkspace(&mut self, id: String, hidden: HashSet<String>) {
-        self.vorkspace = Some(id);
-        self.vorkspace_hidden = hidden;
-    }
-
     pub(crate) fn confirmed_missing(&self, id: &str, cx: &App) -> bool {
         let shared = self.shared_roster.read(cx);
         self.roster_loaded
@@ -748,7 +699,7 @@ impl Bots {
     ) -> async_channel::Receiver<Result<T, String>> {
         self.pending_roster_writes += 1;
         self.shared_roster.update(cx, |shared, cx| {
-            shared.save(self.roster.clone(), self.vorkspace.clone(), finalize, cx)
+            shared.save(self.roster.clone(), finalize, cx)
         })
     }
 
@@ -935,18 +886,6 @@ impl Bots {
         .detach();
         self.changed(cx);
     }
-    fn claim_chat(&self, id: &str, cx: &mut Context<Self>) -> bool {
-        let owner = cx.weak_entity();
-        self.shared_roster
-            .update(cx, |shared, _| shared.claim_chat(id, owner))
-    }
-
-    fn release_chat(&self, id: &str, cx: &mut Context<Self>) {
-        let owner = cx.weak_entity();
-        self.shared_roster
-            .update(cx, |shared, _| shared.release_chat(id, &owner));
-    }
-
     fn ensure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.awaiting_creation.contains(id) {
             return;
@@ -954,61 +893,39 @@ impl Bots {
         if self.chats.contains_key(id) || self.loading_chats.contains(id) {
             return;
         }
-        let Some(bot) = self.presentation_bot(id) else {
-            return;
-        };
-        if !self.claim_chat(id, cx) {
+        if self.roster.get(id).is_none() {
             return;
         }
         self.loading_chats.insert(id.into());
         let id = id.to_owned();
-        let prepared = if bot.session_id.is_none() && bot.unavailable_session.is_none() {
-            let prefs = self.prefs.clone();
-            let id = id.clone();
-            let reply = self
-                .shared_roster
-                .update(cx, |shared, cx| shared.prepare_chat(id, prefs, cx));
-            cx.background_executor().spawn(async move {
-                reply
-                    .recv()
-                    .await
-                    .unwrap_or_else(|_| Err("Bot conversation preparation was interrupted".into()))
-            })
-        } else {
-            let store = self.store.clone();
-            let root = self.root.clone();
-            cx.background_executor().spawn(async move {
-                if let Some(missing) = &bot.unavailable_session {
-                    return Err(format!("This Bot's saved conversation ({missing}) is unavailable. Its identity and history have been preserved."));
-                }
-                let db = locked(&store)?;
-                load_backing_chat(&db, &root, &bot, bot.session_id.expect("existing Bot session"))
-            })
-        };
+        // Serialize both opening and creating the session with assignment
+        // changes so an old view cannot rewrite the Bot's resume command.
+        let prepared = self.shared_roster.update(cx, |shared, cx| {
+            shared.prepare_chat(id.clone(), self.prefs.clone(), cx)
+        });
         cx.spawn(async move |this, cx| {
-            let result = prepared.await;
+            let result = prepared
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Bot conversation preparation was interrupted".into()));
             let _ = this.update(cx, |this, cx| {
                 this.loading_chats.remove(&id);
                 let (summary, settings, delivered, warning) = match result {
                     Ok(value) => value,
                     Err(e) => {
-                        this.release_chat(&id, cx);
                         this.error = Some(e);
                         this.changed(cx);
                         return;
                     }
                 };
                 let shared = this.shared_roster.read(cx);
-                let owner = cx.weak_entity();
                 let saved = shared.committed().and_then(|roster| roster.get(&id));
                 let current = saved.or_else(|| this.roster.get(&id));
-                if shared.chat_owner(&id) != Some(&owner)
-                    || shared.removed.contains_key(&id)
+                if shared.removed.contains_key(&id)
                     || current.is_none_or(|bot| bot.session_id != Some(summary.id))
                 {
                     let refresh = this.active.as_deref() == Some(&id)
                         && saved.is_some_and(|bot| bot.session_id != Some(summary.id));
-                    this.release_chat(&id, cx);
                     this.sync_shared_roster(cx);
                     if refresh && this.pending_roster_writes == 0
                         && this.roster.get(&id).is_some_and(|bot| bot.session_id != Some(summary.id))
@@ -1024,7 +941,6 @@ impl Bots {
                     this.roster.hidden_sessions.push(summary.id);
                 }
                 let Some(bot) = this.roster.get_mut(&id) else {
-                    this.release_chat(&id, cx);
                     return;
                 };
                 bot.session_id = Some(summary.id);
@@ -1385,7 +1301,7 @@ impl Bots {
                     .get_mut(bot)
                     .and_then(|bot| bot.outbox.iter_mut().find(|item| item.id == message.id))
                 {
-                    queued.error = Some("Delivery is uncertain or another window is sending this message. Inspect the conversation before choosing Retry or Discard.".into());
+                    queued.error = Some("Delivery is uncertain. Check the conversation before choosing Retry or Discard.".into());
                 }
                 self.configure_chat(bot, cx);
                 None
@@ -1533,44 +1449,11 @@ impl Bots {
         self.changed(cx);
     }
     pub(crate) fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_chat_window(id, cx) {
-            return;
-        }
         if self.open_workspace_pane(id, window, cx) {
             cx.emit(TabOpened(id.into()));
         }
     }
 
-    fn other_chat_owner(&self, id: &str, cx: &Context<Self>) -> Option<WeakEntity<Self>> {
-        self.shared_roster
-            .read(cx)
-            .chat_owner(id)
-            .filter(|owner| **owner != cx.weak_entity())
-            .cloned()
-    }
-
-    pub(crate) fn focus_chat_window(&self, id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(owner) = self.other_chat_owner(id, cx) else {
-            return false;
-        };
-        let id = id.to_owned();
-        cx.defer(move |cx| {
-            let Some(manager) = owner.upgrade() else {
-                return;
-            };
-            let manager = manager.read(cx);
-            let Some(handle) = manager.parent_window else {
-                return;
-            };
-            let host = manager.owner.clone();
-            let _ = handle.update(cx, |_, window, cx| {
-                host.open_owned_bot(&id, window, cx);
-                vorkspace_ui::traffic_lights::show(window);
-                window.activate_window();
-            });
-        });
-        true
-    }
     /// Prepare an already selected Bot pane synchronously. Sidebar navigation
     /// still uses `open` to ask Shell to select its workspace tab.
     pub(crate) fn open_workspace_pane(
@@ -1693,13 +1576,6 @@ impl Bots {
         cx.notify();
     }
     pub(crate) fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self
-            .creation
-            .as_ref()
-            .is_some_and(|draft| draft.window.window_id() != window.window_handle().window_id())
-        {
-            return false;
-        }
         if self.picker.take().is_some() || self.menu.take().is_some() {
             cx.notify();
             return true;
@@ -1773,7 +1649,6 @@ impl Bots {
             .iter()
             .filter(|m| !m.is_minion())
             .filter(|m| project.as_ref().is_none_or(|p| m.works_on(p)))
-            .filter(|m| !self.vorkspace_hidden.contains(&m.id))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
@@ -1982,13 +1857,6 @@ impl Bots {
         let Some(bot) = self.presentation_bot(id) else {
             return div().into_any_element();
         };
-        if self.other_chat_owner(id, cx).is_some() {
-            let id = id.to_owned();
-            return conversation_in_other_window(cx.listener(
-                move |manager, _: &gpui::ClickEvent, window, cx| manager.open(&id, window, cx),
-            ))
-            .into_any_element();
-        }
         let bg = self
             .backgrounds
             .entry(bot.id.clone())

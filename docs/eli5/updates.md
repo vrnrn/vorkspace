@@ -6,6 +6,6 @@ Vorkspace checks for updates in the background each time you open it, then about
 
 The manually started **Mac release** workflow signs the new download, checks that it advertises the correct macOS minimum, and keeps the original updater pointed at 1.1.2. Local builds without Sparkle open the release page. Development builds keep separate data.
 
-Published builds carry their own release notes. Local builds can fetch the matching published notes when you open **What's new**. The app remembers which version you last opened and shows an update notice once when that version changes. Opening a fresh installation does not show an update notice unless the older updater left a matching marker.
+Published builds include their release notes. Local builds can fetch the matching published notes when you open **What's new**. The app remembers which version you last opened and shows an update notice once when that version changes. Opening a fresh installation does not show an update notice unless the older updater left a matching marker.
 
 See [release preparation](../updates.md).

@@ -174,7 +174,7 @@ impl Shell {
         }
         self.panes.scroll_focus = None;
         self.set_app_pane_width(id, self.pane_available_width(), cx);
-        let hint = self.drop_hint(id);
+        let hint = self.drop_hint(id, cx);
         div()
             .size_full()
             .relative()
@@ -483,7 +483,7 @@ impl Shell {
                         },
                     ))
                     .child(content)
-                    .children(self.drop_hint(id))
+                    .children(self.drop_hint(id, cx))
                     .into_any_element(),
             );
         }
@@ -560,13 +560,15 @@ impl Shell {
             .into_any_element()
     }
     /// PaneDropHint: half the pane washed toward the edge it will take.
-    pub(super) fn drop_hint(&self, id: i64) -> Option<AnyElement> {
+    pub(super) fn drop_hint(&self, id: i64, cx: &App) -> Option<AnyElement> {
         let drag = self.panes.drag.as_ref().filter(|d| d.active)?;
         let (target, edge) = drag.over?;
         if target != id {
             return None;
         }
-        if !self.placement_allowed(drag.source, target, edge) {
+        if !self.placement_project_fits(drag.source, target, cx)
+            || !self.placement_allowed(drag.source, target, edge)
+        {
             return Some(
                 div()
                     .absolute()
