@@ -1,13 +1,13 @@
 //! Committed Bot state and ordered writes.
 use super::DocumentSaved;
 use std::{collections::HashMap, path::PathBuf};
+use vorkspace_core::store::{Database, locked};
 use vorkspace_core::{
     agent::{AccessMode, Settings},
     bot::{Document, Roster, bridge::Call, home},
     provider::Kind,
     store::{Session, Store},
 };
-use vorkspace_runtime::runtime::{Database, locked};
 use vorkspace_ui::preferences::Preferences;
 use vorkui::{App, AppContext as _, Context, Entity, Task};
 
@@ -62,17 +62,7 @@ impl SharedRoster {
     }
 
     pub(crate) fn internal_session_ids(&self) -> impl Iterator<Item = i64> + '_ {
-        self.snapshot.iter().flat_map(|roster| {
-            roster
-                .hidden_sessions
-                .iter()
-                .copied()
-                .chain(roster.bots.iter().flat_map(|bot| {
-                    bot.session_id
-                        .into_iter()
-                        .chain(bot.habit_sessions.iter().copied())
-                }))
-        })
+        self.snapshot.iter().flat_map(Roster::internal_session_ids)
     }
 
     pub(crate) fn install(store: Database, cx: &mut App) -> Entity<Self> {

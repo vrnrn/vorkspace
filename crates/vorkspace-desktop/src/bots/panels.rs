@@ -424,21 +424,4 @@ impl Bots {
             .map(|f| f.read(cx).content.to_string())
             .unwrap_or_default()
     }
-    pub(crate) fn finish_reorder(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, _, Some(over))) = self.drag.take()
-            && self.skip_click
-        {
-            let mut ids = self.rail_ids.clone();
-            if let Some((from, to)) = ids
-                .iter()
-                .position(|s| s == &id)
-                .zip(ids.iter().position(|s| s == &over))
-            {
-                let id = ids.remove(from);
-                ids.insert(to, id);
-                self.roster.reorder(&ids);
-                self.save(cx);
-            }
-        }
-    }
 }

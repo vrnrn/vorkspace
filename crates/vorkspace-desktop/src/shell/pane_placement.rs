@@ -260,8 +260,7 @@ impl Shell {
     ) {
         let (target, navigation_revision, dir) = request;
         let project = self.session_metadata(id, cx).summary.cwd.clone();
-        self.order.retain(|s| *s != id);
-        self.order.insert(0, id);
+        self.directory.promote(id);
         if self.navigation_revision != navigation_revision || self.workspace.active != target {
             // The user navigated while creation was in flight. Keep the new
             // blank session reachable without stealing the newer focus.

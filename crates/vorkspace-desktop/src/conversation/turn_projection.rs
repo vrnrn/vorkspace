@@ -40,19 +40,16 @@ impl TurnProjection {
         let (accepted, settlement) = match std::mem::take(&mut update.transition) {
             TurnTransition::Progress => (false, None),
             TurnTransition::Reconnecting => {
-                this.input_ready = false;
+                this.turn.set_ready(false);
                 if !this.is_stopping() {
-                    this.turn_state = TurnState::Reconnecting;
+                    this.turn.state = TurnState::Reconnecting;
                     this.status = update.status;
                     cx.notify();
                 }
                 return;
             }
             TurnTransition::StopFailed(error) => {
-                if this.is_stopping() {
-                    this.cancel.store(false, Ordering::Release);
-                    this.turn_state = TurnState::Running;
-                    this.notification_cancelled = false;
+                if this.turn.stop_failed() {
                     this.status = format!("Stop unconfirmed. Try Stop again. {error}");
                     cx.emit(SessionChanged::Turn);
                     cx.notify();
@@ -76,9 +73,10 @@ impl TurnProjection {
             update.input_result.as_ref(),
         );
         let stopping = this.is_stopping();
+        let stopped_locally = stopping && !this.turn.connected();
         // The final update settles accepted rows and storage.
         // Ignore streaming notifications after the user stops.
-        if stopping && this.controls.is_none() && !finished && !accepted {
+        if stopped_locally && !finished && !accepted {
             return;
         }
         if let Some((from, to)) = update.committed_range {
@@ -129,24 +127,12 @@ impl TurnProjection {
             });
         }
         let patch = std::mem::take(&mut update.transcript);
-        Self::apply_transcript(
-            this,
-            patch,
-            update.reconnected,
-            stopping && this.controls.is_none(),
-            cx,
-        );
+        Self::apply_transcript(this, patch, update.reconnected, stopped_locally, cx);
         self.apply_provider(this, &mut update, source_selected, cx);
         // Retain incoming requests until we know whether Stop succeeded.
-        let input_was_ready = this.input_ready;
+        let input_was_ready = this.turn.ready();
         let previous_status = std::mem::take(&mut this.status);
-        Self::apply_inputs(
-            this,
-            update,
-            stopping && this.controls.is_none(),
-            finished,
-            cx,
-        );
+        Self::apply_inputs(this, update, stopped_locally, finished, cx);
         if stopping && !finished {
             this.status = "Stopping…".into();
         }
@@ -156,7 +142,8 @@ impl TurnProjection {
             cx.emit(SessionChanged::Attention);
         }
         // Transcript patches already notify their own visible surface.
-        if refresh_chrome || this.input_ready != input_was_ready || this.status != previous_status {
+        if refresh_chrome || this.turn.ready() != input_was_ready || this.status != previous_status
+        {
             cx.notify();
         }
     }
@@ -233,7 +220,7 @@ impl TurnProjection {
                 && this.summary.provider_id == configuration.provider_id
             {
                 configuration.patch.apply(&mut this.settings);
-                this.model = this.settings.model.clone();
+                this.initial_model = None;
             }
         }
         if let Some(model) = update.model.take() {
@@ -273,16 +260,16 @@ impl TurnProjection {
         cx: &mut Context<Conversation>,
     ) {
         if update.reconnected {
-            if this.turn_state == TurnState::Reconnecting {
-                this.turn_state = TurnState::Running;
+            if this.turn.state == TurnState::Reconnecting {
+                this.turn.state = TurnState::Running;
             }
             this.approvals.clear();
             this.questions
                 .retain(|(card, _)| update.questions.iter().any(|q| q.id == card.read(cx).id()));
-            this.input_ready = false;
+            this.turn.set_ready(false);
         }
         if update.turn_ready && !stopping {
-            this.input_ready = true;
+            this.turn.set_ready(true);
         }
         if !stopping || finished {
             this.status = update.status;
@@ -341,14 +328,7 @@ impl TurnProjection {
                     .answers
                     .clone()
                     .map_or(Decision::Deny, Decision::Answer);
-                if this.controls.as_ref().is_none_or(|controls| {
-                    controls
-                        .send(Control {
-                            id: reply.id.clone(),
-                            decision,
-                        })
-                        .is_err()
-                }) {
+                if !this.turn.send(reply.id.clone(), decision) {
                     this.status = "The provider is no longer waiting for this answer".into();
                     cx.notify();
                     return;
@@ -369,12 +349,7 @@ impl TurnProjection {
         let keep_open = cx.subscribe(
             &card,
             |this, _, request: &crate::composer::questions::KeptOpen, cx| {
-                if let Some(controls) = &this.controls {
-                    let _ = controls.send(Control {
-                        id: request.id.clone(),
-                        decision: Decision::KeepOpen,
-                    });
-                }
+                this.turn.send(request.id.clone(), Decision::KeepOpen);
                 cx.emit(SessionChanged::Attention);
                 cx.notify();
             },
@@ -393,7 +368,7 @@ impl TurnProjection {
         let outcome = settlement.outcome;
 
         this.summary.updated_at = vorkspace_core::time::now_ms();
-        this.turn_state = TurnState::Settled(outcome);
+        this.turn.state = TurnState::Settled(outcome);
 
         this.sign_in = None;
         if !stopping && this.summary.provider == self.source_provider {
@@ -425,7 +400,6 @@ impl TurnProjection {
         this.close_input(cx);
         this.approvals.clear();
         this.questions.clear();
-        this.controls = None;
         this.refresh_submission_recovery(cx);
         this.transcript.update(cx, |v, cx| v.streaming(false, cx));
         let model_id = self.turn_model_id.clone();

@@ -96,7 +96,7 @@ impl Conversation {
     }
 
     pub(crate) fn bot_effective_access(&self) -> AccessMode {
-        self.turn_access.unwrap_or(if self.settings.plan {
+        self.turn.access.unwrap_or(if self.settings.plan {
             AccessMode::ReadOnly
         } else {
             self.settings.access
@@ -138,7 +138,7 @@ impl Conversation {
     pub(crate) fn operator_allows(&self, action: &str) -> bool {
         self.loaded
             && self.responding()
-            && self.turn_access.is_some_and(|running| {
+            && self.turn.access.is_some_and(|running| {
                 let access = self.settings.access;
                 vorkspace_core::bot::api::is_read_only(action)
                     || (access != AccessMode::ReadOnly && running.permits(access))
@@ -147,12 +147,8 @@ impl Conversation {
     pub(crate) fn bot_settled(&self) -> bool {
         !self.turn_in_flight()
     }
-    /// Model selection belongs to the conversation, while Settings also holds
-    /// the last loaded model. Derived execution lanes need the live selection.
     pub(crate) fn bot_execution_settings(&self) -> Settings {
-        let mut settings = self.settings.clone();
-        settings.model = self.model.clone();
-        settings
+        self.settings_with_model()
     }
     pub(crate) fn send_card_choice(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.trim().is_empty() {
@@ -302,7 +298,7 @@ impl Conversation {
         }
     }
     pub(crate) fn bot_model(&self) -> Option<String> {
-        self.model.clone()
+        self.selected_model().map(str::to_owned)
     }
     pub(crate) fn bot_model_label(&self) -> SharedString {
         self.model_label()
@@ -577,7 +573,7 @@ impl Conversation {
         }
         self.menu = None;
         let provider = Kind::from_id(&self.summary.provider);
-        let list = cx.new_entity(|cx| ModelList::new_for(provider, self.model.clone(), cx));
+        let list = cx.new_entity(|cx| ModelList::new_for(provider, self.bot_model(), cx));
         let events = vec![cx.subscribe_in(
             &list,
             window,

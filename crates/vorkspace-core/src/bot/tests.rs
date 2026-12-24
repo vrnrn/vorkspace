@@ -55,7 +55,10 @@ fn identity_projects_order_and_hidden_sessions_survive_restart() {
     assert_eq!(roster.get(&a).unwrap().project(None).unwrap(), "/one/app");
     roster.get_mut(&a).unwrap().make_primary("/two/app");
     assert_eq!(roster.get(&b).unwrap().project(None).unwrap(), "/one/app");
-    roster.reorder(&[b.clone(), a.clone()]);
+    assert!(!roster.move_onto(&a, &a));
+    assert!(!roster.move_onto(&a, "deleted"));
+    assert!(roster.move_onto(&b, &a));
+    assert!(roster.move_onto(&a, &other));
     roster.hidden_sessions.push(17);
     roster.save(&db).unwrap();
     let saved = Roster::load(&db).unwrap();

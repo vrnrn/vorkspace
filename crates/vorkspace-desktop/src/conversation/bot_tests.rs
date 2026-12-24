@@ -82,7 +82,7 @@ fn operator_is_limited_to_the_current_bot_turn_and_its_access() {
             view.loaded = false;
             assert!(!view.operator_allows("bots.send"));
             view.loaded = true;
-            view.turn_state = TurnState::Stopping;
+            view.turn.state = TurnState::Stopping;
             assert!(!view.operator_allows("models.list"));
         })
         .unwrap();
@@ -511,8 +511,8 @@ impl Conversation {
     pub(crate) fn test_live_controls(&mut self) -> std::sync::mpsc::Receiver<Control> {
         let (controls, receive) = std::sync::mpsc::channel();
         self.set_running_for_test(true);
-        self.controls = Some(controls);
-        self.input_ready = true;
+        self.turn.connect_for_test(controls);
+        self.turn.set_ready(true);
         receive
     }
 
@@ -536,7 +536,7 @@ fn direct_peer_cannot_expand_the_senders_access_or_wait_for_an_idle_slot() {
             assert!(denied.unwrap_err().contains("broader access"));
             assert!(controls.try_recv().is_err());
 
-            view.input_ready = false;
+            view.turn.set_ready(false);
             let (reply, _) = async_channel::bounded(1);
             let refused = view.send_peer_prompt(
                 "Provide context".into(),
@@ -546,7 +546,7 @@ fn direct_peer_cannot_expand_the_senders_access_or_wait_for_an_idle_slot() {
                 cx,
             );
             assert!(refused.unwrap_err().contains("Waiting for the agent"));
-            view.input_ready = true;
+            view.turn.set_ready(true);
             assert!(
                 controls.try_recv().is_err(),
                 "an earlier refusal cannot run later"

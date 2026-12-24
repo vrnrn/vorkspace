@@ -1,6 +1,6 @@
 //! Cuelume's success/arrival recipes, rendered as quiet PCM cues.
 //! Recipe attribution: Daniel Belyi, cuelume (MIT); see NOTICE.
-use vorkspace_runtime::runtime::Database;
+use vorkspace_core::store::Database;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Cue {
@@ -10,7 +10,7 @@ pub(crate) enum Cue {
 pub(crate) fn play(cue: Cue, store: Database) {
     #[cfg(not(test))]
     std::thread::spawn(move || {
-        let Ok(Some(directory)) = vorkspace_runtime::runtime::locked(&store)
+        let Ok(Some(directory)) = vorkspace_core::store::locked(&store)
             .map(|store| store.data_dir().map(|path| path.join("sounds")))
         else {
             return;

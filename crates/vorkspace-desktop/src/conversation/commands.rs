@@ -17,7 +17,7 @@ impl Conversation {
         if self.is_stopping()
             || self.attaching
             || self.input.read(cx).is_composing()
-            || self.controls.is_some()
+            || self.turn.connected()
             || self.needs_approval()
             || !self.questions.is_empty()
         {
@@ -56,8 +56,7 @@ impl Conversation {
         if !self.loaded {
             return;
         }
-        let mut settings = self.settings.clone();
-        settings.model = self.model.clone();
+        let mut settings = self.settings_with_model();
         settings.disable_claude_hooks = cx
             .try_global::<vorkspace_ui::preferences::Preferences>()
             .is_some_and(|preferences| !preferences.claude_hooks);
@@ -75,9 +74,7 @@ impl Conversation {
         } else {
             vorkspace_core::session::new_id()
         };
-        self.cancel = admission.cancel_handle();
         self.begin_turn(cx);
-        self.turn_access = None;
         self.status = "Compacting context…".into();
         if let Some(completion) = &self.completion {
             completion.update(cx, |completion, cx| completion.dismiss(cx));
@@ -86,9 +83,9 @@ impl Conversation {
             self.submission_generation,
             self.summary.provider.clone(),
             self.summary.provider_id.clone(),
-            self.model.clone(),
+            settings.model.clone(),
         );
-        self.controls = Some(admission.launch(
+        let connection = admission.launch(
             vorkspace_runtime::runtime::TurnInput {
                 compact: true,
                 summary: self.summary.clone(),
@@ -99,8 +96,7 @@ impl Conversation {
             projection,
             self.settings_write.take(),
             cx,
-        ));
-        cx.emit(SessionChanged::Turn);
-        cx.notify();
+        );
+        self.connect_turn(connection, None, cx);
     }
 }

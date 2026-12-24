@@ -50,7 +50,7 @@ impl Conversation {
         if self.loaded || self.history_loading() || self.turn_in_flight() {
             return;
         }
-        self.model = settings.model.clone();
+        self.initial_model = None;
         self.settings = settings;
         self.loaded = !self.summary.has_messages;
         self.status = "Ready".into();

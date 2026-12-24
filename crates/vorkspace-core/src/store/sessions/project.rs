@@ -44,11 +44,7 @@ pub fn check_bots(roster: &Roster, path: &str, ids: &[i64]) -> Result<(), String
             bot.name
         ));
     }
-    if roster.bots.iter().any(|bot| {
-        bot.session_id.is_some_and(|id| ids.contains(&id))
-            || bot.habit_sessions.iter().any(|id| ids.contains(id))
-    }) || roster.hidden_sessions.iter().any(|id| ids.contains(id))
-    {
+    if roster.internal_session_ids().any(|id| ids.contains(&id)) {
         return Err("A Bot is associated with this project's conversations; remove that association separately first.".into());
     }
     Ok(())

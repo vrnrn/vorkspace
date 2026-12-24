@@ -117,6 +117,14 @@ fn html_defaults_to_the_rendered_document_and_long_markup_still_opens() {
             assert_eq!(viewer.source.as_deref(), Some(text.as_str()));
         })
         .unwrap();
+    // Simulate a native event already in its debounce interval. A focus
+    // refresh must notice a replacement folder without waiting for that timer.
+    window
+        .update(cx, |viewer, _, _| {
+            let _ = viewer.watch.as_ref().unwrap().wake.try_send(());
+        })
+        .unwrap();
+    cx.run_until_parked();
     std::fs::rename(&reports, directory.path().join("previous")).unwrap();
     std::fs::create_dir(&reports).unwrap();
     std::fs::write(&path, &text).unwrap();

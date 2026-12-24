@@ -5,11 +5,11 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+use vorkspace_core::store::Database;
 use vorkspace_core::{
     store::{Session, SessionSidebarMetadata, Store},
     transcript::Transcript,
 };
-use vorkspace_runtime::runtime::Database;
 
 const HELP: &str =
     "vorkspace-desktop [--cwd PATH] [--dev-data | --vorkspace-data | --vorkspace-db PATH]

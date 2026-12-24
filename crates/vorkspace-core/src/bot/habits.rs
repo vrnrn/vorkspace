@@ -4,6 +4,8 @@ use chrono::{DateTime, Datelike, Duration, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 pub(crate) const MAX: usize = 20;
+const MAX_NAME_CHARS: usize = 120;
+const MAX_INSTRUCTIONS_BYTES: usize = 32000;
 const GRACE_MS: u64 = 2 * 60 * 60 * 1000;
 pub const TIMEOUT_MS: u64 = 60 * 60 * 1000;
 pub const APPROVAL_WAIT_MS: u64 = 12 * 60 * 60 * 1000;
@@ -142,6 +144,33 @@ pub struct Run {
     pub report: Option<String>,
     pub error: Option<String>,
 }
+
+#[derive(Default)]
+pub struct Edit<'a> {
+    pub name: Option<&'a str>,
+    pub instructions: Option<&'a str>,
+    pub schedule: Option<&'a Schedule>,
+    pub enabled: Option<bool>,
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!(
+            "Provide a habit name of up to {MAX_NAME_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_instructions(instructions: &str) -> Result<(), String> {
+    if instructions.trim().is_empty() || instructions.len() > MAX_INSTRUCTIONS_BYTES {
+        return Err(format!(
+            "Provide habit instructions of up to {MAX_INSTRUCTIONS_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
 impl Habit {
     pub fn new(
         name: String,
@@ -149,13 +178,8 @@ impl Habit {
         schedule: Schedule,
         now: u64,
     ) -> Result<Self, String> {
-        if name.trim().is_empty()
-            || name.chars().count() > 120
-            || instructions.trim().is_empty()
-            || instructions.len() > 32000
-        {
-            return Err("A habit needs a name and instructions".into());
-        }
+        validate_name(&name)?;
+        validate_instructions(&instructions)?;
         let next_run_at = schedule.next(now)?;
         Ok(Self {
             id: super::new_id(),
@@ -174,6 +198,27 @@ impl Habit {
             running_session: None,
             from_card: None,
         })
+    }
+
+    fn apply_edit(&mut self, edit: &Edit<'_>, now: u64) -> Result<(), String> {
+        if let Some(name) = edit.name {
+            validate_name(name)?;
+            self.name = name.trim().into();
+        }
+        if let Some(instructions) = edit.instructions {
+            validate_instructions(instructions)?;
+            self.instructions = instructions.into();
+        }
+        if edit.schedule.is_some() || edit.enabled == Some(true) {
+            self.next_run_at = edit.schedule.unwrap_or(&self.schedule).next(now)?;
+        }
+        if let Some(schedule) = edit.schedule {
+            self.schedule = schedule.clone();
+        }
+        if let Some(enabled) = edit.enabled {
+            self.enabled = enabled;
+        }
+        Ok(())
     }
     pub fn due(&self, now: u64) -> bool {
         self.running_since.is_none()
@@ -198,6 +243,64 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Habit>, String> {
     let file = files::read(root, id, "habits.json")?;
     parse(file.text.as_deref())
 }
+
+pub fn add(root: &Path, bot: &str, habit: Habit) -> Result<Habit, String> {
+    update(root, bot, |all| {
+        all.push(habit.clone());
+        Ok(())
+    })?;
+    Ok(habit)
+}
+
+pub fn edit(root: &Path, bot: &str, id: &str, edit: Edit<'_>, now: u64) -> Result<Habit, String> {
+    change_habit(root, bot, id, |habit| {
+        habit.apply_edit(&edit, now)?;
+        Ok(habit.clone())
+    })
+}
+
+pub fn toggle(root: &Path, bot: &str, id: &str, now: u64) -> Result<(), String> {
+    change_habit(root, bot, id, |habit| {
+        habit.apply_edit(
+            &Edit {
+                enabled: Some(!habit.enabled),
+                ..Edit::default()
+            },
+            now,
+        )
+    })
+}
+
+pub fn request_run(root: &Path, bot: &str, id: &str) -> Result<Habit, String> {
+    change_habit(root, bot, id, |habit| {
+        habit.run_requested = true;
+        Ok(habit.clone())
+    })
+}
+
+pub fn remove(root: &Path, bot: &str, id: &str) -> Result<bool, String> {
+    update(root, bot, |all| {
+        let before = all.len();
+        all.retain(|habit| habit.id != id);
+        Ok(all.len() != before)
+    })
+}
+
+fn change_habit<T>(
+    root: &Path,
+    bot: &str,
+    id: &str,
+    mut change: impl FnMut(&mut Habit) -> Result<T, String>,
+) -> Result<T, String> {
+    update(root, bot, |all| {
+        let habit = all
+            .iter_mut()
+            .find(|habit| habit.id == id)
+            .ok_or("Habit not found")?;
+        change(habit)
+    })
+}
+
 fn parse(text: Option<&str>) -> Result<Vec<Habit>, String> {
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
         return Ok(Vec::new());
@@ -274,7 +377,7 @@ pub fn check_schedule(
     root: &Path,
     id: &str,
     now: u64,
-    recover: impl Fn(&Habit, u64) -> Result<Option<Run>, String>,
+    mut recover: impl FnMut(&Habit, u64) -> Result<Option<Run>, String>,
 ) -> Result<ScheduleCheck, String> {
     let snapshot = load(root, id)?;
     let expired = |habit: &Habit| habit.enabled && now.saturating_sub(habit.next_run_at) > GRACE_MS;
@@ -326,7 +429,7 @@ pub fn claim_due(root: &Path, id: &str, now: u64) -> Result<Option<Habit>, Strin
 pub fn update<T>(
     root: &Path,
     id: &str,
-    change: impl Fn(&mut Vec<Habit>) -> Result<T, String>,
+    mut change: impl FnMut(&mut Vec<Habit>) -> Result<T, String>,
 ) -> Result<T, String> {
     for _ in 0..5 {
         let file = files::read(root, id, "habits.json")?;
@@ -366,6 +469,120 @@ pub fn report(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creating_and_editing_habits_share_limits_without_clipping() {
+        let root = tempfile::tempdir().unwrap();
+        let now = 1_792_411_200_000;
+        let name = "🧪".repeat(MAX_NAME_CHARS);
+        let instructions = "é".repeat(MAX_INSTRUCTIONS_BYTES / 2);
+        let overlong_name = format!("{name}!");
+        let overlong_instructions = format!("{instructions}!");
+        for (name, instructions) in [
+            (overlong_name.clone(), instructions.clone()),
+            (name.clone(), overlong_instructions.clone()),
+        ] {
+            assert!(Habit::new(name, instructions, Schedule::default(), now).is_err());
+        }
+        let initial = Habit::new("Digest".into(), "Read".into(), Schedule::default(), now).unwrap();
+        let initial = add(root.path(), "bot", initial).unwrap();
+        let edited = edit(
+            root.path(),
+            "bot",
+            &initial.id,
+            Edit {
+                name: Some(&name),
+                instructions: Some(&instructions),
+                ..Edit::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(edited.name, name);
+        assert_eq!(edited.instructions, instructions);
+        assert_eq!(edited.next_run_at, initial.next_run_at);
+        for (name, instructions) in [
+            (overlong_name.as_str(), instructions.as_str()),
+            ("Would otherwise change", overlong_instructions.as_str()),
+        ] {
+            assert!(edit(
+                root.path(),
+                "bot",
+                &initial.id,
+                Edit {
+                    name: Some(name),
+                    instructions: Some(instructions),
+                    ..Edit::default()
+                },
+                now,
+            )
+            .is_err());
+        }
+        let saved = load(root.path(), "bot").unwrap().remove(0);
+        assert_eq!(saved.name, edited.name);
+        assert_eq!(saved.instructions, edited.instructions);
+        let created = Habit::new(name, instructions, Schedule::default(), now).unwrap();
+        assert_eq!(created.name, saved.name);
+        assert_eq!(created.instructions, saved.instructions);
+    }
+
+    #[test]
+    fn editing_schedule_and_enabled_state_preserves_run_state() {
+        let root = tempfile::tempdir().unwrap();
+        let now = 1_792_411_200_000;
+        let mut habit =
+            Habit::new("Digest".into(), "Read".into(), Schedule::default(), now).unwrap();
+        habit.finish(Run {
+            at: now - 1000,
+            duration_ms: 100,
+            outcome: "posted".into(),
+            report: Some("Saved report".into()),
+            error: None,
+        });
+        habit.running_since = Some(now);
+        habit.running_session = Some(7);
+        let habit = add(root.path(), "bot", habit).unwrap();
+        assert!(
+            request_run(root.path(), "bot", &habit.id)
+                .unwrap()
+                .run_requested
+        );
+        toggle(root.path(), "bot", &habit.id, now).unwrap();
+        let paused = load(root.path(), "bot").unwrap().remove(0);
+        assert!(!paused.enabled);
+        assert_eq!(paused.next_run_at, habit.next_run_at);
+
+        let schedule = Schedule {
+            schedule_kind: "hourly".into(),
+            minute: 15,
+            ..Schedule::default()
+        };
+        let edited = edit(
+            root.path(),
+            "bot",
+            &habit.id,
+            Edit {
+                schedule: Some(&schedule),
+                ..Edit::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert!(!edited.enabled);
+        assert_eq!(edited.next_run_at, schedule.next(now).unwrap());
+        let later = now + 60 * 60 * 1000;
+        toggle(root.path(), "bot", &habit.id, later).unwrap();
+        let resumed = load(root.path(), "bot").unwrap().remove(0);
+        assert!(resumed.enabled);
+        assert_eq!(resumed.next_run_at, schedule.next(later).unwrap());
+        assert_eq!(resumed.id, habit.id);
+        assert_eq!(resumed.created_at, habit.created_at);
+        assert_eq!(resumed.running_since, Some(now));
+        assert_eq!(resumed.running_session, Some(7));
+        assert!(resumed.run_requested);
+        assert_eq!(resumed.last_run_at, habit.last_run_at);
+        assert_eq!(resumed.runs[0].report.as_deref(), Some("Saved report"));
+    }
 
     #[test]
     fn idle_habit_checks_do_not_create_or_replace_files() {

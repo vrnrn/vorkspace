@@ -37,8 +37,23 @@ impl Conversation {
         })
         .detach();
     }
+    pub(super) fn selected_model(&self) -> Option<&str> {
+        self.settings
+            .model
+            .as_deref()
+            .or(self.initial_model.as_deref())
+    }
+
+    pub(super) fn settings_with_model(&self) -> Settings {
+        let mut settings = self.settings.clone();
+        if settings.model.is_none() {
+            settings.model.clone_from(&self.initial_model);
+        }
+        settings
+    }
+
     pub(super) fn model_info(&self) -> Option<&Model> {
-        match self.model.as_deref().or(self.resolved_model.as_deref()) {
+        match self.selected_model().or(self.resolved_model.as_deref()) {
             Some(id) => self.catalog.iter().find(|m| m.id == id),
             None => self
                 .catalog
@@ -54,7 +69,9 @@ impl Conversation {
             return;
         }
         if settings.model.is_some() {
-            self.model = settings.model.clone();
+            self.initial_model = None;
+        } else if let Some(model) = self.settings.model.take() {
+            self.initial_model = Some(model);
         }
         self.settings = settings;
         cx.notify();
@@ -63,7 +80,7 @@ impl Conversation {
         vorkspace_core::agent::ProviderSwitch {
             from: self.summary.provider.clone(),
             cwd: self.summary.cwd.clone(),
-            model: self.model.clone(),
+            model: self.selected_model().map(str::to_owned),
             long_context: self.settings.long_context,
             effort: self.settings.effort.clone(),
             fast: self.settings.fast,
@@ -86,8 +103,7 @@ impl Conversation {
 
     fn persist_settings(&mut self, dismiss_handoff: bool, cx: &mut Context<Self>) {
         self.settings.revision = next_settings_revision(self.settings.revision);
-        let mut settings = self.settings.clone();
-        settings.model = self.model.clone();
+        let settings = self.settings_with_model();
         let store = self.store.clone();
         let id = self.summary.id;
         let provider = self.summary.provider.clone();
@@ -192,7 +208,7 @@ impl Conversation {
             .unwrap_or_else(|| {
                 model_name(
                     Kind::from_id(&self.summary.provider),
-                    self.model.as_deref().or(self.resolved_model.as_deref()),
+                    self.selected_model().or(self.resolved_model.as_deref()),
                 )
             });
         if Kind::from_id(&self.summary.provider) == Kind::Claude {
@@ -212,13 +228,13 @@ impl Conversation {
         // Until the runner accepts this handoff, the old thread is still restorable.
         if self.turn_in_flight()
             && self.settings.pending_provider_switch.is_some()
-            && !self.input_ready
+            && !self.turn.ready()
         {
             return Err("Wait until the agent is ready to change providers.".into());
         }
         let provider = picked.0.id();
         let changes_provider = self.summary.provider != provider;
-        if !changes_provider && self.model == picked.1 {
+        if !changes_provider && self.selected_model() == picked.1.as_deref() {
             remember_model(picked.0, picked.1.clone(), cx);
             return Ok(());
         }
@@ -278,7 +294,7 @@ impl Conversation {
             self.catalog = Default::default();
         }
         self.settings = next;
-        self.model = picked.1.clone();
+        self.initial_model = None;
         self.resolved_model = None;
         if let Some(context) = &mut self.context {
             context.window = None;
@@ -292,7 +308,7 @@ impl Conversation {
                 })
                 .detach();
         }
-        if !self.turn_in_flight() && self.turn_state != TurnState::Unconfirmed {
+        if !self.turn_in_flight() && self.turn.state != TurnState::Unconfirmed {
             self.status = "Ready".into();
             self.composer_draft.refusal = None;
         }
@@ -434,7 +450,9 @@ impl Conversation {
             }
             // ModelPicker: a "Model" row whose flyout lists the models.
             ComposerMenu::Model => {
-                let list = cx.new_entity(|cx| ModelList::new_for(provider, self.model.clone(), cx));
+                let list = cx.new_entity(|cx| {
+                    ModelList::new_for(provider, self.selected_model().map(str::to_owned), cx)
+                });
                 events.push(cx.subscribe_in(
                     &list,
                     window,
@@ -458,7 +476,7 @@ impl Conversation {
                     MenuAction::new("model", "Model")
                         .value_image(provider.id())
                         .value(self.model_info().map_or_else(
-                            || model_name(provider, self.model.as_deref()),
+                            || model_name(provider, self.selected_model()),
                             |model| model_display_name(provider, &model.id, &model.name),
                         ))
                         .flyout(Flyout {
@@ -576,7 +594,7 @@ impl Conversation {
     /// added when it is not among them.
     pub(super) fn recent_model_items(&self, cx: &vorkui::App) -> Vec<MenuItem> {
         let provider = Kind::from_id(&self.summary.provider);
-        let current = (provider, self.model.clone());
+        let current = (provider, self.selected_model().map(str::to_owned));
         let hidden = cx
             .try_global::<vorkspace_ui::preferences::Preferences>()
             .map(|p| p.hidden_providers.clone())

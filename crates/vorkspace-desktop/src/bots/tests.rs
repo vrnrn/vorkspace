@@ -1170,7 +1170,7 @@ fn memory_editor_saves_with_enter_and_stays_open_for_the_next_fact() {
     s.window
         .update(visual, |_, w, cx| {
             let m = s.manager.read(cx);
-            let field = m.fields[&m.memory_editor.as_ref().unwrap().key].clone();
+            let field = m.fields[&m.memory.editor.as_ref().unwrap().key].clone();
             w.focus(&field.focus_handle(cx), cx);
         })
         .unwrap();
@@ -1186,7 +1186,7 @@ fn memory_editor_saves_with_enter_and_stays_open_for_the_next_fact() {
     );
     visual.update(|_, cx| {
         let m = s.manager.read(cx);
-        let editor = m.memory_editor.as_ref().unwrap();
+        let editor = m.memory.editor.as_ref().unwrap();
         assert!(editor.target.original.is_none());
         assert!(m.fields[&editor.key].read(cx).content.is_empty());
     });
@@ -1894,7 +1894,7 @@ fn bot_context_menu_opens_appearance_settings() {
     visual.run_until_parked();
     let row = s
         .manager
-        .read_with(visual, |m, _| m.rail_bounds[&s.id].get())
+        .read_with(visual, |m, _| m.rail.bounds[&s.id].get())
         .expect("the sidebar lists the Bot");
     let at = row.center();
     visual.simulate_event(vorkui::MouseDownEvent {

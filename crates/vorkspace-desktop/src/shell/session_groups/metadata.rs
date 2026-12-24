@@ -136,7 +136,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let matches = |session: &Session| expected.is_none_or(|edit| edit.matches(session));
-        self.edit_session_record(id, cx, |row| {
+        self.directory.edit(id, |row| {
             if matches(&row.summary) {
                 edit.apply(&mut row.summary);
             }

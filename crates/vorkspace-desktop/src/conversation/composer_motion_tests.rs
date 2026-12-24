@@ -80,7 +80,7 @@ fn composer_toolbar_selects_one_row_during_resize_and_preserves_draft() {
                         cx.global_mut::<vorkspace_ui::preferences::Preferences>()
                             .model_controls = if beside { "beside" } else { "combined" }.into();
                         view.summary.has_messages = started;
-                        view.model = Some("gpt-6.1-sol".into());
+                        view.settings.model = Some("gpt-6.1-sol".into());
                         view.settings.effort = Some("xhigh".into());
                         view.settings.access = AccessMode::FullAccess;
                         view.catalog = vec![Model {
@@ -156,7 +156,7 @@ fn compact_settings_keep_existing_actions_focus_and_anchor_on_resize() {
     window
         .update(cx, |c, _, cx| {
             c.settings.access = AccessMode::FullAccess;
-            c.model = Some("test-model".into());
+            c.settings.model = Some("test-model".into());
             c.catalog = vec![Model {
                 alias_target: None,
                 id: "test-model".into(),
@@ -278,7 +278,7 @@ fn compact_bot_composer_keeps_queue_and_bot_settings_separate() {
         .unwrap();
     window
         .update(cx, |view, _, cx| {
-            view.model = Some("test-model".into());
+            view.settings.model = Some("test-model".into());
             view.catalog = vec![vorkspace_core::catalog::Model {
                 alias_target: None,
                 id: "test-model".into(),
@@ -346,7 +346,7 @@ fn native_narrow_composer_capture() {
                     view.loaded = true;
                     view.status = "Ready".into();
                     view.settings.access = AccessMode::FullAccess;
-                    view.model = Some("gpt-6.1-sol".into());
+                    view.settings.model = Some("gpt-6.1-sol".into());
                     view.settings.effort = Some("xhigh".into());
                     view.catalog = vec![Model {
                         alias_target: None,

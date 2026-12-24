@@ -1,10 +1,12 @@
 //! A visible file owns one event listener and one coalescing refresh loop.
 use super::*;
+use futures::future::{Either, select};
+use std::pin::pin;
 use std::{cell::Cell, rc::Rc};
 use vorkspace_macos::events::FileWatch;
 
 pub(super) struct Watch {
-    wake: async_channel::Sender<()>,
+    pub(super) wake: async_channel::Sender<()>,
     check_assets: Rc<Cell<bool>>,
     _task: Task<()>,
 }
@@ -65,16 +67,23 @@ impl Watch {
                 {
                     break;
                 }
-                // Editors and agents often truncate, write, then rename. Give
-                // a burst time to settle, but keep up with continuous writes.
-                for _ in 0..4 {
+                // Debounce truncate/write/rename bursts. A focus check or explicit
+                // reload can arrive *during* the delay and must preempt it.
+                'debounce: for _ in 0..4 {
                     if requested.get() {
                         break;
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(64))
-                        .await;
-                    if events.try_recv().is_err() {
+                    let mut delay = cx.background_executor().timer(Duration::from_millis(64));
+                    let mut changed = false;
+                    while let Either::Right((event, _)) =
+                        select(&mut delay, pin!(events.recv())).await
+                    {
+                        if event.is_err() || requested.get() {
+                            break 'debounce;
+                        }
+                        changed = true;
+                    }
+                    if !changed {
                         break;
                     }
                 }

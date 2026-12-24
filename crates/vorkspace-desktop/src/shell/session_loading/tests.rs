@@ -9,14 +9,14 @@ fn a_title_change_updates_the_catalog_without_revisiting_chat_visibility() {
     let before = window
         .update(cx, |shell, _, cx| {
             shell.sessions[&id].update(cx, |view, cx| view.rename("New title".into(), cx));
-            shell.history_clock
+            shell.session_history.clock
         })
         .unwrap();
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
             assert_eq!(shell.session_summary(id, cx).unwrap().title, "New title");
-            assert_eq!(shell.history_clock, before);
+            assert_eq!(shell.session_history.clock, before);
         })
         .unwrap();
 }
@@ -110,7 +110,7 @@ fn restoring_large_history_materializes_only_visible_chats() {
     });
     window
         .update(cx, |shell, window, cx| {
-            assert_eq!(shell.directory.read(cx).rows.len(), 1200);
+            assert_eq!(shell.directory.summaries().len(), 1200);
             assert_eq!(shell.sessions.len(), 1);
             assert_eq!(shell.session_marks.len(), 1);
             assert_eq!(shell.tab_marks.len(), 1);
@@ -171,8 +171,7 @@ fn inactive_history_cache_has_a_count_bound_and_reopens_evicted_history() {
             for summary in summaries {
                 let id = summary.id;
                 shell.add(summary, cx);
-                shell.history_clock += 1;
-                shell.history_recency.insert(id, shell.history_clock);
+                shell.session_history.record_visible(id);
                 shell.sessions[&id].update(cx, |view, cx| view.load(cx));
             }
             ids
@@ -181,9 +180,9 @@ fn inactive_history_cache_has_a_count_bound_and_reopens_evicted_history() {
     cx.run_until_parked();
     window
         .update(cx, |shell, window, cx| {
-            let before = shell.history_clock;
+            let before = shell.session_history.clock;
             shell.update_chat_visibility(cx);
-            assert_eq!(shell.history_clock, before);
+            assert_eq!(shell.session_history.clock, before);
             assert_eq!(shell.workspace.active, Some(active));
             let retained = ids
                 .iter()

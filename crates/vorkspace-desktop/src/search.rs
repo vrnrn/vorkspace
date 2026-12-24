@@ -12,11 +12,11 @@ use std::{
     },
     time::Duration,
 };
+use vorkspace_core::store::{Database, locked};
 use vorkspace_core::{
     search::{self, Hit, Scope, Target},
     store::Session,
 };
-use vorkspace_runtime::runtime::{Database, locked};
 use vorkspace_ui::theme::*;
 use vorkui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,

@@ -18,15 +18,8 @@ impl Drop for ProjectDeleteLease {
 }
 
 impl Shell {
-    fn project_session_scope(&self, path: &str, cx: &App) -> Result<Vec<i64>, String> {
-        session_ids(
-            path,
-            self.directory
-                .read(cx)
-                .rows
-                .values()
-                .map(|row| &row.summary),
-        )
+    fn project_session_scope(&self, path: &str) -> Result<Vec<i64>, String> {
+        session_ids(path, self.directory.summaries())
     }
     pub(super) fn finish_project_creation(&mut self, key: &str) {
         if let Some(count) = self.pending_project_creations.get_mut(key) {
@@ -128,8 +121,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = vorkspace_core::files::path_key(path);
-        let busy = self.directory.read(cx).rows.values().any(|row| {
-            within(&row.summary.cwd, path) && self.session_metadata(row.summary.id, cx).busy
+        let busy = self.directory.summaries().any(|summary| {
+            within(&summary.cwd, path) && self.session_metadata(summary.id, cx).busy
         });
         if busy {
             self.error =
@@ -155,7 +148,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ids = match self.project_session_scope(&path, cx).and_then(|ids| {
+        let ids = match self.project_session_scope(&path).and_then(|ids| {
             self.project_delete_guard(&path, &ids, cx)?;
             Ok(ids)
         }) {
@@ -198,7 +191,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.project_session_scope(&path, cx)? != ids {
+        if self.project_session_scope(&path)? != ids {
             return Err(
                 "Conversations changed after confirmation. Review them and try again.".into(),
             );

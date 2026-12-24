@@ -32,15 +32,7 @@ impl Registry {
     ) -> Result<Vec<vorkspace_core::store::Session>, String> {
         let mut sessions = db.sessions()?;
         let roster = vorkspace_core::bot::Roster::load(db)?;
-        let internal: HashSet<_> = roster
-            .hidden_sessions
-            .into_iter()
-            .chain(roster.bots.iter().flat_map(|bot| {
-                bot.session_id
-                    .into_iter()
-                    .chain(bot.habit_sessions.iter().copied())
-            }))
-            .collect();
+        let internal: HashSet<_> = roster.internal_session_ids().collect();
         let pending = self.0.lock().unwrap();
         sessions.retain(|session| {
             !pending.contains_key(&session.id) && !internal.contains(&session.id)

@@ -5,7 +5,7 @@ use crate::notifications::approvals::{InputKind, PendingInput};
 
 impl Conversation {
     pub(crate) fn notification_was_cancelled(&self) -> bool {
-        self.notification_cancelled
+        self.turn.notification_cancelled
     }
     #[cfg(test)]
     pub(crate) fn request_approval_for_test(&mut self, id: &str, title: &str) {
@@ -68,18 +68,7 @@ impl Conversation {
         {
             return false;
         }
-        let Some(controls) = &self.controls else {
-            self.status = "The provider is no longer waiting for this approval".into();
-            cx.notify();
-            return false;
-        };
-        if controls
-            .send(Control {
-                id: request_id.to_owned(),
-                decision,
-            })
-            .is_err()
-        {
+        if !self.turn.send(request_id.to_owned(), decision) {
             self.status = "The provider is no longer waiting for this approval".into();
             cx.notify();
             return false;

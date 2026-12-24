@@ -3,47 +3,6 @@ use super::*;
 use vorkspace_ui::radius;
 
 impl Conversation {
-    pub(crate) fn owns_running_turn(&self, token: &vorkspace_core::process::TurnToken) -> bool {
-        self.responding() && token.matches(&self.cancel)
-    }
-
-    pub(crate) fn stop_running_turn(
-        &mut self,
-        token: &vorkspace_core::process::TurnToken,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.owns_running_turn(token) {
-            return false;
-        }
-        self.stop(cx);
-        true
-    }
-
-    /// `Session: Stop` on Escape: cancels a running turn.
-    pub(crate) fn stop_if_busy(&mut self, cx: &mut Context<Self>) {
-        if self.responding() {
-            self.stop(cx);
-        }
-    }
-    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
-        if !self.responding() {
-            return;
-        }
-        self.turn_state = TurnState::Stopping;
-        self.notification_cancelled = true;
-        self.cancel.store(true, Ordering::Release);
-        if !turn_driver::stop_remote(&self.store, self.summary.id, &(&self.cancel).into(), cx) {
-            self.input_ready = false;
-            self.approvals.clear();
-            self.questions.clear();
-            self.controls = None;
-            self.transcript
-                .update(cx, |view, cx| view.stop_streaming(cx));
-        }
-        self.status = "Stopping…".into();
-        cx.emit(SessionChanged::Turn);
-        cx.notify();
-    }
     // The composer in the inset layout: a frosted, rounded box holding the
     // field and its toolbar, with the workspace bar sitting under it.
     pub(super) fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

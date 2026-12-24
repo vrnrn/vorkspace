@@ -1,5 +1,6 @@
 use super::*;
 use bot::memory;
+use std::rc::Rc;
 use vorkspace_ui::radius;
 
 /// A line is meaningful only within its Bot and source file. The core's unique
@@ -26,83 +27,110 @@ impl MemoryTarget {
         )
     }
 }
-#[derive(Clone)]
 pub(super) struct MemoryEditor {
     pub target: MemoryTarget,
     pub key: String,
+    _subscriptions: [Subscription; 2],
 }
-#[derive(Clone)]
 pub(super) struct MemoryTopic {
     pub name: String,
     pub text: Option<String>,
     pub error: Option<String>,
 }
+
+#[derive(Default)]
+pub(super) struct MemorySettings {
+    pub(super) editor: Option<MemoryEditor>,
+    pub(super) topics: Vec<MemoryTopic>,
+    pub(super) loading: bool,
+    load_error: Option<String>,
+    editor_revision: u64,
+    // Writes own their original Bot and source until they finish, even when
+    // their editor has been replaced or the settings move to another Bot.
+    pending: HashSet<MemoryTarget>,
+}
+
+impl MemorySettings {
+    pub(super) fn reset_view(&mut self) {
+        self.editor = None;
+        self.topics.clear();
+        self.loading = false;
+        self.load_error = None;
+    }
+
+    pub(super) fn start_loading(&mut self) {
+        self.loading = true;
+        self.load_error = None;
+    }
+
+    pub(super) fn finish_loading(&mut self, result: Option<Result<Vec<MemoryTopic>, String>>) {
+        self.loading = false;
+        match result {
+            Some(Ok(mut topics)) => {
+                for topic in &mut topics {
+                    if topic.error.is_some() {
+                        topic.text = self
+                            .topics
+                            .iter_mut()
+                            .find(|old| old.name == topic.name)
+                            .and_then(|old| old.text.take());
+                    }
+                }
+                self.topics = topics;
+                self.load_error = None;
+            }
+            // Retain the last successful view when a source is unavailable.
+            Some(Err(error)) => self.load_error = Some(error),
+            None => (),
+        }
+    }
+
+    fn editor_key(&mut self, target: &MemoryTarget) -> String {
+        self.editor_revision += 1;
+        format!("memory-edit:{}:{}", target.key(), self.editor_revision)
+    }
+}
+
 fn visible_facts(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .filter(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
 }
 impl Bots {
-    pub(super) fn publish_memory_topics(&mut self, result: Result<Vec<MemoryTopic>, String>) {
-        match result {
-            Ok(mut topics) => {
-                for topic in &mut topics {
-                    if topic.error.is_some() {
-                        topic.text = self
-                            .memory_topics
-                            .iter()
-                            .find(|old| old.name == topic.name)
-                            .and_then(|old| old.text.clone());
-                    }
-                }
-                self.memory_topics = topics;
-                self.memory_load_error = None;
-            }
-            // Retain the last successful view when a source is unavailable.
-            Err(error) => self.memory_load_error = Some(error),
-        }
-    }
     pub(super) fn memory_page(
-        &mut self,
+        &self,
         bot: &Bot,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let files = self.files.clone();
-        let topics = self.memory_topics.clone();
+        let files = self.files.as_ref();
+        let editor = self
+            .memory
+            .editor
+            .as_ref()
+            .filter(|editor| editor.target.bot == bot.id);
         let mut rows = Vec::new();
         let mut editor_shown = false;
-        if let Some(files) = &files {
-            let root_rows =
-                self.memory_facts(bot, None, &files.memory, &mut editor_shown, window, cx);
-            if !root_rows.is_empty()
-                || self
-                    .memory_editor
-                    .as_ref()
-                    .is_some_and(|e| e.target.bot == bot.id && e.target.topic.is_none())
-            {
+        if let Some(files) = files {
+            let root_rows = self.memory_facts(bot, None, &files.memory, &mut editor_shown, cx);
+            if !root_rows.is_empty() || editor.is_some_and(|e| e.target.topic.is_none()) {
                 rows.push(Self::memory_heading("Root memory"));
-                if let Some(editor) = self
-                    .memory_editor
-                    .clone()
-                    .filter(|e| e.target.bot == bot.id && e.target.original.is_none())
-                {
-                    rows.push(self.render_memory_editor(&editor, window, cx));
+                if let Some(editor) = editor.filter(|e| e.target.original.is_none()) {
+                    rows.push(self.render_memory_editor(editor, cx));
                     editor_shown = true;
                 }
                 rows.extend(root_rows);
             }
-            for topic in topics {
+            for topic in &self.memory.topics {
                 let facts = self.memory_facts(
                     bot,
                     Some(&topic.name),
                     topic.text.as_deref().unwrap_or_default(),
                     &mut editor_shown,
-                    window,
                     cx,
                 );
                 if !facts.is_empty() || topic.error.is_some() {
                     rows.push(Self::memory_heading(&topic.name));
-                    if let Some(error) = topic.error {
+                    if let Some(error) = &topic.error {
                         rows.push(
                             div()
                                 .id(SharedString::from(format!(
@@ -122,20 +150,15 @@ impl Bots {
         }
         // A concurrent CLI change may remove the original line or entire topic.
         // Keep the user's draft visible; edit_line will reject a stale save.
-        if !editor_shown
-            && let Some(editor) = self
-                .memory_editor
-                .clone()
-                .filter(|e| e.target.bot == bot.id)
-        {
+        if !editor_shown && let Some(editor) = editor {
             rows.push(Self::memory_heading(
                 editor.target.topic.as_deref().unwrap_or("Root memory"),
             ));
-            rows.push(self.render_memory_editor(&editor, window, cx));
+            rows.push(self.render_memory_editor(editor, cx));
         }
         let empty = rows.is_empty();
-        let failed = self.memory_load_error.is_some();
-        let gauge = files.as_ref().map(|files| {
+        let failed = self.memory.load_error.is_some();
+        let gauge = files.map(|files| {
             let loaded = memory::within_budget(&files.memory);
             let lines = loaded.lines().count();
             let dropped = files.memory.lines().count().saturating_sub(lines);
@@ -215,10 +238,7 @@ impl Bots {
             .flex_col()
             .child(
                 Self::settings_page_header("Memory").when(files.is_some(), |d| {
-                    let adding = self
-                        .memory_editor
-                        .as_ref()
-                        .is_some_and(|e| e.target.original.is_none());
+                    let adding = editor.is_some_and(|e| e.target.original.is_none());
                     d.child(
                         // Worded like Habits' New habit, its sibling page.
                         panels::button("bot-add-memory", "Add memory")
@@ -228,7 +248,8 @@ impl Bots {
                             let id = bot.id.clone();
                             move |this, _, window, cx| {
                                 if this
-                                    .memory_editor
+                                    .memory
+                                    .editor
                                     .as_ref()
                                     .is_some_and(|e| e.target.original.is_none())
                                 {
@@ -259,20 +280,20 @@ impl Bots {
                     .flex()
                     .flex_col()
                     .gap_px()
-                    .when(self.memory_loading || (files.is_none() && !failed), |d| {
+                    .when(self.memory.loading || (files.is_none() && !failed), |d| {
                         d.child(Self::memory_status(
                             if empty { "Loading…" } else { "Refreshing…" },
                             "bot-memory-loading",
                         ))
                     })
-                    .when_some(self.memory_load_error.clone(), |d, error| {
+                    .when_some(self.memory.load_error.as_deref(), |d, error| {
                         d.child(Self::memory_status(
                             &format!("Could not load memory: {error}"),
                             "bot-memory-load-error",
                         ))
                     })
                     .when(
-                        failed || self.memory_topics.iter().any(|t| t.error.is_some()),
+                        failed || self.memory.topics.iter().any(|t| t.error.is_some()),
                         |d| {
                             d.child(
                                 panels::button("bot-memory-retry", "Retry loading memory")
@@ -285,7 +306,7 @@ impl Bots {
                         },
                     )
                     .when(
-                        files.is_some() && empty && !self.memory_loading && !failed,
+                        files.is_some() && empty && !self.memory.loading && !failed,
                         |d| {
                             d.child(
                                 div()
@@ -353,12 +374,7 @@ impl Bots {
         if self.active.as_deref() != Some(&target.bot) {
             return;
         }
-        self.memory_editor_revision += 1;
-        let key = format!(
-            "memory-edit:{}:{}",
-            target.key(),
-            self.memory_editor_revision
-        );
+        let key = self.memory.editor_key(&target);
         let field = self.field(
             &key,
             if target.original.is_some() {
@@ -374,36 +390,29 @@ impl Bots {
             false,
             cx,
         );
-        self.memory_editor = Some(MemoryEditor { target, key });
+        field.update(cx, |f, cx| {
+            f.set_placeholder("Something it should remember", cx)
+        });
+        let submitted_key = key.clone();
+        let submit = cx.subscribe(&field, move |this, _, _: &input::Submitted, cx| {
+            this.commit_memory_input(&submitted_key, false, cx)
+        });
+        let blurred_key = key.clone();
+        let blur = cx.on_blur(&field.focus_handle(cx), window, move |this, _, cx| {
+            this.commit_memory_input(&blurred_key, true, cx)
+        });
+        self.memory.editor = Some(MemoryEditor {
+            target,
+            key,
+            _subscriptions: [submit, blur],
+        });
         self.error = None;
         window.focus(&field.focus_handle(cx), cx);
         cx.notify();
     }
-    fn render_memory_editor(
-        &mut self,
-        state: &MemoryEditor,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_memory_editor(&self, state: &MemoryEditor, cx: &mut Context<Self>) -> AnyElement {
         let key = &state.key;
         let editor = self.fields[key].clone();
-        editor.update(cx, |f, cx| {
-            f.set_placeholder("Something it should remember", cx)
-        });
-        if self.field_blurs.insert(editor.entity_id()) {
-            let key = key.clone();
-            self.observations.push(
-                cx.subscribe(&editor, move |this, _, _: &input::Submitted, cx| {
-                    this.commit_memory_input(&key, false, cx)
-                }),
-            );
-            let key = state.key.clone();
-            self.observations.push(cx.on_blur(
-                &editor.focus_handle(cx),
-                window,
-                move |this, _, cx| this.commit_memory_input(&key, true, cx),
-            ));
-        }
         div()
             .id(SharedString::from(format!("memory-editor-{key}")))
             .debug_selector(|| "bot-memory-editor".into())
@@ -427,9 +436,9 @@ impl Bots {
                 let key = key.clone();
                 move |this, event: &vorkui::KeyDownEvent, _, cx| {
                     if event.keystroke.key == "escape"
-                        && this.memory_editor.as_ref().is_some_and(|e| e.key == key)
+                        && this.memory.editor.as_ref().is_some_and(|e| e.key == key)
                     {
-                        this.memory_editor = None;
+                        this.memory.editor = None;
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -438,12 +447,11 @@ impl Bots {
             .into_any_element()
     }
     fn memory_facts(
-        &mut self,
+        &self,
         bot: &Bot,
         topic: Option<&str>,
         text: &str,
         editor_shown: &mut bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut result = Vec::new();
@@ -454,9 +462,9 @@ impl Bots {
                 original: Some(line.into()),
             };
             let row_key = format!("{}:{index}", target.key());
-            if let Some(editor) = self.memory_editor.clone().filter(|e| e.target == target) {
+            if let Some(editor) = self.memory.editor.as_ref().filter(|e| e.target == target) {
                 if !*editor_shown {
-                    result.push(self.render_memory_editor(&editor, window, cx));
+                    result.push(self.render_memory_editor(editor, cx));
                     *editor_shown = true;
                 }
                 continue;
@@ -469,8 +477,8 @@ impl Bots {
                 .get(..10)
                 .and_then(|day| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
                 .map(|day| day.format("%b %-d").to_string());
-            let edit = target.clone();
-            let remove = target.clone();
+            let edit = Rc::new(target);
+            let remove = edit.clone();
             let edit_button = edit.clone();
             result.push(
                 div()
@@ -529,7 +537,7 @@ impl Bots {
                                 if struck {
                                     return;
                                 }
-                                this.begin_memory_editor(edit.clone(), window, cx);
+                                this.begin_memory_editor(edit.as_ref().clone(), window, cx);
                             })),
                     )
                     .child(
@@ -550,7 +558,7 @@ impl Bots {
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {
                                             this.begin_memory_editor(
-                                                edit_button.clone(),
+                                                edit_button.as_ref().clone(),
                                                 window,
                                                 cx,
                                             );
@@ -565,7 +573,7 @@ impl Bots {
                                         move || format!("memory-forget-{key}")
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.forget_memory_fact(remove.clone(), cx)
+                                        this.forget_memory_fact(remove.as_ref().clone(), cx)
                                     })),
                             ),
                     )
@@ -576,8 +584,9 @@ impl Bots {
     }
     pub(super) fn commit_memory_input(&mut self, key: &str, close: bool, cx: &mut Context<Self>) {
         let Some(editor) = self
-            .memory_editor
-            .clone()
+            .memory
+            .editor
+            .as_ref()
             .filter(|e| e.key == key && self.active.as_deref() == Some(&e.target.bot))
         else {
             return;
@@ -588,12 +597,13 @@ impl Bots {
             .collect::<Vec<_>>()
             .join(" ");
         if text.is_empty() {
-            self.memory_editor = None;
+            self.memory.editor = None;
             cx.notify();
             return;
         }
         let target = editor.target.clone();
-        if !self.memory_pending.insert(target.clone()) {
+        let key = key.to_string();
+        if !self.memory.pending.insert(target.clone()) {
             return;
         }
         let (root, submitted, edited) = (self.root.clone(), text.clone(), target.clone());
@@ -611,16 +621,17 @@ impl Bots {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.memory_pending.remove(&target);
+                this.memory.pending.remove(&target);
                 let current = this.active.as_deref() == Some(&target.bot)
                     && this
-                        .memory_editor
+                        .memory
+                        .editor
                         .as_ref()
-                        .is_some_and(|e| e.key == editor.key && e.target == target);
+                        .is_some_and(|e| e.key == key && e.target == target);
                 match result {
                     Ok(entry) => {
                         if current {
-                            let field = this.fields[&editor.key].clone();
+                            let field = this.fields[&key].clone();
                             let unchanged = field
                                 .read(cx)
                                 .content
@@ -630,12 +641,12 @@ impl Bots {
                                 == text;
                             if unchanged {
                                 if target.original.is_some() || close {
-                                    this.memory_editor = None;
+                                    this.memory.editor = None;
                                 } else {
                                     field.update(cx, |f, cx| f.set_text(String::new(), cx));
                                 }
                             } else if target.original.is_some()
-                                && let Some(editor) = &mut this.memory_editor
+                                && let Some(editor) = &mut this.memory.editor
                             {
                                 // A newer draft still edits this source, now against the
                                 // line just saved instead of its superseded original.
@@ -658,7 +669,7 @@ impl Bots {
     }
     fn forget_memory_fact(&mut self, target: MemoryTarget, cx: &mut Context<Self>) {
         if self.active.as_deref() != Some(&target.bot)
-            || !self.memory_pending.insert(target.clone())
+            || !self.memory.pending.insert(target.clone())
         {
             return;
         }
@@ -679,7 +690,7 @@ impl Bots {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.memory_pending.remove(&target);
+                this.memory.pending.remove(&target);
                 match result {
                     Ok(()) => this.reload_files(&target.bot, cx),
                     Err(error) => {

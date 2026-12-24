@@ -36,9 +36,8 @@ mod visuals;
 use crate::markdown::{self, Fence, MarkdownRow, Part};
 use crate::popover::{Anchor, AnchorSlot, Side, popover};
 use crate::response_actions::{self, Request as ResponseRequest};
-use crate::syntax::{HighlightedDocument, MAX_SOURCE_BYTES};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     sync::Arc,
 };
 use vorkspace_core::tool::{ToolCall, ToolState};
@@ -410,15 +409,8 @@ pub(crate) struct TranscriptView {
     chat_layout: bool,
     anchor_prompts: bool,
     search_match: Option<(usize, String)>,
-    highlights: HashMap<u64, Option<HighlightedDocument>>,
-    highlight_prefix: Option<Arc<Fence>>,
-    highlight_cursor: Option<crate::syntax::HighlightStream>,
-    highlighting: HashSet<u64>,
-    highlight_queue: VecDeque<Arc<Fence>>,
-    highlight_active: bool,
-    highlight_epoch: u64,
-    highlight_order: VecDeque<(u64, usize)>,
-    highlight_bytes: usize,
+    highlights: highlights::Highlights,
+    source_revision: u64,
     copied: Option<u64>,
     copied_response: Option<(usize, Instant)>,
     action_anchors: HashMap<(usize, &'static str), AnchorSlot>,
@@ -712,15 +704,8 @@ impl TranscriptView {
             chat_layout: true,
             anchor_prompts: true,
             search_match: None,
-            highlights: HashMap::new(),
-            highlighting: HashSet::new(),
-            highlight_queue: VecDeque::new(),
-            highlight_active: false,
-            highlight_prefix: None,
-            highlight_cursor: None,
-            highlight_epoch: 0,
-            highlight_order: VecDeque::new(),
-            highlight_bytes: 0,
+            highlights: highlights::Highlights::default(),
+            source_revision: 0,
             copied: None,
             copied_response: None,
             action_anchors: HashMap::new(),
@@ -828,7 +813,7 @@ impl TranscriptView {
         }
         self.visible = visible;
         if !visible {
-            self.pause_highlights();
+            self.highlights.pause();
         }
         self.sync_streaming_clock(cx);
         if visible {

@@ -38,9 +38,9 @@ pub(crate) struct AppCore {
     last_layout: Option<Arc<String>>,
 }
 
-/// Isolated stores in tests have independent service lifetimes.
+/// Keep application services alive through quit, including independent test stores.
 #[derive(Default)]
-struct Installed(HashMap<usize, Entity<AppCore>>);
+struct Installed(Vec<Entity<AppCore>>);
 impl vorkui::Global for Installed {}
 
 pub(crate) fn bot_write_barriers(cx: &mut App) -> Vec<async_channel::Receiver<()>> {
@@ -49,7 +49,7 @@ pub(crate) fn bot_write_barriers(cx: &mut App) -> Vec<async_channel::Receiver<()
         .map(|installed| {
             installed
                 .0
-                .values()
+                .iter()
                 .map(|core| core.read(cx).bot_roster.clone())
                 .collect::<Vec<_>>()
         })
@@ -60,32 +60,12 @@ pub(crate) fn bot_write_barriers(cx: &mut App) -> Vec<async_channel::Receiver<()
         .collect()
 }
 
-fn store_key(store: &Database) -> usize {
-    Arc::as_ptr(store) as *const () as usize
-}
-
 impl AppCore {
-    /// The application's core, created on first use from saved definitions.
-    pub(crate) fn get(store: &Database, cx: &mut App) -> Entity<AppCore> {
-        let key = store_key(store);
-        if let Some(core) = cx.try_global::<Installed>().and_then(|i| i.0.get(&key)) {
-            return core.clone();
-        }
-        let prepared = locked(store)
-            .map(|db| PreparedCore::read(&db))
-            .unwrap_or_default();
-        Self::install(store, prepared, cx)
-    }
-
     pub(crate) fn install(
         store: &Database,
         prepared: PreparedCore,
         cx: &mut App,
     ) -> Entity<AppCore> {
-        let key = store_key(store);
-        if let Some(core) = cx.try_global::<Installed>().and_then(|i| i.0.get(&key)) {
-            return core.clone();
-        }
         let PreparedCore { roster } = prepared;
         let writes = Arc::new(SettingsWrites::default());
         let quit_writes = writes.clone();
@@ -119,7 +99,7 @@ impl AppCore {
             shell: None,
             last_layout: None,
         });
-        cx.default_global::<Installed>().0.insert(key, core.clone());
+        cx.default_global::<Installed>().0.push(core.clone());
         core
     }
 
@@ -144,10 +124,10 @@ impl Shell {
         false
     }
 
-    pub(super) fn adopt_app_core(&mut self, core: Entity<AppCore>, cx: &mut Context<Self>) {
+    pub(super) fn bind_app_core(&self, cx: &mut Context<Self>) {
         let me = cx.weak_entity();
-        core.update(cx, |core, _| core.shell = Some(me));
-        let release = core.downgrade();
+        self.app_core.update(cx, |core, _| core.shell = Some(me));
+        let release = self.app_core.downgrade();
         cx.on_release(move |_, cx| {
             let _ = release.update(cx, |core, _| {
                 core.shell = None;
@@ -155,6 +135,5 @@ impl Shell {
             });
         })
         .detach();
-        self.app_core = Some(core);
     }
 }

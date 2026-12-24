@@ -39,16 +39,16 @@ use crate::{
 };
 #[cfg(test)]
 use std::path::Path;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use vorkspace_core::{
     agent::{AccessMode, Approval, Control, Decision, Settings},
     catalog::{self, Model, ModelRows},
 };
-use vorkspace_core::{provider::Kind, store::Session};
-use vorkspace_runtime::runtime::{Database, TurnOutcome, locked};
+use vorkspace_core::{
+    provider::Kind,
+    store::{Database, Session, locked},
+};
+use vorkspace_runtime::runtime::TurnOutcome;
 use vorkspace_ui::clock::Instant;
 use vorkspace_ui::{composer_motion::ComposerMotion, theme::*};
 use vorkui::{
@@ -126,8 +126,9 @@ pub(crate) enum SessionChanged {
     Loaded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TurnState {
+    #[default]
     Idle,
     Running,
     Reconnecting,
@@ -164,8 +165,6 @@ pub(crate) struct Conversation {
     _draft_quit: Subscription,
     _input_focus: Option<[Subscription; 2]>,
     draft_has_value: bool,
-    input_ready: bool,
-    turn_access: Option<AccessMode>,
     attachments: Vec<std::path::PathBuf>,
     pending_attachments: Vec<std::path::PathBuf>,
     attaching: bool,
@@ -185,12 +184,11 @@ pub(crate) struct Conversation {
     loaded_history_revision: Option<i64>,
     pending_search: Option<(usize, String)>,
     history_read: history::ReadState,
-    turn_state: TurnState,
-    notification_cancelled: bool,
+    turn: turn_flow::Turn,
     /// The store's saved-draft flag, until the conversation loads its own.
     pub(crate) draft_hint: bool,
-    /// The provider model for the next turn; `None` uses its configured default.
-    model: Option<String>,
+    /// Provisional selection before adopting saved preferences.
+    initial_model: Option<String>,
     resolved_model: Option<String>,
     pub(crate) settings: Settings,
     pub(crate) submission_generation: u64,
@@ -204,7 +202,6 @@ pub(crate) struct Conversation {
         Entity<crate::composer::questions::QuestionCard>,
         Vec<Subscription>,
     )>,
-    controls: Option<std::sync::mpsc::Sender<Control>>,
     context: Option<vorkspace_core::context::Usage>,
     context_hovered: bool,
     menu: Option<OpenMenu>,
@@ -222,7 +219,6 @@ pub(crate) struct Conversation {
     // A split or review pane sits beside this chat; only then does a narrow
     // pane rest the composer where it docks.
     beside_pane: bool,
-    cancel: Arc<AtomicBool>,
     /// Failed fresh app installations must not leave detached settings writes.
     settings_write: Option<async_channel::Receiver<Result<(), String>>>,
     _submission: Subscription,
@@ -264,7 +260,7 @@ impl Conversation {
     }
     fn can_answer(&self) -> bool {
         !matches!(
-            self.turn_state,
+            self.turn.state,
             TurnState::Stopping | TurnState::Reconnecting
         )
     }
@@ -272,28 +268,28 @@ impl Conversation {
         !self.is_stopping() && (!self.approvals.is_empty() || !self.questions.is_empty())
     }
     pub(crate) fn is_stopping(&self) -> bool {
-        self.turn_state == TurnState::Stopping
+        self.turn.state == TurnState::Stopping
     }
     pub(crate) fn responding(&self) -> bool {
         matches!(
-            self.turn_state,
+            self.turn.state,
             TurnState::Running | TurnState::Reconnecting
         )
     }
     pub(crate) fn turn_in_flight(&self) -> bool {
-        self.responding() || self.is_stopping() || self.turn_state == TurnState::CheckingOutcome
+        self.responding() || self.is_stopping() || self.turn.state == TurnState::CheckingOutcome
     }
     pub(crate) fn turn_state(&self) -> TurnState {
-        self.turn_state
+        self.turn.state
     }
     #[cfg(test)]
     pub(crate) fn set_running_for_test(&mut self, running: bool) {
-        self.turn_access = running.then_some(if self.settings.plan {
+        self.turn.access = running.then_some(if self.settings.plan {
             AccessMode::ReadOnly
         } else {
             self.settings.access
         });
-        self.turn_state = if running {
+        self.turn.state = if running {
             TurnState::Running
         } else {
             TurnState::Idle
@@ -386,8 +382,6 @@ impl Conversation {
             _draft_quit: draft_quit,
             _input_focus: None,
             draft_has_value: false,
-            input_ready: false,
-            turn_access: None,
             attachments: Vec::new(),
             pending_attachments: Vec::new(),
             attaching: false,
@@ -407,10 +401,9 @@ impl Conversation {
             loaded_history_revision: None,
             pending_search: None,
             history_read: Default::default(),
-            turn_state: TurnState::Idle,
-            notification_cancelled: false,
+            turn: Default::default(),
             draft_hint: false,
-            model: std::env::var(format!(
+            initial_model: std::env::var(format!(
                 "VORKSPACE_{}_MODEL",
                 summary.provider.to_uppercase()
             ))
@@ -427,7 +420,6 @@ impl Conversation {
             approvals: Default::default(),
             approval_ui: Default::default(),
             questions: Default::default(),
-            controls: None,
             context: None,
             context_hovered: false,
             menu: None,
@@ -442,7 +434,6 @@ impl Conversation {
             narrow: false,
             short: false,
             beside_pane: false,
-            cancel: Arc::new(AtomicBool::new(false)),
             _submission: submission,
             response_events: None,
             response_menu: None,

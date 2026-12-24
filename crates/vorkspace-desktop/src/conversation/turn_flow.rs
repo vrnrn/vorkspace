@@ -1,6 +1,79 @@
 //! Submitting prompts and receiving a turn's updates.
 use super::*;
-use vorkspace_core::agent::LiveInput;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::Sender,
+};
+use vorkspace_core::{agent::LiveInput, process::TurnToken};
+
+#[derive(Default)]
+pub(super) struct Turn {
+    pub(super) state: TurnState,
+    pub(super) access: Option<AccessMode>,
+    pub(super) notification_cancelled: bool,
+    connection: Option<Connection>,
+}
+
+// This is the view's connection to an admitted turn. Admission itself can
+// outlive the view. Input readiness only has meaning while connected.
+pub(super) struct Connection {
+    sender: Sender<Control>,
+    cancel: Arc<AtomicBool>,
+    ready: bool,
+}
+
+impl Connection {
+    pub(super) fn new(sender: Sender<Control>, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            sender,
+            cancel,
+            ready: false,
+        }
+    }
+}
+
+impl Turn {
+    pub(super) fn connected(&self) -> bool {
+        self.connection.is_some()
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| connection.ready)
+    }
+
+    pub(super) fn set_ready(&mut self, ready: bool) {
+        if let Some(connection) = &mut self.connection {
+            connection.ready = ready;
+        }
+    }
+
+    pub(super) fn send(&self, id: String, decision: Decision) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|connection| connection.sender.send(Control { id, decision }).is_ok())
+    }
+
+    pub(super) fn stop_failed(&mut self) -> bool {
+        if self.state != TurnState::Stopping {
+            return false;
+        }
+        if let Some(connection) = &self.connection {
+            connection.cancel.store(false, Ordering::Release);
+        }
+        self.state = TurnState::Running;
+        self.notification_cancelled = false;
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn connect_for_test(&mut self, sender: Sender<Control>) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.connection = Some(Connection::new(sender, cancel.clone()));
+        cancel
+    }
+}
 
 enum PromptSource {
     Composer { origin: String, plan: bool },
@@ -9,6 +82,67 @@ enum PromptSource {
     Habit(String),
 }
 impl Conversation {
+    pub(crate) fn owns_running_turn(&self, token: &TurnToken) -> bool {
+        self.responding()
+            && self
+                .turn
+                .connection
+                .as_ref()
+                .is_some_and(|connection| token.matches(&connection.cancel))
+    }
+
+    pub(crate) fn stop_running_turn(&mut self, token: &TurnToken, cx: &mut Context<Self>) -> bool {
+        if !self.owns_running_turn(token) {
+            return false;
+        }
+        self.stop(cx);
+        true
+    }
+
+    /// `Session: Stop` on Escape cancels a running turn.
+    pub(crate) fn stop_if_busy(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
+    }
+
+    pub(super) fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.responding() {
+            return;
+        }
+        self.turn.state = TurnState::Stopping;
+        self.turn.notification_cancelled = true;
+        let remote = self.turn.connection.as_ref().is_some_and(|connection| {
+            connection.cancel.store(true, Ordering::Release);
+            turn_driver::stop_remote(
+                &self.store,
+                self.summary.id,
+                &(&connection.cancel).into(),
+                cx,
+            )
+        });
+        if !remote {
+            self.turn.connection = None;
+            self.approvals.clear();
+            self.questions.clear();
+            self.transcript
+                .update(cx, |view, cx| view.stop_streaming(cx));
+        }
+        self.status = "Stopping…".into();
+        cx.emit(SessionChanged::Turn);
+        cx.notify();
+    }
+
+    pub(super) fn connect_turn(
+        &mut self,
+        connection: Connection,
+        access: Option<AccessMode>,
+        cx: &mut Context<Self>,
+    ) {
+        self.turn.connection = Some(connection);
+        self.turn.access = access;
+        cx.emit(SessionChanged::Turn);
+        cx.notify();
+    }
+
     pub(super) fn execution_provider(&self) -> Result<Kind, String> {
         Kind::require(&self.summary.provider)
     }
@@ -79,7 +213,7 @@ impl Conversation {
     }
 
     fn live_delivery_available(&self, kind: Kind, cx: &vorkui::App) -> Result<(), &'static str> {
-        if self.turn_state == TurnState::CheckingOutcome {
+        if self.turn.state == TurnState::CheckingOutcome {
             return Err("Checking the previous turn. Your message is still here.");
         }
         if !kind.supports_live_input() {
@@ -101,7 +235,7 @@ impl Conversation {
         {
             return Err("Answer the open request before sending a message.");
         }
-        if !self.responding() || !self.input_ready || self.controls.is_none() {
+        if !self.responding() || !self.turn.ready() {
             return Err("Waiting for the agent to accept messages.");
         }
         Ok(())
@@ -125,14 +259,7 @@ impl Conversation {
     }
 
     fn offer_live_input(&self, message: LiveInput) -> bool {
-        self.controls.as_ref().is_some_and(|controls| {
-            controls
-                .send(Control {
-                    id: message.id.clone(),
-                    decision: Decision::Send(message),
-                })
-                .is_ok()
-        })
+        self.turn.send(message.id.clone(), Decision::Send(message))
     }
 
     pub(crate) fn send_peer_prompt(
@@ -283,9 +410,8 @@ impl Conversation {
             "Connecting…"
         }
         .into();
-        self.cancel = admission.cancel_handle();
         let summary = self.summary.clone();
-        let mut settings = self.settings.clone();
+        let mut settings = self.settings_with_model();
         settings.peer_hop = 0;
         let message_id = match source {
             PromptSource::Composer { origin, plan } => {
@@ -308,11 +434,11 @@ impl Conversation {
             PromptSource::Direct => vorkspace_core::session::new_id(),
         };
         self.prepare_turn_settings(&mut settings, &model_label, cx);
-        self.turn_access = Some(if settings.plan {
+        let access = if settings.plan {
             AccessMode::ReadOnly
         } else {
             settings.access
-        });
+        };
         self.approvals.clear();
         self.questions.clear();
         let turn_model_id = settings
@@ -327,7 +453,7 @@ impl Conversation {
             summary.provider_id.clone(),
             turn_model_id,
         );
-        self.controls = Some(admission.launch(
+        let connection = admission.launch(
             vorkspace_runtime::runtime::TurnInput {
                 compact: false,
                 summary,
@@ -338,9 +464,8 @@ impl Conversation {
             projection,
             self.settings_write.take(),
             cx,
-        ));
-        cx.emit(SessionChanged::Turn);
-        cx.notify();
+        );
+        self.connect_turn(connection, Some(access), cx);
     }
 
     fn prepare_turn_settings(
@@ -358,14 +483,13 @@ impl Conversation {
             model_id: self
                 .model_info()
                 .map(|model| model.id.clone())
-                .or(self.model.clone()),
+                .or_else(|| settings.model.clone()),
             started_at: Some(vorkspace_core::time::now_ms()),
             ..Default::default()
         });
         settings.disable_claude_hooks = cx
             .try_global::<vorkspace_ui::preferences::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
-        settings.model = self.model.clone();
     }
 
     #[cfg(test)]
@@ -399,9 +523,9 @@ impl Conversation {
     }
 
     pub(super) fn close_input(&mut self, cx: &mut Context<Self>) {
-        self.turn_access = None;
+        self.turn.access = None;
+        self.turn.connection = None;
         self.composer_draft.tried_send = false;
-        self.input_ready = false;
         if let Some(delivery) = self.bot_ui.peer_delivery.take() {
             let error = if self.status == "Ready" || self.status == "Stopping…" {
                 "The turn ended before the recipient confirmed delivery".into()
@@ -430,12 +554,13 @@ impl Conversation {
             .pending_origin()
             .filter(|id| Some(id.as_str()) != message_id)
             .cloned();
-        self.cancel.store(true, Ordering::Relaxed);
-        self.turn_state = TurnState::CheckingOutcome;
+        if let Some(connection) = &self.turn.connection {
+            connection.cancel.store(true, Ordering::Relaxed);
+        }
+        self.turn.state = TurnState::CheckingOutcome;
         self.close_input(cx);
         self.approvals.clear();
         self.questions.clear();
-        self.controls = None;
         self.status = "Checking the saved outcome…".into();
         self.transcript
             .update(cx, |view, cx| view.streaming(false, cx));
@@ -449,9 +574,10 @@ impl Conversation {
         if !self.summary.has_messages {
             self.composer_motion.capture(self.composer_anchor.get());
         }
-        self.turn_state = TurnState::Running;
-        self.notification_cancelled = false;
-        self.input_ready = false;
+        self.turn = Turn {
+            state: TurnState::Running,
+            ..Default::default()
+        };
         self.summary.updated_at = vorkspace_core::time::now_ms();
         self.transcript.update(cx, |v, cx| v.streaming(true, cx));
         self.summary.has_messages = true;

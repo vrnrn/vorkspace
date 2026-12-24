@@ -164,7 +164,8 @@ fn habit_icon_button(
 }
 impl Bots {
     pub(super) fn attention_views(&self, id: &str, cx: &App) -> Vec<Entity<Conversation>> {
-        self.running
+        self.scheduler
+            .running
             .values()
             .filter(|run| run.bot == id && run.view.read(cx).needs_approval())
             .map(|run| run.view.clone())
@@ -172,7 +173,8 @@ impl Bots {
     }
 
     fn habit_running_since(&self, habit: &Habit) -> Option<u64> {
-        self.running
+        self.scheduler
+            .running
             .values()
             .find(|r| r.habit == habit.id && self.active.as_deref() == Some(r.bot.as_str()))
             .map(|r| r.launched)
@@ -399,19 +401,7 @@ impl Bots {
         let id = id.to_string();
         self.file_work(
             bot,
-            move || {
-                habits::update(&root, &target, |all| {
-                    let h = all
-                        .iter_mut()
-                        .find(|h| h.id == id)
-                        .ok_or("Habit not found")?;
-                    h.enabled = !h.enabled;
-                    if h.enabled {
-                        h.next_run_at = h.schedule.next(now_ms())?;
-                    }
-                    Ok(())
-                })
-            },
+            move || habits::toggle(&root, &target, &id, now_ms()),
             cx,
         );
     }
@@ -715,9 +705,7 @@ impl Bots {
                     }
                 });
             });
-            name.update(cx, |f, _| f.set_max_chars(80));
             instructions.update(cx, |f, _| {
-                f.set_max_chars(4000);
                 f.set_font_size(12.);
                 f.set_line_height(20.);
             });
@@ -736,7 +724,6 @@ impl Bots {
         ] {
             self.field(key, key, text.into(), false, cx);
         }
-        self.fields["habit-time"].update(cx, |f, _| f.set_max_chars(5));
         let ready = !self.habit_ui.saving
             && !self.value("habit-name", cx).trim().is_empty()
             && !self.value("habit-instructions", cx).trim().is_empty();
@@ -1052,18 +1039,8 @@ impl Bots {
         let Some(bot) = self.active.clone() else {
             return;
         };
-        let name = self
-            .value("habit-name", cx)
-            .trim()
-            .chars()
-            .take(80)
-            .collect();
-        let instructions = self
-            .value("habit-instructions", cx)
-            .trim()
-            .chars()
-            .take(4000)
-            .collect();
+        let name = self.value("habit-name", cx);
+        let instructions = self.value("habit-instructions", cx);
         let habit = match Habit::new(name, instructions, self.habit_schedule(cx), now_ms()) {
             Ok(h) => h,
             Err(error) => {
@@ -1077,18 +1054,15 @@ impl Bots {
         let root = self.root.clone();
         let target = bot.clone();
         let revision = self.habit_ui.revision;
-        let work = cx.background_executor().spawn(async move {
-            habits::update(&root, &target, |all| {
-                all.push(habit.clone());
-                Ok(())
-            })
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { habits::add(&root, &target, habit) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.habit_ui.saving = false;
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         this.reload_files(&bot, cx);
                         this.recheck_habits(cx);
                         if this.active.as_deref() == Some(&bot)
@@ -1131,15 +1105,9 @@ impl Bots {
         if let Some(h) = self.habits.iter_mut().find(|h| h.id == id) {
             h.run_requested = true;
         }
-        let work = cx.background_executor().spawn(async move {
-            habits::update(&root, &target, |all| {
-                all.iter_mut()
-                    .find(|h| h.id == id)
-                    .ok_or("Habit not found")?
-                    .run_requested = true;
-                Ok(())
-            })
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { habits::request_run(&root, &target, &id) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -1162,17 +1130,14 @@ impl Bots {
         let target = bot.clone();
         let id = id.to_string();
         let removed = id.clone();
-        let work = cx.background_executor().spawn(async move {
-            habits::update(&root, &target, |all| {
-                all.retain(|h| h.id != id);
-                Ok(())
-            })
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { habits::remove(&root, &target, &id) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(_) => {
                         this.reload_files(&bot, cx);
                         this.recheck_habits(cx);
                         if this.active.as_deref() == Some(&bot)

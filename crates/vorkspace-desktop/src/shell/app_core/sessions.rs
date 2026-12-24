@@ -13,10 +13,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> bool {
         self.can_open_session(id, install, cx)
-            && self
-                .app_core
-                .as_ref()
-                .is_none_or(|core| !core.read(cx).metadata_writes.contains(&id))
+            && !self.app_core.read(cx).metadata_writes.contains(&id)
     }
 
     // Viewing a conversation while its title or pin saves is harmless.
@@ -27,28 +24,22 @@ impl Shell {
         install: Option<&crate::session_install::Install>,
         cx: &App,
     ) -> bool {
-        self.app_core.as_ref().is_none_or(|core| {
-            let core = core.read(cx);
-            !core.session_deletions.contains(&id) && core.session_installs.permits(id, install)
-        })
+        let core = self.app_core.read(cx);
+        !core.session_deletions.contains(&id) && core.session_installs.permits(id, install)
     }
 
     pub(in crate::shell) fn begin_session_metadata(&self, ids: &[i64], cx: &mut Context<Self>) {
-        if let Some(core) = &self.app_core {
-            core.update(cx, |core, _| {
-                core.metadata_writes.extend(ids.iter().copied())
-            });
-        }
+        self.app_core.update(cx, |core, _| {
+            core.metadata_writes.extend(ids.iter().copied())
+        });
     }
 
     pub(in crate::shell) fn finish_session_metadata(&self, ids: &[i64], cx: &mut Context<Self>) {
-        if let Some(core) = &self.app_core {
-            core.update(cx, |core, _| {
-                for id in ids {
-                    core.metadata_writes.remove(id);
-                }
-            });
-        }
+        self.app_core.update(cx, |core, _| {
+            for id in ids {
+                core.metadata_writes.remove(id);
+            }
+        });
     }
 
     pub(in crate::shell) fn publish_groups(&mut self, project: String, cx: &mut Context<Self>) {
@@ -71,18 +62,7 @@ impl Shell {
     }
 
     pub(in crate::shell) fn session_install(&self, cx: &App) -> crate::session_install::Install {
-        self.app_core
-            .as_ref()
-            .expect("registered workspace window")
-            .read(cx)
-            .session_installs
-            .begin()
-    }
-
-    pub(in crate::shell) fn release_live_session(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.sessions.remove(&id);
-        self.visible_chats.remove(&id);
-        self.release_session_notice(id, cx);
+        self.app_core.read(cx).session_installs.begin()
     }
 
     pub(in crate::shell) fn reserve_session_deletion(
@@ -94,13 +74,11 @@ impl Shell {
             return false;
         }
         self.app_core
-            .as_ref()
-            .is_none_or(|core| core.update(cx, |core, _| core.session_deletions.insert(id)))
+            .update(cx, |core, _| core.session_deletions.insert(id))
     }
 
     pub(in crate::shell) fn release_session_deletion(&self, id: i64, cx: &mut Context<Self>) {
-        if let Some(core) = &self.app_core {
-            core.update(cx, |core, _| core.session_deletions.remove(&id));
-        }
+        self.app_core
+            .update(cx, |core, _| core.session_deletions.remove(&id));
     }
 }

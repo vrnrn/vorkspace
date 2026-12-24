@@ -61,7 +61,7 @@ impl Shell {
         let providers: Vec<_> = Kind::ALL
             .into_iter()
             .filter(|kind| {
-                self.order.iter().any(|id| {
+                self.directory.ordered().iter().any(|id| {
                     let session = self.session_metadata(*id, cx);
                     keys.contains(&vorkspace_core::files::path_key(&session.summary.cwd))
                         && session.summary.has_messages

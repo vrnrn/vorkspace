@@ -122,7 +122,7 @@ fn launch_bounds(cx: &App) -> WindowBounds {
 }
 
 fn open_main_window(
-    db: vorkspace_runtime::runtime::Database,
+    core: vorkui::Entity<shell::AppCore>,
     sessions: Vec<vorkspace_core::store::Session>,
     metadata: vorkspace_core::store::SessionSidebarMetadata,
     state: workspace::Workspace,
@@ -146,7 +146,7 @@ fn open_main_window(
         },
         |window, cx| {
             let shell = cx.new_entity(|cx| {
-                shell::Shell::new_with_metadata(db, &sessions, state, &metadata, cx)
+                shell::Shell::new_with_metadata(core, &sessions, state, &metadata, cx)
             });
             shell.update(cx, |shell, cx| {
                 shell.initialize_scale(window, cx);
@@ -209,8 +209,8 @@ fn main() {
         })
         .detach();
         conversation::turn_driver::install(runner, active, cx);
-        shell::AppCore::install(&db, core, cx);
-        open_main_window(db, sessions, metadata, workspace, cx).expect("open VorkUI window");
+        let core = shell::AppCore::install(&db, core, cx);
+        open_main_window(core, sessions, metadata, workspace, cx).expect("open VorkUI window");
         cx.activate(true);
     });
 }

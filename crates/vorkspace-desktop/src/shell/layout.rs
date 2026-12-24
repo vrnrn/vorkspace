@@ -212,10 +212,7 @@ impl Shell {
         if !self.resources.read(cx).is_open() {
             return None;
         }
-        let roster = self
-            .app_core
-            .as_ref()
-            .and_then(|core| core.read(cx).bot_roster.read(cx).committed());
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let sessions: HashMap<i64, SessionInfo> = self
             .resources
             .read(cx)
@@ -291,15 +288,13 @@ impl Shell {
         let request = request.clone();
         // Let this Shell update finish before the conversation publishes Stop.
         cx.defer(move |cx| {
-            let store = core.as_ref().map(|core| core.read(cx).store.clone());
-            let stopped = store.is_some_and(|store| {
-                crate::conversation::turn_driver::stop_running(
-                    &store,
-                    request.session,
-                    &request.turn,
-                    cx,
-                )
-            });
+            let store = core.read(cx).store.clone();
+            let stopped = crate::conversation::turn_driver::stop_running(
+                &store,
+                request.session,
+                &request.turn,
+                cx,
+            );
             let _ = monitor.update(cx, |monitor, cx| {
                 monitor.finish_session_stop(&request, stopped, cx)
             });

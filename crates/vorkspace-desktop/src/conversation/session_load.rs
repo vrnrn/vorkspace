@@ -103,7 +103,7 @@ impl Conversation {
                 if let Some(settings) = settings
                     && settings.revision >= this.settings.revision
                 {
-                    this.model = settings.model.clone();
+                    this.initial_model = None;
                     let bot = this.settings.bot.take();
                     this.settings = settings;
                     this.settings.bot = bot;
@@ -189,11 +189,11 @@ impl Conversation {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 if this.submission_generation != generation
-                    || this.turn_state != TurnState::CheckingOutcome
+                    || this.turn.state != TurnState::CheckingOutcome
                 {
                     return;
                 }
-                this.turn_state = TurnState::Unconfirmed;
+                this.turn.state = TurnState::Unconfirmed;
                 this.status = UNCONFIRMED_TURN.into();
                 if let Some((session, receipt, follow_up)) = result {
                     if this.summary.provider == session.provider && this.summary.cwd == session.cwd
@@ -242,7 +242,7 @@ impl Conversation {
         // A live follow-up may have been refused after the previous
         // window closed and before this observer could attach.
         self.load_composer(cx);
-        self.turn_state = TurnState::Settled(outcome);
+        self.turn.state = TurnState::Settled(outcome);
         self.status = receipt.error.unwrap_or_else(|| "Ready".into());
         if outcome == TurnOutcome::Failed && self.settings.pending_provider_switch.is_none() {
             self.detect_usage_limit(cx);
@@ -261,7 +261,7 @@ impl Conversation {
         }
         if self.history_loading()
             || self.turn_in_flight()
-            || self.turn_state == TurnState::Unconfirmed
+            || self.turn.state == TurnState::Unconfirmed
         {
             return;
         }
@@ -339,7 +339,7 @@ impl Conversation {
                     });
                     this.loaded_history_revision = Some(rev);
                     if !matches!(
-                        this.turn_state,
+                        this.turn.state,
                         TurnState::Settled(TurnOutcome::Failed | TurnOutcome::Cancelled)
                     ) {
                         this.status = "Ready".into();

@@ -20,6 +20,7 @@ syntect = { version = "5.3", default-features = false, features = ["default-synt
 unicode-segmentation = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-channel = "2"
+futures = "0.3"
 libc = "0.2"
 rquickjs = "0.14.0"
 objc2 = "0.6"

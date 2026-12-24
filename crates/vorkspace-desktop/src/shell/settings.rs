@@ -8,7 +8,8 @@ impl Shell {
         let mut archived = Vec::new();
         if section == Section::Archive {
             archived = self
-                .order
+                .directory
+                .ordered()
                 .iter()
                 .filter_map(|&id| self.session_summary(id, cx))
                 .filter(|s| s.archived && s.cwd == self.workspace.project)
@@ -95,9 +96,8 @@ impl Shell {
                         .update(cx, |notice, cx| notice.check_now(hidden, false, cx));
                 }
                 SettingsEvent::NotificationPermission(permission) => {
-                    if let Some(core) = &this.app_core {
-                        core.update(cx, |core, _| core.set_notification_permission(*permission));
-                    }
+                    this.app_core
+                        .update(cx, |core, _| core.set_notification_permission(*permission));
                 }
                 SettingsEvent::Changed { before, after } => {
                     this.workspace.preferences.apply_edits(before, after);

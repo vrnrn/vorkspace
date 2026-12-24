@@ -4,7 +4,7 @@ impl Bots {
     pub(crate) fn search_conversations(&self) -> Vec<Entity<Conversation>> {
         self.chats
             .values()
-            .chain(self.running.values().map(|run| &run.view))
+            .chain(self.scheduler.running.values().map(|run| &run.view))
             .cloned()
             .collect()
     }

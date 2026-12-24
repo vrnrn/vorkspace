@@ -9,7 +9,7 @@ fn settings_only_project_archived_sessions_on_the_archive_page() {
         .update(cx, |shell, _, cx| {
             let project = shell.session_summary(saved, cx).unwrap().cwd.clone();
             shell.workspace.project = project.clone();
-            shell.edit_session_record(saved, cx, |row| {
+            shell.directory.edit(saved, |row| {
                 row.summary.archived = true;
             });
             let general = shell.settings_context(Section::General, cx);

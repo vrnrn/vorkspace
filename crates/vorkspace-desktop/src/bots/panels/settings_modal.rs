@@ -885,7 +885,8 @@ impl Bots {
         self.menu_anchor = match at {
             Some(at) => Anchor::Point(at),
             None => self
-                .rail_bounds
+                .rail
+                .bounds
                 .get(id)
                 .cloned()
                 .map(Anchor::Slot)

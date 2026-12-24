@@ -1,71 +1,140 @@
-//! Visible code fences share one in-flight parse per transcript.
+//! One parser per visible transcript. Keep the old colors while extending a fence.
 use super::*;
+use crate::syntax::{HighlightStream, HighlightedDocument, MAX_SOURCE_BYTES};
+use std::collections::VecDeque;
 
-impl TranscriptView {
-    pub(super) fn pause_highlights(&mut self) {
-        self.highlight_cursor = None;
-        self.highlight_prefix = None;
-        for queued in self.highlight_queue.drain(..) {
-            self.highlighting.remove(&queued.key);
-        }
+#[derive(Default)]
+pub(super) struct Highlights {
+    colors: HashMap<u64, Option<HighlightedDocument>>,
+    order: VecDeque<(u64, usize)>,
+    pub(super) bytes: usize,
+    queued: VecDeque<Arc<Fence>>,
+    active: Option<u64>,
+    prefix: Option<Arc<Fence>>,
+    cursor: Option<HighlightStream>,
+}
+
+impl Highlights {
+    pub(super) fn pause(&mut self) {
+        self.end_stream();
+        self.queued.clear();
     }
 
-    pub(super) fn reset_highlights(&mut self) {
-        // In-flight syntax work and history loads refer to the previous source.
-        self.highlight_epoch = self.highlight_epoch.wrapping_add(1);
-        self.pause_highlights();
-        self.highlights = HashMap::new();
-        self.highlighting = HashSet::new();
-        self.highlight_order = VecDeque::new();
-        self.highlight_active = false;
-        self.highlight_bytes = 0;
+    pub(super) fn end_stream(&mut self) {
+        self.prefix = None;
+        self.cursor = None;
+    }
+
+    fn extending(&self, fence: &Fence) -> Option<u64> {
+        self.prefix
+            .as_ref()
+            .filter(|old| fence.extends(old))
+            .map(|old| old.key)
+    }
+
+    pub(super) fn get(&self, fence: &Fence) -> Option<&HighlightedDocument> {
+        self.colors
+            .get(&fence.key)
+            .or_else(|| self.colors.get(&self.extending(fence)?))
+            .and_then(Option::as_ref)
+    }
+
+    fn enqueue(&mut self, fence: &Arc<Fence>) -> bool {
+        if self.active == Some(fence.key)
+            || self.colors.contains_key(&fence.key)
+            || self.queued.iter().any(|old| old.key == fence.key)
+        {
+            return false;
+        }
+        self.queued.retain(|old| !fence.extends(old));
+        if self.queued.len() == 8 {
+            return false;
+        }
+        self.queued.push_back(fence.clone());
+        self.active.is_none()
+    }
+
+    fn remove(&mut self, index: usize) -> Option<HighlightedDocument> {
+        let (key, bytes) = self.order.remove(index)?;
+        self.bytes -= bytes;
+        if self.prefix.as_ref().is_some_and(|old| old.key == key) {
+            self.end_stream();
+        }
+        self.colors.remove(&key).flatten()
+    }
+
+    fn finish(
+        &mut self,
+        fence: Arc<Fence>,
+        previous: Option<(u64, usize)>,
+        tail: Option<HighlightedDocument>,
+        stream: Option<HighlightStream>,
+    ) {
+        self.active = None;
+        let result = tail.map(|tail| {
+            let Some((old, lines)) = previous else {
+                return tail;
+            };
+            // A prefix stays cached through the one parse that can replace it.
+            let index = self
+                .order
+                .iter()
+                .position(|(key, _)| *key == old)
+                .expect("cached prefix");
+            let mut doc = self.remove(index).expect("highlighted prefix");
+            doc.replace_tail(lines, tail);
+            doc
+        });
+        let bytes = if result.is_some() {
+            fence.highlight_source().len()
+        } else {
+            0
+        };
+        while !self.order.is_empty()
+            && (self.order.len() >= 100 || self.bytes + bytes > MAX_SOURCE_BYTES)
+        {
+            self.remove(0);
+        }
+        self.order.push_back((fence.key, bytes));
+        self.bytes += bytes;
+        if result.is_some() && stream.is_some() {
+            self.prefix = Some(fence.clone());
+            self.cursor = stream;
+        }
+        self.colors.insert(fence.key, result);
+    }
+}
+
+impl TranscriptView {
+    pub(super) fn reset_source_cache(&mut self) {
+        // History loads and parsers both refer to the previous source.
+        self.source_revision = self.source_revision.wrapping_add(1);
+        self.highlights = Highlights::default();
     }
 
     pub(super) fn highlight(&mut self, fence: &Arc<Fence>, cx: &mut Context<Self>) {
-        if !self.visible
-            || self.highlights.contains_key(&fence.key)
-            || self.highlighting.contains(&fence.key)
-        {
-            return;
+        if self.visible && self.highlights.enqueue(fence) {
+            self.pump_highlights(cx);
         }
-        // Replace an obsolete queued version of a growing fence before it starts.
-        self.highlight_queue.retain(|queued| {
-            let obsolete = fence.extends(queued);
-            if obsolete {
-                self.highlighting.remove(&queued.key);
-            }
-            !obsolete
-        });
-        if self.highlight_queue.len() >= 8 {
-            return;
-        }
-        self.highlighting.insert(fence.key);
-        self.highlight_queue.push_back(fence.clone());
-        self.pump_highlights(cx);
     }
+
     fn pump_highlights(&mut self, cx: &mut Context<Self>) {
-        if !self.visible || self.highlight_active {
-            return;
-        }
-        let Some(fence) = self.highlight_queue.pop_front() else {
+        let cache = &mut self.highlights;
+        let Some(fence) = cache.queued.pop_front() else {
             return;
         };
-        self.highlight_active = true;
-        let epoch = self.highlight_epoch;
-        let key = fence.key;
+        cache.active = Some(fence.key);
+        let revision = self.source_revision;
         let bytes = fence.highlight_source().len();
         let growing = self.streaming && fence.growing;
-        let prefix = self
-            .highlight_prefix
-            .as_ref()
-            .filter(|old| fence.extends(old));
-        let reuse =
-            prefix.and_then(|old| self.highlight_cursor.take().map(|cursor| (old.key, cursor)));
+        let reuse = cache
+            .extending(&fence)
+            .and_then(|key| cache.cursor.take().map(|cursor| (key, cursor)));
         let previous = reuse.as_ref().map(|(key, cursor)| (*key, cursor.lines));
         cx.spawn(async move |this, cx| {
             let mut stream = reuse.map(|(_, cursor)| cursor).or_else(|| {
                 if growing && bytes <= MAX_SOURCE_BYTES {
-                    crate::syntax::HighlightStream::start(fence.language.clone())
+                    HighlightStream::start(fence.language.clone())
                 } else {
                     None
                 }
@@ -81,57 +150,11 @@ impl TranscriptView {
                     .await
             };
             let _ = this.update(cx, |this, cx| {
-                if this.highlight_epoch != epoch {
+                if this.source_revision != revision {
                     return;
                 }
-                this.highlighting.remove(&key);
-                this.highlight_active = false;
-                let result = tail.map(|tail| {
-                    let doc = if let Some((old, lines)) = previous {
-                        // There is only one active highlight task. Keep the previous
-                        // colors on screen until its replacement is ready.
-                        let mut doc = this.highlights.remove(&old).flatten().unwrap();
-                        if let Some(index) =
-                            this.highlight_order.iter().position(|(k, _)| *k == old)
-                        {
-                            let (_, bytes) = this.highlight_order.remove(index).unwrap();
-                            this.highlight_bytes -= bytes;
-                        }
-                        doc.replace_tail(lines, tail);
-                        doc
-                    } else {
-                        tail
-                    };
-                    if growing && this.streaming && this.visible && stream.is_some() {
-                        this.highlight_cursor = stream;
-                        this.highlight_prefix = Some(fence);
-                    } else if previous.is_some() {
-                        this.highlight_prefix = None;
-                        this.highlight_cursor = None;
-                    }
-                    doc
-                });
-                let bytes = if result.is_some() { bytes } else { 0 };
-                while this.highlight_order.len() >= 100
-                    || this.highlight_bytes + bytes > MAX_SOURCE_BYTES
-                {
-                    let Some((key, bytes)) = this.highlight_order.pop_front() else {
-                        break;
-                    };
-                    this.highlights.remove(&key);
-                    if this
-                        .highlight_prefix
-                        .as_ref()
-                        .is_some_and(|old| old.key == key)
-                    {
-                        this.highlight_prefix = None;
-                        this.highlight_cursor = None;
-                    }
-                    this.highlight_bytes -= bytes;
-                }
-                this.highlight_order.push_back((key, bytes));
-                this.highlight_bytes += bytes;
-                this.highlights.insert(key, result);
+                let stream = stream.filter(|_| growing && this.streaming && this.visible);
+                this.highlights.finish(fence, previous, tail, stream);
                 if this.visible {
                     this.pump_highlights(cx);
                     cx.notify();

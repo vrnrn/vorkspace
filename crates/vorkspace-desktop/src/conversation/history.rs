@@ -118,7 +118,7 @@ impl Conversation {
             && self.status == "Ready"
             && self.settings.bot.is_none()
             && self.settings.usage_limit.is_none()
-            && self.controls.is_none()
+            && !self.turn.connected()
             && !self.needs_approval()
             && !self.attaching
             && !self.composer_draft.submitting()

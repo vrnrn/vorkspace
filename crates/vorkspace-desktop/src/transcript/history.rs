@@ -9,7 +9,7 @@ pub(super) enum Jump {
 }
 
 pub(super) struct StorageHistory {
-    store: vorkspace_runtime::runtime::Database,
+    store: vorkspace_core::store::Database,
     session: i64,
     origin: usize,
     cursor: Option<vorkspace_core::store::IndexedHistoryCursor>,
@@ -81,7 +81,7 @@ impl TranscriptView {
         &mut self,
         page: vorkspace_core::store::IndexedHistoryPage,
         prepared: PreparedHistory,
-        store: vorkspace_runtime::runtime::Database,
+        store: vorkspace_core::store::Database,
         session: i64,
         cx: &mut Context<Self>,
     ) {
@@ -345,14 +345,14 @@ impl TranscriptView {
         // Snapshot only this page. A render/scroll callback must never copy
         // the long-lived conversation or parse its Markdown synchronously.
         let rows = self.source[start..previous].to_vec();
-        let epoch = self.highlight_epoch;
+        let epoch = self.source_revision;
         let work = cx
             .background_executor()
             .spawn(async move { prepare_parsers(&rows, start) });
         cx.spawn(async move |this, cx| {
             let parsers = work.await;
             let _ = this.update(cx, |this, cx| {
-                if epoch != this.highlight_epoch || this.history_start != previous {
+                if epoch != this.source_revision || this.history_start != previous {
                     return;
                 }
                 this.history_loading = false;
@@ -384,11 +384,11 @@ impl TranscriptView {
         let origin = state.origin;
         let store = state.store.clone();
         let session = state.session;
-        let epoch = self.highlight_epoch;
+        let epoch = self.source_revision;
         self.history_loading = true;
         self.list.pause_following_tail();
         let work = cx.background_executor().spawn(async move {
-            let page = vorkspace_runtime::runtime::locked(&store)?.indexed_history_page(
+            let page = vorkspace_core::store::locked(&store)?.indexed_history_page(
                 session,
                 Some(&cursor),
                 PAGE_TURNS,
@@ -399,7 +399,7 @@ impl TranscriptView {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.highlight_epoch != epoch || this.storage_origin() != Some(origin) {
+                if this.source_revision != epoch || this.storage_origin() != Some(origin) {
                     return;
                 }
                 this.history_loading = false;
@@ -520,7 +520,7 @@ impl TranscriptView {
         self.outline = Default::default();
         self.reflow = Default::default();
         self.follow = Default::default();
-        self.reset_highlights();
+        self.reset_source_cache();
         self.restore_prepared_history(history, cx);
     }
     /// A conservative payload estimate, including the source, parsed markdown
@@ -533,7 +533,7 @@ impl TranscriptView {
                     .capacity()
                     .saturating_mul(std::mem::size_of::<Row>()),
             )
-            .saturating_add(self.highlight_bytes)
+            .saturating_add(self.highlights.bytes)
             // Charge each retained interpreter's cap to the inactive cache.
             .saturating_add(
                 self.visuals
@@ -590,7 +590,7 @@ impl TranscriptView {
         self.outline = Default::default();
         self.reflow = Default::default();
         self.follow = Default::default();
-        self.reset_highlights();
+        self.reset_source_cache();
         self.list.reset(1);
         cx.notify();
         true

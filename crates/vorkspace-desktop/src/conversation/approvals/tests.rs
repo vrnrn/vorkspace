@@ -102,7 +102,7 @@ fn approval_shelf_buttons_resolve_each_request_with_the_selected_decision() {
     let (send, receive) = std::sync::mpsc::channel();
     window
         .update(cx, |view, _, cx| {
-            view.controls = Some(send);
+            view.turn.connect_for_test(send);
             view.approvals.extend([
                 request("once", true),
                 request("session", true),

@@ -69,13 +69,7 @@ impl Store {
             return Err("Session is outside the assigned project".into());
         }
         let roster = crate::bot::Roster::load(self)?;
-        let protected = roster.hidden_sessions.contains(&target)
-            || roster.of_session(target).is_some()
-            || roster
-                .bots
-                .iter()
-                .any(|bot| bot.habit_sessions.contains(&target));
-        if protected {
+        if roster.internal_session_ids().any(|id| id == target) {
             return Err("Bot, habit and hidden sessions are protected from app commands".into());
         }
         if let Some(bot) = roster.of_session(caller) {

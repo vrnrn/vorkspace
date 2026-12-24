@@ -35,7 +35,7 @@ impl Shell {
             return;
         };
         let view = view.read(cx);
-        let record = self.session_record(id, cx);
+        let record = self.directory.get(id);
         let previous = record.map(|record| &record.summary);
         let summary_changed = previous != Some(&view.summary);
         let project_changed = previous.is_none_or(|summary| summary.cwd != view.summary.cwd);
@@ -44,18 +44,9 @@ impl Shell {
         let blank = !view.summary.has_messages;
         let draft_changed = record.is_some_and(|row| row.draft) != draft;
         if (summary_changed || draft_changed)
-            && self
-                .app_core
-                .as_ref()
-                .is_none_or(|core| core.read(cx).session_installs.permits(id, None))
+            && self.app_core.read(cx).session_installs.permits(id, None)
         {
-            self.put_session_record(
-                SessionRecord {
-                    summary: view.summary.clone(),
-                    draft,
-                },
-                cx,
-            );
+            self.directory.set(view.summary.clone(), draft);
         }
 
         use SessionChanged::*;
@@ -105,9 +96,121 @@ impl Shell {
             ),
             busy: live.is_some_and(Conversation::responding),
             live,
-            draft: self.session_record(id, cx).is_some_and(|row| row.draft),
+            draft: self.directory.get(id).is_some_and(|row| row.draft),
         }
     }
+    #[cfg(test)]
+    pub(super) fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
+        self.workspace.restore_project(&summary.cwd);
+        self.add_loaded(summary, cx);
+    }
+
+    pub(super) fn install_prepared(
+        &mut self,
+        summary: Session,
+        install: &crate::session_install::Install,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Conversation>> {
+        if self.sessions.contains_key(&summary.id) {
+            return None;
+        }
+        let project = summary.cwd.clone();
+        let view = self.add_loaded_with_install(summary, Some(install), cx)?;
+        self.workspace.restore_project(&project);
+        Some(view)
+    }
+
+    pub(super) fn session_install_failed(&mut self, cx: &mut Context<Self>) {
+        self.error
+            .get_or_insert_with(|| "The new session could not be opened in this window.".into());
+        cx.notify();
+    }
+
+    pub(super) fn publish_prepared(
+        &mut self,
+        view: &Entity<Conversation>,
+        install: Option<&mut crate::session_install::Install>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = view.read(cx);
+        self.directory
+            .set(view.summary.clone(), view.has_saved_draft());
+        if let Some(install) = install {
+            install.expose();
+        }
+    }
+
+    /// Loading history must not turn every session directory into a rail project.
+    pub(super) fn add_loaded(
+        &mut self,
+        summary: Session,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Conversation>> {
+        self.add_loaded_with_install(summary, None, cx)
+    }
+
+    fn add_loaded_with_install(
+        &mut self,
+        summary: Session,
+        install: Option<&crate::session_install::Install>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Conversation>> {
+        let id = summary.id;
+        if let Some(view) = self.sessions.get(&id) {
+            return Some(view.clone());
+        }
+        let record = self.directory.get(id);
+        let draft = record.is_some_and(|record| record.draft);
+        let known = record.is_some();
+        if !self.allow_project_entry(&summary.cwd, cx) {
+            return None;
+        }
+        if !self.can_open_session(id, install, cx) {
+            return None;
+        }
+        if install.is_none() && !known {
+            self.directory.set(summary.clone(), false);
+        }
+        self.session_marks.insert(
+            id,
+            cx.new_entity(|_| SessionMark::new(summary.provider.clone())),
+        );
+        self.tab_marks.insert(
+            id,
+            cx.new_entity(|_| SessionMark::tab(summary.provider.clone())),
+        );
+        let existing = self
+            .bot_conversations
+            .borrow()
+            .get(&id)
+            .and_then(|view| view.upgrade());
+        let new_view = existing.is_none();
+        let view = existing.unwrap_or_else(|| {
+            cx.new_entity(|cx| Conversation::new(summary, self.store.clone(), cx))
+        });
+        view.update(cx, |view, cx| {
+            view.draft_hint = draft;
+            view.transcript.update(cx, |transcript, cx| {
+                transcript.apply_preferences(&self.workspace.preferences, cx);
+                if new_view {
+                    transcript.visible(false, cx);
+                }
+            });
+        });
+        self.observations.push(
+            cx.subscribe(&view, move |this, _, event: &SessionChanged, cx| {
+                this.session_changed(id, *event, cx);
+            }),
+        );
+        self.observations
+            .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
+                this.transfer_response(transfer.clone(), cx)
+            }));
+        self.sessions.insert(id, view.clone());
+        self.directory.track(id);
+        Some(view)
+    }
+
     /// Opening a chat materializes its view. Restored background tabs stay metadata-only.
     pub(super) fn ensure_session(
         &mut self,
@@ -120,19 +223,105 @@ impl Shell {
         let summary = self.session_summary(id, cx)?.clone();
         self.add_loaded(summary, cx)
     }
-    pub(super) fn trim_session_histories(&self, cx: &mut Context<Self>) {
+
+    pub(super) fn restore_session_views(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self
+            .workspace
+            .active
+            .and_then(|id| self.workspace.session_for_pane(id))
+        {
+            self.ensure_session(id, cx);
+        }
+        for run in crate::conversation::turn_driver::active(cx) {
+            if run.bot.is_none()
+                && let Some(view) = self.ensure_session(run.session, cx)
+            {
+                view.update(cx, |view, cx| view.load(cx));
+            }
+        }
+        if let Some(id) = self.workspace.active {
+            self.history.record(id);
+        }
+    }
+
+    pub(super) fn release_live_session(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.sessions.remove(&id);
+        self.session_history.forget(id);
+        self.release_session_notice(id, cx);
+    }
+}
+
+/// The window's selected chats and its bounded cache of inactive histories.
+#[derive(Default)]
+pub(super) struct SessionHistory {
+    selected: HashSet<i64>,
+    recency: HashMap<i64, u64>,
+    clock: u64,
+}
+
+impl SessionHistory {
+    pub(super) fn selected(&self) -> &HashSet<i64> {
+        &self.selected
+    }
+
+    fn forget(&mut self, id: i64) {
+        self.selected.remove(&id);
+        self.recency.remove(&id);
+    }
+
+    fn record_visible(&mut self, id: i64) {
+        self.clock += 1;
+        self.recency.insert(id, self.clock);
+    }
+
+    pub(super) fn update_visibility(
+        &mut self,
+        sessions: &HashMap<i64, Entity<Conversation>>,
+        selected: HashSet<i64>,
+        bot_chats: &HashSet<vorkui::EntityId>,
+        window_visible: bool,
+        cx: &mut App,
+    ) {
+        for id in self.selected.difference(&selected) {
+            if let Some(view) = sessions.get(id)
+                && !bot_chats.contains(&view.entity_id())
+            {
+                view.read(cx)
+                    .transcript
+                    .clone()
+                    .update(cx, |t, cx| t.visible(false, cx));
+            }
+        }
+        // A minimized window keeps the selected panes and history budget.
+        // Only the selected panes in a visible window paint live updates.
+        for &id in &selected {
+            let view = &sessions[&id];
+            if !bot_chats.contains(&view.entity_id()) {
+                view.read(cx)
+                    .transcript
+                    .clone()
+                    .update(cx, |t, cx| t.visible(window_visible, cx));
+            }
+            if !self.selected.contains(&id) {
+                self.record_visible(id);
+                view.update(cx, |v, cx| v.load(cx));
+            }
+        }
+        self.selected = selected;
+    }
+
+    pub(super) fn trim(&self, sessions: &HashMap<i64, Entity<Conversation>>, cx: &mut App) {
         const INACTIVE_COUNT: usize = 4;
         const INACTIVE_BYTES: usize = 16 * 1024 * 1024;
-        let mut inactive: Vec<_> = self
-            .sessions
+        let mut inactive: Vec<_> = sessions
             .iter()
-            .filter(|&(&id, _)| !self.visible_chats.contains(&id))
+            .filter(|&(&id, _)| !self.selected.contains(&id))
             .filter_map(|(&id, view)| {
                 let chat = view.read(cx);
                 chat.can_unload_history(cx).then(|| {
                     (
                         id,
-                        self.history_recency.get(&id).copied().unwrap_or(0),
+                        self.recency.get(&id).copied().unwrap_or(0),
                         chat.history_weight(cx),
                     )
                 })
@@ -143,7 +332,7 @@ impl Shell {
             if weight <= INACTIVE_BYTES {
                 return true;
             }
-            self.sessions[&id].update(cx, |chat, cx| chat.unload_history(cx));
+            sessions[&id].update(cx, |chat, cx| chat.unload_history(cx));
             false
         });
         let mut count = inactive.len();
@@ -158,7 +347,7 @@ impl Shell {
             if count <= INACTIVE_COUNT && bytes <= INACTIVE_BYTES {
                 break;
             }
-            if self.sessions[&id].update(cx, |chat, cx| chat.unload_history(cx)) {
+            if sessions[&id].update(cx, |chat, cx| chat.unload_history(cx)) {
                 count -= 1;
                 bytes = bytes.saturating_sub(weight);
             }

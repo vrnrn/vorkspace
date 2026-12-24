@@ -20,6 +20,7 @@ mod notifications;
 mod panel_stack;
 mod panels;
 mod peers;
+mod rail;
 mod reattach;
 mod roster;
 pub(crate) use roster::{PreparedRoster, SharedRoster};
@@ -85,9 +86,8 @@ use vorkspace_core::{
         habits::{self, Habit},
     },
     provider::Kind,
-    store::Session,
+    store::{Database, Session, locked},
 };
-use vorkspace_runtime::runtime::{Database, locked};
 use vorkspace_ui::theme::*;
 use vorkui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable, MouseButton, Role, SharedString,
@@ -115,19 +115,8 @@ pub(crate) struct BotDocumentSource {
     pub bot: String,
     pub document: bot::Document,
 }
-pub(crate) use notifications::{NotificationChanged, NotificationFinished};
-struct RunningHabit {
-    _changed: Subscription,
-    reattach: Option<Subscription>,
-    bot: String,
-    habit: String,
-    view: Entity<Conversation>,
-    started: u64,
-    launched: u64,
-    failure: Option<String>,
-    waiting_since: Option<u64>,
-}
 pub(crate) use crate::conversation::BotConversations;
+pub(crate) use notifications::{NotificationChanged, NotificationFinished};
 
 pub(crate) struct Bots {
     pub(crate) conversation_views: BotConversations,
@@ -147,9 +136,7 @@ pub(crate) struct Bots {
     visible_session_views: HashSet<vorkui::EntityId>,
     observations: Vec<Subscription>,
     _bridge_task: vorkui::Task<()>,
-    clock: Option<(u64, vorkui::Task<()>)>,
-    next_habit_check: u64,
-    habit_schedule_revision: u64,
+    scheduler: scheduler::Scheduler,
     loading_chats: HashSet<String>,
     awaiting_creation: HashSet<String>,
     pub(crate) error: Option<String>,
@@ -162,12 +149,7 @@ pub(crate) struct Bots {
     creation: Option<creation::Creation>,
     settings_focus: vorkui::FocusHandle,
     fields: HashMap<String, Entity<Input>>,
-    memory_editor: Option<memory_ui::MemoryEditor>,
-    memory_editor_revision: u64,
-    memory_pending: HashSet<memory_ui::MemoryTarget>,
-    memory_topics: Vec<memory_ui::MemoryTopic>,
-    memory_loading: bool,
-    memory_load_error: Option<String>,
+    memory: memory_ui::MemorySettings,
     field_blurs: HashSet<vorkui::EntityId>,
     file_versions: HashMap<String, (String, String)>,
     saving_files: HashSet<String>,
@@ -182,15 +164,9 @@ pub(crate) struct Bots {
     access_anchor: AnchorSlot,
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
     menu_anchor: Anchor,
-    rail_ids: Vec<String>,
-    scheduling: bool,
-    running: HashMap<i64, RunningHabit>,
+    rail: rail::Rail,
     backgrounds: HashMap<String, Entity<crate::project_background::ProjectBackground>>,
-    drag: Option<(String, vorkui::Point<vorkui::Pixels>, Option<String>)>,
-    rail_bounds: HashMap<String, AnchorSlot>,
-    skip_click: bool,
     failed_reports: HashSet<String>,
-    habit_report_reloads: HashSet<String>,
 }
 impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
@@ -250,26 +226,6 @@ impl Bots {
             store: self.store.clone(),
         })
     }
-    pub(crate) fn move_rail_drag(
-        &mut self,
-        event: &vorkui::MouseMoveEvent,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((_, start, over)) = &mut self.drag {
-            if event.pressed_button != Some(MouseButton::Left) {
-                self.finish_reorder(cx);
-                return;
-            }
-            if (event.position - *start).magnitude() > 5. {
-                self.skip_click = true;
-                *over = self.rail_bounds.iter().find_map(|(id, s)| {
-                    s.get()
-                        .filter(|b| b.contains(&event.position))
-                        .map(|_| id.clone())
-                });
-            }
-        }
-    }
     pub(crate) fn new(
         shared_roster: Entity<SharedRoster>,
         owner: std::rc::Rc<dyn host_api::BotsHost>,
@@ -328,9 +284,7 @@ impl Bots {
             visible_session_views: HashSet::new(),
             observations: vec![roster_subscription, document_subscription],
             _bridge_task: bridge_task,
-            clock: None,
-            next_habit_check: 0,
-            habit_schedule_revision: 0,
+            scheduler: scheduler::Scheduler::default(),
             loading_chats: HashSet::new(),
             awaiting_creation: HashSet::new(),
             error: roster_error,
@@ -344,12 +298,7 @@ impl Bots {
             creation: None,
             settings_focus: cx.focus_handle(),
             fields: HashMap::new(),
-            memory_editor: None,
-            memory_editor_revision: 0,
-            memory_pending: HashSet::new(),
-            memory_topics: Vec::new(),
-            memory_loading: false,
-            memory_load_error: None,
+            memory: memory_ui::MemorySettings::default(),
             field_blurs: HashSet::new(),
             file_versions: HashMap::new(),
             saving_files: HashSet::new(),
@@ -364,18 +313,12 @@ impl Bots {
             access_anchor: AnchorSlot::default(),
             menu: None,
             menu_anchor: Anchor::Point(vorkui::Point::default()),
-            rail_ids: Vec::new(),
-            running: HashMap::new(),
+            rail: rail::Rail::default(),
             backgrounds: HashMap::new(),
-            drag: None,
-            rail_bounds: HashMap::new(),
-            skip_click: false,
-            scheduling: false,
             failed_reports: HashSet::new(),
-            habit_report_reloads: HashSet::new(),
         };
         this.restore_active(cx);
-        this.sync_clock(cx);
+        this.scheduler.arm(!this.roster.bots.is_empty(), cx);
         if this.prefs.bots
             && let Some(id) = active.filter(|id| this.roster.get(id).is_some())
         {
@@ -388,18 +331,14 @@ impl Bots {
         this
     }
     pub(crate) fn is_bot_session(&self, id: i64) -> bool {
-        self.roster.hidden_sessions.contains(&id)
-            || self.roster.of_session(id).is_some()
-            || self
-                .roster
-                .bots
-                .iter()
-                .any(|m| m.habit_sessions.contains(&id))
+        self.roster
+            .internal_session_ids()
+            .any(|session| session == id)
     }
     pub(crate) fn protected_app_target(&self, id: i64) -> bool {
         // Sidebar visibility is a display choice. Only internal identities
         // (and their active owners) are protected from ordinary app controls.
-        self.is_bot_session(id) || self.running.contains_key(&id)
+        self.is_bot_session(id) || self.scheduler.running.contains_key(&id)
     }
     pub(crate) fn app_project_allowed(&self, caller: i64, project: &str, cx: &App) -> bool {
         self.operator_bot(caller, cx)
@@ -485,7 +424,7 @@ impl Bots {
         }
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
-        self.sync_clock(cx);
+        self.scheduler.arm(!self.roster.bots.is_empty(), cx);
         cx.emit(Changed::Display);
         cx.notify();
     }
@@ -524,7 +463,7 @@ impl Bots {
         let deleted: HashSet<_> = self
             .chats
             .keys()
-            .chain(self.running.values().map(|run| &run.bot))
+            .chain(self.scheduler.running.values().map(|run| &run.bot))
             .chain(self.roster.bots.iter().map(|bot| &bot.id))
             .filter(|id| shared.removed.contains_key(*id))
             .cloned()
@@ -543,6 +482,7 @@ impl Bots {
             self.stop_chat(&id, cx);
         }
         for id in deleted {
+            self.rail.bounds.remove(&id);
             self.stop_deleted_bot(&id, cx);
         }
         // A queued snapshot still needs its original editor's save baseline.
@@ -612,7 +552,7 @@ impl Bots {
                     }
                 }
                 this.roster_write_finished(cx);
-                this.sync_clock(cx);
+                this.scheduler.arm(!this.roster.bots.is_empty(), cx);
             });
         })
         .detach();
@@ -848,7 +788,7 @@ impl Bots {
         }
         if finished {
             self.reload_files(id, cx);
-            if self.habit_report_reloads.remove(id) {
+            if self.scheduler.report_reloads.remove(id) {
                 self.refresh_habit_chat(id, cx);
             }
         }
@@ -917,10 +857,7 @@ impl Bots {
         self.fields.retain(|k, _| k.starts_with("file:"));
         self.files = None;
         self.habits.clear();
-        self.memory_editor = None;
-        self.memory_topics.clear();
-        self.memory_loading = false;
-        self.memory_load_error = None;
+        self.memory.reset_view();
         self.settings = None;
         self.active = Some(id.clone());
         self.ensure_chat(&id, cx);
@@ -1033,8 +970,7 @@ impl Bots {
         let id = id.to_string();
         let load_topics = self.settings == Some(SettingsSection::Memory);
         if load_topics {
-            self.memory_loading = true;
-            self.memory_load_error = None;
+            self.memory.start_loading();
         }
         let work = cx.background_executor().spawn(async move {
             let files = bot::load_files(&root, &bot)?;
@@ -1050,16 +986,13 @@ impl Bots {
                             this.files = Some(files);
                             this.habits = habits;
                             this.refresh_chat_cards(&id, cx);
-                            if let Some(topics) = topics {
-                                this.publish_memory_topics(topics);
-                            }
+                            this.memory.finish_loading(topics);
                         }
                         Err(error) => {
-                            this.memory_load_error = Some(error.clone());
+                            this.memory.finish_loading(Some(Err(error.clone())));
                             this.error = Some(error);
                         }
                     }
-                    this.memory_loading = false;
                     cx.notify();
                 }
             });
@@ -1071,200 +1004,13 @@ impl Bots {
             .chats
             .get(id)
             .map_or("idle", |view| view.read(cx).bot_status());
-        for run in self.running.values().filter(|run| run.bot == id) {
+        for run in self.scheduler.running.values().filter(|run| run.bot == id) {
             if status == "needs-you" || run.view.read(cx).needs_approval() {
                 return "needs-you";
             }
             status = "working";
         }
         status
-    }
-
-    pub(crate) fn rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.prefs.bots {
-            return div().into_any_element();
-        }
-        let roster = &self.roster.bots;
-        self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
-        for bot in roster {
-            self.rail_bounds.entry(bot.id.clone()).or_default();
-        }
-        let has = !roster.is_empty();
-        let heading = section_label("Bots").when(has, |d| {
-            d.child(
-                icon_button("new-bot", "New bot", "plus")
-                    .debug_selector(|| "sidebar-bot-button".into())
-                    .size(px(20.))
-                    .relative()
-                    .mr(px(-2.))
-                    .on_click(cx.listener(move |this, _, w, cx| this.create(Vec::new(), w, cx))),
-            )
-        });
-        div()
-            .px_2()
-            .pb_3()
-            .child(heading)
-            .when(!has, |d| {
-                d.child(
-                    vorkspace_ui::theme::keyboard_reachable(div().id("new-bot-row"), true)
-                        .debug_selector(|| "new-bot".into())
-                        .role(Role::Button)
-                        .aria_label("New bot")
-                        .h(px(32.))
-                        .px_2()
-                        .rounded(px(radius::CONTROL))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .text_color(content(0.5))
-                        .relative()
-                        .hover(|s| {
-                            s.bg(vorkspace_ui::fluid::hover(0.08))
-                                .text_color(content(1.))
-                        })
-                        .child(icon("plus", 16.))
-                        .child("New bot")
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.create(Vec::new(), w, cx)),
-                        ),
-                )
-            })
-            .children(roster.iter().map(|bot| {
-                let active = self.active.as_deref() == Some(&bot.id);
-                let state = self.activity(&bot.id, cx);
-                let unread = self
-                    .chats
-                    .get(&bot.id)
-                    .filter(|_| !active)
-                    .map(|v| {
-                        v.read(cx)
-                            .bot_rows(cx)
-                            .iter()
-                            .skip(bot.seen_rows.saturating_sub(v.read(cx).bot_row_origin(cx)))
-                            .filter(|r| {
-                                r.role == "assistant" && r.first && !r.text.trim().is_empty()
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                let label = if unread == 0 {
-                    format!("{}, {state}", bot.label())
-                } else {
-                    format!(
-                        "{}, {state}, {unread} new {}",
-                        bot.label(),
-                        if unread == 1 { "reply" } else { "replies" }
-                    )
-                };
-                let id = bot.id.clone();
-                let options = id.clone();
-                let context = id.clone();
-                let drag = id.clone();
-                let slot = self.rail_bounds[&id].clone();
-                div()
-                    .id(SharedString::from(format!("bot-rail-{id}")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("bot-rail-{id}")
-                    })
-                    .group("bot-rail-row")
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .aria_selected(active)
-                    .h(px(32.))
-                    .px_2()
-                    .rounded(px(radius::CONTROL))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .opacity(if active { 1. } else { 0.65 })
-                    .when(active, |d| d.bg(content(0.1)))
-                    .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)).opacity(1.))
-                    .child(avatar::bot_avatar(bot, state, 16.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(unread > 0, |d| d.pr(px(24.)))
-                            .group_hover("bot-rail-row", |s| s.pr(px(24.)))
-                            .text_size(px(14.))
-                            .font_weight(vorkui::FontWeight::MEDIUM)
-                            .child(bot.label()),
-                    )
-                    .when(unread > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .group_hover("bot-rail-row", |s| s.invisible())
-                                .child(
-                                    div()
-                                        .debug_selector({
-                                            let id = bot.id.clone();
-                                            move || format!("bot-rail-unread-{id}")
-                                        })
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(accent_color()),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .right_1()
-                            .top(px(4.))
-                            .invisible()
-                            .group_hover("bot-rail-row", |s| s.visible())
-                            .child(
-                                icon_button("bot-options", "Bot options", "more-horizontal")
-                                    .debug_selector({
-                                        let id = bot.id.clone();
-                                        move || format!("bot-rail-options-{id}")
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        cx.stop_propagation();
-                                        this.open_options(&options, None, w, cx);
-                                    })),
-                            ),
-                    )
-                    .child(slot.probe())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if std::mem::take(&mut this.skip_click) {
-                            return;
-                        }
-                        this.open(&id, w, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &vorkui::MouseDownEvent, w, cx| {
-                            this.open_options(&context, Some(event.position), w, cx)
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &vorkui::MouseDownEvent, _, _| {
-                            this.skip_click = false;
-                            this.drag = Some((drag.clone(), event.position, None));
-                        }),
-                    )
-            }))
-            // The Bot view paints its options while open.
-            .when(self.current().is_none(), |d| {
-                d.children(self.options_surface(cx))
-            })
-            .into_any_element()
     }
 }
 impl Bots {
@@ -1385,24 +1131,6 @@ impl Bots {
                 d.children(self.picker_surface(cx))
             })
             .when(owns_overlays, |d| d.children(self.options_surface(cx)))
-            .on_mouse_move(cx.listener(|this, event: &vorkui::MouseMoveEvent, _, _| {
-                if let Some((_, start, over)) = &mut this.drag
-                    && (event.position - *start).magnitude() > 5.
-                {
-                    this.skip_click = true;
-                    *over = this.rail_bounds.iter().find_map(|(id, s)| {
-                        s.get()
-                            .filter(|b| b.contains(&event.position))
-                            .map(|_| id.clone())
-                    });
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.finish_reorder(cx);
-                }),
-            )
             .into_any_element()
     }
 }

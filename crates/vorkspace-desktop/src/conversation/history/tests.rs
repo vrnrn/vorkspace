@@ -241,7 +241,7 @@ fn partial_history_allows_settings_and_send_without_expanding_the_transcript() {
     chat.update(cx, |chat, cx| {
         assert!(chat.history_partial, "display demand keeps the saved page");
         assert_eq!(chat.transcript.read(cx).source_rows().len(), 20);
-        chat.model = Some("chosen".into());
+        chat.settings.model = Some("chosen".into());
         chat.save_settings(cx);
         assert!(!chat.history_loading());
         chat.input.update(cx, |input, cx| {
@@ -383,7 +383,7 @@ fn hidden_conversations_do_not_queue_prompt_or_settings_changes() {
         // Keep the test's restore under its own control; no provider runs.
         chat.history_read = history::ReadState::Reading;
         chat.settings.revision = 17;
-        chat.model = Some("original-model".into());
+        chat.settings.model = Some("original-model".into());
         chat.input
             .update(cx, |input, cx| input.set_text("Unsent draft".into(), cx));
         let transfer = Settings {
@@ -394,7 +394,7 @@ fn hidden_conversations_do_not_queue_prompt_or_settings_changes() {
         chat.install_transfer(transfer, cx);
         assert!(!chat.responding());
         assert_eq!(chat.settings.revision, 17);
-        assert_eq!(chat.model.as_deref(), Some("original-model"));
+        assert_eq!(chat.selected_model(), Some("original-model"));
         assert_eq!(chat.input.read(cx).content, "Unsent draft");
         assert!(
             chat.bot_post_reports(&[("assistant", "Report")], cx)

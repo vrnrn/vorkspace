@@ -13,7 +13,7 @@ impl Shell {
         let bots = self.bots.as_ref().map(|bots| bots.read(cx));
         let bot_sessions: HashSet<i64> = bots
             .into_iter()
-            .flat_map(|bots| bots.roster.hidden_sessions.iter().copied())
+            .flat_map(|bots| bots.roster.internal_session_ids())
             .collect();
         let projects: HashSet<String> = self
             .workspace
@@ -22,7 +22,8 @@ impl Shell {
             .map(|p| vorkspace_core::files::path_key(p))
             .collect();
         let mut ids: Vec<_> = self
-            .order
+            .directory
+            .ordered()
             .iter()
             .copied()
             .filter(|&id| {

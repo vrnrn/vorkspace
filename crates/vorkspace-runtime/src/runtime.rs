@@ -1,5 +1,7 @@
+#[cfg(test)]
+use std::sync::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
@@ -29,7 +31,7 @@ mod visual_discovery;
 #[cfg(test)]
 mod visual_tests;
 use persistence::PendingSave;
-pub type Database = Arc<Mutex<Store>>;
+use vorkspace_core::store::{Database, locked};
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TurnInput {
     pub compact: bool,
@@ -56,12 +58,6 @@ fn publish(
         std::thread::sleep(Duration::from_millis(4));
     }
 }
-pub fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, String> {
-    store
-        .lock()
-        .map_err(|_| "Native session store unavailable".into())
-}
-
 use running_turn::run_turn_using;
 
 /// Records context delivery against the compaction visible BEFORE the turn.

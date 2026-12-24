@@ -341,11 +341,11 @@ fn suspended_history_releases_payload_and_restores_search_folds_and_scroll() {
         let offset = view.list.logical_scroll_top();
         let key = view.rows.get(offset.item_ix).unwrap().key;
         assert!(view.history_weight() > 0);
-        let epoch = view.highlight_epoch;
+        let epoch = view.source_revision;
         assert!(view.suspend_history(cx));
         assert!(view.source.is_empty() && view.rows.is_empty() && view.messages.is_empty());
         assert_eq!(view.history_weight(), 0);
-        assert_ne!(view.highlight_epoch, epoch);
+        assert_ne!(view.source_revision, epoch);
         assert!(!view.suspend_history(cx));
         view.restore_history(original.clone(), cx);
         assert_eq!(view.source.len(), original.len());

@@ -120,9 +120,9 @@ impl Shell {
     }
 
     fn search_sources(&self, cwd: &str, cx: &App) -> Sources {
-        let mut summaries = HashMap::with_capacity(self.order.len());
+        let mut summaries = HashMap::with_capacity(self.directory.ordered().len());
         let mut live = HashMap::new();
-        for &id in &self.order {
+        for &id in self.directory.ordered() {
             summaries.insert(id, self.session_metadata(id, cx).summary.clone());
             if let Some(transcript) = self
                 .sessions
@@ -213,13 +213,7 @@ impl Shell {
             return;
         }
         let store = self.store.clone();
-        let installs = self
-            .app_core
-            .as_ref()
-            .expect("registered window")
-            .read(cx)
-            .session_installs
-            .clone();
+        let installs = self.app_core.read(cx).session_installs.clone();
         let revision = self.navigation_revision;
         let work = cx.background_executor().spawn(async move {
             installs
@@ -291,7 +285,7 @@ impl Shell {
         else {
             return;
         };
-        if !search.view.read(cx).is_visible() || !self.order.contains(&id) {
+        if !search.view.read(cx).is_visible() || !self.directory.ordered().contains(&id) {
             return;
         }
         let summary = self.session_metadata(id, cx).summary.clone();
@@ -445,7 +439,9 @@ mod tests {
                 // a loaded Conversation publishing SessionChanged.
                 shell.release_live_session(renamed, cx);
                 let title = "Needle renamed while parked";
-                shell.edit_session_record(renamed, cx, |row| row.summary.title = title.into());
+                shell
+                    .directory
+                    .edit(renamed, |row| row.summary.title = title.into());
                 locked(&shell.store).unwrap().title(renamed, title).unwrap();
             })
             .unwrap();

@@ -143,15 +143,7 @@ impl TranscriptView {
                     .child(markdown::code_lines_selected(
                         &fence,
                         lines,
-                        self.highlights
-                            .get(&key)
-                            .or_else(|| {
-                                self.highlight_prefix
-                                    .as_ref()
-                                    .filter(|old| fence.extends(old))
-                                    .and_then(|old| self.highlights.get(&old.key))
-                            })
-                            .and_then(Option::as_ref),
+                        self.highlights.get(&fence),
                         self.search_match.as_ref().map_or("", |(_, q)| q.as_str()),
                         self.search_match
                             .as_ref()

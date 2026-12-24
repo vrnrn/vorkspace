@@ -50,7 +50,7 @@ fn edit(visual: &mut vorkui::VisualTestContext, target: &MemoryTarget, index: us
 }
 fn draft(s: &Setup, visual: &mut vorkui::VisualTestContext, text: &str) -> String {
     s.manager.update(visual, |m, cx| {
-        let key = m.memory_editor.as_ref().unwrap().key.clone();
+        let key = m.memory.editor.as_ref().unwrap().key.clone();
         m.fields[&key].update(cx, |f, cx| f.set_text(text.into(), cx));
         key
     })
@@ -109,7 +109,7 @@ fn empty_root_shows_saved_topics_without_changing_prompt_memory() {
     s.manager.read_with(visual, |m, _| {
         let files = m.files.as_ref().unwrap();
         assert!(files.memory.is_empty());
-        assert_eq!(m.memory_topics.len(), 3);
+        assert_eq!(m.memory.topics.len(), 3);
         let launch = m
             .roster
             .get(&s.id)
@@ -212,7 +212,7 @@ fn memory_cli_refreshes_existing_and_new_topics_and_reopening_settings_reloads()
     );
     s.manager.read_with(visual, |m, _| {
         assert!(
-            m.memory_topics[0]
+            m.memory.topics[0]
                 .text
                 .as_ref()
                 .unwrap()
@@ -259,7 +259,7 @@ fn memory_empty_loading_and_source_errors_are_distinct_and_retry_keeps_saved_not
     let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
     assert!(visual.debug_bounds("bot-memory-empty").is_some());
     s.manager.update(visual, |m, cx| {
-        m.memory_loading = true;
+        m.memory.start_loading();
         cx.notify();
     });
     visual.refresh().unwrap();
@@ -331,7 +331,7 @@ fn stale_memory_line_and_duplicate_lines_keep_conflict_protection_and_drafts() {
     s.manager.read_with(visual, |m, cx| {
         assert!(m.error.as_ref().unwrap().contains("Memory changed"));
         assert_eq!(m.fields[&key].read(cx).content, "Unsaved intent");
-        assert_eq!(m.memory_editor.as_ref().unwrap().key, key);
+        assert_eq!(m.memory.editor.as_ref().unwrap().key, key);
     });
     assert_eq!(
         read(&s, Some("architecture")),
@@ -373,7 +373,7 @@ fn pending_memory_saves_preserve_newer_drafts_and_source_switches() {
     });
     visual.run_until_parked();
     s.manager.read_with(visual, |m, cx| {
-        let editor = m.memory_editor.as_ref().unwrap();
+        let editor = m.memory.editor.as_ref().unwrap();
         assert_eq!(editor.key, key);
         assert!(
             editor
@@ -403,7 +403,7 @@ fn pending_memory_saves_preserve_newer_drafts_and_source_switches() {
                     window,
                     cx,
                 );
-                let key = m.memory_editor.as_ref().unwrap().key.clone();
+                let key = m.memory.editor.as_ref().unwrap().key.clone();
                 m.fields[&key].update(cx, |f, cx| f.set_text("New root draft".into(), cx));
                 // A late blur or Enter from the replaced editor must do nothing.
                 m.commit_memory_input(&old_key, true, cx);
@@ -412,21 +412,21 @@ fn pending_memory_saves_preserve_newer_drafts_and_source_switches() {
         .unwrap();
     visual.run_until_parked();
     s.manager.read_with(visual, |m, cx| {
-        let editor = m.memory_editor.as_ref().unwrap();
+        let editor = m.memory.editor.as_ref().unwrap();
         assert!(editor.target.original.is_none());
         assert_eq!(m.fields[&editor.key].read(cx).content, "New root draft");
     });
     assert!(read(&s, Some("ui")).contains("UI submission"));
     assert!(read(&s, None).is_empty());
     s.manager.update(visual, |m, cx| {
-        let key = m.memory_editor.as_ref().unwrap().key.clone();
+        let key = m.memory.editor.as_ref().unwrap().key.clone();
         m.commit_memory_input(&key, true, cx);
         m.fields[&key].update(cx, |f, cx| f.set_text("Newer root draft".into(), cx));
     });
     visual.run_until_parked();
     assert!(read(&s, None).contains("New root draft"));
     s.manager.read_with(visual, |m, cx| {
-        let editor = m.memory_editor.as_ref().unwrap();
+        let editor = m.memory.editor.as_ref().unwrap();
         assert_eq!(m.fields[&editor.key].read(cx).content, "Newer root draft");
     });
 }
@@ -463,7 +463,7 @@ fn stale_memory_reload_and_save_cannot_touch_another_bot_editor() {
                     window,
                     cx,
                 );
-                let next = m.memory_editor.as_ref().unwrap().key.clone();
+                let next = m.memory.editor.as_ref().unwrap().key.clone();
                 m.fields[&next].update(cx, |f, cx| f.set_text("Other Bot draft".into(), cx));
                 m.commit_memory_input(&key, true, cx);
             });
@@ -472,8 +472,8 @@ fn stale_memory_reload_and_save_cannot_touch_another_bot_editor() {
     visual.run_until_parked();
     s.manager.read_with(visual, |m, cx| {
         assert_eq!(m.files.as_ref().unwrap().id, "memory-other");
-        assert!(m.memory_topics.is_empty());
-        let editor = m.memory_editor.as_ref().unwrap();
+        assert!(m.memory.topics.is_empty());
+        let editor = m.memory.editor.as_ref().unwrap();
         assert_eq!(editor.target.bot, "memory-other");
         assert_eq!(m.fields[&editor.key].read(cx).content, "Other Bot draft");
     });
@@ -520,7 +520,7 @@ fn topic_notes_keep_their_own_size_and_add_blur_writes_root() {
     visual.run_until_parked();
     assert!(read(&s, None).contains("Root note on blur"));
     s.manager
-        .read_with(visual, |m, _| assert!(m.memory_editor.is_none()));
+        .read_with(visual, |m, _| assert!(m.memory.editor.is_none()));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Capability-checked app actions used by Bot provider subprocesses.
 use super::*;
 use crate::conversation::turn_driver;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use vorkspace_core::bot::{api::text, bridge::Call, files, memory};
 use vorkspace_core::store::AppCommandAdmission;
@@ -388,7 +389,8 @@ impl Bots {
         self.roster
             .of_session(session)
             .or_else(|| {
-                self.running
+                self.scheduler
+                    .running
                     .get(&session)
                     .and_then(|run| self.roster.get(&run.bot))
             })
@@ -448,7 +450,7 @@ impl Bots {
         bot::api::validate(&call.action, &call.input)?;
         if call.action.starts_with("habits.")
             && call.action != "habits.list"
-            && self.running.contains_key(&call.session)
+            && self.scheduler.running.contains_key(&call.session)
         {
             return Err("A habit run cannot schedule more runs".into());
         }
@@ -533,21 +535,16 @@ impl Bots {
             }
             "habits.list" => (json!(habits::load(root, target)?), Effect::None),
             "habits.add" => {
-                let schedule: habits::Schedule = serde_json::from_value(
-                    input.get("schedule").cloned().ok_or("Provide schedule")?,
-                )
-                .map_err(|e| e.to_string())?;
+                let schedule =
+                    habits::Schedule::deserialize(input.get("schedule").ok_or("Provide schedule")?)
+                        .map_err(|e| e.to_string())?;
                 let h = Habit::new(
-                    text(input, "name", 480)?,
-                    text(input, "instructions", 32000)?,
+                    input["name"].as_str().unwrap_or_default().into(),
+                    input["instructions"].as_str().unwrap_or_default().into(),
                     schedule,
                     now_ms(),
                 )?;
-                habits::update(root, target, |all| {
-                    all.push(h.clone());
-                    Ok(())
-                })?;
-                (json!(h), Effect::Habits)
+                (json!(habits::add(root, target, h)?), Effect::Habits)
             }
             "habits.update" | "habits.run" | "habits.remove" => (
                 Self::app_update_habit(root, target, action, input)?,
@@ -565,45 +562,26 @@ impl Bots {
         input: &Value,
     ) -> Result<Value, String> {
         let id = text(input, "id", 128)?;
-        habits::update(root, target, |all| {
-            let index = all
-                .iter()
-                .position(|h| h.id == id)
-                .ok_or("Habit not found")?;
-            if action == "habits.remove" {
-                all.remove(index);
-                return Ok(json!({"removed":true}));
+        match action {
+            "habits.remove" => habits::remove(root, target, &id)?
+                .then_some(json!({"removed":true}))
+                .ok_or_else(|| "Habit not found".into()),
+            "habits.run" => Ok(json!(habits::request_run(root, target, &id)?)),
+            "habits.update" => {
+                let schedule: Option<habits::Schedule> = input
+                    .get("schedule")
+                    .map(habits::Schedule::deserialize)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let edit = habits::Edit {
+                    name: input["name"].as_str(),
+                    instructions: input["instructions"].as_str(),
+                    schedule: schedule.as_ref(),
+                    enabled: input["enabled"].as_bool(),
+                };
+                Ok(json!(habits::edit(root, target, &id, edit, now_ms())?))
             }
-            let h = &mut all[index];
-            if action == "habits.run" {
-                h.run_requested = true;
-            } else {
-                if let Some(name) = input.get("name").and_then(Value::as_str) {
-                    if name.trim().is_empty() || name.chars().count() > 120 {
-                        return Err("Invalid habit name".into());
-                    }
-                    h.name = name.trim().into();
-                }
-                if let Some(instructions) = input.get("instructions").and_then(Value::as_str) {
-                    if instructions.trim().is_empty() || instructions.len() > 32000 {
-                        return Err("Invalid habit instructions".into());
-                    }
-                    h.instructions = instructions.into();
-                }
-                if let Some(schedule) = input.get("schedule") {
-                    h.schedule =
-                        serde_json::from_value(schedule.clone()).map_err(|e| e.to_string())?;
-                    h.schedule.validate()?;
-                    h.next_run_at = h.schedule.next(now_ms())?;
-                }
-                if let Some(enabled) = input.get("enabled").and_then(Value::as_bool) {
-                    h.enabled = enabled;
-                    if enabled {
-                        h.next_run_at = h.schedule.next(now_ms())?;
-                    }
-                }
-            }
-            Ok(json!(h))
-        })
+            _ => unreachable!(),
+        }
     }
 }

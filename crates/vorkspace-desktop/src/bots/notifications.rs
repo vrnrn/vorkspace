@@ -24,7 +24,7 @@ impl Bots {
         let mut seen = HashSet::new();
         self.chats
             .values()
-            .chain(self.running.values().map(|run| &run.view))
+            .chain(self.scheduler.running.values().map(|run| &run.view))
             .filter(|view| seen.insert(view.read(cx).summary.id))
             .cloned()
             .collect()
@@ -38,7 +38,7 @@ impl Bots {
     pub(crate) fn notification_entity(&self, id: i64, cx: &App) -> Option<Entity<Conversation>> {
         self.chats
             .values()
-            .chain(self.running.values().map(|run| &run.view))
+            .chain(self.scheduler.running.values().map(|run| &run.view))
             .find(|view| view.read(cx).summary.id == id)
             .cloned()
     }

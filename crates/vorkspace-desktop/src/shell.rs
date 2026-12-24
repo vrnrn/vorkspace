@@ -40,7 +40,8 @@ mod session_directory;
 mod session_filters;
 mod session_groups;
 mod session_loading;
-use session_directory::{SessionDirectory, SessionRecord};
+use session_directory::SessionDirectory;
+use session_loading::SessionHistory;
 mod session_rail;
 mod settings;
 mod shortcuts;
@@ -68,9 +69,9 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
+use vorkspace_core::store::{Database, locked};
 use vorkspace_core::{provider::Kind, store::Session};
 use vorkspace_model::pane_layout::{Edge, LayoutLeaf, PaneNode, Rect, SplitDir};
-use vorkspace_runtime::runtime::{Database, locked};
 use vorkspace_ui::{
     pane_motion::{PaneSlide, ResizeSettle},
     session_mark::{SessionMark, State as MarkState},
@@ -403,10 +404,8 @@ pub(crate) struct Shell {
     store: Database,
     sessions: HashMap<i64, Entity<Conversation>>,
     /// Lightweight history index; only opened chats own VorkUI entities.
-    directory: Entity<SessionDirectory>,
-    visible_chats: HashSet<i64>,
-    history_recency: HashMap<i64, u64>,
-    history_clock: u64,
+    directory: SessionDirectory,
+    session_history: SessionHistory,
     session_marks: HashMap<i64, Entity<SessionMark>>,
     tab_marks: HashMap<i64, Entity<SessionMark>>,
     busy_sessions: HashSet<i64>,
@@ -419,7 +418,6 @@ pub(crate) struct Shell {
     /// Canonical views for open Bot conversations.
     bot_conversations: crate::bots::BotConversations,
     pages: AppPages,
-    order: Vec<i64>,
     pub(crate) workspace: Workspace,
     deleting_project: Option<String>,
     focus: FocusHandle,
@@ -428,7 +426,7 @@ pub(crate) struct Shell {
     pub(crate) window: WindowState,
     pub(crate) menu: Option<ShellMenu>,
     project_settings: Option<ProjectSettingsState>,
-    app_core: Option<Entity<app_core::AppCore>>,
+    app_core: Entity<AppCore>,
     rail: ProjectRailState,
     backgrounds: HashMap<i64, Entity<crate::project_background::ProjectBackground>>,
     history: VisitHistory,
@@ -491,20 +489,26 @@ impl Shell {
     ) -> Self {
         vorkspace_ui::clock::use_test_clock(cx);
         let workspace = Workspace::restore_sessions(saved.as_deref(), &summaries, &cwd).unwrap();
-        let metadata = locked(&store)
-            .map(|db| db.session_sidebar_metadata(&workspace.projects))
+        let (metadata, core) = locked(&store)
+            .map(|db| {
+                (
+                    db.session_sidebar_metadata(&workspace.projects),
+                    PreparedCore::read(&db),
+                )
+            })
             .unwrap_or_default();
-        Self::new_with_metadata(store, &summaries, workspace, &metadata, cx)
+        let core = AppCore::install(&store, core, cx);
+        Self::new_with_metadata(core, &summaries, workspace, &metadata, cx)
     }
     pub(crate) fn new_with_metadata(
-        store: Database,
+        app_core: Entity<AppCore>,
         summaries: &[Session],
         workspace: Workspace,
         sidebar_metadata: &vorkspace_core::store::SessionSidebarMetadata,
         cx: &mut Context<Self>,
     ) -> Self {
         vorkspace_ui::fluid::init(cx);
-        let app_core = app_core::AppCore::get(&store, cx);
+        let store = app_core.read(cx).store.clone();
         crate::accounts::install(cx);
         app_core.update(cx, |core, cx| {
             core.initialize_preferences(&workspace, cx);
@@ -544,8 +548,7 @@ impl Shell {
             .read(cx)
             .internal_session_ids()
             .collect();
-        let directory =
-            cx.new_entity(|_| SessionDirectory::new(summaries, sidebar_metadata, &internal));
+        let directory = SessionDirectory::new(summaries, sidebar_metadata, &internal);
         let notification_state = notifications::State::new(&workspace, cx);
         let owner = cx.weak_entity();
         let live_agents = cx.new_entity(|_| live_agents::LiveAgents::new(owner));
@@ -566,9 +569,7 @@ impl Shell {
             store,
             sessions: HashMap::new(),
             directory,
-            visible_chats: HashSet::new(),
-            history_recency: HashMap::new(),
-            history_clock: 0,
+            session_history: SessionHistory::default(),
             session_marks: HashMap::new(),
             tab_marks: HashMap::new(),
             busy_sessions: HashSet::new(),
@@ -580,7 +581,6 @@ impl Shell {
             session_removal_epoch: 0,
             bot_conversations: Default::default(),
             pages: AppPages::default(),
-            order: Vec::new(),
             workspace,
             deleting_project: None,
             focus: init_focus,
@@ -600,7 +600,7 @@ impl Shell {
             },
             menu: None,
             project_settings: None,
-            app_core: None,
+            app_core,
             rail: ProjectRailState {
                 time_refresh: None,
                 drag: None,
@@ -647,13 +647,13 @@ impl Shell {
             resize_pinned: false,
             observations: vec![resource_observation, resource_stops, sidebar_search_events],
         };
-        this.adopt_app_core(app_core, cx);
+        this.bind_app_core(cx);
         let bots = this.initial_bot_views(cx);
         this.bind_initial_bots(&bots, cx);
         this.bots = Some(bots);
         this.prune_deleted_bot_tabs(cx);
         this.bind_notices(cx);
-        this.initial_session_order(summaries, cx);
+        this.restore_session_views(cx);
         this.reveal_active_tab(cx);
         this.update_chat_visibility(cx);
         this.apply_preferences(cx);
@@ -673,7 +673,7 @@ impl Shell {
                     crate::workspace::AppPane::Bot(bot) => Some(bot.clone()),
                     _ => None,
                 });
-        let roster = this.app_core.as_ref().unwrap().read(cx).bot_roster.clone();
+        let roster = this.app_core.read(cx).bot_roster.clone();
         cx.new_entity(|cx| {
             crate::bots::Bots::new(
                 roster,
@@ -690,7 +690,7 @@ impl Shell {
         let this = self;
         // Only saved folder choices join the project rail. Drafts and canceled
         // file pickers must leave it alone.
-        let roster = this.app_core.as_ref().unwrap().read(cx).bot_roster.clone();
+        let roster = this.app_core.read(cx).bot_roster.clone();
         this.include_bot_projects(roster.read(cx));
         this.observations
             .push(cx.observe(&roster, |this, roster, cx| {
@@ -749,37 +749,6 @@ impl Shell {
                 cx.notify();
             }
         }));
-    }
-
-    fn initial_session_order(&mut self, summaries: &[Session], cx: &mut Context<Self>) {
-        let this = self;
-        for summary in summaries {
-            if this
-                .bots
-                .as_ref()
-                .is_some_and(|m| m.read(cx).is_bot_session(summary.id))
-            {
-                continue;
-            }
-            this.order.push(summary.id);
-        }
-        if let Some(id) = this
-            .workspace
-            .active
-            .and_then(|id| this.workspace.session_for_pane(id))
-        {
-            this.ensure_session(id, cx);
-        }
-        for run in crate::conversation::turn_driver::active(cx) {
-            if run.bot.is_none()
-                && let Some(view) = this.ensure_session(run.session, cx)
-            {
-                view.update(cx, |view, cx| view.load(cx));
-            }
-        }
-        if let Some(id) = this.workspace.active {
-            this.history.record(id);
-        }
     }
 
     fn restore_initial_navigation(&self, cx: &mut Context<Self>) {
@@ -890,157 +859,15 @@ impl Shell {
             .map(|id| self.sessions[id].entity_id())
             .collect();
         let bot_chats = self.update_app_pane_visibility(&shown, visible_entities, cx);
-        for id in self.visible_chats.difference(&visible_chats) {
-            if let Some(view) = self.sessions.get(id)
-                && !bot_chats.contains(&view.entity_id())
-            {
-                view.read(cx)
-                    .transcript
-                    .clone()
-                    .update(cx, |t, cx| t.visible(false, cx));
-            }
-        }
-        // A minimized window keeps the same selected panes and history budget.
-        // Only the selected panes in a visible window paint live updates.
-        for &id in &visible_chats {
-            let view = &self.sessions[&id];
-            if !bot_chats.contains(&view.entity_id()) {
-                view.read(cx)
-                    .transcript
-                    .clone()
-                    .update(cx, |t, cx| t.visible(self.window.visible, cx));
-            }
-            if !self.visible_chats.contains(&id) {
-                self.history_clock += 1;
-                self.history_recency.insert(id, self.history_clock);
-                view.update(cx, |v, cx| v.load(cx));
-            }
-        }
-        self.visible_chats = visible_chats;
+        self.session_history.update_visibility(
+            &self.sessions,
+            visible_chats,
+            &bot_chats,
+            self.window.visible,
+            cx,
+        );
         self.keep_visible_idle_agents(cx);
-        self.trim_session_histories(cx);
-    }
-    #[cfg(test)]
-    fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
-        self.workspace.restore_project(&summary.cwd);
-        self.add_loaded(summary, cx);
-    }
-
-    fn install_prepared(
-        &mut self,
-        summary: Session,
-        install: &crate::session_install::Install,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Conversation>> {
-        if self.sessions.contains_key(&summary.id) {
-            return None;
-        }
-        let project = summary.cwd.clone();
-        let view = self.add_loaded_with_install(summary, Some(install), cx)?;
-        self.workspace.restore_project(&project);
-        Some(view)
-    }
-
-    fn session_install_failed(&mut self, cx: &mut Context<Self>) {
-        self.error
-            .get_or_insert_with(|| "The new session could not be opened in this window.".into());
-        cx.notify();
-    }
-
-    fn publish_prepared(
-        &mut self,
-        view: &Entity<Conversation>,
-        install: Option<&mut crate::session_install::Install>,
-        cx: &mut Context<Self>,
-    ) {
-        let view = view.read(cx);
-        let record = SessionRecord {
-            summary: view.summary.clone(),
-            draft: view.has_saved_draft(),
-        };
-        self.put_session_record(record, cx);
-        if let Some(install) = install {
-            install.expose();
-        }
-    }
-
-    /// Loading history must not turn every session directory into a rail project.
-    fn add_loaded(
-        &mut self,
-        summary: Session,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Conversation>> {
-        self.add_loaded_with_install(summary, None, cx)
-    }
-
-    fn add_loaded_with_install(
-        &mut self,
-        summary: Session,
-        install: Option<&crate::session_install::Install>,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Conversation>> {
-        let id = summary.id;
-        if let Some(view) = self.sessions.get(&id) {
-            return Some(view.clone());
-        }
-        let record = self.session_record(id, cx);
-        let draft = record.is_some_and(|record| record.draft);
-        let known = record.is_some();
-        if !self.allow_project_entry(&summary.cwd, cx) {
-            return None;
-        }
-        if !self.can_open_session(id, install, cx) {
-            return None;
-        }
-        if install.is_none() && !known {
-            self.put_session_record(
-                SessionRecord {
-                    summary: summary.clone(),
-                    draft: false,
-                },
-                cx,
-            );
-        }
-        self.session_marks.insert(
-            id,
-            cx.new_entity(|_| SessionMark::new(summary.provider.clone())),
-        );
-        self.tab_marks.insert(
-            id,
-            cx.new_entity(|_| SessionMark::tab(summary.provider.clone())),
-        );
-        let existing = self
-            .bot_conversations
-            .borrow()
-            .get(&id)
-            .and_then(|view| view.upgrade());
-        let new_view = existing.is_none();
-        let view = existing.unwrap_or_else(|| {
-            cx.new_entity(|cx| Conversation::new(summary, self.store.clone(), cx))
-        });
-        view.update(cx, |view, cx| {
-            view.draft_hint = draft;
-            view.transcript.update(cx, |transcript, cx| {
-                transcript.apply_preferences(&self.workspace.preferences, cx);
-                if new_view {
-                    transcript.visible(false, cx);
-                }
-            });
-        });
-        self.observations.push(
-            cx.subscribe(&view, move |this, _, event: &SessionChanged, cx| {
-                this.session_changed(id, *event, cx);
-            }),
-        );
-        self.observations
-            .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
-                this.transfer_response(transfer.clone(), cx)
-            }));
-        self.sessions.insert(id, view.clone());
-        if !self.order.contains(&id) {
-            self.order.push(id);
-        }
-        Some(view)
+        self.session_history.trim(&self.sessions, cx);
     }
     fn refresh_session_mark(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(id) = self.workspace.session_for_pane(id) else {
@@ -1122,7 +949,8 @@ impl Shell {
                 this.finish_session_metadata(&[id], cx);
                 match result {
                     Ok(()) => {
-                        this.edit_session_record(id, cx, |row| row.summary.archived = archived);
+                        this.directory
+                            .edit(id, |row| row.summary.archived = archived);
                         if let Some(view) = this.sessions.get(&id) {
                             view.update(cx, |session, cx| {
                                 session.summary.archived = archived;
@@ -1196,8 +1024,7 @@ impl Shell {
                     };
                     view.update(cx, |view, cx| view.install_transfer(settings, cx));
                     this.publish_prepared(&view, Some(&mut install), cx);
-                    this.order.retain(|s| *s != id);
-                    this.order.insert(0, id);
+                    this.directory.promote(id);
                     if this.navigation_revision == navigation_revision {
                         this.activate_session(id, window, cx);
                     }
@@ -1217,7 +1044,7 @@ impl Shell {
     fn refresh_rail_times(&self, cx: &mut Context<Self>) {
         if self.window.active
             && self.classic_rail_width() > 0.
-            && !self.order.is_empty()
+            && !self.directory.ordered().is_empty()
             && self.pages.settings.is_none()
         {
             self.project_rail_frame.update(cx, |_, cx| cx.notify());
@@ -1452,7 +1279,7 @@ impl Shell {
         self.workspace
             .project_focus
             .insert(self.workspace.project.clone(), id);
-        if self.visible_chats.contains(&id) {
+        if self.session_history.selected().contains(&id) {
             view.update(cx, |v, cx| v.load(cx));
         }
         self.remember_active_title_tab();
@@ -1631,7 +1458,7 @@ impl Shell {
         {
             return;
         }
-        if let Some(id) = self.order.iter().copied().find(|id| {
+        if let Some(id) = self.directory.ordered().iter().copied().find(|id| {
             let s = self.session_metadata(*id, cx);
             self.session_available_here(*id, cx)
                 && s.summary.cwd == self.workspace.project
@@ -1798,8 +1625,7 @@ impl Shell {
                             cx.notify();
                             return;
                         }
-                        this.order.retain(|s| *s != id);
-                        this.order.insert(0, id);
+                        this.directory.promote(id);
                         this.activate_session(id, window, cx);
                     }
                     Err(error) => {
@@ -2036,7 +1862,7 @@ impl Shell {
                     this.window.active = window.is_window_active();
                     if this.window.active {
                         this.refresh_files(cx);
-                        for id in &this.visible_chats {
+                        for id in this.session_history.selected() {
                             if let Some(view) = this.sessions.get(id) {
                                 view.update(cx, |v, cx| v.refresh_if_stale(cx));
                             }
@@ -2336,7 +2162,9 @@ impl Shell {
     fn shell_drag_handlers(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
         workspace
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if let Some(bots) = &this.bots {
+                if let Some(bots) = &this.bots
+                    && bots.read(cx).dragging_rail()
+                {
                     bots.update(cx, |m, cx| m.move_rail_drag(event, cx));
                 }
                 this.move_tab_drag(event, cx);
@@ -2367,8 +2195,10 @@ impl Shell {
                 cx.listener(|this, _, window, cx| {
                     this.finish_tab_drag(window, cx);
                     this.finish_pane_drag(window, cx);
-                    if let Some(m) = this.bots.clone() {
-                        m.update(cx, |m, cx| m.finish_reorder(cx));
+                    if let Some(bots) = &this.bots
+                        && bots.read(cx).dragging_rail()
+                    {
+                        bots.update(cx, |m, cx| m.finish_reorder(cx));
                     }
                     this.release_resizes(cx);
                     if std::mem::take(&mut this.files.drag)

@@ -35,6 +35,14 @@ use std::{cell::RefCell, collections::HashMap, path::Path};
 
 pub use crate::session::Session;
 
+pub type Database = std::sync::Arc<std::sync::Mutex<Store>>;
+
+pub fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, String> {
+    store
+        .lock()
+        .map_err(|_| "Native session store unavailable".into())
+}
+
 /// Rows, historical turn metadata, and revision from one local read snapshot.
 pub struct LoadedHistory {
     pub transcript: Transcript,

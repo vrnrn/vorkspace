@@ -8,6 +8,7 @@ pub mod habits;
 pub mod home;
 pub mod memory;
 pub mod peers;
+pub mod schedule;
 #[cfg(test)]
 mod tests;
 
@@ -294,22 +295,31 @@ impl Roster {
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Bot> {
         self.bots.iter_mut().find(|m| m.id == id)
     }
+    /// Includes retained history of retired Bots, their main chats and Habit runs.
+    pub fn internal_session_ids(&self) -> impl Iterator<Item = i64> + '_ {
+        self.hidden_sessions
+            .iter()
+            .copied()
+            .chain(self.bots.iter().flat_map(|bot| {
+                bot.session_id
+                    .into_iter()
+                    .chain(bot.habit_sessions.iter().copied())
+            }))
+    }
     pub fn of_session(&self, id: i64) -> Option<&Bot> {
         self.bots.iter().find(|m| m.session_id == Some(id))
     }
-    pub fn reorder(&mut self, ids: &[String]) {
-        let mut seen = HashSet::new();
-        let ordered: Vec<_> = ids
-            .iter()
-            .filter(|id| seen.insert(id.as_str()))
-            .filter_map(|id| self.get(id).cloned())
-            .collect();
-        let mut next = ordered.iter();
-        for bot in &mut self.bots {
-            if ordered.iter().any(|m| m.id == bot.id) {
-                *bot = next.next().unwrap().clone();
-            }
+    pub fn move_onto(&mut self, id: &str, target: &str) -> bool {
+        if id == target {
+            return false;
         }
+        let index = |id: &str| self.bots.iter().position(|bot| bot.id == id);
+        let Some((from, to)) = index(id).zip(index(target)) else {
+            return false;
+        };
+        let bot = self.bots.remove(from);
+        self.bots.insert(to, bot);
+        true
     }
 }
 

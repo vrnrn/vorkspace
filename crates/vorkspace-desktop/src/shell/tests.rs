@@ -2296,10 +2296,8 @@ fn pane_limit_overfull_layout_retains_and_reveals_all_panes() {
             let saved = serde_json::to_string(&shell.workspace).unwrap();
             let sessions = shell
                 .directory
-                .read(cx)
-                .rows
-                .values()
-                .map(|row| (row.summary.id, row.summary.cwd.clone()))
+                .summaries()
+                .map(|summary| (summary.id, summary.cwd.clone()))
                 .collect::<Vec<_>>();
             shell.workspace = Workspace::restore(Some(&saved), &sessions, "/work/vorkspace");
             cx.notify();

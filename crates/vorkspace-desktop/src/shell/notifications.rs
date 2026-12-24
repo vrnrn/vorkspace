@@ -3,7 +3,7 @@ use super::*;
 use crate::notifications::{
     app_update::{self, AppUpdateEvent, InstalledUpdateNotice, WhatsNew, WhatsNewEvent},
     approvals::{self, ApprovalNotices, SessionInputs},
-    delivery::{self, Permission, Target},
+    delivery::{self, Target},
     errors,
     file_error::{FileActionError, FileActionErrorEvent},
     harness_updates::{HarnessUpdates, HarnessUpdatesEvent},
@@ -58,9 +58,8 @@ impl State {
 
 impl Shell {
     pub(super) fn refresh_notification_permission(&self, cx: &mut Context<Self>) {
-        if let Some(core) = &self.app_core {
-            core.update(cx, |core, cx| core.refresh_notification_permission(cx));
-        }
+        self.app_core
+            .update(cx, |core, cx| core.refresh_notification_permission(cx));
     }
 
     /// Observe completion independently of whether the window paints a frame.
@@ -219,9 +218,8 @@ impl Shell {
 
     pub(super) fn start_native_notifications(&mut self, cx: &mut Context<Self>) {
         crate::notifications::platform::set_dock_badge(0);
-        if let Some(core) = &self.app_core {
-            core.update(cx, |core, cx| core.start_native_notifications(cx));
-        }
+        self.app_core
+            .update(cx, |core, cx| core.start_native_notifications(cx));
         self.notification_state.badge = 0;
         self.notification_state.pending_input_sessions = self
             .notification_chats(cx)
@@ -465,11 +463,7 @@ impl Shell {
         }
         let notify = delivery::should_notify(
             prefs.notifications,
-            self.app_core
-                .as_ref()
-                .map_or(Permission::Unsupported, |core| {
-                    core.read(cx).notification_permission
-                }),
+            self.app_core.read(cx).notification_permission,
             self.window.active,
             self.notice_session_visible(summary.id, cx),
         );
@@ -571,9 +565,7 @@ impl Shell {
                 },
             ));
             self.sessions.insert(id, view);
-            if !self.order.contains(&id) {
-                self.order.push(id);
-            }
+            self.directory.track(id);
         }
         if !self.has_session(id, cx) {
             return false;

@@ -2306,6 +2306,7 @@ dependencies = [
  "base64",
  "block2 0.6.2",
  "chrono",
+ "futures",
  "image",
  "libc",
  "objc2 0.6.4",

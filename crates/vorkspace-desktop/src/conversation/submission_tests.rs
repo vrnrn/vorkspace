@@ -12,8 +12,8 @@ fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
         .update(cx, |view, _, cx| {
             let (controls, rx) = std::sync::mpsc::channel();
             view.begin_turn(cx);
-            view.controls = Some(controls);
-            view.input_ready = true;
+            view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
             view.input
                 .update(cx, |field, cx| field.set_text(" /PLAN review".into(), cx));
             view.send(cx);
@@ -131,7 +131,7 @@ fn dropped_sender_releases_the_current_ui_without_replay() {
                 view.input
                     .update(cx, |input, cx| input.set_text("Unsent draft".into(), cx));
                 let (controls, _) = std::sync::mpsc::channel();
-                view.controls = Some(controls);
+                view.turn.connect_for_test(controls);
                 view.approvals.push_back(Approval {
                     id: "approval".into(),
                     title: "Approve".into(),
@@ -172,7 +172,7 @@ fn dropped_sender_releases_the_current_ui_without_replay() {
             .update(cx, |view, _, cx| {
                 assert!(!view.turn_in_flight());
                 assert!(
-                    view.controls.is_none()
+                    !view.turn.connected()
                         && view.approvals.is_empty()
                         && view.questions.is_empty()
                 );
@@ -253,7 +253,7 @@ fn losing_the_final_update_reconciles_the_offered_draft_without_erasing_new_text
         cx.run_until_parked();
         window
             .update(cx, |view, _, cx| {
-                assert_eq!(view.turn_state, TurnState::Settled(TurnOutcome::Completed));
+                assert_eq!(view.turn.state, TurnState::Settled(TurnOutcome::Completed));
                 assert_eq!(view.input.read(cx).content.as_str(), expected);
             })
             .unwrap();
@@ -314,7 +314,7 @@ fn a_lost_final_update_clears_the_missing_thread_before_another_send() {
     cx.run_until_parked();
     window
         .update(cx, |view, _, cx| {
-            assert_eq!(view.turn_state, TurnState::Settled(TurnOutcome::Failed));
+            assert_eq!(view.turn.state, TurnState::Settled(TurnOutcome::Failed));
             assert!(view.summary.provider_id.is_none());
             assert!(view.history_ready());
             assert_eq!(view.input.read(cx).content.as_str(), "Next");
@@ -332,7 +332,7 @@ fn an_old_dropped_sender_cannot_release_a_successor_turn() {
     let window = conversation(cx);
     cx.run_until_parked();
     let (tx, rx) = async_channel::bounded(1);
-    let (generation, epoch) = window
+    let (generation, epoch, cancel) = window
         .update(cx, |view, _, cx| {
             view.begin_turn(cx);
             view.receive_turn_updates(
@@ -346,12 +346,15 @@ fn an_old_dropped_sender_cannot_release_a_successor_turn() {
                 cx,
             );
             view.begin_turn(cx);
-            view.cancel = Arc::new(AtomicBool::new(false));
             view.status = "Successor turn is working".into();
             let (controls, _) = std::sync::mpsc::channel();
-            view.controls = Some(controls);
-            view.input_ready = true;
-            (view.submission_generation, view.submission_recovery_epoch)
+            let cancel = view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
+            (
+                view.submission_generation,
+                view.submission_recovery_epoch,
+                cancel,
+            )
         })
         .unwrap();
     cx.run_until_parked();
@@ -361,8 +364,8 @@ fn an_old_dropped_sender_cannot_release_a_successor_turn() {
         .update(cx, |view, _, _| {
             assert_eq!(view.submission_generation, generation);
             assert!(view.responding());
-            assert!(view.controls.is_some() && view.input_ready);
-            assert!(!view.cancel.load(Ordering::Relaxed));
+            assert!(view.turn.connected() && view.turn.ready());
+            assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
             assert_eq!(view.submission_recovery_epoch, epoch);
             assert_eq!(view.status, "Successor turn is working");
         })

@@ -46,7 +46,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.deleting_project = Some(key);
-        self.app_core.as_ref().unwrap().update(cx, |core, _| {
+        self.app_core.update(cx, |core, _| {
             *core.writes.pending.lock().unwrap() = None;
             core.last_layout = None;
         });
@@ -68,8 +68,7 @@ impl Shell {
         }
         let workspace = next.as_ref().unwrap_or(&self.workspace);
         let layout = serde_json::to_string(workspace).map_err(|error| error.to_string())?;
-        let core = self.app_core.as_ref().expect("initialized shell");
-        core.update(cx, |core, cx| {
+        self.app_core.update(cx, |core, cx| {
             if durable {
                 core.writes.commit(&core.store, &layout)?;
             } else if core.last_layout.as_deref() == Some(&layout) {
@@ -93,8 +92,6 @@ impl Shell {
     #[cfg(test)]
     pub(in crate::shell) fn latest_window_layout(&self, cx: &App) -> String {
         self.app_core
-            .as_ref()
-            .unwrap()
             .read(cx)
             .last_layout
             .as_deref()

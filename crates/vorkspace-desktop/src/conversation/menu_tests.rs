@@ -9,7 +9,7 @@ fn combined_picker_paints_effort_and_beside_mode_moves_it_to_its_own_control() {
     window
         .update(cx, |view, _, cx| {
             view.summary.provider = "codex".into();
-            view.model = Some("gpt-6.1-sol".into());
+            view.settings.model = Some("gpt-6.1-sol".into());
             view.settings.effort = Some("xhigh".into());
             view.catalog = vec![Model {
                 alias_target: None,
@@ -63,7 +63,7 @@ fn composer_labels_use_the_saved_model_effort_and_the_catalog_default() {
     window
         .update(cx, |view, _, _| {
             view.summary.provider = "codex".into();
-            view.model = Some("gpt-6.1-sol".into());
+            view.settings.model = Some("gpt-6.1-sol".into());
             view.settings.effort = Some("xhigh".into());
             view.catalog = Default::default();
             assert_eq!(view.model_label(), "GPT-6.1-Sol");
@@ -83,11 +83,12 @@ fn composer_labels_use_the_saved_model_effort_and_the_catalog_default() {
             .into();
             assert_eq!(view.model_label(), "GPT-6.1 Sol");
             assert_eq!(view.trigger_effort_label().as_deref(), Some("Extra high"));
-            view.model = None;
+            view.settings.model = None;
+            view.initial_model = None;
             view.settings.effort = None;
             assert_eq!(view.model_label(), "GPT-6.1 Sol");
             assert_eq!(view.trigger_effort_label().as_deref(), Some("High"));
-            view.model = Some("gpt-custom-model".into());
+            view.settings.model = Some("gpt-custom-model".into());
             assert_eq!(view.model_label(), "GPT-custom-model");
             assert!(
                 view.model_info().is_none(),
@@ -439,7 +440,7 @@ fn model_menu_picks_by_keyboard_and_returns_focus() {
     window
         .update(cx, |c, _, _| {
             assert!(c.menu.is_none());
-            assert_eq!(c.model.as_deref(), Some("sonnet"));
+            assert_eq!(c.selected_model(), Some("sonnet"));
             // The pill drops the catalog's "Claude " prefix.
             assert_eq!(c.model_label(), "Sonnet");
         })
@@ -452,7 +453,7 @@ fn model_menu_picks_by_keyboard_and_returns_focus() {
     window
         .update(cx, |c, _, _| {
             assert!(c.menu.is_none());
-            assert_eq!(c.model.as_deref(), Some("sonnet"));
+            assert_eq!(c.selected_model(), Some("sonnet"));
         })
         .unwrap();
     assert!(input_focused(window, cx));
@@ -464,7 +465,7 @@ fn recent_models_open_on_right_click_and_pick_by_keyboard() {
     let window = conversation(cx);
     window
         .update(cx, |c, _, cx| {
-            c.model = Some("opus".into());
+            c.settings.model = Some("opus".into());
             let prefs = vorkspace_ui::preferences::Preferences {
                 recent_models: [
                     ("codex", Some("gpt-6.1-sol")),
@@ -529,7 +530,7 @@ fn recent_models_open_on_right_click_and_pick_by_keyboard() {
         .update(visual, |c, _, cx| {
             assert!(c.menu.is_none());
             assert_eq!(c.summary.provider, "codex");
-            assert_eq!(c.model.as_deref(), Some("gpt-6-luna"));
+            assert_eq!(c.selected_model(), Some("gpt-6-luna"));
             let recent = &cx
                 .global::<vorkspace_ui::preferences::Preferences>()
                 .recent_models[0];

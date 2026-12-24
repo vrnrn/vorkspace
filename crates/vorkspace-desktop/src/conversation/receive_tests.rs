@@ -157,12 +157,11 @@ fn saved_provider_feedback_updates_the_projection_without_resaving_or_overriding
                 cx,
             );
             assert_eq!(view.settings.revision, 7);
-            assert_eq!(view.model.as_deref(), Some("observed-model"));
+            assert_eq!(view.selected_model(), Some("observed-model"));
             assert!(view.settings.fast);
 
             view.settings.revision = 8;
             view.settings.model = Some("deliberate-model".into());
-            view.model = view.settings.model.clone();
             view.settings.fast = false;
             locked(&view.store)
                 .unwrap()
@@ -177,7 +176,7 @@ fn saved_provider_feedback_updates_the_projection_without_resaving_or_overriding
                 },
                 cx,
             );
-            assert_eq!(view.model.as_deref(), Some("deliberate-model"));
+            assert_eq!(view.selected_model(), Some("deliberate-model"));
             assert!(!view.settings.fast);
             (view.store.clone(), id)
         })
@@ -194,21 +193,79 @@ fn saved_provider_feedback_updates_the_projection_without_resaving_or_overriding
 }
 
 #[test]
+fn matching_provider_feedback_retires_the_provisional_model_without_a_model_field() {
+    use vorkspace_core::{agent::ConfigurationPatch, store::ProviderSource};
+    use vorkspace_runtime::runtime::ProviderConfiguration;
+
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.loaded = false;
+            view.initial_model = Some("initial-model".into());
+            view.seed_new_settings(Settings::default(), cx);
+            assert!(view.settings.model.is_none());
+            assert_eq!(view.selected_model(), Some("initial-model"));
+            assert_eq!(
+                view.settings_with_model().model.as_deref(),
+                Some("initial-model")
+            );
+
+            let patch = ConfigurationPatch {
+                fast: Some(true),
+                ..Default::default()
+            };
+            let source = ProviderSource::new(&view.summary, &view.settings);
+            assert!(
+                locked(&view.store)
+                    .unwrap()
+                    .record_provider_configuration(&source, &patch)
+                    .unwrap()
+            );
+            let mut projection = turn_projection::TurnProjection::new(
+                view.submission_generation,
+                source.provider,
+                source.provider_id.clone(),
+                None,
+            );
+            projection.apply(
+                view,
+                Update {
+                    configuration: Some(ProviderConfiguration {
+                        revision: source.revision,
+                        provider_id: source.provider_id,
+                        patch,
+                    }),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(view.settings.fast);
+            assert!(view.selected_model().is_none());
+            assert!(view.settings_with_model().model.is_none());
+        })
+        .unwrap();
+}
+
+#[test]
 fn a_stale_resource_stop_cannot_cancel_the_next_turn() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = conversation(cx);
     window
         .update(cx, |view, _, cx| {
-            let old = vorkspace_core::process::TurnToken::from(&view.cancel);
-            view.cancel = Arc::new(AtomicBool::new(false));
             view.begin_turn(cx);
-            let current = vorkspace_core::process::TurnToken::from(&view.cancel);
+            let (sender, _) = std::sync::mpsc::channel();
+            let old = vorkspace_core::process::TurnToken::from(&view.turn.connect_for_test(sender));
+            view.begin_turn(cx);
+            let (sender, _) = std::sync::mpsc::channel();
+            let cancel = view.turn.connect_for_test(sender);
+            let current = vorkspace_core::process::TurnToken::from(&cancel);
             assert!(!view.stop_running_turn(&old, cx));
             assert!(view.responding());
-            assert!(!view.cancel.load(Ordering::Relaxed));
+            assert!(!cancel.load(std::sync::atomic::Ordering::Relaxed));
             assert!(view.stop_running_turn(&current, cx));
             assert!(view.is_stopping());
-            assert!(view.cancel.load(Ordering::Relaxed));
+            assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
         })
         .unwrap();
 }
@@ -341,6 +398,8 @@ fn transcript_progress_only_notifies_the_visible_transcript_when_controls_stay_t
     let mut projection = window
         .update(cx, |view, _, cx| {
             view.begin_turn(cx);
+            let (sender, _) = std::sync::mpsc::channel();
+            view.turn.connect_for_test(sender);
             view.status = "Streaming…".into();
             cx.notify();
             turn_projection::TurnProjection::new(
@@ -387,7 +446,7 @@ fn transcript_progress_only_notifies_the_visible_transcript_when_controls_stay_t
         1,
         "first readiness changes controls"
     );
-    assert!(conversation.read_with(cx, |view, _| view.input_ready));
+    assert!(conversation.read_with(cx, |view, _| view.turn.ready()));
 
     let visible_notices = transcript_changes.get();
     apply(cx, 1, "Streaming…");

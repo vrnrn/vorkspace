@@ -99,8 +99,7 @@ impl TranscriptView {
         }
         self.streaming = streaming;
         if !streaming {
-            self.highlight_prefix = None;
-            self.highlight_cursor = None;
+            self.highlights.end_stream();
         }
         self.sync_streaming_clock(cx);
         if streaming {

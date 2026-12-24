@@ -333,7 +333,7 @@ impl Bots {
         .detach();
     }
     pub(super) fn stop_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.habit_report_reloads.remove(id);
+        self.scheduler.report_reloads.remove(id);
         if let Some(view) = self.chats.remove(id) {
             let session = view.read(cx).summary.id;
             self.conversation_views.borrow_mut().remove(&session);
@@ -347,7 +347,12 @@ impl Bots {
         self.stop_chat(id, cx);
         self.open_islands.remove(id);
         self.expanded_islands.remove(id);
-        for run in self.running.values_mut().filter(|run| run.bot == id) {
+        for run in self
+            .scheduler
+            .running
+            .values_mut()
+            .filter(|run| run.bot == id)
+        {
             run.failure.get_or_insert_with(|| "Bot was deleted".into());
             run.view.update(cx, |view, cx| view.bot_stop(cx));
         }

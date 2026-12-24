@@ -335,13 +335,13 @@ impl Conversation {
             .active_turn()
             .map(|start| vorkspace_core::response::prose(&view.source_rows()[start..]))
             .unwrap_or_default();
-        let status = if self.turn_state == TurnState::Settled(TurnOutcome::Cancelled) {
+        let status = if self.turn.state == TurnState::Settled(TurnOutcome::Cancelled) {
             "Stopped"
         } else {
             self.status.as_str()
         };
         (
-            self.turn_state == TurnState::Settled(TurnOutcome::Completed),
+            self.turn.state == TurnState::Settled(TurnOutcome::Completed),
             vorkspace_core::response::limit(&format!("{status}\n{text}"), 12_000),
         )
     }

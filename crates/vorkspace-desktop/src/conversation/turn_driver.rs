@@ -1,16 +1,16 @@
 //! Optional view projection of turns whose admission belongs to the runtime.
-use super::{Conversation, turn_projection::TurnProjection};
+use super::{Conversation, turn_flow::Connection, turn_projection::TurnProjection};
 use runtime::{
     runner::{ActiveRun, Channels, Endpoint, Idle, ObserveError},
     turns::{self, SessionKey},
 };
-use std::{
-    collections::HashMap,
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::Arc;
 use vorkspace_core::bot::bridge;
-use vorkspace_core::{agent::Control, process::TurnToken};
-use vorkspace_runtime::runtime::{self, Database, Update};
+use vorkspace_core::process::TurnToken;
+use vorkspace_core::store::Database;
+use vorkspace_runtime::runtime::{self, Update};
 use vorkui::{App, Entity, Global, WeakEntity};
 
 struct Active {
@@ -230,8 +230,6 @@ impl Conversation {
             );
             view.resume_clock(run.started_at);
         });
-        self.turn_access = Some(run.access);
-        self.cancel = admission.cancel_handle();
         self.status = "Reconnecting…".into();
         let mut projection = TurnProjection::new(
             self.submission_generation,
@@ -240,9 +238,8 @@ impl Conversation {
             run.model,
         );
         projection.message_id = Some(run.message_id);
-        self.controls = Some(admission.observe(run.id, None, projection, None, cx));
-        cx.emit(super::SessionChanged::Turn);
-        cx.notify();
+        let connection = admission.observe(run.id, None, projection, None, cx);
+        self.connect_turn(connection, Some(run.access), cx);
         true
     }
 }
@@ -332,10 +329,6 @@ pub(super) fn admit(
 }
 
 impl Admission {
-    pub(super) fn cancel_handle(&self) -> Arc<AtomicBool> {
-        self.worker.cancel_handle()
-    }
-
     pub(super) fn into_worker(self) -> (turns::Admission, ProjectionOwner) {
         let owner = ProjectionOwner {
             key: self.worker.key(),
@@ -350,7 +343,7 @@ impl Admission {
         mut projection: TurnProjection,
         settings_write: Option<async_channel::Receiver<Result<(), String>>>,
         cx: &mut App,
-    ) -> std::sync::mpsc::Sender<Control> {
+    ) -> Connection {
         projection.message_id = Some(input.message_id.clone());
         self.observe(
             vorkspace_core::session::new_id(),
@@ -368,7 +361,7 @@ impl Admission {
         projection: TurnProjection,
         settings_write: Option<async_channel::Receiver<Result<(), String>>>,
         cx: &mut App,
-    ) -> std::sync::mpsc::Sender<Control> {
+    ) -> Connection {
         let view = self.view.clone();
         let runs = cx.default_global::<RunViews>();
         let endpoint = runs.endpoint.clone();
@@ -379,6 +372,7 @@ impl Admission {
             active.updates = Some(tx.downgrade());
             active.remote = Some((id.clone(), self.worker.session()));
         }
+        let cancel = self.worker.cancel_handle();
         let (worker, projection_owner) = self.into_worker();
         let (controls, control_rx) = std::sync::mpsc::channel();
         let (worker_alive, done) = async_channel::bounded::<()>(1);
@@ -441,7 +435,7 @@ impl Admission {
             })
             .detach();
         project(view, rx, projection, Some((projection_owner, done)), cx);
-        controls
+        Connection::new(controls, cancel)
     }
 }
 
@@ -528,7 +522,7 @@ mod tests {
         let store = Arc::new(std::sync::Mutex::new(
             vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap(),
         ));
-        let summary = runtime::locked(&store)
+        let summary = vorkspace_core::store::locked(&store)
             .unwrap()
             .create("codex", "/tmp")
             .unwrap();
@@ -604,7 +598,7 @@ mod tests {
         let store = Arc::new(std::sync::Mutex::new(
             vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap(),
         ));
-        let summary = runtime::locked(&store)
+        let summary = vorkspace_core::store::locked(&store)
             .unwrap()
             .create("codex", "/tmp")
             .unwrap();

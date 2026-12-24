@@ -255,7 +255,8 @@ fn native_activity_capture() {
         cx.run_until_parked();
         window
             .update(&mut cx, |shell, _, cx| {
-                for (ix, id) in shell.order.clone().into_iter().enumerate() {
+                let ids = shell.directory.ordered().to_vec();
+                for (ix, id) in ids.into_iter().enumerate() {
                     let view = shell.ensure_session(id, cx).unwrap();
                     view.update(cx, |view, cx| {
                         view.set_running_for_test(!single || ix == 2);
@@ -268,16 +269,16 @@ fn native_activity_capture() {
         window
             .update(&mut cx, |shell, _, cx| {
                 if !single {
-                    let id = shell.order[0];
+                    let id = shell.directory.ordered()[0];
                     shell.sessions[&id].update(cx, |view, cx| view.sidebar_test_approval(true, cx));
-                    let id = shell.order[1];
+                    let id = shell.directory.ordered()[1];
                     shell.sessions[&id].update(cx, |view, cx| {
                         view.set_running_for_test(false);
                         cx.emit(SessionChanged::Loaded);
                     });
                 }
                 if name == "done" {
-                    let id = shell.order[2];
+                    let id = shell.directory.ordered()[2];
                     shell.sessions[&id].update(cx, |view, cx| {
                         view.set_running_for_test(false);
                         cx.emit(SessionChanged::Loaded);

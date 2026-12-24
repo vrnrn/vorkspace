@@ -421,13 +421,8 @@ impl Shell {
             return;
         }
         let removed: HashSet<_> = ids.iter().copied().collect();
-        self.directory.update(cx, |directory, _| {
-            for id in ids {
-                directory.rows.remove(id);
-            }
-        });
+        self.directory.remove(&removed);
         self.session_removal_epoch = self.session_removal_epoch.wrapping_add(1);
-        self.order.retain(|s| !removed.contains(s));
         self.workspace
             .project_focus
             .retain(|_, id| !removed.contains(id));
@@ -437,7 +432,6 @@ impl Shell {
             self.files.mounted.remove(&id);
             self.workspace.file_panes.remove(&id);
             self.release_live_session(id, cx);
-            self.history_recency.remove(&id);
             self.session_marks.remove(&id);
             self.tab_marks.remove(&id);
             self.forget_search_session(id, cx);

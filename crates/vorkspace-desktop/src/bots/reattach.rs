@@ -25,7 +25,7 @@ impl Bots {
             return;
         }
 
-        self.scheduling = true;
+        self.scheduler.busy = true;
         let store = self.store.clone();
         let read = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
@@ -39,7 +39,7 @@ impl Bots {
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.scheduling = false;
+                this.scheduler.busy = false;
                 match result {
                     Ok(restored) => {
                         for (bot, habit, launched, summary) in restored {
@@ -80,7 +80,7 @@ impl Bots {
             if view.read(cx).bot_history_loading() {
                 return;
             }
-            let Some(run) = this.running.get_mut(&session) else {
+            let Some(run) = this.scheduler.running.get_mut(&session) else {
                 return;
             };
             if run.reattach.take().is_none() {
@@ -89,12 +89,13 @@ impl Bots {
             // The reopened UI gets its own approval and execution deadlines.
             run.started = vorkspace_core::time::now_ms();
             if !view.update(cx, |view, cx| view.reattach_turn(cx)) {
-                this.running.remove(&session);
+                this.scheduler.running.remove(&session);
                 this.recheck_habits(cx);
             }
             this.changed(cx);
         });
-        self.running
+        self.scheduler
+            .running
             .get_mut(&session)
             .expect("tracked habit")
             .reattach = Some(attach);
