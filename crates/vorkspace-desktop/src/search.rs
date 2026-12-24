@@ -20,8 +20,8 @@ use vorkspace_core::{
 use vorkspace_ui::theme::*;
 use vorkui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    ListOffset, ListState, MouseButton, MouseMoveEvent, Pixels, Point, Render, Role, StyledText,
-    Subscription, Task, Window, div, list, prelude::*, px, relative,
+    ListState, MouseButton, MouseMoveEvent, Pixels, Point, Render, Role, StyledText, Subscription,
+    Task, Window, div, list, prelude::*, px, relative,
 };
 
 const RESULT_ROW_HEIGHT: f32 = 36.;
@@ -82,6 +82,7 @@ pub(crate) struct SearchView {
     live_revision: u64,
     content: Vec<Hit>,
     active: usize,
+    selected: Option<String>,
     results: ListState,
     pointer: Option<Point<Pixels>>,
     sessions_loading: bool,
@@ -126,18 +127,17 @@ impl SearchView {
                 let query = this.input.read(cx).content.trim().to_owned();
                 if this.query != query {
                     this.query = query;
-                    this.active = 0;
-                    this.refresh(cx);
+                    this.restart_query(cx);
                 }
             }),
             cx.subscribe(&include, |this, _, _: &input::Changed, cx| {
                 if this.scope == Scope::FileContents {
-                    this.refresh(cx);
+                    this.restart_query(cx);
                 }
             }),
             cx.subscribe(&exclude, |this, _, _: &input::Changed, cx| {
                 if this.scope == Scope::FileContents {
-                    this.refresh(cx);
+                    this.restart_query(cx);
                 }
             }),
         ];
@@ -167,6 +167,7 @@ impl SearchView {
             live_revision: 0,
             content: vec![],
             active: 0,
+            selected: None,
             results: ListState::uniform(0, px(RESULT_ROW_HEIGHT)),
             pointer: None,
             sessions_loading: false,
@@ -202,6 +203,10 @@ impl SearchView {
             self.listing_cancel.store(true, Ordering::Release);
             self.live.clear();
             self.cancel_query();
+            if self.selected.is_none() {
+                self.selected = self.hits.get(self.active).map(|hit| hit.id.clone());
+            }
+            self.clear_results();
         }
     }
 
@@ -248,8 +253,12 @@ impl SearchView {
     }
     pub(crate) fn restore_draft(&mut self, draft: (String, Scope), cx: &mut Context<Self>) {
         let files_changed = self.scope.files() != draft.1.files();
+        let query = draft.0.trim().to_owned();
+        if self.query != query || self.scope != draft.1 {
+            self.selected = None;
+        }
         self.scope = draft.1;
-        self.query = draft.0.trim().to_owned();
+        self.query = query;
         self.input
             .update(cx, |input, cx| input.set_text(draft.0, cx));
         if files_changed && self.visible {
@@ -272,13 +281,15 @@ impl SearchView {
             .update(cx, |input, cx| input.set_text(filters.exclude, cx));
     }
     pub(crate) fn select_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if self.scope == scope {
+            return;
+        }
         let files_changed = self.scope.files() != scope.files();
         self.scope = scope;
-        self.active = 0;
         if files_changed && self.visible {
             self.reload_files(cx);
         }
-        self.refresh(cx);
+        self.restart_query(cx);
     }
     pub(crate) fn update_session(
         &mut self,
@@ -444,8 +455,7 @@ impl SearchView {
     }
 
     fn rank(&mut self, cx: &mut Context<Self>) {
-        let selected = self.hits.get(self.active).map(|hit| hit.id.clone());
-        self.hits = search::grouped(
+        let hits = search::grouped(
             self.catalog_hits
                 .iter()
                 .chain(&self.local)
@@ -454,9 +464,18 @@ impl SearchView {
                 .cloned(),
             self.scope,
         );
-        self.active = selected
-            .and_then(|id| self.hits.iter().position(|hit| hit.id == id))
-            .unwrap_or(0);
+        let selected = self
+            .selected
+            .as_ref()
+            .or_else(|| self.hits.get(self.active).map(|hit| &hit.id))
+            .and_then(|id| hits.iter().position(|hit| &hit.id == id));
+        let previous = self.active;
+        self.hits = hits;
+        self.active = selected.unwrap_or(0);
+        if self.selected.is_some() && selected.is_some() && previous != self.active {
+            self.sync_result_count();
+            self.results.scroll_to_reveal_item(self.active);
+        }
         self.pointer = None;
         cx.notify();
     }
@@ -465,20 +484,31 @@ impl SearchView {
         self.debounce = None;
         self.live_task = None;
     }
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.cancel_query();
-        self.cancel = Arc::new(AtomicBool::new(false));
+    fn clear_results(&mut self) {
+        self.hits.clear();
         self.local.clear();
         self.remote.clear();
         self.content.clear();
         self.catalog_hits.clear();
+        self.active = 0;
+        self.pointer = None;
+        self.results
+            .reset_with_uniform_height(0, px(RESULT_ROW_HEIGHT));
+    }
+    fn restart_query(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.refresh(cx);
+    }
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.cancel_query();
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.clear_results();
         self.error = None;
         self.truncated = (false, false);
         self.sessions_loading = !self.query.is_empty() && self.scope.sessions();
         self.files_loading = !self.query.is_empty() && self.has_content_scope();
         self.request_catalog(cx);
-        self.rank(cx);
-        self.results.scroll_to(ListOffset::default());
+        cx.notify();
         if !self.visible || self.query.is_empty() {
             return;
         }
@@ -604,19 +634,26 @@ impl SearchView {
         if self.input.read(cx).is_composing() || self.hits.is_empty() {
             return;
         }
-        self.active = (self.active as isize + delta).rem_euclid(self.hits.len() as isize) as usize;
+        let ix = (self.active as isize + delta).rem_euclid(self.hits.len() as isize) as usize;
+        self.select_hit(ix);
         self.pointer = None;
         self.sync_result_count();
         self.results.scroll_to_reveal_item(self.active);
         cx.notify();
     }
+    fn select_hit(&mut self, ix: usize) {
+        self.active = ix;
+        self.selected = Some(self.hits[ix].id.clone());
+    }
     fn pick(&mut self, ix: usize, pin: bool, cx: &mut Context<Self>) {
         if self.is_composing(cx) {
             return;
         }
-        if let Some(hit) = self.hits.get(ix) {
+        if ix < self.hits.len() {
+            self.select_hit(ix);
+            cx.notify();
             cx.emit(Event::Open {
-                target: hit.target.clone(),
+                target: self.hits[ix].target.clone(),
                 query: self.query.clone(),
                 pin: self.scope != Scope::FileContents || pin,
             });
@@ -715,7 +752,7 @@ impl SearchView {
                 && let Some(current) = this.hits.iter().position(|hit| hit.id == hover_id)
                 && this.active != current
             {
-                this.active = current;
+                this.select_hit(current);
                 cx.notify();
             }
             this.pointer = Some(event.position);
@@ -780,7 +817,7 @@ impl SearchView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.file_flags.case_sensitive = !this.file_flags.case_sensitive;
-                            this.refresh(cx);
+                            this.restart_query(cx);
                         })),
                     )
                     .child(
@@ -792,7 +829,7 @@ impl SearchView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.file_flags.whole_word = !this.file_flags.whole_word;
-                            this.refresh(cx);
+                            this.restart_query(cx);
                         })),
                     )
                     .child(
@@ -804,7 +841,7 @@ impl SearchView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.file_flags.regex = !this.file_flags.regex;
-                            this.refresh(cx);
+                            this.restart_query(cx);
                         })),
                     ),
             )

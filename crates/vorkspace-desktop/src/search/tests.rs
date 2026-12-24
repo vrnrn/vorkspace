@@ -383,7 +383,7 @@ fn file_contents_uses_full_project_results_and_retires_old_filters() {
             }
         )));
     });
-    {
+    let clicked = {
         let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         assert!(visual.debug_bounds("app-search-row-0").is_some());
@@ -397,7 +397,43 @@ fn file_contents_uses_full_project_results_and_retires_old_filters() {
         visual.run_until_parked();
         assert!(visual.debug_bounds("app-search-row-0").is_some());
         assert!(visual.debug_bounds("app-search-row-499").is_none());
+        visual.simulate_keystrokes("up");
+        visual.run_until_parked();
+        let row = visual.debug_bounds("app-search-row-498").unwrap();
+        visual.simulate_click(row.center(), Default::default());
+        view.update(visual, |view, cx| {
+            assert_eq!(view.active, 498);
+            let clicked = view.hits[view.active].id.clone();
+            view.set_active(None, cx);
+            assert!(view.hits.is_empty());
+            view.set_active(Some(Sources::default()), cx);
+            clicked
+        })
+    };
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    {
+        let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("app-search-row-498").is_some());
+        view.read_with(visual, |view, _| {
+            assert_eq!(view.hits[view.active].id, clicked);
+        });
+        visual.simulate_keystrokes("down");
+        view.read_with(visual, |view, _| assert_eq!(view.active, 499));
     }
+    view.update(cx, |view, cx| {
+        view.input
+            .update(cx, |input, cx| input.set_text("Needle7".into(), cx));
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.hits.len(), 500);
+        assert_eq!(view.active, 0);
+    });
     view.update(cx, |view, cx| {
         let stale = view.cancel.clone();
         view.exclude
