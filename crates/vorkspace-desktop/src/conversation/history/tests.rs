@@ -509,3 +509,67 @@ fn handoff_names_the_same_turn_after_earlier_turns_load() {
         assert_eq!(transfer.history[transfer.end - 1].text, "message 41");
     }
 }
+
+#[test]
+fn recovery_keeps_the_failure_and_adopts_a_replaced_thread() {
+    // Whole and paged chats recover the same way.
+    for turns in [5, 25] {
+        let cx = &mut vorkui::TestAppContext::new();
+        let (store, chat) = saved_chat(turns, cx);
+        chat.update(cx, |chat, cx| {
+            chat.turn.state = TurnState::Settled(TurnOutcome::Failed);
+            chat.status = "Provider exploded".into();
+            locked(&store)
+                .unwrap()
+                .replace_provider_thread_for_test(chat.summary.id, "replacement");
+            chat.recover_history_in_place(cx);
+        });
+        cx.run_until_parked();
+        chat.update(cx, |chat, _| {
+            assert_eq!(chat.status, "Provider exploded", "{turns} turns");
+            assert_eq!(chat.summary.provider_id.as_deref(), Some("replacement"));
+        });
+    }
+}
+
+#[test]
+fn a_failed_full_read_keeps_the_place_when_it_is_retried() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (store, chat) = saved_chat(25, cx);
+    chat.update(cx, |chat, cx| {
+        chat.transcript
+            .update(cx, |view, cx| view.reveal_storage_search(35, "message", cx));
+        assert!(!chat.transcript.read(cx).list.is_following_tail());
+    });
+    // The full read fails once.
+    let broken = Arc::new(Mutex::new(Store::test(Path::new(":memory:")).unwrap()));
+    chat.update(cx, |chat, cx| {
+        chat.store = broken.clone();
+        let poison = broken.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = poison.lock().unwrap();
+            panic!("poison")
+        })
+        .join();
+        chat.load_complete(cx);
+    });
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        assert!(chat.history_unloaded, "status: {}", chat.status);
+        assert_eq!(
+            chat.transcript.read(cx).source_rows().len(),
+            20,
+            "rows still shown"
+        );
+        chat.store = store.clone();
+        chat.load(cx);
+    });
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        assert!(!chat.history_unloaded);
+        assert!(
+            !chat.transcript.read(cx).list.is_following_tail(),
+            "jumped to the end"
+        );
+    });
+}

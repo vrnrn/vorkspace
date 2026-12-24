@@ -186,6 +186,24 @@ impl Shell {
             self.close_settings(window, cx);
         }
     }
+    /// Closing a pane opens the next one, which can be a page that would replace
+    /// Settings. The user is still working there, so it stays.
+    pub(super) fn open_behind_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        let page = self.pages.settings.take();
+        let events = self.pages.settings_events.take();
+        open(self, window, cx);
+        if page.is_some() {
+            self.pages.settings = page;
+            self.pages.settings_events = events;
+            self.focus_active(window, cx);
+            this_update(self, cx);
+        }
+    }
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.settings = None;
         self.pages.settings_events = None;

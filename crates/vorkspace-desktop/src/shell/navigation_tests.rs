@@ -252,3 +252,48 @@ fn every_kind_of_navigation_leaves_the_same_state() {
         "\n{log}"
     );
 }
+
+#[test]
+fn opening_a_project_leaves_settings() {
+    let cx = &mut TestAppContext::new();
+    vorkspace_ui::clock::use_test_clock(cx);
+    let (window, a, b) = fixture(cx);
+    window
+        .update(cx, |s, w, cx| {
+            s.open(a, w, cx);
+            let project = s.workspace.project.clone();
+            s.open(b, w, cx);
+            assert_ne!(project, s.workspace.project);
+            s.open_settings(crate::settings::Section::General, w, cx);
+            // What the Open Project picker runs with the chosen folder.
+            s.workspace.restore_project(&project);
+            s.open_project_from_user(project.clone(), w, cx);
+            assert_eq!(s.workspace.project, project);
+            assert!(
+                s.pages.settings.is_none(),
+                "project changed behind Settings"
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn closing_a_chat_from_settings_stays_there_when_a_page_is_next() {
+    let cx = &mut TestAppContext::new();
+    vorkspace_ui::clock::use_test_clock(cx);
+    let (window, a, b) = fixture(cx);
+    window
+        .update(cx, |s, w, cx| {
+            s.open(b, w, cx);
+            s.open_app_search(w, cx);
+            let search = s.workspace.active.unwrap();
+            s.close(a, w, cx);
+            s.open(b, w, cx);
+            s.open_settings(crate::settings::Section::Archive, w, cx);
+            s.close_pane(b, w, cx);
+            assert_eq!(s.workspace.active, Some(search));
+            let settings = s.pages.settings.as_ref().expect("Settings stays open");
+            assert!(settings.focus_handle(cx).contains_focused(w, cx));
+        })
+        .unwrap();
+}

@@ -171,6 +171,15 @@ impl Conversation {
         self.history_partial &= !suspended;
         suspended
     }
+    /// Reading history must not hide why the last turn ended.
+    pub(super) fn history_status_ready(&mut self) {
+        if !matches!(
+            self.turn.state,
+            TurnState::Settled(TurnOutcome::Failed | TurnOutcome::Cancelled)
+        ) {
+            self.status = "Ready".into();
+        }
+    }
     /// Restore only the payload. A history cache miss must not replace live
     /// settings, composer text, attachments or provider controls.
     /// A view left at its tail needs its recent turns. One left higher up needs
@@ -183,7 +192,8 @@ impl Conversation {
         let id = self.summary.id;
         let store = self.store.clone();
         let anchor = self.transcript.read(cx).suspended_anchor();
-        let paged = !complete && anchor.is_none();
+        // A failed read leaves the window in place, where it still needs the rest.
+        let paged = !complete && anchor.is_none() && !self.history_partial;
         let work = cx.background_executor().spawn(async move {
             let store = locked(&store)?;
             let (rows, revision) = if paged {
@@ -221,7 +231,7 @@ impl Conversation {
                         });
                         this.loaded_history_revision = Some(rev);
                         this.history_unloaded = false;
-                        this.status = "Ready".into();
+                        this.history_status_ready();
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
                         }

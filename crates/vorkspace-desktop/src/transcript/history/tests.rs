@@ -448,3 +448,39 @@ fn a_suspended_window_returns_with_its_state_after_the_conversation_grew() {
         assert!(view.expanded.contains(&45));
     });
 }
+
+#[test]
+fn a_search_match_stays_on_its_message_after_the_window_is_released() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let store = vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap();
+    let id = store.create("codex", "/project").unwrap().id;
+    let blocks: Vec<_> = (0..50)
+        .map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            serde_json::json!({"id":format!("block-{i}"),"role":role,"text":format!("text {i}")})
+        })
+        .collect();
+    store.seed_blocks(id, &blocks).unwrap();
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        let mut page = store
+            .lock()
+            .unwrap()
+            .indexed_history_page(id, None, 10)
+            .unwrap();
+        let prepared = PreparedHistory::new(std::mem::take(&mut page.rows));
+        view.install_storage_history(page, prepared, store.clone(), id, cx);
+        view.reveal_storage_search(41, "text", cx);
+        let at = view.search_match.as_ref().unwrap().0;
+        assert_eq!(view.source[at].text, "text 41");
+        view.visible = false;
+        assert!(view.suspend_history(cx));
+        let anchor = view.suspended_anchor();
+        assert!(anchor.is_some());
+        let rows = store.lock().unwrap().load(id).unwrap().rows;
+        view.restore_prepared_history(PreparedHistory::for_restore(rows, anchor), cx);
+        let at = view.search_match.as_ref().unwrap().0;
+        assert_eq!(view.source[at].text, "text 41");
+    });
+}

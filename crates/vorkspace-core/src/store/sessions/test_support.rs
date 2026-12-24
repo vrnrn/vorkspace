@@ -69,6 +69,16 @@ impl Store {
         sql(tx.commit())
     }
 
+    /// Another writer moved this conversation to a different provider thread.
+    pub fn replace_provider_thread_for_test(&self, id: i64, provider: &str) {
+        self.conn
+            .execute(
+                "UPDATE sessions SET provider_session_id=?2 WHERE id=?1",
+                params![id, provider],
+            )
+            .unwrap();
+    }
+
     /// Fail changed settings writes at their persistence boundary without
     /// making unrelated reads or rollback cleanup fail.
     pub fn fail_setting_for_test(&self, failure: Option<(&str, &str)>) {

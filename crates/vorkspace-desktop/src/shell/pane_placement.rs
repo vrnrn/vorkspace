@@ -32,7 +32,9 @@ impl Shell {
         self.begin_pane_motion(before);
         if self.workspace.active != active {
             if let Some(active) = self.workspace.active {
-                self.open(active, window, cx);
+                self.open_behind_settings(window, cx, |this, window, cx| {
+                    this.open(active, window, cx)
+                });
             }
         } else {
             self.publish_layout(cx);

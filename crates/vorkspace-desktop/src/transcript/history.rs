@@ -80,6 +80,7 @@ struct RowState {
     work_folds: HashMap<usize, bool>,
     fold_targets: HashMap<usize, Option<usize>>,
     elapsed: HashMap<usize, std::time::Duration>,
+    search_match: Option<(usize, String)>,
 }
 
 impl RowState {
@@ -112,6 +113,9 @@ impl RowState {
                 .map(|(at, target)| (at, target.and_then(|at| at.checked_add_signed(by))))
                 .collect(),
             elapsed: map(self.elapsed, by),
+            search_match: self
+                .search_match
+                .and_then(|(at, query)| Some((at.checked_add_signed(by)?, query))),
         }
     }
 }
@@ -188,6 +192,7 @@ impl TranscriptView {
             work_folds: std::mem::take(&mut self.work_folds),
             fold_targets: std::mem::take(&mut self.fold_targets),
             elapsed: std::mem::take(&mut self.elapsed),
+            search_match: self.search_match.take(),
         }
     }
 
@@ -203,6 +208,7 @@ impl TranscriptView {
         self.work_folds = state.work_folds;
         self.fold_targets = state.fold_targets;
         self.elapsed = state.elapsed;
+        self.search_match = state.search_match;
     }
 
     pub(crate) fn storage_origin(&self) -> Option<usize> {
@@ -271,16 +277,11 @@ impl TranscriptView {
         let selection = std::mem::take(&mut self.selection);
         selection.shift_source(shift);
         let state = self.take_row_state().shifted(shift as isize);
-        let search = self
-            .search_match
-            .take()
-            .map(|(at, query)| (at.saturating_add(shift), query));
         let turn_id = self.active_provider_turn_id.take();
         self.replace_prepared_history(history, cx);
         self.active_provider_turn_id = turn_id;
         self.selection = selection;
         self.put_row_state(state);
-        self.search_match = search;
         self.target_action = None;
         self.rebuild(0, cx);
     }

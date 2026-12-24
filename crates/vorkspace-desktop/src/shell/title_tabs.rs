@@ -276,7 +276,9 @@ impl Shell {
             self.files.slide = None;
             self.panes.motion = None;
             if let Some(tab) = next {
-                self.open_title_tab(&tab, window, cx);
+                self.open_behind_settings(window, cx, |this, window, cx| {
+                    this.open_title_tab(&tab, window, cx)
+                });
             } else {
                 self.ensure_project_session(window, cx);
             }

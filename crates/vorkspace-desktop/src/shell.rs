@@ -1316,6 +1316,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_settings(window, cx);
         self.enter_project(path, true, window, cx)
     }
     fn enter_project(

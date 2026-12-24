@@ -255,13 +255,9 @@ impl Conversation {
         {
             return;
         }
-        if self.history_partial && recovering {
-            self.load_complete(cx);
-            return;
-        }
         // A Bot's window is refreshed when a cursor or mutation guard detects a
         // change. Its cards and reports arrive through their own path.
-        if self.history_partial && self.settings.bot.is_some() {
+        if self.history_partial && !recovering && self.settings.bot.is_some() {
             return;
         }
         if self.history_unloaded {
@@ -335,12 +331,7 @@ impl Conversation {
                     });
                     this.history_partial = false;
                     this.loaded_history_revision = Some(rev);
-                    if !matches!(
-                        this.turn.state,
-                        TurnState::Settled(TurnOutcome::Failed | TurnOutcome::Cancelled)
-                    ) {
-                        this.status = "Ready".into();
-                    }
+                    this.history_status_ready();
                     this.notify_history_loaded(cx);
                 }
             });
