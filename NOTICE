@@ -7,7 +7,7 @@ The native application and its build tools include source by Nick (hardbeat920).
 Copyright (c) 2026 Nick. Licensed under MIT; the original license is retained
 in licenses/LICENSE-UPSTREAM-MIT.
 
-Mermaid diagrams are rendered by Pele 1.12.0 (crates/vorkspace-desktop/assets/pele.global.js),
+Mermaid diagrams are rendered by Pele 1.12.0 (crates/vorkspace-view/assets/pele.global.js),
 copyright (c) 2026 kepano, licensed under MIT.
 Source: https://github.com/obsidianmd/pele
 License text: licenses/LICENSE-PELE-MIT
@@ -26,7 +26,7 @@ See crates/vorkspace-ui/fonts/obel-mono/OFL.txt and AUTHORS.txt.
 
 Native chat file icons and the Dark+ token palette include
 react-material-icon-theme 1.2.0 and @shikijs/themes assets. Their MIT license
-notices are included alongside the assets in crates/vorkspace-desktop/assets.
+notices are included alongside the assets in crates/vorkspace-view/assets.
 
 Chat and visualization source highlighting use Syntect, rust-onig and the
 bundled Oniguruma engine. Their license terms appear in licenses/LICENSE-SYNTAX.

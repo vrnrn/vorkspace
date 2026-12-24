@@ -1,4 +1,4 @@
 *.sh text eol=lf
 
 # Generated editor snippets contain meaningful literal indentation.
-crates/vorkspace-desktop/assets/*.js whitespace=-blank-at-eol linguist-generated=true
+crates/vorkspace-view/assets/*.js whitespace=-blank-at-eol linguist-generated=true

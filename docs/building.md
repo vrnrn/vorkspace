@@ -50,6 +50,6 @@ Packaging verifies that each executable slice targets macOS 26.0 before signing,
 
 ## Build output
 
-Use the checkout’s shared Cargo output. `native-dev` uses incremental compilation and disables local link-time optimization. It leaves the desktop crate unoptimized because that crate is recompiled on nearly every edit, and optimizes VorkUI and the other shared crates. `verify` disables incremental compilation. `npm run dev`, `npm run test:rust`, and `npm run check:fast` prune older binaries and incremental caches after successful work. After running Cargo directly, run `npm run target:prune`.
+Use the checkout’s shared Cargo output. `native-dev` uses incremental compilation and disables local link-time optimization. It leaves the desktop and view crates unoptimized because they are recompiled most often, and optimizes VorkUI and the other shared crates. An edit to the view crate also recompiles the desktop crate that uses it. `verify` disables incremental compilation. `npm run dev`, `npm run test:rust`, and `npm run check:fast` prune older binaries and incremental caches after successful work. After running Cargo directly, run `npm run target:prune`.
 
 If you use a new linked worktree, run `npm run worktree:seed` before its first build. It copies existing Cargo output from the main checkout using APFS copy-on-write. Native CI and Mac release cache compatible compiled dependencies and still rebuild application source and run the checks.

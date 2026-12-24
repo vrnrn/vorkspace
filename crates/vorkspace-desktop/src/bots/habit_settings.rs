@@ -1209,7 +1209,7 @@ mod tests {
                 "focus paints the action even without row hover"
             );
         });
-        crate::controls::tests::press_key(visual, "space");
+        crate::controls::press_key(visual, "space");
         window
             .update(visual, |view, _, _| assert_eq!(view.clicks, 1))
             .unwrap();

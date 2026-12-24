@@ -34,6 +34,35 @@ pub fn limit(text: &str, count: usize) -> String {
         )
     }
 }
+/// First nonempty paragraph with collapsed whitespace, capped at 240 UTF-16
+/// code units like the web UI. Never split a Unicode scalar while truncating.
+pub fn clip_body(text: &str) -> String {
+    let mut paragraph = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !paragraph.is_empty() {
+                break;
+            }
+        } else {
+            paragraph.extend(line.split_whitespace());
+        }
+    }
+    let body = paragraph.join(" ");
+    if body.encode_utf16().count() <= 240 {
+        return body;
+    }
+    let mut used = 0;
+    let mut clipped = String::new();
+    for character in body.chars() {
+        used += character.len_utf16();
+        if used > 239 {
+            break;
+        }
+        clipped.push(character);
+    }
+    clipped.push('…');
+    clipped
+}
 pub fn prose(rows: &[Row]) -> String {
     let mut messages: Vec<String> = Vec::new();
     let mut previous = false;

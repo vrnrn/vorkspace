@@ -350,9 +350,13 @@ impl Conversation {
 #[cfg(test)]
 mod annotation_tests;
 
-impl crate::image_lightbox::AnnotationDraft for vorkui::WeakEntity<Conversation> {
+/// Lets the image viewer return an annotated copy to this conversation.
+struct ImageDraft(vorkui::WeakEntity<Conversation>);
+
+impl crate::image_lightbox::AnnotationDraft for ImageDraft {
     fn begin(&self, cx: &mut vorkui::App) -> Option<u64> {
-        self.upgrade()
+        self.0
+            .upgrade()
             .map(|owner| owner.update(cx, |owner, cx| owner.annotation_draft_generation(cx)))
     }
     fn apply(
@@ -362,7 +366,7 @@ impl crate::image_lightbox::AnnotationDraft for vorkui::WeakEntity<Conversation>
         bytes: &[u8],
         cx: &mut vorkui::App,
     ) -> Result<(PathBuf, u64), String> {
-        let owner = self.upgrade().ok_or("The draft was closed")?;
+        let owner = self.0.upgrade().ok_or("The draft was closed")?;
         let path = owner.update(cx, |owner, cx| {
             owner.apply_annotated_attachment(source, generation, bytes, cx)
         })?;
@@ -371,5 +375,5 @@ impl crate::image_lightbox::AnnotationDraft for vorkui::WeakEntity<Conversation>
 }
 
 pub(crate) fn annotation_owner(view: &Entity<Conversation>) -> crate::image_lightbox::DraftOwner {
-    std::rc::Rc::new(view.downgrade())
+    std::rc::Rc::new(ImageDraft(view.downgrade()))
 }

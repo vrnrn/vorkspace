@@ -456,7 +456,7 @@ impl Shell {
         let receiver = platform::show(platform::Notification {
             tag: Target(summary.id).tag(self.notification_state.sequence),
             subtitle: summary.title.clone(),
-            body: delivery::clip_body(&body),
+            body: vorkspace_core::response::clip_body(&body),
             sound: prefs.sounds,
         });
         let directory = summary.cwd.clone();

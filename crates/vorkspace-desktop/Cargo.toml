@@ -16,18 +16,15 @@ vorkspace-runtime = { path = "../vorkspace-runtime" }
 vorkspace-editor = { path = "../vorkspace-editor" }
 vorkspace-macos = { path = "../vorkspace-macos" }
 vorkspace-model = { path = "../vorkspace-model" }
-syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-onig"] }
-unicode-segmentation = "1"
+vorkspace-view = { path = "../vorkspace-view" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 async-channel = "2"
 futures = "0.3"
 libc = "0.2"
-rquickjs = "0.14.0"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSGraphics", "NSApplication", "NSDockTile", "NSResponder", "NSView", "NSWindow", "NSImage", "libc"] }
 raw-window-handle = "0.6"
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKWebsiteDataStore", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKUIDelegate", "WKFrameInfo", "WKContentWorld", "WKSecurityOrigin", "WKURLSchemeHandler", "WKURLSchemeTask", "block2"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSNotification", "NSString", "NSGeometry", "NSData", "NSRange", "NSArray", "NSSet", "NSError", "NSBundle", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLError", "NSDictionary"] }
 objc2-user-notifications = "0.3"
 
@@ -38,4 +35,5 @@ vorkui = { path = "../vorkui", features = ["test-support"] }
 vorkspace-core = { path = "../vorkspace-core", features = ["test-support"] }
 vorkspace-ui = { path = "../vorkspace-ui", features = ["test-support"] }
 vorkspace-runtime = { path = "../vorkspace-runtime", features = ["test-support"] }
+vorkspace-view = { path = "../vorkspace-view", features = ["test-support"] }
 rusqlite.workspace = true

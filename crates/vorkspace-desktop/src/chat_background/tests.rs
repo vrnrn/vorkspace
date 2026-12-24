@@ -3,7 +3,11 @@ use vorkui::size;
 
 fn wallpaper(effect: Effect) -> Background {
     Background {
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/vorkspace.png").into(),
+        path: concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../vorkspace-view/assets/vorkspace.png"
+        )
+        .into(),
         effect,
         ..Default::default()
     }

@@ -39,9 +39,9 @@ incremental = true
 # There is no debug info to strip, and the pass slows every link.
 strip = false
 
-# vorkspace-desktop stays unoptimized. It recompiles on nearly every edit, where
-# optimizing takes most of the time and barely changes frame cost. It must not
-# get a package override: Cargo then ignores `strip` above.
+# vorkspace-desktop and vorkspace-view stay unoptimized. They recompile most
+# often, and optimizing them takes most of the time and barely changes frame
+# cost. The desktop must not get a package override: Cargo then ignores `strip`.
 [profile.native-dev.package."*"]
 opt-level = 1
 

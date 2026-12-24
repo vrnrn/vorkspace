@@ -4,6 +4,8 @@
 
 When you press **Send**, the app can start another copy of its own program to run the turn. The code for that copy lives in `crates/vorkspace-runtime`. It talks to the Codex, Claude Code, or omp command-line program and saves replies so you can return to them after reopening the app. The app checks that Bot requests to open or change something belong to the current turn and project.
 
+`crates/vorkspace-view` draws what you read and type into: chat messages, code, diagrams, menus and text boxes. It is separate so that changing the rest of the desktop does not rebuild it.
+
 The desktop’s `file_tools` folder contains Explorer, Quick Open, and the read-only viewer. The `vorkspace-editor` crate and `embedded/editor` provide code highlighting, folding, and Find. The desktop’s `bots` folder contains Bot settings and the timer that runs while the app is open. The core keeps the rules for each Habit separate from the code that checks saved results and starts due work. When you switch between chats, the desktop keeps a small list of recent conversations ready and loads older messages when you need them.
 
 `scripts` contains developer tools for building, testing, measuring, and packaging. Tests sit near the code they check. `docs` explains the app, and `docs/eli5` covers the same topics in simpler language.

@@ -1,6 +1,6 @@
 # Native page design
 
-Search uses the compact controls in `crates/vorkspace-desktop/src/controls/page.rs`. The Search view owns its query, navigation and background work.
+Search uses the compact controls in `crates/vorkspace-view/src/controls/page.rs`. The Search view owns its query, navigation and background work.
 
 ## Sizing and hierarchy
 

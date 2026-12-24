@@ -43,10 +43,10 @@ native_licenses="$native_bundle/Contents/Resources/licenses"
 mkdir -p "$native_licenses"
 cp crates/vorkspace-ui/fonts/obel-mono/OFL.txt "$native_licenses/ObelMono-OFL.txt"
 cp LICENSE NOTICE licenses/LICENSE-UPSTREAM-MIT licenses/LICENSE-SYNTAX "$native_licenses/"
-cp crates/vorkspace-desktop/assets/hugeicons.LICENSE \
-  crates/vorkspace-desktop/assets/dark-plus.LICENSE \
+cp crates/vorkspace-view/assets/hugeicons.LICENSE \
+  crates/vorkspace-view/assets/dark-plus.LICENSE \
   crates/vorkspace-editor/assets/native-editor.LICENSE.txt "$native_licenses/"
-cp crates/vorkspace-desktop/assets/material/LICENSE "$native_licenses/material-icons.LICENSE"
+cp crates/vorkspace-view/assets/material/LICENSE "$native_licenses/material-icons.LICENSE"
 cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

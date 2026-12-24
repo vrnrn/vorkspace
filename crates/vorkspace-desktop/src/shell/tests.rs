@@ -659,8 +659,13 @@ fn backgrounds_survive_tab_and_search_switches_until_the_tab_closes() {
     window
         .update(cx, |shell, _, cx| {
             let prefs = &mut shell.workspace.preferences;
-            prefs.chat_background =
-                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/vorkspace.png").into());
+            prefs.chat_background = Some(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../vorkspace-view/assets/vorkspace.png"
+                )
+                .into(),
+            );
             prefs.chat_background_effect = "dither".into();
             prefs.chat_background_scope = "all".into();
             cx.notify();
@@ -784,8 +789,13 @@ fn the_global_wallpaper_applies_to_bot_chats_until_cleared() {
     window
         .update(visual, |shell, w, cx| {
             let prefs = &mut shell.workspace.preferences;
-            prefs.chat_background =
-                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/vorkspace.png").into());
+            prefs.chat_background = Some(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../vorkspace-view/assets/vorkspace.png"
+                )
+                .into(),
+            );
             prefs.chat_background_scope = "all".into();
             shell.bot_manager().update(cx, |bots, cx| {
                 bots.create_named(vec!["/work/vorkspace".into()], w, cx);

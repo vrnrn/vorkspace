@@ -2313,21 +2313,18 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
- "objc2-web-kit",
  "raw-window-handle",
- "rquickjs",
  "rusqlite",
  "serde",
  "serde_json",
- "syntect",
  "tempfile",
- "unicode-segmentation",
  "vorkspace-core",
  "vorkspace-editor",
  "vorkspace-macos",
  "vorkspace-model",
  "vorkspace-runtime",
  "vorkspace-ui",
+ "vorkspace-view",
  "vorkui",
 ]
 
@@ -2404,6 +2401,35 @@ version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "vorkui",
+]
+
+[[package]]
+name = "vorkspace-view"
+version = "1.1.0"
+dependencies = [
+ "async-channel",
+ "base64",
+ "block2 0.6.2",
+ "chrono",
+ "image",
+ "libc",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "raw-window-handle",
+ "rquickjs",
+ "rusqlite",
+ "serde_json",
+ "syntect",
+ "tempfile",
+ "unicode-segmentation",
+ "vorkspace-core",
+ "vorkspace-editor",
+ "vorkspace-macos",
+ "vorkspace-model",
+ "vorkspace-ui",
  "vorkui",
 ]
 

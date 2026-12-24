@@ -4,7 +4,8 @@ One executable serves both the desktop and the on-demand turn runner. A new Send
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/vorkspace-desktop/` | App startup, window shell, conversations, Bots, file views, settings, and native input |
+| `crates/vorkspace-desktop/` | App startup, window shell, conversations, Bots, file views, and settings |
+| `crates/vorkspace-view/` | Transcript, Markdown, code, diagrams, visuals, text input, menus, controls, and icons |
 | `crates/vorkspace-core/` | Provider protocols, database, project file lookup, Bot state, and app action validation |
 | `crates/vorkspace-runtime/` | Turn runner, provider event processing, submission receipts, and durable output |
 | `crates/vorkspace-ui/` | Shared preferences, dark theme, layout components, and animation clock |
@@ -22,7 +23,7 @@ One executable serves both the desktop and the on-demand turn runner. A new Send
 
 ## Startup, turns, and views
 
-In the desktop, `launch.rs` selects the data source and loads saved state before opening the window. `workspace.rs` and `workspace/` own tab identities and split trees. The `shell` modules route navigation and layout changes. `session_directory.rs` owns the ordered session index. `SessionHistory` in `session_loading.rs` limits inactive histories to four chats and 16 MiB of estimated memory. `conversation/` and `composer/` connect chat and input to the runtime. `transcript/history.rs` loads recent turns and expands older history on demand. `file_tools/` owns Explorer, Quick Open, and the [read-only file viewer](file-viewer.md).
+In the desktop, `launch.rs` selects the data source and loads saved state before opening the window. `workspace.rs` and `workspace/` own tab identities and split trees. The `shell` modules route navigation and layout changes. `session_directory.rs` owns the ordered session index. `SessionHistory` in `session_loading.rs` limits inactive histories to four chats and 16 MiB of estimated memory. `conversation/` and `composer/` connect chat and input to the runtime. In the view crate, `transcript/history.rs` loads recent turns and expands older history on demand. That crate knows nothing about the Shell, conversations or Bots, so editing them leaves it compiled. `file_tools/` owns Explorer, Quick Open, and the [read-only file viewer](file-viewer.md).
 
 In the core, `database.rs` validates and opens SQLite, `store/` owns persisted conversations and Bot state, and `provider/` handles provider transports. `shell_env.rs` controls the environment passed to child processes. `bot/bridge.rs` and `bot/api.rs` authenticate and validate app actions. The desktop checks the current project and active turn before applying an action.
 

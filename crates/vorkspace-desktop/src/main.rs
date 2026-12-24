@@ -1,49 +1,35 @@
 mod accounts;
-mod activity;
 mod app_menu;
-mod assets;
-mod avatar;
 mod bot_header;
 mod bots;
 mod chat_background;
-mod color_picker;
 mod composer;
-mod controls;
 mod conversation;
 mod dev_reload;
-mod diagrams;
-mod file_link;
 mod file_tools;
 mod fixtures;
 #[cfg(test)]
 mod framework_tests;
-mod image_lightbox;
-mod image_source;
-mod input;
 mod launch;
-mod markdown;
 mod menu_bar;
 #[cfg(test)]
 mod metal_tests;
-mod native_view;
 mod notifications;
-mod panel_kit;
 mod pickers;
-mod popover;
 mod preference_writes;
 mod project_mark;
 mod resource_pressure;
-mod response_actions;
 mod search;
 mod session_install;
 mod settings;
 mod shell;
 mod sound;
-mod syntax;
-mod transcript;
-mod visuals;
 mod workspace;
 
+use vorkspace_view::{
+    activity, assets, avatar, color_picker, controls, diagrams, file_link, image_lightbox,
+    image_source, input, markdown, native_view, panel_kit, popover, response_actions, transcript,
+};
 use vorkui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, actions, prelude::*, px, size,
