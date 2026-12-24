@@ -16,7 +16,7 @@ These intervals cover instrumented foreground work. They cannot identify the cau
 
 ## Location and retention
 
-The writer creates `diagnostics/` beside the [selected database](data-storage.md) on the first incident. For the standard desktop, open `~/Library/Application Support/Vorkspace Local/diagnostics/hang-0.jsonl`. Development data and `--vorkspace-db` use the directory containing their own database.
+The writer creates `diagnostics/` beside the [selected database](data-storage.md) on the first incident. For the standard desktop, open `~/Library/Application Support/Vorkspace Local/format-10/diagnostics/hang-0.jsonl`. Development data and `--vorkspace-db` use the directory containing their own database.
 
 `hang-0.jsonl` is current, followed by `hang-1.jsonl` and `hang-2.jsonl`. Rotation keeps each file within 1 MiB including newlines. An incomplete final line is archived before further appends. Readers should skip malformed lines. An exclusive `hang.lock` and file identity checks guard the reserved names. Unsafe paths, oversized existing files or a write failure disable logging for the run.
 

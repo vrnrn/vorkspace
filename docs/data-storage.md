@@ -4,12 +4,14 @@
 
 | Launch | Database |
 | --- | --- |
-| Desktop, `npm run dev`, or `--vorkspace-data` | `~/Library/Application Support/Vorkspace Local/vorkspace.db` |
-| `npm run dev -- --dev-data` | `~/Library/Application Support/Vorkspace Local Development/vorkspace.db` |
+| Desktop, `npm run dev`, or `--vorkspace-data` | `~/Library/Application Support/Vorkspace Local/format-10/vorkspace.db` |
+| `npm run dev -- --dev-data` | `~/Library/Application Support/Vorkspace Local Development/format-10/vorkspace.db` |
 | `VORKSPACE_DEV_DATA_DIR=/absolute/path npm run dev -- --dev-data` | `/absolute/path/vorkspace.db` |
 | `npm run dev -- --vorkspace-db /absolute/path/store.db` | The named database and its containing folder |
 
-Use a dedicated empty folder when creating a store. The app serializes first creation and prepares the SQLite schema in a private temporary file before publishing it without overwriting an existing database. Existing stores must have the current format marker and required schema. Vorkspace leaves earlier installations untouched. If a store is incompatible, select a fresh folder.
+The default desktop and development locations each use the current storage format number. Changing that number starts an empty store in its own folder and leaves previous files in place. Ordinary builds with the same format reuse the store. Explicit paths always select exactly the supplied location.
+
+Use a dedicated empty folder when creating a store. The app serializes first creation and prepares the SQLite schema in a private temporary file before publishing it without overwriting an existing database. Existing stores must have the current format marker and required schema. Vorkspace leaves earlier installations untouched. If an explicitly selected store is incompatible, choose a fresh folder.
 
 The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require development data. Add `--check-data` to open an existing store read-only, check SQLite consistency and foreign keys, and print its session count.
 

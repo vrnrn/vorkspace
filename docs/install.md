@@ -6,7 +6,7 @@ To build from source, follow [building](building.md) and run `npm run build`. Th
 
 ## First launch
 
-The default database is `~/Library/Application Support/Vorkspace Local/vorkspace.db`. The app can initialize an empty data directory and opens databases in the current format. To practice with separate data, run `npm run dev -- --dev-data`. See [data selection](data-storage.md).
+The default database is `~/Library/Application Support/Vorkspace Local/format-10/vorkspace.db`. The app creates a fresh directory when the storage format changes and keeps the previous files intact. To practice with separate data, run `npm run dev -- --dev-data`. See [data selection](data-storage.md).
 
 Install and sign in to a supported [provider CLI](providers.md) to send messages. Vorkspace supports Codex, Claude Code, and omp. **Settings → Providers** shows detected executables and account controls.
 

@@ -1,15 +1,13 @@
 //! A database is either created in full or opened with the exact current format.
 use rusqlite::{Connection, OpenFlags};
-use std::{
-    fs::File,
-    os::unix::fs::FileExt,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs::File, os::unix::fs::FileExt, path::Path, time::Duration};
+
+// A format change also selects a fresh default folder on the next launch.
+pub const DATA_FORMAT: u8 = 10;
 
 // SQLite application_id occupies bytes 68..72 (big endian). Set it before
 // enabling WAL so we can reject other files without creating any side files.
-const FORMAT: i32 = 0x56534B0A;
+const FORMAT: i32 = 0x56534B00 | DATA_FORMAT as i32;
 const SCHEMA: &str = include_str!("store/schema.sql");
 
 pub(crate) enum Access {
@@ -113,11 +111,6 @@ fn create(path: &Path) -> Result<(), String> {
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e.to_string()),
     }
-}
-
-pub fn vorkspace_database() -> Option<PathBuf> {
-    let base = crate::shell_env::home()?.join("Library/Application Support");
-    Some(base.join("Vorkspace Local/vorkspace.db"))
 }
 
 #[cfg(test)]

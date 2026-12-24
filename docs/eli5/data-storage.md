@@ -1,12 +1,12 @@
 # Where your work lives
 
-Vorkspace keeps its chats, settings, Bots and pasted images in `~/Library/Application Support/Vorkspace Local/`. Your project files stay where you put them. Claude Code, Codex and omp keep their own conversation history and sign-in details.
+Vorkspace keeps its chats, settings, Bots and pasted images in `~/Library/Application Support/Vorkspace Local/format-10/`. Your project files stay where you put them. Claude Code, Codex and omp keep their own conversation history and sign-in details.
 
-Vorkspace opens its current data format and leaves earlier installations alone. If it asks for a fresh folder, choose a new empty one and keep the old folder with your files.
+When the data format changes, Vorkspace starts with a fresh folder automatically. Your previous folder stays on disk. If you chose your own database path, you can choose a new empty folder when the old format no longer opens.
 
 ## Trying a build
 
-Run `npm run dev -- --dev-data` to keep test chats and settings in `~/Library/Application Support/Vorkspace Local Development/`. The ordinary development command uses the desktop folder. Both use your existing CLI sign-ins.
+Run `npm run dev -- --dev-data` to keep test chats and settings in `~/Library/Application Support/Vorkspace Local Development/format-10/`. The ordinary development command uses the desktop folder. Both use your existing CLI sign-ins.
 
 ## Messages and scheduled work
 

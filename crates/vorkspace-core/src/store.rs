@@ -2,7 +2,7 @@
 mod agent_configuration;
 #[cfg(test)]
 mod database_tests;
-pub use crate::database::{initialization_file, vorkspace_database};
+pub use crate::database::{initialization_file, DATA_FORMAT};
 pub use agent_configuration::ProviderSource;
 mod app_commands;
 pub use app_commands::AppCommandAdmission;

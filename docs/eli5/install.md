@@ -2,7 +2,7 @@
 
 Use a Mac running macOS 26 or newer. On Apple Silicon, open the published disk image, drag Vorkspace to Applications, and open it from Finder. If you are building your own copy, follow the [build guide](building.md) and run `npm run build`.
 
-Vorkspace puts its desktop data in **Vorkspace Local** under your Library’s Application Support folder. See [storage](data-storage.md) if you want separate practice data.
+Vorkspace puts its desktop data in `Vorkspace Local/format-10/` under your Library’s Application Support folder. A new storage format starts fresh and leaves your previous files in place. See [storage](data-storage.md) if you want separate practice data.
 
 To send a message, install and sign in to Codex, Claude Code, or omp. The [provider guide](providers.md) explains where to set that up. Check **Settings → Providers** to see what the app found.
 

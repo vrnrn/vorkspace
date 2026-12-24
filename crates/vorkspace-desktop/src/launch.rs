@@ -13,7 +13,7 @@ use vorkspace_core::{
 
 const HELP: &str =
     "vorkspace-desktop [--cwd PATH] [--dev-data | --vorkspace-data | --vorkspace-db PATH]
-The default database lives in ~/Library/Application Support/Vorkspace Local.
+The default database uses the current format folder under ~/Library/Application Support/Vorkspace Local.
 --dev-data opens an isolated development database.
 --vorkspace-data selects the default Vorkspace database.
 --vorkspace-db PATH opens a current database or creates one in an empty directory.
@@ -91,24 +91,35 @@ impl Options {
 
 impl DataSource {
     fn database(&self) -> Result<PathBuf, String> {
+        let home = vorkspace_core::user_home();
+        let desktop = || {
+            home.as_deref()
+                .map(|h| default_database(h, "Vorkspace Local"))
+        };
         match self {
-            Self::Desktop(path) => path
-                .clone()
-                .or_else(vorkspace_core::store::vorkspace_database)
-                .ok_or_else(|| {
-                    "Could not locate your home directory for the desktop database.".into()
-                }),
+            Self::Desktop(path) => path.clone().or_else(desktop).ok_or_else(|| {
+                "Could not locate your home directory for the desktop database.".into()
+            }),
             Self::Development => {
-                let database = development_dir()?.join("vorkspace.db");
-                if vorkspace_core::store::vorkspace_database()
-                    .is_some_and(|desktop| same_database(&database, &desktop))
-                {
+                let database = std::env::var_os("VORKSPACE_DEV_DATA_DIR")
+                    .filter(|path| !path.is_empty())
+                    .map(|dir| PathBuf::from(dir).join("vorkspace.db"))
+                    .or_else(|| home.as_deref().map(|h| default_database(h, "Vorkspace Local Development")))
+                    .ok_or("Could not locate your home directory. Set VORKSPACE_DEV_DATA_DIR to an isolated directory.")?;
+                if desktop().is_some_and(|path| same_database(&database, &path)) {
                     return Err("The isolated development directory points at the desktop database. Choose a separate VORKSPACE_DEV_DATA_DIR.".into());
                 }
                 Ok(database)
             }
         }
     }
+}
+
+fn default_database(home: &Path, folder: &str) -> PathBuf {
+    home.join("Library/Application Support")
+        .join(folder)
+        .join(format!("format-{}", vorkspace_core::store::DATA_FORMAT))
+        .join("vorkspace.db")
 }
 
 fn same_database(left: &Path, right: &Path) -> bool {
@@ -372,15 +383,6 @@ fn fail(error: &str, code: i32) -> ! {
     std::process::exit(code);
 }
 
-fn development_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("VORKSPACE_DEV_DATA_DIR").filter(|path| !path.is_empty()) {
-        return Ok(path.into());
-    }
-    let home = vorkspace_core::user_home()
-        .ok_or("Could not locate your home directory. Set VORKSPACE_DEV_DATA_DIR to an isolated directory.")?;
-    Ok(home.join("Library/Application Support/Vorkspace Local Development"))
-}
-
 // Finder launches the executable directly, so Info.plist supplies its default data mode.
 fn bundle_uses_desktop_data() -> Option<bool> {
     let exe = std::env::current_exe().ok()?;
@@ -445,7 +447,12 @@ mod tests {
         let path = root.path().join("vorkspace.db");
         assert!(open_app_store(&path).is_err());
         assert!(!path.exists());
-        let fresh = root.path().join("fresh/vorkspace.db");
+        let fresh = default_database(root.path(), "Vorkspace Local");
+        let previous = root
+            .path()
+            .join("Library/Application Support/Vorkspace Local/vorkspace.db");
+        std::fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        std::fs::write(&previous, b"previous data").unwrap();
         let session = open_app_store(&fresh)
             .unwrap()
             .create("codex", "/project")
@@ -454,6 +461,7 @@ mod tests {
             open_app_store(&fresh).unwrap().sessions().unwrap()[0].id,
             session.id
         );
+        assert_eq!(std::fs::read(previous).unwrap(), b"previous data");
     }
 
     #[test]
