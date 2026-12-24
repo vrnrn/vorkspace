@@ -209,6 +209,22 @@ fn every_kind_of_navigation_leaves_the_same_state() {
     walk.step("chat under settings", |s, w, cx| s.open(b, w, cx));
     walk.step("close settings", |s, w, cx| s.close_settings(w, cx));
 
+    walk.step("settings over chat", settings);
+    walk.step("back leaves settings", |s, w, cx| s.visit(-1, w, cx));
+    walk.step("settings over file", settings);
+    walk.step("forward leaves settings", |s, w, cx| s.visit(1, w, cx));
+    walk.step("settings before tabs", settings);
+    walk.step("nothing further forward", |s, w, cx| s.visit(1, w, cx));
+    walk.step("first tab leaves settings", |s, w, cx| {
+        s.activate_tab(0, w, cx)
+    });
+    walk.step("settings before next tab", settings);
+    walk.step("next tab leaves settings", |s, w, cx| s.cycle(1, w, cx));
+    walk.step("settings before next chat", settings);
+    walk.step("next chat leaves settings", |s, w, cx| {
+        s.step_session(1, false, w, cx)
+    });
+
     walk.step("project", |s, w, cx| {
         s.open_project_from_user("/work/another-project".into(), w, cx)
     });
@@ -222,6 +238,11 @@ fn every_kind_of_navigation_leaves_the_same_state() {
     });
     walk.step("unavailable Bot", |s, w, cx| s.open(bot, w, cx));
     walk.step("close tab", |s, w, cx| s.close(bot, w, cx));
+    walk.step("settings before closing", settings);
+    walk.step("closing the shown tab keeps settings", |s, w, cx| {
+        let shown = s.workspace.active.unwrap();
+        s.close(shown, w, cx);
+    });
     walk.step("close others", |s, w, cx| s.close_other_tabs(w, cx));
 
     let log = walk.log.join("\n");

@@ -35,9 +35,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.prepare_app_selection(pane, cx);
-        if self.pages.settings.is_some() {
-            self.close_settings(window, cx);
-        }
+        self.leave_settings(window, cx);
     }
 
     pub(super) fn prepare_app_selection(&mut self, pane: Option<i64>, cx: &mut Context<Self>) {

@@ -1085,6 +1085,14 @@ impl Shell {
         {
             return;
         }
+        // Panes can change behind Settings. The keyboard stays with what shows.
+        if let Some(settings) = &self.pages.settings {
+            let focus = settings.focus_handle(cx);
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+            return;
+        }
         if let Some(search) = &self.pages.search {
             window.focus(&search.view.focus_handle(cx), cx);
             return;
@@ -1236,6 +1244,7 @@ impl Shell {
     }
     fn visit(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.history.step(step) {
+            self.leave_settings(window, cx);
             self.open(id, window, cx);
         }
     }
@@ -1249,6 +1258,7 @@ impl Shell {
         let next = current.map_or(if step < 0 { tabs.len() - 1 } else { 0 }, |index| {
             (index as isize + step).rem_euclid(tabs.len() as isize) as usize
         });
+        self.leave_settings(window, cx);
         self.open_title_tab(&tabs[next], window, cx);
     }
     fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1550,6 +1560,7 @@ impl Shell {
                             return;
                         }
                         this.directory.promote(id);
+                        this.leave_settings(window, cx);
                         this.activate_session(id, window, cx);
                     }
                     Err(error) => {

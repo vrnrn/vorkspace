@@ -83,6 +83,7 @@ impl Shell {
         if Some(next) == current {
             return;
         }
+        self.leave_settings(window, cx);
         if in_tab
             && self.workspace.tab_of(next).is_none()
             && let Some(active) = current
@@ -114,6 +115,7 @@ impl Shell {
             step,
         ) && next != self.workspace.project
         {
+            self.leave_settings(window, cx);
             self.select_project(next, window, cx);
         }
     }

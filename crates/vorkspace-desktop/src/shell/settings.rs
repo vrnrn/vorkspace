@@ -179,6 +179,13 @@ impl Shell {
             });
         }
     }
+    /// The user asked to go somewhere else. Opening a pane is not enough reason:
+    /// archiving a chat from Settings, or an agent, can open the next one.
+    pub(super) fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.settings.is_some() {
+            self.close_settings(window, cx);
+        }
+    }
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pages.settings = None;
         self.pages.settings_events = None;

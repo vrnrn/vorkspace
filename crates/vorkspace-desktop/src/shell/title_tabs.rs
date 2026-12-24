@@ -152,6 +152,7 @@ impl Shell {
         let file_focused = self.tab_file_focused(id);
         self.open(focus, window, cx);
         if file_focused
+            && self.pages.settings.is_none()
             && self.workspace.active == Some(focus)
             && let Some(file_pane) = self.active_file_pane(cx)
         {

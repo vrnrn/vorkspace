@@ -64,6 +64,7 @@ impl Shell {
             slot as usize
         };
         if let Some(tab) = tabs.get(index) {
+            self.leave_settings(window, cx);
             self.open_title_tab(tab, window, cx);
         }
     }
