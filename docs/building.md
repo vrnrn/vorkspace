@@ -40,7 +40,7 @@ This creates `target/release/vorkspace.app`. Run `npm run build` to also install
 
 Choose **Restart vorkspace** in the app menu or Command Palette to relaunch the same bundle after rebuilding. The default shortcut is ⌘⌥R. Restart runs the normal shutdown hooks and waits for the old app process to exit. Use the development runner’s **r** command to build and reopen in one step.
 
-Packaging verifies each executable slice targets macOS 26.0 before signing. The manually triggered **Mac release** workflow selects the version and prepares release notes, runs checks, builds the app, and verifies its signed update files and disk image before publishing. See [signed update packaging](updates.md) for release configuration.
+Packaging verifies each executable slice targets macOS 26.0 before signing. It stages the executable and icon with copy-on-write clones where supported. Signing can still allocate a separate executable. The manually triggered **Mac release** workflow selects the version and prepares release notes, runs checks, builds the app, and verifies its signed update files and disk image before publishing. See [signed update packaging](updates.md) for release configuration.
 
 ## Generated assets and checks
 

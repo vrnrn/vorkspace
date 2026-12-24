@@ -8,4 +8,4 @@ Run `npm run build` to make an optimized copy and install it in Applications whe
 
 Use `npm run check` to check build tools and Rust code. `npm run assets` regenerates the app’s packaged tools for highlighting code and finding text in files. Automated checks reuse compiled dependencies when possible and still run the tests. A published release goes through a separately started workflow that checks, signs, and packages it.
 
-Build output takes disk space. Keep a single build folder per checkout. If you invoke Cargo directly, run `npm run target:prune` afterward. If you work in a newly linked checkout, `npm run worktree:seed` lets it reuse Cargo output from the main checkout.
+Build output takes disk space. Where the Mac supports it, packaging shares the original files’ disk space until signing changes them. Keep a single build folder per checkout. If you invoke Cargo directly, run `npm run target:prune` afterward. If you work in a newly linked checkout, `npm run worktree:seed` lets it reuse Cargo output from the main checkout.

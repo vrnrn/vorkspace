@@ -30,8 +30,10 @@ stage=$(mktemp -d "$native_target/.vorkspace-bundle.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 native_bundle="$stage/vorkspace.app"
 mkdir -p "$native_bundle/Contents/MacOS" "$native_bundle/Contents/Resources"
-cp "$native_binary" "$native_bundle/Contents/MacOS/vorkspace-desktop"
-cp crates/vorkspace-desktop/assets/icon.icns "$native_bundle/Contents/Resources/vorkspace.icns"
+# Signing replaces the executable. Share its blocks until then when APFS
+# supports cloning. macOS cp falls back to a copy on other volumes.
+cp -c "$native_binary" "$native_bundle/Contents/MacOS/vorkspace-desktop"
+cp -c crates/vorkspace-desktop/assets/icon.icns "$native_bundle/Contents/Resources/vorkspace.icns"
 # Ship the app's attribution and the license texts for embedded assets.
 # Add these before signing so the signature covers the notices too.
 native_licenses="$native_bundle/Contents/Resources/licenses"
