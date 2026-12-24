@@ -11,27 +11,9 @@ impl AppCore {
         let owner = cx.weak_entity();
         if crate::preference_writes::install(
             cx.entity_id(),
-            move |cx, edit| {
-                let before = cx.global::<Preferences>().clone();
-                let mut after = before.clone();
-                edit(&mut after);
-                if before == after {
-                    return;
-                }
-                // A picker may be called from inside the shell's own update.
-                // Apply only its changed fields once the shell can be borrowed.
-                let _ = owner.update(cx, |core, cx| core.publish_preferences(&after, false, cx));
-                let shell = owner.upgrade().and_then(|core| core.read(cx).shell());
-                if let Some(shell) = shell {
-                    cx.defer(move |cx| {
-                        shell.update(cx, |shell, cx| {
-                            shell.workspace.preferences.apply_edits(&before, &after);
-                            shell.apply_preferences(cx);
-                            shell.sync_settings(cx);
-                            shell.persist(cx);
-                            cx.notify();
-                        });
-                    });
+            move |cx| {
+                if let Some(shell) = owner.upgrade().and_then(|core| core.read(cx).shell()) {
+                    shell.update(cx, |shell, cx| shell.edit_preferences(None, cx, |_| {}));
                 }
             },
             cx,
@@ -47,6 +29,12 @@ impl AppCore {
         initialize: bool,
         cx: &mut Context<Self>,
     ) {
+        // Navigation saves can run before the staged picker edits reach the
+        // shell. Keep its published preferences current in the meantime.
+        let staged = (!initialize)
+            .then(|| crate::preference_writes::merge_pending(cx, cx.entity_id(), prefs))
+            .flatten();
+        let prefs = staged.as_ref().unwrap_or(prefs);
         let previous = if initialize {
             None
         } else {
@@ -59,6 +47,12 @@ impl AppCore {
         let changed = |diff: fn(&Preferences, &Preferences) -> bool| {
             previous.as_ref().is_none_or(|old| diff(old, prefs))
         };
+        if let Some(old) = previous.as_ref()
+            && old.chat_background != prefs.chat_background
+            && let Some(path) = &old.chat_background
+        {
+            crate::chat_background::forget(path, cx);
+        }
         cx.set_global(prefs.clone());
         if changed(|a, b| a.keybindings != b.keybindings) {
             crate::settings::apply_keybindings(prefs, cx);

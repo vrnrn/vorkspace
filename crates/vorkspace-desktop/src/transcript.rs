@@ -775,8 +775,16 @@ impl TranscriptView {
         if !self.anchor_prompts {
             self.anchor_turn = None;
         }
-        self.rebuild(0, cx);
-        cx.notify();
+        if self.visible {
+            self.rebuild(0, cx);
+        } else {
+            // Keep source policy current, and refresh the retained rows once
+            // when needed. A live answer cannot reuse its old layout prefix.
+            self.pending_live_rebuild = Some(0);
+            if let Some(last) = self.messages.last_mut() {
+                last.stable_prose = 0;
+            }
+        }
     }
     pub(crate) fn visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible == visible {

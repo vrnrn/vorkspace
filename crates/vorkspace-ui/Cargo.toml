@@ -10,13 +10,8 @@ test-support = ["vorkui/test-support"]
 
 [dependencies]
 vorkui = { path = "../vorkui" }
-raw-window-handle = "0.6"
 serde.workspace = true
 serde_json.workspace = true
-vorkspace-core = { path = "../vorkspace-core" }
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSEnumerator", "NSGeometry"] }
 
 [build-dependencies]
 serde_json.workspace = true

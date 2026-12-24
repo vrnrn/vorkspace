@@ -1,9 +1,9 @@
 use super::*;
 
 #[test]
-fn dither_matches_the_react_workers_palette_and_two_pixel_bayer_cells() {
+fn dither_uses_two_pixel_bayer_cells_and_preserves_alpha() {
     let source = RgbaImage::from_pixel(9, 9, image::Rgba([130, 180, 210, 127]));
-    let result = background_texture(&source, Effect::Dither);
+    let result = background_texture(source.clone(), Effect::Dither);
     let bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     for (x, y, pixel) in result.enumerate_pixels() {
         let expected = if bayer[(y / 2 % 4) as usize][(x / 2 % 4) as usize] <= 12 {
@@ -11,10 +11,13 @@ fn dither_matches_the_react_workers_palette_and_two_pixel_bayer_cells() {
         } else {
             [10, 14, 17, 127]
         };
-        assert_eq!(pixel.0, expected, "React worker sample at {x},{y}");
+        assert_eq!(pixel.0, expected, "Dither sample at {x},{y}");
     }
-    assert_eq!(background_texture(&source, Effect::None), source);
-    assert_eq!(background_texture(&source, Effect::GradientBlur), source);
+    assert_eq!(background_texture(source.clone(), Effect::None), source);
+    assert_eq!(
+        background_texture(source.clone(), Effect::GradientBlur),
+        source
+    );
 }
 #[test]
 fn empty_only_artwork_is_hidden_after_the_first_prompt() {

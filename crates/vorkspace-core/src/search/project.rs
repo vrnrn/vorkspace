@@ -5,7 +5,7 @@ use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
-const MAX_MATCHES: usize = 500;
+pub(super) const MAX_MATCHES: usize = 500;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
 #[derive(Default)]
 pub struct SearchOptions {

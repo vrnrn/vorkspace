@@ -135,7 +135,7 @@ impl SettingsView {
         let p = self.prefs.clone();
         let empty = p.chat_background_empty;
         let session = p.chat_background_session;
-        let settings = p.chat_background_settings();
+        let settings = crate::chat_background::settings(&p);
         let configured = settings.is_some();
         let effect = settings
             .as_ref()

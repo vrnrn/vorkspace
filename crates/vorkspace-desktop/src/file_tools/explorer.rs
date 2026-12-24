@@ -1,6 +1,5 @@
-//! Read-only project tree and project-file search.
+//! Read-only project tree.
 use crate::{
-    file_tools::project_search::{ProjectSearch, SearchEvent},
     panel_kit::*,
     popover::{Anchor, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
 };
@@ -15,8 +14,7 @@ use vorkspace_ui::{file_icons::file_type_icon, theme::*};
 use vorkui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, KeyBinding, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    Point, Role, SharedString, StyleRefinement, Subscription, Window, actions, div, list,
-    prelude::*, px,
+    Point, Role, SharedString, Subscription, Window, actions, div, list, prelude::*, px,
 };
 
 const MOD: &str = "⌘";
@@ -129,8 +127,6 @@ pub(crate) struct Explorer {
     readers: HashMap<String, Reader>,
     active: bool,
     menu: Option<OpenMenu>,
-    search: Option<Entity<ProjectSearch>>,
-    search_events: Option<Subscription>,
     lines: Vec<Line>,
     list: ListState,
     focus: FocusHandle,
@@ -151,12 +147,8 @@ impl EventEmitter<OpenFile> for Explorer {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileActionError(pub Option<String>);
 impl EventEmitter<FileActionError> for Explorer {}
-pub(crate) struct OpenSearchMatch {
-    pub cwd: String,
-    pub matched: vorkspace_core::search::project::SearchMatch,
-    pub pin: bool,
-}
-impl EventEmitter<OpenSearchMatch> for Explorer {}
+pub(crate) struct FindInFiles(pub String);
+impl EventEmitter<FindInFiles> for Explorer {}
 
 impl Explorer {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
@@ -171,8 +163,6 @@ impl Explorer {
             readers: HashMap::new(),
             active: false,
             menu: None,
-            search: None,
-            search_events: None,
             lines: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(300.)),
             focus: cx.focus_handle(),
@@ -205,54 +195,11 @@ impl Explorer {
         if changed {
             self.set_project(project.to_owned(), cx);
         }
-        if let Some(search) = &self.search {
-            search.update(cx, |search, cx| search.set_active(enabled, cx));
-        }
         if enabled {
             self.rebuild(cx);
         }
     }
 
-    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        if let Some(search) = &self.search {
-            search.update(cx, |search, cx| search.focus(window, cx));
-            return;
-        }
-        let search = cx.new_entity(|cx| ProjectSearch::new(self.cwd.clone(), self.enabled, cx));
-        self.search_events = Some(cx.subscribe_in(
-            &search,
-            window,
-            |this, _, event: &SearchEvent, window, cx| match event {
-                SearchEvent::Close => {
-                    this.close_search(window, cx);
-                }
-                SearchEvent::Open { cwd, matched, pin } => cx.emit(OpenSearchMatch {
-                    cwd: cwd.clone(),
-                    matched: matched.clone(),
-                    pin: *pin,
-                }),
-            },
-        ));
-        search.update(cx, |search, cx| search.focus(window, cx));
-        self.readers.clear();
-        self.search = Some(search);
-        cx.notify();
-    }
-    /// Escape also reaches this from the editor after opening a search result.
-    pub(crate) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(search) = &self.search else {
-            return false;
-        };
-        if search.read(cx).is_composing(cx) {
-            return true;
-        }
-        self.search = None;
-        self.search_events = None;
-        window.focus(&self.focus, cx);
-        self.rebuild(cx);
-        true
-    }
     fn set_project(&mut self, root: String, cx: &mut Context<Self>) {
         if !self.cwd.is_empty() {
             self.saved.insert(
@@ -264,9 +211,6 @@ impl Explorer {
             );
         }
         self.cwd = root.clone();
-        if let Some(search) = &self.search {
-            search.update(cx, |search, cx| search.set_root(root.clone(), cx));
-        }
         let saved = self.saved.remove(&root).unwrap_or_else(|| Saved {
             expanded: HashSet::from([root.clone()]),
             selected: None,
@@ -642,21 +586,13 @@ impl Explorer {
 }
 
 impl Focusable for Explorer {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.search
-            .as_ref()
-            .map_or_else(|| self.focus.clone(), |search| search.focus_handle(cx))
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl Render for Explorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(search) = &self.search {
-            return search
-                .clone()
-                .cached(StyleRefinement::default().size_full().min_h_0())
-                .into_any_element();
-        }
         if !self.available() {
             return div()
                 .px_3()
@@ -755,7 +691,10 @@ impl Render for Explorer {
                             format!("Search in files ({MOD}Shift+F)").into(),
                             "search",
                         )
-                        .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            cx.emit(FindInFiles(this.cwd.clone()));
+                        })),
                     ),
             )
             .child(

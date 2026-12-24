@@ -136,12 +136,17 @@ void vk_menu(const char *json) {
     NSApp.mainMenu = VKMenu(@"", entries);
 }
 
+typedef struct {
+    float barHeight, diameter, margin, spacing;
+} VKTrafficLights;
+
 @interface VKHost : NSObject <NSWindowDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) VKSurface *surface;
 @property(nonatomic, strong) NSVisualEffectView *blur;
 @property(nonatomic, strong) CADisplayLink *link;
-@property(nonatomic) CGFloat lightY;
+@property(nonatomic) VKTrafficLights lights;
+@property(nonatomic) CGFloat uiScale;
 @property(nonatomic) BOOL statePending;
 @property(nonatomic) BOOL dirty;
 @property(nonatomic) BOOL closing;
@@ -150,12 +155,41 @@ void vk_menu(const char *json) {
 @implementation VKHost
 
 - (void)pin {
-    if (_lightY <= 0 || (_window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    if (_lights.barHeight <= 0 || (_window.styleMask & NSWindowStyleMaskFullScreen)) return;
     NSView *bar = [_window standardWindowButton:NSWindowCloseButton].superview;
     NSView *container = bar.superview;
-    if (!container || !container.superview) return;
-    CGFloat target =
-        _lightY * 2.0 + [_window standardWindowButton:NSWindowCloseButton].frame.size.height;
+    if (!container.superview) return;
+    CGFloat target = _lights.barHeight * _uiScale;
+    CGFloat size = _lights.diameter;
+    CGFloat bottom = (size - target) / 2;
+    NSWindowButton kinds[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
+    for (int i = 0; i < 3; ++i) {
+        NSButton *button = [_window standardWindowButton:kinds[i]];
+        NSView *parent = button.superview;
+        if (!parent) continue;
+        // AppKit can replace its buttons on a fullscreen transition.
+        NSLayoutConstraint *vertical = nil;
+        for (NSLayoutConstraint *c in parent.constraints) {
+            if (c.firstItem == button && [c.identifier isEqualToString:@"vorkui.light.bottom"]) {
+                vertical = c;
+                break;
+            }
+        }
+        if (vertical) {
+            if (vertical.constant != bottom) vertical.constant = bottom;
+            continue;
+        }
+        button.translatesAutoresizingMaskIntoConstraints = NO;
+        CGFloat left = _lights.margin + i * (size + _lights.spacing);
+        vertical = [button.bottomAnchor constraintEqualToAnchor:parent.bottomAnchor constant:bottom];
+        vertical.identifier = @"vorkui.light.bottom";
+        [NSLayoutConstraint activateConstraints:@[
+            [button.widthAnchor constraintEqualToConstant:size],
+            [button.heightAnchor constraintEqualToConstant:size],
+            [button.leadingAnchor constraintEqualToAnchor:parent.leadingAnchor constant:left],
+            vertical
+        ]];
+    }
     NSRect frame = container.frame;
     CGFloat delta = target - frame.size.height;
     if (fabs(delta) > 0.01) {
@@ -227,6 +261,7 @@ void vk_menu(const char *json) {
 }
 
 - (void)windowDidChangeScreen:(NSNotification *)n {
+    [self pin];
     [self reportState];
 }
 
@@ -266,7 +301,7 @@ void vk_background(void *host, uint8_t appearance) {
 }
 
 void *vk_new_window(uint64_t identity, VKRect frame, double minWidth, double minHeight,
-                    const char *title, bool custom, bool ownsDrag, uint8_t appearance, double lightY) {
+                    const char *title, bool custom, bool ownsDrag, uint8_t appearance, VKTrafficLights lights) {
     VKHost *host = VKHost.new;
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                               NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
@@ -304,7 +339,8 @@ void *vk_new_window(uint64_t identity, VKRect frame, double minWidth, double min
     [window makeFirstResponder:surface];
     host.window = window;
     host.surface = surface;
-    host.lightY = lightY;
+    host.lights = lights;
+    host.uiScale = 1;
     window.delegate = host;
     [host pin];
     vk_background((__bridge void *)host, appearance);
@@ -373,9 +409,17 @@ void vk_drag(void *host) {
     }
 }
 
-void vk_lights(void *host, double y) {
-    VK(host).lightY = y;
+void vk_ui_scale(void *host, float scale) {
+    VK(host).uiScale = scale;
     [VK(host) pin];
+}
+
+void vk_order_out(void *host) {
+    [VK(host).window orderOut:nil];
+}
+
+void vk_focus_content(void *host) {
+    [VK(host).window makeFirstResponder:VK(host).surface];
 }
 
 void vk_cursor(void *host, uint8_t kind) {

@@ -1,23 +1,27 @@
 use super::*;
 use crate::search::{Event, SearchView, Sources};
-use vorkspace_core::search::Target;
+use vorkspace_core::search::{Scope, Target};
 
 pub(super) struct Open {
+    project: String,
     cwd: String,
+    bot: Option<String>,
     pub(super) view: Entity<SearchView>,
     _events: Subscription,
 }
 
 impl Open {
     pub(super) fn matches_project(&self, cwd: &str) -> bool {
-        vorkspace_core::files::path_key(&self.cwd) == vorkspace_core::files::path_key(cwd)
+        vorkspace_core::files::path_key(&self.project) == vorkspace_core::files::path_key(cwd)
     }
 }
 
 impl Shell {
     pub(super) fn leave_app_search(&mut self, cx: &mut Context<Self>) {
         if let Some(search) = self.pages.search.take() {
-            self.pages.saved_search = Some(search.view.read(cx).draft(cx));
+            let view = search.view.read(cx);
+            self.pages.saved_search = Some(view.draft(cx));
+            self.pages.saved_file_filters = view.file_filters(cx);
             self.pages.parked_search = Some(search);
         }
     }
@@ -25,42 +29,142 @@ impl Shell {
         self.close_app_resource(crate::workspace::AppPane::Search, window, cx);
     }
     pub(super) fn open_app_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(None, window, cx);
+    }
+
+    pub(super) fn open_project_file_search(
+        &mut self,
+        selected: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::workspace::AppPane;
+        if self.pages.settings.is_some() {
+            return;
+        }
+        let active = self
+            .workspace
+            .active
+            .and_then(|id| self.workspace.app_panes.get(&id));
+        let (cwd, bot) = match (selected, active) {
+            (Some(project), _) => (project.to_owned(), None),
+            (None, Some(AppPane::Search)) if self.pages.search.is_some() => {
+                let search = self.pages.search.as_ref().unwrap();
+                (search.cwd.clone(), search.bot.clone())
+            }
+            (
+                None,
+                Some(
+                    AppPane::Bot(bot)
+                    | AppPane::BotDocument { bot, .. }
+                    | AppPane::Files { bot: Some(bot), .. },
+                ),
+            ) => {
+                let assigned = self
+                    .app_core
+                    .read(cx)
+                    .bot_roster
+                    .read(cx)
+                    .committed()
+                    .and_then(|roster| roster.get(bot));
+                let focused = self.focused_folder(cx);
+                let cwd = assigned
+                    .and_then(|bot| {
+                        bot.projects
+                            .iter()
+                            .find(|path| {
+                                vorkspace_core::files::path_key(path)
+                                    == vorkspace_core::files::path_key(focused)
+                            })
+                            .or_else(|| bot.projects.first())
+                    })
+                    .cloned()
+                    .unwrap_or_default();
+                (cwd, Some(bot.clone()))
+            }
+            (None, _) => (self.focused_folder(cx).to_owned(), None),
+        };
+        if !self.allow_project_entry(&cwd, cx) {
+            return;
+        }
+        self.open_search(Some((cwd, bot)), window, cx);
+    }
+
+    fn open_search(
+        &mut self,
+        file_scope: Option<(String, Option<String>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.prepare_app_view(
             self.app_pane_id(&crate::workspace::AppPane::Search),
             window,
             cx,
         );
-        let cwd = self.workspace.project.as_str().to_owned();
-        if let Some(search) = self
-            .pages
-            .parked_search
-            .take()
-            .filter(|search| search.matches_project(&cwd))
-        {
-            self.pages.search = Some(search);
-            self.admit_app_pane(crate::workspace::AppPane::Search);
-            self.finish_app_pane_open(window, cx);
-            return;
+        let project = self.workspace.project.clone();
+        if let Some(search) = self.pages.parked_search.take() {
+            if search.matches_project(&project)
+                && file_scope.as_ref().is_none_or(|(cwd, bot)| {
+                    vorkspace_core::files::path_key(&search.cwd)
+                        == vorkspace_core::files::path_key(cwd)
+                        && search.bot == *bot
+                })
+            {
+                if file_scope.is_some() {
+                    search
+                        .view
+                        .update(cx, |view, cx| view.select_scope(Scope::FileContents, cx));
+                }
+                self.pages.search = Some(search);
+                self.admit_app_pane(crate::workspace::AppPane::Search);
+                self.finish_app_pane_open(window, cx);
+                return;
+            }
+            search.view.update(cx, |view, cx| view.set_active(None, cx));
         }
         // A different project needs its own file index and content-search
         // owner. prepare_app_view retained the query before dropping the old view.
         if let Some(bots) = &self.bots {
             bots.update(cx, |m, cx| m.close(cx));
         }
+        let draft = self.pages.saved_search.clone();
+        let scope = if file_scope.is_some() {
+            Scope::FileContents
+        } else {
+            draft.as_ref().map_or(Scope::All, |draft| draft.1)
+        };
+        let (cwd, bot) = file_scope.unwrap_or_else(|| (project.clone(), None));
         let sources = self.search_sources(&cwd, cx);
         let store = self.store.clone();
-        let view = cx.new_entity(|cx| SearchView::new(cwd.clone(), store, sources, cx));
-        if let Some(draft) = self.pages.saved_search.clone() {
-            view.update(cx, |v, cx| v.restore_draft(draft, cx));
-        }
+        let view = cx.new_entity(|cx| SearchView::new(cwd.clone(), store, sources, scope, cx));
+        view.update(cx, |view, cx| {
+            view.restore_file_filters(self.pages.saved_file_filters.clone(), cx);
+            if let Some((query, _)) = draft {
+                view.restore_draft((query, scope), cx);
+            }
+        });
         let source_cwd = cwd.clone();
+        let source_bot = bot.clone();
         let events =
             cx.subscribe_in(
                 &view,
                 window,
                 move |this, _, event: &Event, window, cx| match event {
                     Event::Close => this.close_app_search(window, cx),
-                    Event::Open(target, query) => {
+                    Event::Open { target, query, pin } => {
+                        if matches!(target, Target::File { .. })
+                            && source_bot.as_ref().is_some_and(|id| {
+                                this.app_core
+                                    .read(cx)
+                                    .bot_roster
+                                    .read(cx)
+                                    .committed()
+                                    .and_then(|roster| roster.get(id))
+                                    .is_none_or(|bot| !bot.works_on(&source_cwd))
+                            })
+                        {
+                            return;
+                        }
                         this.leave_app_search(cx);
                         match target {
                             Target::Conversation(id) => {
@@ -73,13 +177,13 @@ impl Shell {
                                 cx,
                             ),
                             Target::File { path, location } => {
-                                let cwd = source_cwd.clone();
-                                let opened = this.open_file_tab(
+                                let opened = this.open_file_from(
                                     crate::file_tools::file_pane::FileTab {
-                                        cwd,
+                                        cwd: source_cwd.clone(),
                                         path: path.clone(),
                                     },
-                                    true,
+                                    *pin,
+                                    source_bot.clone(),
                                     window,
                                     cx,
                                 );
@@ -100,7 +204,9 @@ impl Shell {
             );
         window.focus(&view.focus_handle(cx), cx);
         self.pages.search = Some(Open {
+            project,
             cwd,
+            bot,
             view,
             _events: events,
         });
@@ -158,6 +264,7 @@ impl Shell {
     }
 
     pub(super) fn sync_search_visibility(&self, visible: bool, cx: &mut Context<Self>) {
+        let visible = visible && self.window.visible;
         let Some(search) = self
             .pages
             .search
@@ -606,13 +713,14 @@ mod tests {
                 assert_eq!(search.cwd, b_project);
                 assert_eq!(search.view.read(cx).draft(cx).0, "same");
                 search.view.update(cx, |_, cx| {
-                    cx.emit(Event::Open(
-                        Target::File {
+                    cx.emit(Event::Open {
+                        target: Target::File {
                             path: "same.txt".into(),
                             location: None,
                         },
-                        "same".into(),
-                    ))
+                        query: "same".into(),
+                        pin: true,
+                    })
                 });
             })
             .unwrap();
@@ -673,6 +781,64 @@ mod tests {
                     b.path().join("same.txt").to_string_lossy()
                 );
                 assert_eq!(editor.read(cx).input.read(cx).content, "Project B");
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn scoped_file_search_reuses_previews_and_opens_the_match_location() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().to_string_lossy().into_owned();
+        for file in ["first.txt", "second.txt", "third.txt"] {
+            std::fs::write(project.path().join(file), "skip\né Needle\n").unwrap();
+        }
+        let (window, _, _) = crate::shell::tests::window(cx);
+        window
+            .update(cx, |shell, w, cx| shell.select_project(root.clone(), w, cx))
+            .unwrap();
+        cx.run_until_parked();
+        let open = |cx: &mut vorkui::TestAppContext, path: &str, pin| {
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.open_project_file_search(Some(&root), w, cx);
+                    let search = shell.pages.search.as_ref().unwrap();
+                    assert_eq!(search.cwd, root);
+                    assert_eq!(search.view.read(cx).draft(cx).1, Scope::FileContents);
+                    search.view.update(cx, |_, cx| {
+                        cx.emit(Event::Open {
+                            target: Target::File {
+                                path: path.into(),
+                                location: Some((2, 3)),
+                            },
+                            query: "Needle".into(),
+                            pin,
+                        });
+                    });
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        open(cx, "first.txt", false);
+        open(cx, "second.txt", false);
+        window
+            .update(cx, |shell, _, cx| {
+                let pane = shell.active_file_pane(cx).unwrap();
+                assert_eq!(pane.read(cx).state.tabs.len(), 1);
+                let editor = pane.read(cx).active_editor().unwrap();
+                assert_eq!(editor.read(cx).input.read(cx).selection_range(), 8..8);
+                assert_eq!(pane.read(cx).state.tabs[0].path, "second.txt");
+            })
+            .unwrap();
+        open(cx, "second.txt", true);
+        open(cx, "third.txt", false);
+        window
+            .update(cx, |shell, _, cx| {
+                let pane = shell.active_file_pane(cx).unwrap();
+                let tabs = &pane.read(cx).state.tabs;
+                assert_eq!(tabs.len(), 2);
+                assert_eq!(tabs[0].path, "second.txt");
+                assert_eq!(tabs[1].path, "third.txt");
             })
             .unwrap();
     }

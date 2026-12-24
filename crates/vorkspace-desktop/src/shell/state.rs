@@ -31,6 +31,7 @@ pub(super) struct AppPages {
     pub(super) search: Option<search::Open>,
     pub(super) parked_search: Option<search::Open>,
     pub(super) saved_search: Option<(String, vorkspace_core::search::Scope)>,
+    pub(super) saved_file_filters: crate::search::FileFilters,
 }
 
 pub(crate) struct WindowState {

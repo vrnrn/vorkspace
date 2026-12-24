@@ -1,5 +1,6 @@
 //! The file tabs next to a conversation.
 use crate::{
+    controls::tab_drag,
     file_tools::file_viewer::{FileEvent, FileViewer},
     panel_kit::{selection, stroke},
     popover::{Anchor, Menu, MenuAction, MenuEvent, menu_popover},
@@ -296,12 +297,9 @@ impl FilePane {
     fn start_tab_drag(&mut self, ix: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.skip_tab_click = false;
         self.select(ix, cx);
-        let bounds: Vec<_> = (0..self.sources.len())
-            .filter_map(|ix| self.tab_scroll.bounds_for_item(ix))
-            .collect();
-        if bounds.len() != self.sources.len() {
+        let Some(bounds) = tab_drag::tab_bounds(&self.tab_scroll, self.sources.len()) else {
             return;
-        }
+        };
         self.tab_drag = Some(FileTabDrag {
             from: ix,
             to: ix,
@@ -321,26 +319,11 @@ impl FilePane {
             return;
         }
         let delta = event.position.x - drag.origin;
-        if !drag.active && delta.abs() < px(4.) {
+        if !drag.active && delta.abs() < tab_drag::REORDER_THRESHOLD {
             return;
         }
         drag.active = true;
-        let start = drag.bounds[drag.from].left();
-        drag.offset = delta.clamp(
-            drag.bounds[0].left() - start,
-            drag.bounds.last().unwrap().left() - start,
-        );
-        drag.to = drag
-            .bounds
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (a.left() - start - drag.offset)
-                    .abs()
-                    .partial_cmp(&(b.left() - start - drag.offset).abs())
-                    .unwrap()
-            })
-            .map_or(drag.from, |(ix, _)| ix);
+        (drag.offset, drag.to) = tab_drag::reorder_slot(&drag.bounds, drag.from, delta);
         cx.notify();
     }
     fn finish_tab_drag(&mut self, cx: &mut Context<Self>) {
@@ -366,15 +349,7 @@ impl FilePane {
         let Some(drag) = self.tab_drag.as_ref().filter(|d| d.active) else {
             return px(0.);
         };
-        if ix == drag.from {
-            drag.offset
-        } else if drag.from < ix && ix <= drag.to {
-            drag.bounds[ix - 1].left() - drag.bounds[ix].left()
-        } else if drag.to <= ix && ix < drag.from {
-            drag.bounds[ix + 1].left() - drag.bounds[ix].left()
-        } else {
-            px(0.)
-        }
+        tab_drag::tab_shift(&drag.bounds, drag.from, drag.to, drag.offset, ix)
     }
     pub(crate) fn set_deferred(&mut self, deferred: bool, cx: &mut Context<Self>) {
         if self.deferred != deferred {

@@ -36,25 +36,8 @@ impl Shell {
             self.observations.push(cx.subscribe_in(
                 &explorer,
                 window,
-                |this, _, event: &crate::file_tools::explorer::OpenSearchMatch, window, cx| {
-                    let opened = this.open_file_tab(
-                        crate::file_tools::file_pane::FileTab {
-                            cwd: event.cwd.clone(),
-                            path: event.matched.path.clone(),
-                        },
-                        event.pin,
-                        window,
-                        cx,
-                    );
-                    if let Some(pane) = opened {
-                        pane.update(cx, |pane, cx| {
-                            pane.navigate_file(
-                                event.matched.line as usize,
-                                event.matched.column as usize,
-                                cx,
-                            )
-                        });
-                    }
+                |this, _, event: &crate::file_tools::explorer::FindInFiles, window, cx| {
+                    this.open_project_file_search(Some(&event.0), window, cx);
                 },
             ));
 
@@ -74,6 +57,7 @@ impl Shell {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn show_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_app_search(cx);
         if let Some(bots) = &self.bots {

@@ -66,10 +66,7 @@ impl Shell {
                 };
                 match event {
                     FilePaneEvent::WordWrap(wrap) => {
-                        this.workspace.preferences.file_word_wrap = *wrap;
-                        this.apply_preferences(cx);
-                        this.sync_settings(cx);
-                        this.persist(cx);
+                        this.edit_preferences(None, cx, |prefs| prefs.file_word_wrap = *wrap);
                     }
                     FilePaneEvent::Changed => {
                         let state = file_pane.read(cx).state.clone();
@@ -244,7 +241,7 @@ impl Shell {
         self.open_file_from(tab, pin, self.file_bot().map(str::to_owned), window, cx)
     }
 
-    fn open_file_from(
+    pub(super) fn open_file_from(
         &mut self,
         tab: FileTab,
         pin: bool,

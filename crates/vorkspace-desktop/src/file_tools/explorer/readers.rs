@@ -97,7 +97,7 @@ impl Explorer {
     // Readers live only for expanded folders reachable in the current tree.
     // Dropping one cancels both the event source and any pending UI update.
     pub(super) fn sync_readers(&mut self, cx: &mut Context<Self>) {
-        if !self.enabled || !self.active || self.search.is_some() || !self.available() {
+        if !self.enabled || !self.active || !self.available() {
             return;
         }
         let mut shown = HashSet::new();

@@ -826,6 +826,20 @@ fn backgrounds_survive_tab_and_search_switches_until_the_tab_closes() {
             ));
         })
         .unwrap();
+    let released = Arc::downgrade(&image_a);
+    drop((image_a, image_b, background_a, background_b));
+    window
+        .update(cx, |shell, w, cx| {
+            shell.edit_preferences(Some(w), cx, |prefs| prefs.chat_background = None)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    assert!(
+        released.upgrade().is_none(),
+        "clearing the wallpaper releases the shared texture"
+    );
 }
 
 #[test]
@@ -2497,7 +2511,7 @@ pub(super) fn window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64)
 }
 
 #[test]
-fn escape_closes_explorer_search_before_stopping_a_turn() {
+fn escape_closes_shared_file_search_before_stopping_a_turn() {
     let cx = &mut vorkui::TestAppContext::new();
     cx.update(bind_keys);
     let (window, _, id) = window(cx);
@@ -2514,7 +2528,8 @@ fn escape_closes_explorer_search_before_stopping_a_turn() {
         .unwrap();
     visual.simulate_keystrokes("cmd-shift-f");
     visual.run_until_parked();
-    assert!(visual.debug_bounds("explorer-project-search").is_some());
+    assert!(visual.debug_bounds("app-search").is_some());
+    assert!(visual.debug_bounds("search-file-controls").is_some());
     window
         .update(visual, |shell, window, cx| {
             let input = &shell.sessions[&id].read(cx).input;
@@ -2523,7 +2538,7 @@ fn escape_closes_explorer_search_before_stopping_a_turn() {
         .unwrap();
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
-    assert!(visual.debug_bounds("explorer-project-search").is_none());
+    assert!(visual.debug_bounds("app-search").is_none());
     window
         .update(visual, |shell, _, cx| {
             assert!(shell.sessions[&id].read(cx).responding());

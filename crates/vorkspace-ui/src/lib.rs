@@ -17,4 +17,3 @@ pub mod reveal;
 pub mod session_mark;
 pub mod tab_label;
 pub mod theme;
-pub mod traffic_lights;

@@ -67,6 +67,7 @@ fn native_search_capture() {
                                 projects: vec![PROJECT.into()],
                                 ..Default::default()
                             },
+                            Scope::All,
                             cx,
                         );
                         view.input = cx.new_entity(|cx| {

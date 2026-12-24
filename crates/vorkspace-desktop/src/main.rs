@@ -6,6 +6,7 @@ mod avatar;
 mod bot_header;
 mod bots;
 mod card_saves;
+mod chat_background;
 mod color_picker;
 mod composer;
 mod controls;
@@ -31,7 +32,6 @@ mod panel_kit;
 mod pickers;
 mod popover;
 mod preference_writes;
-mod project_background;
 mod project_mark;
 mod resource_pressure;
 mod response_actions;
@@ -139,9 +139,7 @@ fn open_main_window(
             titlebar: Some(TitlebarOptions {
                 title: Some("vorkspace".into()),
                 appears_transparent: true,
-                traffic_light_y: Some(px((vorkspace_ui::theme::TITLE_BAR_HEIGHT
-                    - vorkspace_ui::theme::TRAFFIC_LIGHT_SIZE)
-                    / 2.)),
+                traffic_lights: Some(vorkspace_ui::theme::TRAFFIC_LIGHTS),
             }),
         },
         |window, cx| {
@@ -151,13 +149,7 @@ fn open_main_window(
             shell.update(cx, |shell, cx| {
                 shell.initialize_scale(window, cx);
                 shell.focus_active(window, cx);
-                // AppKit rebuilds the buttons on some titlebar changes.
-                cx.observe_window_activation(window, |_, window, _| {
-                    vorkspace_ui::traffic_lights::pin(window)
-                })
-                .detach();
             });
-            vorkspace_ui::traffic_lights::pin(window);
             window.activate_window();
             shell
         },

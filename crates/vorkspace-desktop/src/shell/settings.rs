@@ -2,6 +2,7 @@
 //! open conversations. Its breadcrumb/actions occupy the inset title bar.
 use super::*;
 use crate::settings::{ArchivedSession, Section, SettingsContext, SettingsEvent, SettingsView};
+use vorkspace_ui::preferences::Preferences;
 
 impl Shell {
     fn settings_context(&self, section: Section, cx: &App) -> SettingsContext {
@@ -100,14 +101,9 @@ impl Shell {
                         .update(cx, |core, _| core.set_notification_permission(*permission));
                 }
                 SettingsEvent::Changed { before, after } => {
-                    this.workspace.preferences.apply_edits(before, after);
-                    let prefs = &this.workspace.preferences;
-                    window.set_ui_scale(prefs.interface_scale(), cx);
-                    this.apply_preferences(cx);
-                    this.persist(cx);
-                    this.sync_settings(cx);
-                    this.invalidate_chrome(cx);
-                    cx.notify();
+                    this.edit_preferences(Some(window), cx, |prefs| {
+                        prefs.apply_edits(before, after)
+                    });
                 }
                 SettingsEvent::OpenSession(id) => {
                     this.close_settings(window, cx);
@@ -162,10 +158,24 @@ impl Shell {
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.pages.settings.clone() {
             let context = self.settings_context(view.read(cx).section(), cx);
-            let prefs = self.workspace.preferences.clone();
             view.update(cx, |v, cx| {
                 v.set_context(context, cx);
-                v.set_preferences(&prefs, cx);
+                v.set_preferences(&self.workspace.preferences, cx);
+            });
+        }
+    }
+
+    pub(super) fn sync_settings_context(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.pages.settings.clone() {
+            let context = self.settings_context(view.read(cx).section(), cx);
+            view.update(cx, |v, cx| v.set_context(context, cx));
+        }
+    }
+
+    fn sync_settings_preferences(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.pages.settings.clone() {
+            view.update(cx, |v, cx| {
+                v.set_preferences(&self.workspace.preferences, cx)
             });
         }
     }
@@ -188,27 +198,81 @@ impl Shell {
             .unwrap_or(Kind::Codex)
     }
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
-        self.workspace.preferences.ui_scale = self.workspace.preferences.ui_scale.clamp(
-            vorkspace_ui::preferences::Preferences::MIN_UI_SCALE_PERCENT,
-            vorkspace_ui::preferences::Preferences::MAX_UI_SCALE_PERCENT,
-        );
-        if let Some(owner) = self.window.native_window {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |shell, window, cx| shell.initialize_scale(window, cx));
-            });
+        self.normalize_preference_scale();
+        if self.apply_preference_changes(None, None, cx) {
+            self.update_chat_visibility(cx);
         }
-        self.keep_visible_idle_agents(cx);
-        if let Some(bots) = &self.bots {
-            let prefs = self.workspace.preferences.clone();
-            if bots.update(cx, |m, cx| m.set_preferences(prefs, cx)) {
-                self.update_chat_visibility(cx);
+    }
+
+    pub(super) fn edit_preferences(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Preferences),
+    ) {
+        let before = self.workspace.preferences.clone();
+        crate::preference_writes::apply_pending(
+            cx,
+            self.app_core.entity_id(),
+            &mut self.workspace.preferences,
+        );
+        edit(&mut self.workspace.preferences);
+        self.normalize_preference_scale();
+        if self.workspace.preferences == before {
+            self.sync_settings_preferences(cx);
+            return;
+        }
+        if self.workspace.preferences.chat_background != before.chat_background {
+            self.backgrounds.clear();
+        }
+        self.apply_preference_changes(Some(&before), window, cx);
+        self.persist(cx);
+        self.sync_settings_preferences(cx);
+        cx.notify();
+    }
+
+    fn normalize_preference_scale(&mut self) {
+        self.workspace.preferences.ui_scale = self.workspace.preferences.ui_scale.clamp(
+            Preferences::MIN_UI_SCALE_PERCENT,
+            Preferences::MAX_UI_SCALE_PERCENT,
+        );
+    }
+
+    fn apply_preference_changes(
+        &self,
+        before: Option<&Preferences>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let prefs = &self.workspace.preferences;
+        if before.is_none_or(|old| old.ui_scale != prefs.ui_scale) {
+            if let Some(window) = window {
+                self.initialize_scale(window, cx);
+            } else if let Some(owner) = self.window.native_window {
+                cx.defer(move |cx| {
+                    let _ =
+                        owner.update(cx, |shell, window, cx| shell.initialize_scale(window, cx));
+                });
             }
         }
-        for session in self.sessions.values() {
-            session.read(cx).transcript.clone().update(cx, |view, cx| {
-                view.apply_preferences(&self.workspace.preferences, cx)
-            });
+        if before.is_none_or(|old| old.idle_agents != prefs.idle_agents) {
+            self.keep_visible_idle_agents(cx);
         }
+        if before.is_none_or(|old| {
+            old.transcript_layout != prefs.transcript_layout
+                || old.anchor_prompts != prefs.anchor_prompts
+        }) {
+            for session in self.sessions.values() {
+                session
+                    .read(cx)
+                    .transcript
+                    .clone()
+                    .update(cx, |view, cx| view.apply_preferences(prefs, cx));
+            }
+        }
+        self.bots
+            .as_ref()
+            .is_some_and(|bots| bots.update(cx, |m, cx| m.set_preferences(prefs.clone(), cx)))
     }
     pub(crate) fn initialize_scale(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.set_ui_scale(self.workspace.preferences.interface_scale(), cx);
@@ -236,10 +300,9 @@ impl Shell {
                 let result = work.await;
                 let _ = this.update_in(cx, |this, window, cx| match result {
                     Ok(path) => {
-                        this.workspace.preferences.chat_background = Some(path);
-                        this.persist(cx);
-                        this.sync_settings(cx);
-                        cx.notify();
+                        this.edit_preferences(Some(window), cx, |prefs| {
+                            prefs.chat_background = Some(path);
+                        });
                     }
                     Err(error) => {
                         let prompt = window.prompt(

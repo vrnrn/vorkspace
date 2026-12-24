@@ -1,6 +1,6 @@
 use super::*;
+use crate::project_mark::project_icon;
 use crate::settings::ProjectNotifications;
-use crate::{project_background::ProjectBackground, project_mark::project_icon};
 
 impl Shell {
     pub(super) fn project_label(&self, path: &str) -> String {
@@ -261,26 +261,14 @@ impl Shell {
             return div().flex_1().min_h_0();
         };
         let empty = !chat.read(cx).summary.has_messages;
-        let settings = self
-            .workspace
-            .preferences
-            .chat_background_settings()
-            .filter(|background| background.opacity(empty) > 0.);
         chat.update(cx, |session, cx| session.set_classic_layout(cx));
-        if settings.is_none() {
-            self.backgrounds.remove(&id);
-        }
-        let background = settings.map(|settings| {
-            let background = self
-                .backgrounds
-                .entry(id)
-                .or_insert_with(|| cx.new_entity(|_| ProjectBackground::default()))
-                .clone();
-            background.update(cx, |background, cx| {
-                background.configure(Some(settings), empty, cx)
-            });
-            background
-        });
+        let background = crate::chat_background::for_chat(
+            &mut self.backgrounds,
+            &id,
+            &self.workspace.preferences,
+            empty,
+            cx,
+        );
         div()
             .flex_1()
             .min_h_0()

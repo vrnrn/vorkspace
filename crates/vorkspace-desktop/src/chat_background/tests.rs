@@ -5,13 +5,13 @@ use vorkui::size;
 fn a_missing_wallpaper_can_be_replaced_in_the_preview() {
     let cx = &mut vorkui::TestAppContext::new();
     let dir = tempfile::tempdir().unwrap();
-    let window = cx.add_window(|_, _| ProjectBackground {
+    let window = cx.add_window(|_, _| ChatBackground {
         settings: Some(Background {
             path: dir.path().join("missing.png").to_string_lossy().into(),
             ..Default::default()
         }),
         empty: true,
-        ..ProjectBackground::preview()
+        ..ChatBackground::preview()
     });
     cx.run_until_parked();
     window
@@ -40,7 +40,7 @@ fn a_missing_wallpaper_can_be_replaced_in_the_preview() {
 #[test]
 fn new_views_share_pending_artwork_and_draw_warm_images_on_the_first_frame() {
     let cx = &mut vorkui::TestAppContext::new();
-    struct Surface(Vec<vorkui::Entity<ProjectBackground>>);
+    struct Surface(Vec<vorkui::Entity<ChatBackground>>);
     impl Render for Surface {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
@@ -60,7 +60,7 @@ fn new_views_share_pending_artwork_and_draw_warm_images_on_the_first_frame() {
                 Surface(
                     (0..2)
                         .map(|_| {
-                            cx.new_entity(|_| ProjectBackground {
+                            cx.new_entity(|_| ChatBackground {
                                 settings: Some(settings.clone()),
                                 empty: true,
                                 ..Default::default()
@@ -92,7 +92,7 @@ fn new_views_share_pending_artwork_and_draw_warm_images_on_the_first_frame() {
             // Drop the original views, as Close All does before its new tab
             // appears. The application's prepared artwork remains available.
             surface.0.clear();
-            let warm = cx.new_entity(|_| ProjectBackground {
+            let warm = cx.new_entity(|_| ChatBackground {
                 preview: true,
                 settings: Some(Background {
                     empty_opacity: 0.24,
@@ -157,14 +157,14 @@ fn new_views_share_pending_artwork_and_draw_warm_images_on_the_first_frame() {
 #[test]
 fn live_resize_and_opacity_reuse_the_texture_without_a_background_job() {
     let cx = &mut vorkui::TestAppContext::new();
-    struct Surface(vorkui::Entity<ProjectBackground>);
+    struct Surface(vorkui::Entity<ChatBackground>);
     impl Render for Surface {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().relative().size_full().child(self.0.clone())
         }
     }
     let image = to_render_image(background_texture(
-        &read_image(Path::new(concat!(
+        read_image(Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/assets/vorkspace.png"
         )))
@@ -174,7 +174,7 @@ fn live_resize_and_opacity_reuse_the_texture_without_a_background_job() {
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
             cx.new_entity(|cx| {
-                Surface(cx.new_entity(|_| ProjectBackground {
+                Surface(cx.new_entity(|_| ChatBackground {
                     preview: true,
                     settings: Some(Background {
                         path: "prepared-artwork".into(),

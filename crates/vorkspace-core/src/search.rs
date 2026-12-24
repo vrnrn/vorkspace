@@ -15,19 +15,24 @@ pub enum Scope {
     Conversations,
     Files,
     Projects,
+    FileContents,
 }
 impl Scope {
-    pub const ALL: [(Self, &'static str); 4] = [
+    pub const ALL: [(Self, &'static str); 5] = [
         (Self::All, "All"),
         (Self::Conversations, "Conversations"),
         (Self::Files, "Files"),
         (Self::Projects, "Projects"),
+        (Self::FileContents, "File contents"),
     ];
     pub fn sessions(self) -> bool {
         matches!(self, Self::All | Self::Conversations)
     }
     pub fn files(self) -> bool {
         matches!(self, Self::All | Self::Files)
+    }
+    pub fn file_contents(self) -> bool {
+        self.files() || self == Self::FileContents
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +101,7 @@ pub fn grouped(lists: impl IntoIterator<Item = Hit>, scope: Scope) -> Vec<Hit> {
         Scope::Conversations => [24, 24, 0, 0, 0],
         Scope::Files => [0, 0, 40, 48, 0],
         Scope::Projects => [0, 0, 0, 0, 24],
+        Scope::FileContents => [0, 0, 0, project::MAX_MATCHES, 0],
     };
     groups
         .into_iter()

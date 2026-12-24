@@ -1,5 +1,5 @@
 //! Bot identity colors and treatments for the global chat wallpaper.
-use image::{imageops, ImageReader, RgbaImage};
+use image::{ImageReader, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -185,47 +185,22 @@ pub fn import_image(source: &Path, directory: &Path, project: &str) -> Result<St
 
 /// View-independent artwork. Crop, fade and Haze
 /// belong to the view and must not trigger another texture job during resize.
-pub fn background_texture(source: &RgbaImage, effect: Effect) -> RgbaImage {
+pub fn background_texture(mut source: RgbaImage, effect: Effect) -> RgbaImage {
     if matches!(effect, Effect::None | Effect::GradientBlur) {
-        source.clone()
-    } else {
-        effect_pixels(source, effect, true, false, 1.)
+        return source;
     }
-}
-
-fn effect_pixels(
-    source: &RgbaImage,
-    effect: Effect,
-    empty: bool,
-    preview: bool,
-    scale: f32,
-) -> RgbaImage {
+    if effect == Effect::Scanlines {
+        for row in source.rows_mut().step_by(3) {
+            for pixel in row {
+                for c in 0..3 {
+                    pixel[c] = (pixel[c] as f32 * 0.52).round() as u8;
+                }
+            }
+        }
+        return source;
+    }
     let (width, height) = source.dimensions();
     let mut output = source.clone();
-    let soft = (effect == Effect::GradientBlur).then(|| {
-        imageops::blur(
-            source,
-            if preview {
-                2.
-            } else if empty {
-                7.
-            } else {
-                5.
-            } * scale,
-        )
-    });
-    let strong = (effect == Effect::GradientBlur).then(|| {
-        imageops::blur(
-            source,
-            if preview {
-                5.
-            } else if empty {
-                18.
-            } else {
-                12.
-            } * scale,
-        )
-    });
     const BAYER: [[f32; 4]; 4] = [
         [0., 8., 2., 10.],
         [12., 4., 14., 6.],
@@ -249,9 +224,7 @@ fn effect_pixels(
         (p[0] as f32 * 0.2126 + p[1] as f32 * 0.7152 + p[2] as f32 * 0.0722).round()
     };
     for (x, y, pixel) in output.enumerate_pixels_mut() {
-        let at = y as f32 / height as f32;
         match effect {
-            Effect::None => {}
             Effect::Dither => {
                 let p = sample(x / 2 * 2 + 1, y / 2 * 2 + 1);
                 let peak = p[0].max(p[1]).max(p[2]) as f32;
@@ -286,36 +259,7 @@ fn effect_pixels(
                     pixel[c] = (pixel[c] as f32 * 0.6 + p[c] as f32 * coverage * 0.4).round() as u8;
                 }
             }
-            Effect::Scanlines => {
-                if y % 3 == 0 {
-                    for c in 0..3 {
-                        pixel[c] = (pixel[c] as f32 * 0.52).round() as u8;
-                    }
-                }
-            }
-            Effect::GradientBlur => {
-                let soft_mix = ((at - 0.18) / if empty { 0.42 } else { 0.52 }).clamp(0., 1.);
-                let strong_mix = ((at - if empty { 0.28 } else { 0.22 })
-                    / if empty { 0.48 } else { 0.54 })
-                .clamp(0., 1.);
-                let darken = if empty {
-                    ((at - 0.16) / 0.59).clamp(0., 1.) * 0.78
-                } else {
-                    ((at - 0.15) / 0.61).clamp(0., 1.) * 0.70
-                };
-                for c in 0..3 {
-                    let a = pixel[c] as f32 * (1. - soft_mix)
-                        + soft.as_ref().unwrap().get_pixel(x, y)[c] as f32 * soft_mix;
-                    let b = a * (1. - strong_mix)
-                        + strong.as_ref().unwrap().get_pixel(x, y)[c] as f32 * strong_mix;
-                    let mix = if y % 3 == 0 {
-                        1. - (1. - darken) * 0.64
-                    } else {
-                        darken
-                    };
-                    pixel[c] = (b * (1. - mix) + 23. * mix).round() as u8;
-                }
-            }
+            Effect::None | Effect::GradientBlur | Effect::Scanlines => unreachable!(),
         }
     }
     output

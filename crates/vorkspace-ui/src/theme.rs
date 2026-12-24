@@ -8,11 +8,14 @@ pub const COLUMN: f32 = 832.;
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
 // AppKit points, independent of VorkUI UI zoom and display DPI. Keep the
 // renderer's safe inset and the native constraints on the same geometry.
-pub const TRAFFIC_LIGHT_SIZE: f32 = 14.;
-pub const TRAFFIC_LIGHT_MARGIN: f32 = 12.;
-pub(crate) const TRAFFIC_LIGHT_SPACING: f32 = 6.;
-pub(crate) const TRAFFIC_LIGHT_SAFE_INSET: f32 =
-    2. * TRAFFIC_LIGHT_MARGIN + 3. * TRAFFIC_LIGHT_SIZE + 2. * TRAFFIC_LIGHT_SPACING;
+pub const TRAFFIC_LIGHTS: vorkui::TrafficLights = vorkui::TrafficLights {
+    bar_height: TITLE_BAR_HEIGHT,
+    diameter: 14.,
+    margin: 12.,
+    spacing: 6.,
+};
+const TRAFFIC_LIGHT_SAFE_INSET: f32 =
+    2. * TRAFFIC_LIGHTS.margin + 3. * TRAFFIC_LIGHTS.diameter + 2. * TRAFFIC_LIGHTS.spacing;
 pub const NO_TRAFFIC_LIGHTS: f32 = 10.;
 
 pub fn traffic_light_inset(ui_scale: f32, fullscreen: bool) -> f32 {

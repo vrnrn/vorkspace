@@ -15,6 +15,7 @@ fn removing_partial_live_source_keeps_saved_global_search_hits() {
                 summaries: vec![session.clone()],
                 ..Default::default()
             },
+            Scope::All,
             cx,
         )
     });
@@ -81,6 +82,7 @@ fn deleting_a_session_retires_its_inflight_saved_search() {
                 summaries: vec![session.clone()],
                 ..Default::default()
             },
+            Scope::All,
             cx,
         )
     });
@@ -164,6 +166,7 @@ fn app_search_debounce_scope_keyboard_and_stale_results() {
                         projects: vec![dir.path().to_string_lossy().into_owned()],
                         ..Default::default()
                     },
+                    Scope::All,
                     cx,
                 )
             });
@@ -197,6 +200,7 @@ fn app_search_debounce_scope_keyboard_and_stale_results() {
             "app-search-scope-1",
             "app-search-scope-2",
             "app-search-scope-3",
+            "app-search-scope-4",
         ]
         .into_iter()
         .zip(Scope::ALL)
@@ -316,7 +320,13 @@ fn reactivating_search_keeps_the_previous_file_listing_while_it_refreshes() {
     let view = cx.update(|cx| {
         input::bind(cx);
         cx.new_entity(|cx| {
-            SearchView::new(cwd, Arc::new(Mutex::new(store)), Sources::default(), cx)
+            SearchView::new(
+                cwd,
+                Arc::new(Mutex::new(store)),
+                Sources::default(),
+                Scope::All,
+                cx,
+            )
         })
     });
     view.update(cx, |view, cx| view.set_active(Some(Sources::default()), cx));
@@ -330,4 +340,105 @@ fn reactivating_search_keeps_the_previous_file_listing_while_it_refreshes() {
     });
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.files.len()), 1);
+}
+
+#[test]
+fn file_contents_uses_full_project_results_and_retires_old_filters() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let dir = TempDir::new();
+    std::fs::create_dir_all(dir.path().join("src/generated")).unwrap();
+    std::fs::write(
+        dir.path().join("src/kept.txt"),
+        format!(
+            "needle1\nbeforeNeedle1\nNeedle1tail\n{}",
+            "é Needle7\n".repeat(505)
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/generated/ignored.txt"), "Needle1\n").unwrap();
+    std::fs::write(dir.path().join("outside.txt"), "Needle1\n").unwrap();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let window = cx.update(|cx| {
+        input::bind(cx);
+        cx.open_window(Default::default(), |window, cx| {
+            let view = cx.new_entity(|cx| {
+                SearchView::new(
+                    cwd,
+                    Arc::new(Mutex::new(store)),
+                    Sources::default(),
+                    Scope::FileContents,
+                    cx,
+                )
+            });
+            window.focus(&view.focus_handle(cx), cx);
+            view
+        })
+        .unwrap()
+    });
+    let view = window.root(cx).unwrap();
+    let filters = FileFilters {
+        flags: FileSearchFlags {
+            case_sensitive: true,
+            whole_word: true,
+            regex: true,
+        },
+        include: "src".into(),
+        exclude: "src/generated".into(),
+    };
+    view.update(cx, |view, cx| {
+        view.restore_file_filters(filters, cx);
+        view.restore_draft(("Needle[0-9]".into(), Scope::FileContents), cx);
+        assert!(!view.listing_pending);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.hits.len(), 500);
+        assert!(view.truncated.1);
+        assert_eq!(view.hits[0].meta, "src/kept.txt:4");
+        assert!(view.hits.iter().all(|hit| matches!(
+            hit.target,
+            Target::File {
+                location: Some((_, 3)),
+                ..
+            }
+        )));
+    });
+    {
+        let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("app-search-row-0").is_some());
+        assert!(visual.debug_bounds("app-search-row-499").is_none());
+        visual.simulate_keystrokes("up");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("app-search-row-499").is_some());
+        assert!(visual.debug_bounds("app-search-row-0").is_none());
+        view.read_with(visual, |view, _| assert_eq!(view.active, 499));
+        visual.simulate_keystrokes("down");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("app-search-row-0").is_some());
+        assert!(visual.debug_bounds("app-search-row-499").is_none());
+    }
+    view.update(cx, |view, cx| {
+        let stale = view.cancel.clone();
+        view.exclude
+            .update(cx, |input, cx| input.set_text("src".into(), cx));
+        view.restore_draft(("[".into(), Scope::FileContents), cx);
+        assert!(stale.load(Ordering::Acquire));
+        assert!(view.hits.is_empty());
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(!view.files_loading);
+        assert!(
+            view.error
+                .as_ref()
+                .is_some_and(|error| error.contains("unclosed"))
+        );
+        assert!(view.hits.is_empty());
+    });
 }

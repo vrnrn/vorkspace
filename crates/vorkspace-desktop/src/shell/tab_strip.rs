@@ -1,5 +1,6 @@
 //! The tab strip: labels, close rules, and dragging.
 use super::*;
+use crate::controls::tab_drag;
 use vorkspace_ui::radius;
 
 struct TabSizing {
@@ -345,12 +346,9 @@ impl Shell {
         if tabs.len() < 2 {
             return;
         }
-        let bounds: Vec<_> = (0..tabs.len())
-            .filter_map(|ix| self.tabs.scroll.bounds_for_item(ix))
-            .collect();
-        if bounds.len() != tabs.len() {
+        let Some(bounds) = tab_drag::tab_bounds(&self.tabs.scroll, tabs.len()) else {
             return;
-        }
+        };
         self.tabs.drag = Some(TabDrag {
             id,
             from,
@@ -377,7 +375,7 @@ impl Shell {
         }
         let delta = event.position.x - drag.origin;
         let pulled = event.position.y.as_f32() - TITLE_BAR_HEIGHT;
-        if delta.abs() < px(4.) && !drag.active && pulled < 4. {
+        if delta.abs() < tab_drag::REORDER_THRESHOLD && !drag.active && pulled < 4. {
             return;
         }
         drag.active = true;
@@ -394,23 +392,7 @@ impl Shell {
             drag.offset = px(0.);
             drag.to = drag.from;
         } else {
-            let start = drag.bounds[drag.from].left();
-            drag.offset = delta.clamp(
-                drag.bounds[0].left() - start,
-                drag.bounds.last().unwrap().left() - start,
-            );
-            drag.to = drag
-                .bounds
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| {
-                    (a.left() - start - drag.offset)
-                        .abs()
-                        .partial_cmp(&(b.left() - start - drag.offset).abs())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|(ix, _)| ix)
-                .unwrap_or(drag.from);
+            (drag.offset, drag.to) = tab_drag::reorder_slot(&drag.bounds, drag.from, delta);
         }
         let (id, armed) = (drag.id, drag.armed);
         // The active tab has no other pane to land on, but its title still
@@ -457,16 +439,7 @@ impl Shell {
         let Some(d) = self.tabs.drag.as_ref().filter(|d| d.active) else {
             return px(0.);
         };
-        if ix == d.from {
-            return d.offset;
-        }
-        if d.from < d.to && ix > d.from && ix <= d.to {
-            return d.bounds[ix - 1].left() - d.bounds[ix].left();
-        }
-        if d.from > d.to && ix >= d.to && ix < d.from {
-            return d.bounds[ix + 1].left() - d.bounds[ix].left();
-        }
-        px(0.)
+        tab_drag::tab_shift(&d.bounds, d.from, d.to, d.offset, ix)
     }
     pub(super) fn tabs_width(&self, window: &Window) -> f32 {
         let sidebar = self.docked_sidebar_width();

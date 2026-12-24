@@ -161,27 +161,6 @@ impl Preferences {
             .clamp(Self::MIN_UI_SCALE_PERCENT, Self::MAX_UI_SCALE_PERCENT) as f32
             / 100.
     }
-
-    pub fn chat_background_settings(
-        &self,
-    ) -> Option<vorkspace_core::project_appearance::Background> {
-        use vorkspace_core::project_appearance::{Background, Effect, Scope};
-
-        Some(Background {
-            path: self.chat_background.clone()?,
-            effect: Effect::ALL
-                .into_iter()
-                .find(|effect| effect.id() == self.chat_background_effect)
-                .unwrap_or_default(),
-            scope: if self.chat_background_scope == "empty" {
-                Scope::Empty
-            } else {
-                Scope::All
-            },
-            empty_opacity: self.chat_background_empty.clamp(5, 65) as f32 / 100.,
-            session_opacity: self.chat_background_session.clamp(5, 65) as f32 / 100.,
-        })
-    }
 }
 
 impl Preferences {

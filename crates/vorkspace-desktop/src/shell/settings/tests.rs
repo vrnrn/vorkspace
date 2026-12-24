@@ -195,6 +195,64 @@ fn glass_setting_persists_without_changing_the_dark_palette() {
 }
 
 #[test]
+fn picker_edits_survive_a_layout_save_and_merge_with_settings_in_the_same_update() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, _, _) = window(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            let before = shell.workspace.preferences.clone();
+            let mut after = before.clone();
+            after.file_word_wrap = !before.file_word_wrap;
+
+            crate::pickers::remember_model(Kind::Codex, Some("first-pick".into()), cx);
+            shell.workspace.sidebar_visible = !shell.workspace.sidebar_visible;
+            shell.persist(cx);
+            assert_eq!(
+                cx.global::<Preferences>().recent_models[0].model.as_deref(),
+                Some("first-pick")
+            );
+
+            crate::pickers::remember_model(Kind::Claude, Some("second-pick".into()), cx);
+            shell.edit_preferences(Some(window), cx, |prefs| prefs.apply_edits(&before, &after));
+            let prefs = &shell.workspace.preferences;
+            assert_eq!(prefs.file_word_wrap, after.file_word_wrap);
+            assert_eq!(prefs.recent_models[0].model.as_deref(), Some("second-pick"));
+            assert_eq!(prefs.recent_models[1].model.as_deref(), Some("first-pick"));
+            assert_eq!(cx.global::<Preferences>(), prefs);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            let saved: Workspace =
+                serde_json::from_str(&locked(&shell.store).unwrap().ui_state().unwrap().unwrap())
+                    .unwrap();
+            assert_eq!(saved.preferences, shell.workspace.preferences);
+            assert_eq!(cx.global::<Preferences>(), &saved.preferences);
+        })
+        .unwrap();
+}
+
+#[test]
+fn changing_or_clearing_wallpaper_releases_retained_background_views() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, hidden, _) = window(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            for path in [Some("replacement.png".into()), None] {
+                shell.workspace.preferences.chat_background = Some("old.png".into());
+                shell.backgrounds.insert(
+                    hidden,
+                    cx.new_entity(|_| crate::chat_background::ChatBackground::default()),
+                );
+                shell.edit_preferences(Some(window), cx, |prefs| prefs.chat_background = path);
+                assert!(shell.backgrounds.is_empty());
+            }
+        })
+        .unwrap();
+}
+
+#[test]
 fn shortcut_recording_rebinds_native_settings_and_reset_restores_it() {
     let cx = &mut vorkui::TestAppContext::new();
     cx.update(crate::input::bind);

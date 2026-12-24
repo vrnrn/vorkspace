@@ -1,19 +1,33 @@
 //! Prepare a chat wallpaper texture once. Cover cropping, corner clipping and
 //! view-relative masks happen while painting, including during live resize.
 use crate::image_source::to_render_image;
-use std::{path::Path, sync::Arc};
-use vorkspace_core::project_appearance::background_texture;
-use vorkspace_core::project_appearance::{Background, Effect, read_image};
-use vorkspace_ui::radius;
-use vorkui::Corners;
+use std::{collections::HashMap, hash::Hash, path::Path, sync::Arc};
+use vorkspace_core::project_appearance::{
+    Background, Effect, Scope, background_texture, read_image,
+};
+use vorkspace_ui::{preferences::Preferences, radius};
 use vorkui::{
-    App, Asset, Context, ObjectFit, RenderImage, Role, Window, canvas, div, img, prelude::*, px,
+    App, Asset, Context, Corners, Entity, ObjectFit, RenderImage, Role, Window, canvas, div, img,
+    prelude::*, px,
 };
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     path: String,
     effect: Effect,
+}
+
+/// All panes use one wallpaper. Retain its effects across tab switches, but
+/// release even pending textures when that wallpaper is replaced or cleared.
+pub(crate) fn forget(path: &str, cx: &mut App) {
+    let mut key = Key {
+        path: path.to_owned(),
+        effect: Effect::None,
+    };
+    for effect in Effect::ALL {
+        key.effect = effect;
+        cx.remove_asset::<BackgroundTexture>(&key);
+    }
 }
 
 struct BackgroundTexture;
@@ -32,11 +46,49 @@ impl Asset for BackgroundTexture {
 
 async fn prepare_texture(key: Key) -> Result<Arc<RenderImage>, String> {
     let source = read_image(Path::new(&key.path))?;
-    Ok(to_render_image(background_texture(&source, key.effect)))
+    Ok(to_render_image(background_texture(source, key.effect)))
+}
+
+pub(crate) fn settings(prefs: &Preferences) -> Option<Background> {
+    Some(Background {
+        path: prefs.chat_background.clone()?,
+        effect: Effect::ALL
+            .into_iter()
+            .find(|effect| effect.id() == prefs.chat_background_effect)
+            .unwrap_or_default(),
+        scope: if prefs.chat_background_scope == "empty" {
+            Scope::Empty
+        } else {
+            Scope::All
+        },
+        empty_opacity: prefs.chat_background_empty.clamp(5, 65) as f32 / 100.,
+        session_opacity: prefs.chat_background_session.clamp(5, 65) as f32 / 100.,
+    })
+}
+
+/// Each pane retains its mask and scroll-independent view. VorkUI shares the texture.
+pub(crate) fn for_chat<K: Clone + Eq + Hash>(
+    views: &mut HashMap<K, Entity<ChatBackground>>,
+    id: &K,
+    prefs: &Preferences,
+    empty: bool,
+    cx: &mut App,
+) -> Option<Entity<ChatBackground>> {
+    let Some(settings) = settings(prefs).filter(|s| s.opacity(empty) > 0.) else {
+        views.remove(id);
+        return None;
+    };
+    let view = views
+        .entry(id.clone())
+        .or_insert_with(|| cx.new_entity(|_| ChatBackground::default()));
+    view.update(cx, |background, cx| {
+        background.configure(Some(settings), empty, cx)
+    });
+    Some(view.clone())
 }
 
 #[derive(Default)]
-pub(crate) struct ProjectBackground {
+pub(crate) struct ChatBackground {
     preview: bool,
     settings: Option<Background>,
     empty: bool,
@@ -45,7 +97,7 @@ pub(crate) struct ProjectBackground {
     failed: bool,
     loading: bool,
 }
-impl ProjectBackground {
+impl ChatBackground {
     #[cfg(test)]
     pub(crate) fn prepared_image(&self) -> Option<Arc<RenderImage>> {
         self.image.clone()
@@ -94,15 +146,13 @@ impl ProjectBackground {
             None => self.loading = true,
         }
     }
-    fn mask(&self, begin: bool, settings: &Background) -> impl IntoElement {
+    fn mask(&self, begin: bool, haze: bool, opacity: f32) -> impl IntoElement {
         let corners = if self.preview {
             Corners::all(px(radius::SURFACE - 1.))
         } else {
             Corners::default()
         };
         let empty = self.empty;
-        let opacity = settings.opacity(empty);
-        let haze = settings.effect == Effect::GradientBlur;
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -124,17 +174,33 @@ impl ProjectBackground {
     }
 }
 
-impl Render for ProjectBackground {
+impl Render for ChatBackground {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(settings) = self.settings.clone().filter(|s| s.opacity(self.empty) > 0.) else {
+        let Some(settings) = self
+            .settings
+            .as_ref()
+            .filter(|s| s.opacity(self.empty) > 0.)
+        else {
             return div().into_any_element();
         };
-        let key = Key {
-            path: settings.path.clone(),
-            effect: settings.effect,
-        };
-        if self.key.as_ref() != Some(&key) || self.loading {
-            self.prepare(key, window, cx);
+        let opacity = settings.opacity(self.empty);
+        // Haze is a mask applied at paint time. It shares the original image.
+        let haze = settings.effect == Effect::GradientBlur;
+        let effect = if haze { Effect::None } else { settings.effect };
+        if self.loading
+            || self
+                .key
+                .as_ref()
+                .is_none_or(|key| key.effect != effect || key.path != settings.path)
+        {
+            self.prepare(
+                Key {
+                    path: settings.path.clone(),
+                    effect,
+                },
+                window,
+                cx,
+            );
         }
         div()
             .id("project-chat-background")
@@ -145,9 +211,9 @@ impl Render for ProjectBackground {
             .size_full()
             .overflow_hidden()
             .when_some(self.image.clone(), |d, image| {
-                d.child(self.mask(true, &settings))
+                d.child(self.mask(true, haze, opacity))
                     .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                    .child(self.mask(false, &settings))
+                    .child(self.mask(false, haze, opacity))
             })
             .when(self.preview && self.failed, |d| {
                 d.child(

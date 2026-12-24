@@ -75,9 +75,7 @@ actions!(
 pub(crate) fn init(cx: &mut App) {
     crate::menu_bar::install(build, cx);
     cx.on_action(|_: &crate::CloseWindow, cx| {
-        with_workspace(cx, |_, window, _| {
-            vorkspace_ui::traffic_lights::hide(window)
-        });
+        with_workspace(cx, |_, window, _| window.hide_window());
     });
     cx.on_action(|_: &ShowRunningWork, cx| with_workspace(cx, shell::Shell::show_running_work));
     macro_rules! workspace_commands {

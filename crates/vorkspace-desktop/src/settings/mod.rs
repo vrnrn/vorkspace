@@ -17,9 +17,9 @@ pub(crate) use model::Section;
 pub(crate) use vorkspace_ui::preferences::Preferences;
 
 use crate::{
+    chat_background::ChatBackground,
     input::{self, Input},
     popover::{Align, Anchor, AnchorSlot, Side, popover},
-    project_background::ProjectBackground,
 };
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 use vorkspace_ui::theme::*;
@@ -184,7 +184,7 @@ pub(crate) struct SettingsView {
     skill_surface: AnchorSlot,
     skill_filter: Entity<Input>,
     skill_query: String,
-    chat_background_preview: Entity<ProjectBackground>,
+    chat_background_preview: Entity<ChatBackground>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -197,7 +197,7 @@ impl Focusable for SettingsView {
 struct SettingsInputs {
     search: Entity<Input>,
     keybinding_filter: Entity<Input>,
-    chat_background_preview: Entity<ProjectBackground>,
+    chat_background_preview: Entity<ChatBackground>,
     model_filter: Entity<Input>,
     skill_filter: Entity<Input>,
 }
@@ -214,7 +214,7 @@ impl SettingsInputs {
             input.set_font_size(12.);
             input
         });
-        let chat_background_preview = cx.new_entity(|_| ProjectBackground::preview());
+        let chat_background_preview = cx.new_entity(|_| ChatBackground::preview());
         let model_filter = cx.new_entity(|cx| {
             let mut input = Input::field("Search models", "Search models", content(0.35), cx);
             input.set_font_size(12.);

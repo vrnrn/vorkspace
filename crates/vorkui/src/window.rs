@@ -56,11 +56,21 @@ impl Bounds<Pixels> {
         Self::new(b.center() - Point::from(size) * 0.5, size)
     }
 }
+/// Button geometry stays in AppKit points. Only the title bar follows UI zoom.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TrafficLights {
+    pub bar_height: f32,
+    pub diameter: f32,
+    pub margin: f32,
+    pub spacing: f32,
+}
+
 #[derive(Default)]
 pub struct TitlebarOptions {
     pub title: Option<SharedString>,
     pub appears_transparent: bool,
-    pub traffic_light_y: Option<Pixels>,
+    pub traffic_lights: Option<TrafficLights>,
 }
 pub struct WindowOptions {
     pub window_bounds: Option<WindowBounds>,
@@ -232,6 +242,9 @@ impl Window {
     pub fn set_ui_scale(&mut self, scale: f32, _: &mut App) {
         if scale.is_finite() && scale > 0. && self.ui_scale != scale {
             self.ui_scale = scale;
+            if let Some(host) = &self.native {
+                host.set_ui_scale(scale);
+            }
             self.refresh();
         }
     }
@@ -587,9 +600,15 @@ impl Window {
             .as_ref()
             .map_or(self.simulated_fullscreen, NativeWindow::fullscreen)
     }
-    pub fn set_traffic_light_y(&self, y: Pixels) {
+    pub fn hide_window(&self) {
         if let Some(host) = &self.native {
-            host.lights(y)
+            host.hide();
+        }
+    }
+    /// Return keyboard input to the canvas after using an embedded native view.
+    pub fn focus_content(&self) {
+        if let Some(host) = &self.native {
+            host.focus_content();
         }
     }
     pub fn activate_window(&mut self) {

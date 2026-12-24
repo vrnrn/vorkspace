@@ -82,7 +82,7 @@ unsafe extern "C" {
         custom: bool,
         owns_drag: bool,
         background: u8,
-        light_y: f64,
+        lights: TrafficLights,
     ) -> *mut c_void;
     fn vk_destroy(host: *mut c_void);
     fn vk_view(host: *mut c_void) -> *mut c_void;
@@ -90,7 +90,9 @@ unsafe extern "C" {
     fn vk_scale(host: *mut c_void) -> f64;
     fn vk_fullscreen(host: *mut c_void) -> bool;
     fn vk_show(host: *mut c_void);
-    fn vk_lights(host: *mut c_void, y: f64);
+    fn vk_ui_scale(host: *mut c_void, scale: f32);
+    fn vk_order_out(host: *mut c_void);
+    fn vk_focus_content(host: *mut c_void);
     fn vk_background(host: *mut c_void, appearance: u8);
     fn vk_toggle_fullscreen(host: *mut c_void);
     fn vk_zoom(host: *mut c_void);
@@ -272,7 +274,7 @@ impl NativeWindow {
                 .and_then(|t| t.title.as_deref())
                 .unwrap_or("Vorkspace"),
         )?;
-        let light_y = title.and_then(|t| t.traffic_light_y).unwrap_or_default();
+        let lights = title.and_then(|t| t.traffic_lights).unwrap_or_default();
         let min = opts.window_min_size.unwrap_or_default();
         let host = NonNull::new(unsafe {
             vk_new_window(
@@ -284,7 +286,7 @@ impl NativeWindow {
                 title.is_some_and(|t| t.appears_transparent),
                 opts.app_owns_titlebar_drag,
                 opts.window_background as u8,
-                light_y.into(),
+                lights,
             )
         })
         .ok_or_else(|| anyhow!("could not open Mac window"))?;
@@ -325,10 +327,14 @@ impl NativeWindow {
             vk_background(self.ptr(), mode as u8);
         }
     }
-    pub fn lights(&self, y: Pixels) {
-        unsafe {
-            vk_lights(self.ptr(), y.into());
-        }
+    pub fn set_ui_scale(&self, scale: f32) {
+        unsafe { vk_ui_scale(self.ptr(), scale) }
+    }
+    pub fn hide(&self) {
+        unsafe { vk_order_out(self.ptr()) }
+    }
+    pub fn focus_content(&self) {
+        unsafe { vk_focus_content(self.ptr()) }
     }
     pub fn zoom(&self) {
         unsafe {

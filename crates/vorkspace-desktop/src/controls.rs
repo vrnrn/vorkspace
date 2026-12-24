@@ -1,6 +1,7 @@
 //! Shared native control behavior; callers retain their surface-specific styling.
 use vorkspace_ui::radius;
 pub(crate) mod page;
+pub(crate) mod tab_drag;
 
 use vorkspace_ui::theme::{accent_color, content};
 use vorkui::{

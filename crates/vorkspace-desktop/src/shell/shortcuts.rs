@@ -41,12 +41,19 @@ fn workspace_action(action: &dyn Action) -> bool {
         )
 }
 
-fn candidates(keys: &[Keystroke], cx: &App) -> (Option<Box<dyn Action>>, bool) {
+fn candidates(
+    keys: &[Keystroke],
+    dismiss_search: bool,
+    cx: &App,
+) -> (Option<Box<dyn Action>>, bool) {
     let context = KeyContext::parse("Workspace").expect("static workspace key context");
     let (actions, pending) =
         cx.key_bindings()
             .borrow()
-            .actions_for_input(keys, &[context], workspace_action);
+            .actions_for_input(keys, &[context], |action| {
+                workspace_action(action)
+                    || (dismiss_search && action.name() == "workspace::DismissMenu")
+            });
     (actions.into_iter().next(), pending)
 }
 
@@ -83,16 +90,20 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
             pending.borrow_mut().clear();
             forwarding.chord_deadline.set(None);
         }
-        if !native && root.contains_focused(window, cx) && pending.borrow().is_empty() {
+        let workspace_focused = root.contains_focused(window, cx);
+        if !native && workspace_focused && pending.borrow().is_empty() {
             return;
         }
+        // Search can hide the previous composer before its focus is retired.
+        // Recover Escape for Search without forwarding it to Stop or AppKit.
+        let dismiss_search = !native && !workspace_focused && owner.read(cx).pages.search.is_some();
         let mut sequence = pending.borrow_mut();
         sequence.push(event.keystroke.clone());
-        let (mut action, mut more) = candidates(&sequence, cx);
+        let (mut action, mut more) = candidates(&sequence, dismiss_search, cx);
         if action.is_none() && !more && sequence.len() > 1 {
             sequence.clear();
             sequence.push(event.keystroke.clone());
-            (action, more) = candidates(&sequence, cx);
+            (action, more) = candidates(&sequence, dismiss_search, cx);
         }
         let partial = action.is_none() && more;
         if !partial {
@@ -103,7 +114,7 @@ pub(super) fn install(owner: WeakEntity<Shell>, window: &Window, cx: &mut App) -
             .chord_deadline
             .set(partial.then(|| now + Duration::from_secs(1)));
         if let Some(action) = action {
-            if !native && !root.contains_focused(window, cx) {
+            if !native && !workspace_focused {
                 // Repair lost VorkUI focus without disturbing an embedded native
                 // view's selection or its first-responder ownership.
                 owner.update(cx, |shell, cx| shell.focus_workspace(window, cx));

@@ -165,7 +165,7 @@ pub(crate) struct Bots {
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
     menu_anchor: Anchor,
     rail: rail::Rail,
-    backgrounds: HashMap<String, Entity<crate::project_background::ProjectBackground>>,
+    backgrounds: HashMap<String, Entity<crate::chat_background::ChatBackground>>,
     failed_reports: HashSet<String>,
 }
 impl EventEmitter<Changed> for Bots {}
@@ -350,6 +350,9 @@ impl Bots {
         cx: &mut Context<Self>,
     ) -> bool {
         let was = self.prefs.bots;
+        if !prefs.bots || self.prefs.chat_background != prefs.chat_background {
+            self.backgrounds.clear();
+        }
         self.prefs = prefs;
         if was && !self.prefs.bots {
             self.active = None;
@@ -483,6 +486,7 @@ impl Bots {
         }
         for id in deleted {
             self.rail.bounds.remove(&id);
+            self.backgrounds.remove(&id);
             self.stop_deleted_bot(&id, cx);
         }
         // A queued snapshot still needs its original editor's save baseline.
@@ -1028,26 +1032,13 @@ impl Bots {
         let empty = chat
             .as_ref()
             .is_none_or(|view| !view.read(cx).summary.has_messages);
-        let settings = self
-            .prefs
-            .chat_background_settings()
-            .filter(|background| background.opacity(empty) > 0.);
-        if settings.is_none() {
-            self.backgrounds.remove(id);
-        }
-        let background = settings.map(|settings| {
-            let background = self
-                .backgrounds
-                .entry(bot.id.clone())
-                .or_insert_with(|| {
-                    cx.new_entity(|_| crate::project_background::ProjectBackground::default())
-                })
-                .clone();
-            background.update(cx, |background, cx| {
-                background.configure(Some(settings), empty, cx);
-            });
-            background
-        });
+        let background = crate::chat_background::for_chat(
+            &mut self.backgrounds,
+            &bot.id,
+            &self.prefs,
+            empty,
+            cx,
+        );
         // Shell owns focus; only the selected Bot can paint settings and other overlays.
         let owns_overlays = self.active.as_deref() == Some(id);
         let wide = width >= island::ISLAND_BREAKPOINT;
@@ -1090,7 +1081,7 @@ impl Bots {
                 }),
             )
             .capture_any_mouse_down(|_, window, _| {
-                vorkspace_ui::traffic_lights::focus_content(window);
+                window.focus_content();
             })
             .child(
                 div()

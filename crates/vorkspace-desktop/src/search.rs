@@ -20,14 +20,35 @@ use vorkspace_core::{
 use vorkspace_ui::theme::*;
 use vorkui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    MouseButton, MouseMoveEvent, Pixels, Point, Render, Role, ScrollHandle, StyledText,
-    Subscription, Task, Window, div, point, prelude::*, px, relative,
+    ListOffset, ListState, MouseButton, MouseMoveEvent, Pixels, Point, Render, Role, StyledText,
+    Subscription, Task, Window, div, list, prelude::*, px, relative,
 };
 
+const RESULT_ROW_HEIGHT: f32 = 36.;
+
 pub(crate) enum Event {
-    Open(Target, String),
+    Open {
+        target: Target,
+        query: String,
+        pin: bool,
+    },
     Close,
 }
+
+#[derive(Clone, Copy, Default)]
+struct FileSearchFlags {
+    case_sensitive: bool,
+    whole_word: bool,
+    regex: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct FileFilters {
+    flags: FileSearchFlags,
+    include: String,
+    exclude: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Sources {
     pub summaries: Vec<Session>,
@@ -37,6 +58,9 @@ pub(crate) struct Sources {
 }
 pub(crate) struct SearchView {
     pub(crate) input: Entity<Input>,
+    include: Entity<Input>,
+    exclude: Entity<Input>,
+    file_flags: FileSearchFlags,
     cwd: String,
     store: Database,
     summaries: Arc<Vec<Session>>,
@@ -58,7 +82,7 @@ pub(crate) struct SearchView {
     live_revision: u64,
     content: Vec<Hit>,
     active: usize,
-    scroll: ScrollHandle,
+    results: ListState,
     pointer: Option<Point<Pixels>>,
     sessions_loading: bool,
     files_loading: bool,
@@ -67,7 +91,7 @@ pub(crate) struct SearchView {
     cancel: Arc<AtomicBool>,
     listing_cancel: Arc<AtomicBool>,
     debounce: Option<Task<()>>,
-    _changed: Subscription,
+    _changed: Vec<Subscription>,
 }
 impl EventEmitter<Event> for SearchView {}
 impl Focusable for SearchView {
@@ -86,18 +110,42 @@ impl SearchView {
         cwd: String,
         store: Database,
         sources: Sources,
+        scope: Scope,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new_entity(|cx| {
             Input::field("Search", "Search everything…", page::secondary_ink(), cx)
         });
-        let changed = cx.subscribe(&input, |this, _, _: &input::Changed, cx| {
-            this.query = this.input.read(cx).content.trim().to_owned();
-            this.active = 0;
-            this.refresh(cx);
-        });
+        let filter = |label: &'static str, cx: &mut Context<Self>| {
+            cx.new_entity(|cx| Input::field(label, label, page::secondary_ink(), cx))
+        };
+        let include = filter("Files to include", cx);
+        let exclude = filter("Files to exclude", cx);
+        let changed = vec![
+            cx.subscribe(&input, |this, _, _: &input::Changed, cx| {
+                let query = this.input.read(cx).content.trim().to_owned();
+                if this.query != query {
+                    this.query = query;
+                    this.active = 0;
+                    this.refresh(cx);
+                }
+            }),
+            cx.subscribe(&include, |this, _, _: &input::Changed, cx| {
+                if this.scope == Scope::FileContents {
+                    this.refresh(cx);
+                }
+            }),
+            cx.subscribe(&exclude, |this, _, _: &input::Changed, cx| {
+                if this.scope == Scope::FileContents {
+                    this.refresh(cx);
+                }
+            }),
+        ];
         let mut this = Self {
             input,
+            include,
+            exclude,
+            file_flags: FileSearchFlags::default(),
             cwd,
             store,
             summaries: Arc::new(sources.summaries),
@@ -107,7 +155,7 @@ impl SearchView {
             files: Arc::default(),
             visible: true,
             listing_pending: false,
-            scope: Scope::All,
+            scope,
             query: String::new(),
             hits: vec![],
             catalog_hits: vec![],
@@ -119,7 +167,7 @@ impl SearchView {
             live_revision: 0,
             content: vec![],
             active: 0,
-            scroll: ScrollHandle::new(),
+            results: ListState::uniform(0, px(RESULT_ROW_HEIGHT)),
             pointer: None,
             sessions_loading: false,
             files_loading: false,
@@ -159,6 +207,10 @@ impl SearchView {
 
     fn reload_files(&mut self, cx: &mut Context<Self>) {
         self.listing_cancel.store(true, Ordering::Release);
+        if !self.scope.files() {
+            self.listing_pending = false;
+            return;
+        }
         self.listing_cancel = Arc::new(AtomicBool::new(false));
         // A view searches one root for its whole life, so the previous listing
         // stays usable while the refreshed one loads; clearing it would empty
@@ -195,13 +247,37 @@ impl SearchView {
         &self.hits
     }
     pub(crate) fn restore_draft(&mut self, draft: (String, Scope), cx: &mut Context<Self>) {
+        let files_changed = self.scope.files() != draft.1.files();
         self.scope = draft.1;
+        self.query = draft.0.trim().to_owned();
         self.input
             .update(cx, |input, cx| input.set_text(draft.0, cx));
+        if files_changed && self.visible {
+            self.reload_files(cx);
+        }
+        self.refresh(cx);
+    }
+    pub(crate) fn file_filters(&self, cx: &App) -> FileFilters {
+        FileFilters {
+            flags: self.file_flags,
+            include: self.include.read(cx).content.trim().to_owned(),
+            exclude: self.exclude.read(cx).content.trim().to_owned(),
+        }
+    }
+    pub(crate) fn restore_file_filters(&mut self, filters: FileFilters, cx: &mut Context<Self>) {
+        self.file_flags = filters.flags;
+        self.include
+            .update(cx, |input, cx| input.set_text(filters.include, cx));
+        self.exclude
+            .update(cx, |input, cx| input.set_text(filters.exclude, cx));
     }
     pub(crate) fn select_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let files_changed = self.scope.files() != scope.files();
         self.scope = scope;
         self.active = 0;
+        if files_changed && self.visible {
+            self.reload_files(cx);
+        }
         self.refresh(cx);
     }
     pub(crate) fn update_session(
@@ -326,7 +402,7 @@ impl SearchView {
     }
 
     fn start_catalog(&mut self, cx: &mut Context<Self>) {
-        if !self.visible || self.catalog_task.is_some() {
+        if !self.visible || self.scope == Scope::FileContents || self.catalog_task.is_some() {
             return;
         }
         let revision = self.catalog_revision;
@@ -399,10 +475,10 @@ impl SearchView {
         self.error = None;
         self.truncated = (false, false);
         self.sessions_loading = !self.query.is_empty() && self.scope.sessions();
-        self.files_loading = !self.query.is_empty() && self.scope.files();
+        self.files_loading = !self.query.is_empty() && self.has_content_scope();
         self.request_catalog(cx);
         self.rank(cx);
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.results.scroll_to(ListOffset::default());
         if !self.visible || self.query.is_empty() {
             return;
         }
@@ -462,21 +538,14 @@ impl SearchView {
             })
             .detach();
         }
-        if self.scope.files() {
+        if self.has_content_scope() {
             let cwd = self.cwd.clone();
-            let query = self.query.clone();
+            let options = self.content_options(cx);
             let flag = self.cancel.clone();
             let check = flag.clone();
             let work = cx.background_executor().spawn(async move {
-                search::project::search_project(
-                    &std::path::PathBuf::from(&cwd),
-                    &search::project::SearchOptions {
-                        query,
-                        ..Default::default()
-                    },
-                    &flag,
-                )
-                .map(|r| (search::content(r.matches), r.truncated))
+                search::project::search_project(&std::path::PathBuf::from(&cwd), &options, &flag)
+                    .map(|r| (search::content(r.matches), r.truncated))
             });
             cx.spawn(async move |this, cx| {
                 let result = work.await;
@@ -498,29 +567,248 @@ impl SearchView {
             .detach();
         }
     }
+
+    fn has_content_scope(&self) -> bool {
+        self.scope.file_contents()
+            && (self.scope != Scope::FileContents || (!self.cwd.is_empty() && self.cwd != "~"))
+    }
+
+    fn content_options(&self, cx: &App) -> search::project::SearchOptions {
+        let filters = if self.scope == Scope::FileContents {
+            self.file_filters(cx)
+        } else {
+            FileFilters::default()
+        };
+        search::project::SearchOptions {
+            query: self.query.clone(),
+            case_sensitive: filters.flags.case_sensitive,
+            whole_word: filters.flags.whole_word,
+            regex: filters.flags.regex,
+            include: (!filters.include.is_empty()).then_some(filters.include),
+            exclude: (!filters.exclude.is_empty()).then_some(filters.exclude),
+        }
+    }
+    fn sync_result_count(&self) {
+        let before = self.results.item_count();
+        let after = self.hits.len();
+        if before == 0 && after != 0 {
+            self.results
+                .reset_with_uniform_height(after, px(RESULT_ROW_HEIGHT));
+        } else if before != after {
+            let shared = before.min(after);
+            self.results.splice(shared..before, after - shared);
+        }
+    }
+
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.input.read(cx).is_composing() || self.hits.is_empty() {
             return;
         }
         self.active = (self.active as isize + delta).rem_euclid(self.hits.len() as isize) as usize;
         self.pointer = None;
-        self.scroll
-            .scroll_to_item(self.active + usize::from(self.truncated.0 || self.truncated.1));
+        self.sync_result_count();
+        self.results.scroll_to_reveal_item(self.active);
         cx.notify();
     }
-    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.input.read(cx).is_composing() {
+    fn pick(&mut self, ix: usize, pin: bool, cx: &mut Context<Self>) {
+        if self.is_composing(cx) {
             return;
         }
         if let Some(hit) = self.hits.get(ix) {
-            cx.emit(Event::Open(hit.target.clone(), self.query.clone()));
+            cx.emit(Event::Open {
+                target: hit.target.clone(),
+                query: self.query.clone(),
+                pin: self.scope != Scope::FileContents || pin,
+            });
         }
     }
 
-    fn pick_hit(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn pick_hit(&mut self, id: &str, pin: bool, cx: &mut Context<Self>) {
         if let Some(ix) = self.hits.iter().position(|hit| hit.id == id) {
-            self.pick(ix, cx);
+            self.pick(ix, pin, cx);
         }
+    }
+
+    fn is_composing(&self, cx: &App) -> bool {
+        [&self.input, &self.include, &self.exclude]
+            .into_iter()
+            .any(|input| input.read(cx).is_composing())
+    }
+
+    fn filter_focused(&self, window: &Window, cx: &App) -> bool {
+        [&self.include, &self.exclude]
+            .into_iter()
+            .any(|input| input.focus_handle(cx).is_focused(window))
+    }
+
+    fn result_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(hit) = self.hits.get(ix) else {
+            return div().into_any_element();
+        };
+        let content_only = self.scope == Scope::FileContents;
+        let id = hit.id.clone();
+        let hover_id = id.clone();
+        let pin_id = id.clone();
+        let mark = match &hit.target {
+            Target::Conversation(_) => provider_icon(&hit.provider, 14.).into_any_element(),
+            Target::Message { .. } => icon("message-square", 14.)
+                .text_color(content(0.55))
+                .into_any_element(),
+            Target::File { path, .. } => vorkspace_ui::file_icons::file_type_icon(
+                &search::project_name(path),
+                false,
+                false,
+                16.,
+            ),
+            Target::Project(path) => crate::project_mark::project_icon(path, 14.),
+        };
+        let text = StyledText::new(hit.title.clone()).with_highlights(
+            hit.highlights.iter().cloned().map(|range| {
+                (
+                    range,
+                    HighlightStyle {
+                        font_weight: None,
+                        color: Some(accent_color()),
+                        ..Default::default()
+                    },
+                )
+            }),
+        );
+        page::row(
+            ("app-search-row", ix),
+            format!("{} {}", hit.title, hit.meta),
+            self.active == ix,
+        )
+        .debug_selector(move || format!("app-search-row-{ix}"))
+        .role(Role::ListItem)
+        .aria_selected(self.active == ix)
+        .h(px(RESULT_ROW_HEIGHT))
+        .py_0()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .gap_2()
+        .items_center()
+        .text_size(px(page::LABEL_SIZE))
+        .line_height(px(page::LABEL_LINE))
+        .child(
+            div()
+                .size(px(16.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark),
+        )
+        .child(div().min_w_0().flex_1().truncate().child(text))
+        .child(
+            div()
+                .min_w_0()
+                .max_w(relative(0.45))
+                .truncate()
+                .text_size(px(page::META_SIZE))
+                .text_color(page::secondary_ink())
+                .child(hit.meta.clone()),
+        )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            if this.pointer.is_some_and(|old| old != event.position)
+                && let Some(current) = this.hits.iter().position(|hit| hit.id == hover_id)
+                && this.active != current
+            {
+                this.active = current;
+                cx.notify();
+            }
+            this.pointer = Some(event.position);
+        }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when(content_only && self.active == ix, |d| {
+            d.child(
+                page::icon_action("pin-search-match", "Open pinned file", true)
+                    .child(icon("pin", page::ICON_SIZE))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_hit(&pin_id, true, cx);
+                        cx.stop_propagation();
+                    })),
+            )
+        })
+        .on_click(cx.listener(move |this, event: &vorkui::ClickEvent, _, cx| {
+            this.pick_hit(
+                &id,
+                event.click_count() >= 2 || event.modifiers().platform,
+                cx,
+            );
+        }))
+        .into_any_element()
+    }
+
+    fn file_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let toggle = |id: &'static str, label: &'static str, glyph: &'static str, enabled: bool| {
+            page::icon_action(id, label, true)
+                .debug_selector(move || id.into())
+                .aria_selected(enabled)
+                .when(enabled, |d| d.bg(content(0.12)).text_color(content(1.)))
+                .child(icon(glyph, page::ICON_SIZE))
+        };
+        let field = |id: &'static str, input: &Entity<Input>| {
+            page::field_frame()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex_1()
+                .child(input.clone())
+        };
+        let include = field("search-file-include", &self.include);
+        let exclude = field("search-file-exclude", &self.exclude);
+        div()
+            .id("search-file-controls")
+            .debug_selector(|| "search-file-controls".into())
+            .flex_shrink_0()
+            .child(
+                page::toolbar()
+                    .child(
+                        page::meta()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(self.cwd.clone()),
+                    )
+                    .child(
+                        toggle(
+                            "search-match-case",
+                            "Match case",
+                            "case-sensitive",
+                            self.file_flags.case_sensitive,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.file_flags.case_sensitive = !this.file_flags.case_sensitive;
+                            this.refresh(cx);
+                        })),
+                    )
+                    .child(
+                        toggle(
+                            "search-whole-word",
+                            "Match whole word",
+                            "whole-word",
+                            self.file_flags.whole_word,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.file_flags.whole_word = !this.file_flags.whole_word;
+                            this.refresh(cx);
+                        })),
+                    )
+                    .child(
+                        toggle(
+                            "search-regex",
+                            "Use regular expression",
+                            "regex",
+                            self.file_flags.regex,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.file_flags.regex = !this.file_flags.regex;
+                            this.refresh(cx);
+                        })),
+                    ),
+            )
+            .child(page::toolbar().child(include).child(exclude))
     }
 }
 fn empty_state() -> AnyElement {
@@ -535,92 +823,11 @@ fn empty_state() -> AnyElement {
 }
 impl Render for SearchView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<_> = self
-            .hits
-            .iter()
-            .enumerate()
-            .map(|(ix, hit)| {
-                let id = hit.id.clone();
-                let hover_id = id.clone();
-                let mark = match &hit.target {
-                    Target::Conversation(_) => provider_icon(&hit.provider, 14.).into_any_element(),
-                    Target::Message { .. } => icon("message-square", 14.)
-                        .text_color(content(0.55))
-                        .into_any_element(),
-                    Target::File { path, .. } => vorkspace_ui::file_icons::file_type_icon(
-                        &search::project_name(path),
-                        false,
-                        false,
-                        16.,
-                    ),
-                    Target::Project(path) => crate::project_mark::project_icon(path, 14.),
-                };
-                let text = StyledText::new(hit.title.clone()).with_highlights(
-                    hit.highlights.iter().cloned().map(|range| {
-                        (
-                            range,
-                            HighlightStyle {
-                                font_weight: None,
-                                color: Some(accent_color()),
-                                ..Default::default()
-                            },
-                        )
-                    }),
-                );
-                page::row(
-                    ("app-search-row", ix),
-                    format!("{} {}", hit.title, hit.meta),
-                    self.active == ix,
-                )
-                .debug_selector(move || format!("app-search-row-{ix}"))
-                .role(Role::ListItem)
-                .aria_selected(self.active == ix)
-                .h(px(36.))
-                .py_0()
-                .w_full()
-                .flex_shrink_0()
-                .flex()
-                .gap_2()
-                .items_center()
-                .text_size(px(page::LABEL_SIZE))
-                .line_height(px(page::LABEL_LINE))
-                .child(
-                    div()
-                        .size(px(16.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(mark),
-                )
-                .child(div().min_w_0().flex_1().truncate().child(text))
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(relative(0.45))
-                        .truncate()
-                        .text_size(px(page::META_SIZE))
-                        .text_color(page::secondary_ink())
-                        .child(hit.meta.clone()),
-                )
-                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                    if this.pointer.is_some_and(|old| old != event.position)
-                        && let Some(current) = this.hits.iter().position(|hit| hit.id == hover_id)
-                        && this.active != current
-                    {
-                        this.active = current;
-                        cx.notify();
-                    }
-                    this.pointer = Some(event.position);
-                }))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_hit(&id, cx)))
-                .into_any_element()
-            })
-            .collect();
+        let content_only = self.scope == Scope::FileContents;
+        self.sync_result_count();
         let loading = self.sessions_loading
             || self.files_loading
-            || self.catalog_task.is_some()
+            || (!content_only && self.catalog_task.is_some())
             || (self.listing_pending && self.scope.files() && !self.query.is_empty());
         div()
             .id("app-search")
@@ -633,21 +840,33 @@ impl Render for SearchView {
             .flex()
             .flex_col()
             .text_color(content(1.))
-            .capture_action(cx.listener(|this, _: &input::Down, _, cx| {
-                this.step(1, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &input::Down, window, cx| {
+                if this.filter_focused(window, cx) {
+                    cx.propagate();
+                } else {
+                    this.step(1, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|this, _: &input::Up, _, cx| {
-                this.step(-1, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &input::Up, window, cx| {
+                if this.filter_focused(window, cx) {
+                    cx.propagate();
+                } else {
+                    this.step(-1, cx);
+                    cx.stop_propagation();
+                }
             }))
-            .capture_action(cx.listener(|this, _: &input::Submit, _, cx| {
-                this.pick(this.active, cx);
-                cx.stop_propagation();
+            .capture_action(cx.listener(|this, _: &input::Submit, window, cx| {
+                if this.filter_focused(window, cx) {
+                    cx.propagate();
+                } else {
+                    this.pick(this.active, false, cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_action(
                 cx.listener(|this, _: &vorkspace_ui::actions::DismissMenu, _, cx| {
-                    if !this.input.read(cx).is_composing() {
+                    if !this.is_composing(cx) {
                         cx.emit(Event::Close);
                     }
                     cx.stop_propagation();
@@ -681,13 +900,21 @@ impl Render for SearchView {
                                 page::tab(("app-search-scope", ix), label, self.scope == scope)
                                     .debug_selector(move || format!("app-search-scope-{ix}"))
                                     .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         this.select_scope(scope, cx);
+                                        window.focus(&this.input.focus_handle(cx), cx);
                                     }))
                             }),
                     ),
             )
-            .child(if self.query.is_empty() && self.hits.is_empty() {
+            .when(content_only && self.has_content_scope(), |d| {
+                d.child(self.file_controls(cx))
+            })
+            .child(if content_only && !self.has_content_scope() {
+                page::empty(icon("search", 24.), "No project folder", "").into_any_element()
+            } else if content_only && self.query.is_empty() {
+                page::empty(icon("search", 24.), "Search within files", "").into_any_element()
+            } else if self.query.is_empty() && self.hits.is_empty() {
                 empty_state()
             } else {
                 div()
@@ -697,8 +924,8 @@ impl Render for SearchView {
                     .flex_1()
                     .min_h_0()
                     .p(px(6.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
                     .when(self.query.is_empty(), |d| {
                         d.child(
                             div()
@@ -721,7 +948,17 @@ impl Render for SearchView {
                                 .child("Results limited to the first matches"),
                         )
                     })
-                    .children(rows)
+                    .when(!self.hits.is_empty(), |d| {
+                        d.child(
+                            list(
+                                self.results.clone(),
+                                cx.processor(|this, ix, _, cx| this.result_row(ix, cx)),
+                            )
+                            .flex_1()
+                            .min_h_0()
+                            .w_full(),
+                        )
+                    })
                     .when(self.hits.is_empty() && !loading, |d| {
                         d.child(
                             div()

@@ -428,7 +428,7 @@ pub(crate) struct Shell {
     project_settings: Option<ProjectSettingsState>,
     app_core: Entity<AppCore>,
     rail: ProjectRailState,
-    backgrounds: HashMap<i64, Entity<crate::project_background::ProjectBackground>>,
+    backgrounds: HashMap<i64, Entity<crate::chat_background::ChatBackground>>,
     history: VisitHistory,
     /// User navigation invalidates pending requests that would otherwise
     /// focus a new session in a tab or project the user has already left.
@@ -1080,16 +1080,7 @@ impl Shell {
                     vorkspace_ui::preferences::Preferences::MAX_UI_SCALE_PERCENT,
                 )
         };
-        if self.workspace.preferences.ui_scale == scale {
-            return;
-        }
-        self.workspace.preferences.ui_scale = scale;
-        window.set_ui_scale(scale as f32 / 100., cx);
-        self.apply_preferences(cx);
-        self.sync_settings(cx);
-        self.invalidate_chrome(cx);
-        self.persist(cx);
-        cx.notify();
+        self.edit_preferences(Some(window), cx, |prefs| prefs.ui_scale = scale);
     }
     /// requestAddToChat(text, "plain"): appended to the tab's draft as its
     /// own paragraph.
@@ -1755,10 +1746,6 @@ impl Shell {
             window.set_ui_scale(scale, cx);
             self.invalidate_chrome(cx);
         }
-        // Use the scale of this frame, which can differ from a zoom preference
-        // deferred by VorkUI until the next frame. This covers restored, menu,
-        // keyboard, Settings and shared-preference zoom changes alike.
-        vorkspace_ui::traffic_lights::pin(window);
         self.tick_resize_settle(window);
         if self.management_modal_focus(cx).is_none()
             && let Some(id) = self.pending_composer_focus.take()
@@ -1790,7 +1777,7 @@ impl Shell {
             self.window.blur = Some(blur);
             vorkspace_macos::window_appearance::apply_blur(window, blur);
         }
-        self.sync_settings(cx);
+        self.sync_settings_context(cx);
     }
 
     fn prepare_shell_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
@@ -1880,7 +1867,7 @@ impl Shell {
             self.start_native_notifications(cx);
             // Closing hides the surface. Quit owns shutdown.
             window.on_window_should_close(cx, |window, _| {
-                vorkspace_ui::traffic_lights::hide(window);
+                window.hide_window();
                 false
             });
             self.observations
@@ -2089,15 +2076,6 @@ impl Shell {
                     this.close_rail_search(window, cx);
                     return;
                 }
-                if this.menu.is_none()
-                    && this.workspace.sidebar_visible
-                    && !this.bot_active()
-                    && let Some(explorer) = &this.explorer
-                    && explorer.update(cx, |explorer, cx| explorer.close_search(window, cx))
-                {
-                    cx.stop_propagation();
-                    return;
-                }
                 // `Session: Stop` when no menu is open to close.
                 if this.menu.is_none()
                     && let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id))
@@ -2123,14 +2101,7 @@ impl Shell {
                 }),
             )
             .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
-                if this.pages.settings.is_some() || this.bot_active() {
-                    return;
-                }
-                this.close_app_search(window, cx);
-                this.show_explorer(window, cx);
-                if let Some(explorer) = &this.explorer {
-                    explorer.update(cx, |explorer, cx| explorer.open_search(window, cx));
-                }
+                this.open_project_file_search(None, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
