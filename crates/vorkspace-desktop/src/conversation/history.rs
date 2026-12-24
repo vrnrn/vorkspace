@@ -28,6 +28,34 @@ pub(super) struct InitialRead {
     pub(super) revision: i64,
 }
 
+impl InitialRows {
+    /// The recent turns, or everything when that is all there is.
+    fn recent(store: &vorkspace_core::store::Store, id: i64) -> Result<(Self, i64), String> {
+        let page = store.indexed_history_page(id, None, 10)?;
+        let revision = page.revision;
+        let rows = if page.before.is_some() {
+            Self::Window(Box::new(page))
+        } else {
+            Self::Complete(page.rows, page.turns)
+        };
+        Ok((rows, revision))
+    }
+
+    /// Parse on the loader, before handing the result to the interface.
+    pub(super) fn prepare(self, anchor: Option<usize>) -> InitialHistory {
+        use crate::transcript::PreparedHistory;
+        match self {
+            Self::Complete(rows, turns) => {
+                InitialHistory::Complete(PreparedHistory::for_restore(rows, anchor), turns)
+            }
+            Self::Window(mut page) => {
+                let rows = std::mem::take(&mut page.rows);
+                InitialHistory::Window(page, PreparedHistory::new(rows))
+            }
+        }
+    }
+}
+
 impl InitialRead {
     pub(super) fn read(store: &Database, id: i64, paged: bool) -> Self {
         let store = match locked(store) {
@@ -41,26 +69,15 @@ impl InitialRead {
             }
         };
         if paged {
-            return match store.indexed_history_page(id, None, 10) {
-                Ok(page) => {
-                    let settings = store.agent_preferences(id);
-                    let revision = page.revision;
-                    let rows = if page.before.is_some() {
-                        InitialRows::Window(Box::new(page))
-                    } else {
-                        InitialRows::Complete(page.rows, page.turns)
-                    };
-                    Self {
-                        revision,
-                        rows: Ok(rows),
-                        settings,
-                    }
-                }
-                Err(error) => Self {
-                    revision: 0,
-                    rows: Err(error),
-                    settings: store.agent_preferences(id),
-                },
+            let settings = store.agent_preferences(id);
+            let (rows, revision) = match InitialRows::recent(&store, id) {
+                Ok((rows, revision)) => (Ok(rows), revision),
+                Err(error) => (Err(error), 0),
+            };
+            return Self {
+                rows,
+                settings,
+                revision,
             };
         }
         match store.load_local_history(id) {
@@ -102,6 +119,7 @@ impl Conversation {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub(super) fn history_ready(&self) -> bool {
         self.loaded
             && !self.history_unloaded
@@ -122,7 +140,8 @@ impl Conversation {
         self.transcript.read(cx).history_weight()
     }
     pub(crate) fn can_unload_history(&self, cx: &vorkui::App) -> bool {
-        self.history_loaded()
+        self.loaded
+            && !self.history_unloaded
             && !self.history_loading()
             && !self.turn_in_flight()
             && self.status == "Ready"
@@ -149,12 +168,14 @@ impl Conversation {
             .transcript
             .update(cx, |view, cx| view.suspend_history(cx));
         self.history_unloaded = suspended;
-
+        self.history_partial &= !suspended;
         suspended
     }
     /// Restore only the payload. A history cache miss must not replace live
     /// settings, composer text, attachments or provider controls.
-    pub(super) fn reload_history(&mut self, cx: &mut Context<Self>) {
+    /// A view left at its tail needs its recent turns. One left higher up needs
+    /// the rows it was showing.
+    pub(super) fn reload_history(&mut self, complete: bool, cx: &mut Context<Self>) {
         if self.history_loading() || !self.history_unloaded {
             return;
         }
@@ -162,35 +183,50 @@ impl Conversation {
         let id = self.summary.id;
         let store = self.store.clone();
         let anchor = self.transcript.read(cx).suspended_anchor();
+        let paged = !complete && anchor.is_none();
         let work = cx.background_executor().spawn(async move {
-            let history = locked(&store)?.load_local_history(id)?;
-            Ok::<_, String>((
-                crate::transcript::PreparedHistory::for_restore(history.transcript.rows, anchor),
-                history.turns,
-                history.revision,
-            ))
+            let store = locked(&store)?;
+            let (rows, revision) = if paged {
+                InitialRows::recent(&store, id)?
+            } else {
+                let history = store.load_local_history(id)?;
+                let rows = InitialRows::Complete(history.transcript.rows, history.turns);
+                (rows, history.revision)
+            };
+            drop(store);
+            Ok::<_, String>((rows.prepare(anchor), revision))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.history_read = history::ReadState::Idle;
+                let complete_requested = std::mem::take(&mut this.complete_history_requested);
                 match result {
-                    Ok((history, turns, rev)) => {
-                        let partial = this.history_partial;
-                        this.transcript.update(cx, |view, cx| {
-                            view.turns = turns;
-                            if partial {
-                                view.complete_storage_history(history, cx);
-                            } else {
-                                view.restore_prepared_history(history, cx);
+                    Ok((history, rev)) => {
+                        let expanding = this.history_partial;
+                        this.history_partial = matches!(history, InitialHistory::Window(..));
+                        let store = this.store.clone();
+                        this.transcript.update(cx, |view, cx| match history {
+                            InitialHistory::Complete(history, turns) => {
+                                view.turns = turns;
+                                if expanding {
+                                    view.complete_storage_history(history, cx);
+                                } else {
+                                    view.restore_prepared_history(history, cx);
+                                }
+                            }
+                            InitialHistory::Window(page, prepared) => {
+                                view.restore_storage_history(*page, prepared, store, id, cx);
                             }
                         });
                         this.loaded_history_revision = Some(rev);
                         this.history_unloaded = false;
-                        this.history_partial = false;
                         this.status = "Ready".into();
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
+                        }
+                        if this.history_partial && complete_requested {
+                            this.load_complete(cx);
                         }
                     }
                     Err(error) => this.history_load_failed(error, cx),

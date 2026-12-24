@@ -13,6 +13,9 @@ pub(crate) enum Request {
 pub(crate) struct Transfer {
     pub target: Target,
     pub from: String,
+    pub session: i64,
+    /// Saved rows that come before `history`, which may be a recent window.
+    pub origin: usize,
     pub history: std::sync::Arc<Vec<Row>>,
     pub end: usize,
     pub cwd: String,

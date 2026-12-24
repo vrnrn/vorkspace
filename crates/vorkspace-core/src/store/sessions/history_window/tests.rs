@@ -2,7 +2,7 @@ use super::*;
 use std::sync::{atomic::AtomicBool, Arc};
 
 #[test]
-fn pages_are_ordered_and_snapshot_bound_across_edits_and_retries() {
+fn pages_stay_valid_while_history_grows_and_refuse_a_moved_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
     let store = Store::open_vorkspace(&path).unwrap();
@@ -49,7 +49,18 @@ fn pages_are_ordered_and_snapshot_bound_across_edits_and_retries() {
         }));
 
     let other = Connection::open(&path).unwrap();
-    other.execute("UPDATE session_blocks SET block_json=json_set(block_json,'$.text','external') WHERE session_id=?1 AND position=0", [id]).unwrap();
+    // A live turn appends after the window. Earlier text is read as it is now.
+    other.execute("UPDATE session_blocks SET block_json=json_set(block_json,'$.text','external') WHERE session_id=?1 AND position IN (12,49)", [id]).unwrap();
+    let edited = store.indexed_history_page(id, Some(&cursor), 10).unwrap();
+    assert_eq!(edited.global_start, 10);
+    assert_eq!(edited.rows[2].text, "external");
+    assert_eq!(edited.rows[3..], full[13..30]);
+    other
+        .execute(
+            "UPDATE session_blocks SET row_start=row_start+1 WHERE session_id=?1 AND position>=30",
+            [id],
+        )
+        .unwrap();
     assert!(store
         .indexed_history_page(id, Some(&cursor), 10)
         .unwrap_err()

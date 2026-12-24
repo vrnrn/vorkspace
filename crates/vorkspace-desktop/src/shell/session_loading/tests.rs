@@ -208,3 +208,66 @@ fn inactive_history_cache_has_a_count_bound_and_reopens_evicted_history() {
         })
         .unwrap();
 }
+
+#[test]
+fn handoff_from_a_recent_window_names_files_edited_earlier() {
+    use vorkspace_core::transcript::Row;
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, _, id) = super::super::tests::window(cx);
+    let row = |role: &str, text: String| Row {
+        role: role.into(),
+        text,
+        first: true,
+        sent_at: None,
+    };
+    let edit = serde_json::json!({
+        "id": "edit", "name": "Edit", "input": r#"{"file_path":"/work/early.rs"}"#,
+        "output": "", "state": "completed"
+    });
+    let mut rows = vec![row("user", "Start".into()), row("tool", edit.to_string())];
+    for turn in 0..12 {
+        rows.push(row("user", format!("Question {turn}")));
+        rows.push(row("assistant", format!("Answer {turn}")));
+    }
+    let created = window
+        .update(cx, |shell, _, cx| {
+            let before: HashSet<_> = shell.directory.ordered().iter().copied().collect();
+            locked(&shell.store)
+                .unwrap()
+                .write_rows(id, 0, &rows)
+                .unwrap();
+            let origin = 6;
+            shell.transfer_response(
+                Transfer {
+                    target: serde_json::from_str(r#"{"provider":"claude"}"#).unwrap(),
+                    from: "codex".into(),
+                    session: id,
+                    origin,
+                    history: Arc::new(rows[origin..].to_vec()),
+                    end: rows.len() - origin,
+                    cwd: "/work/project".into(),
+                    title: "Handoff".into(),
+                    access: Default::default(),
+                },
+                cx,
+            );
+            before
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.error, None);
+            let new = shell
+                .directory
+                .ordered()
+                .iter()
+                .find(|id| !created.contains(id));
+            let store = locked(&shell.store).unwrap();
+            let saved = store.agent_preferences(*new.unwrap()).unwrap().unwrap();
+            let brief = saved.handoff.unwrap().brief;
+            assert!(brief.contains("/work/early.rs"), "{brief}");
+            assert!(brief.contains("Question 11"), "{brief}");
+        })
+        .unwrap();
+}

@@ -1,20 +1,15 @@
-//! Cursor reads are bound to one session revision. Only the requested
-//! range is decoded, even when the earlier history contains large tools.
+//! A cursor names the block where the loaded window begins. Turns only write
+//! after it, so a page stays valid while the conversation keeps growing. If that
+//! block moved, the caller must reload. Only the requested range is decoded, even
+//! when the earlier history contains large tools.
 use super::*;
 
 #[derive(Clone, Debug)]
 pub struct IndexedHistoryCursor {
     session: i64,
-    revision: i64,
     before: i64,
-}
-
-impl IndexedHistoryCursor {
-    pub fn observe_turn_tail(&mut self, from: i64, to: i64) {
-        if (from..=to).contains(&self.revision) {
-            self.revision = to;
-        }
-    }
+    block: String,
+    row: usize,
 }
 
 #[derive(Debug)]
@@ -41,19 +36,37 @@ impl Store {
         }
         let tx = sql(self.conn.unchecked_transaction())?;
         let revision = self.session_history_revision(id)?;
-        if cursor.is_some_and(|c| c.session != id || c.revision != revision) {
-            return Err("History changed. Reload the conversation.".into());
+        if let Some(cursor) = cursor {
+            let unmoved = cursor.session == id
+                && sql(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM session_blocks WHERE session_id=?1
+                     AND position=?2 AND block_id=?3 AND row_start=?4)",
+                    params![id, cursor.before, cursor.block, cursor.row],
+                    |r| r.get::<_, bool>(0),
+                ))?;
+            if !unmoved {
+                return Err("History changed. Reload the conversation.".into());
+            }
         }
         let end = cursor.map_or(i64::MAX, |c| c.before);
-        let start: i64 = sql(tx
+        let before = sql(tx
             .query_row(
-                "SELECT position FROM session_blocks WHERE session_id=?1 AND starts_turn=1
+                "SELECT position,block_id,row_start FROM session_blocks
+             WHERE session_id=?1 AND starts_turn=1
              AND position<?2 ORDER BY position DESC LIMIT 1 OFFSET ?3",
                 params![id, end, page_turns - 1],
-                |r| r.get(0),
+                |r| {
+                    Ok(IndexedHistoryCursor {
+                        session: id,
+                        before: r.get(0)?,
+                        block: r.get(1)?,
+                        row: r.get(2)?,
+                    })
+                },
             )
             .optional())?
-        .unwrap_or(0);
+        .filter(|cursor| cursor.before > 0);
+        let start = before.as_ref().map_or(0, |cursor| cursor.before);
         let mut rows = Vec::new();
         let mut turns = HashMap::new();
         let mut global_start = None;
@@ -79,11 +92,6 @@ impl Store {
             }
         }
         sql(tx.commit())?;
-        let before = (start > 0).then_some(IndexedHistoryCursor {
-            session: id,
-            revision,
-            before: start,
-        });
         if before.is_none() && cursor.is_none() {
             self.loaded_revisions.borrow_mut().insert(id, revision);
         }

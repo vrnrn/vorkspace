@@ -178,6 +178,7 @@ pub(crate) struct Conversation {
     loaded: bool,
     history_unloaded: bool,
     history_partial: bool,
+    /// Bots opened in the background load everything. Other chats always page.
     pub(crate) allow_storage_paging: bool,
     complete_history_requested: bool,
     _history_events: Subscription,
@@ -344,7 +345,7 @@ impl Conversation {
                     this.complete_history_requested = true;
                 } else {
                     this.history_unloaded = true;
-                    this.reload_history(cx);
+                    this.reload_history(true, cx);
                 }
             },
         );

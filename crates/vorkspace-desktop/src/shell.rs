@@ -904,6 +904,16 @@ impl Shell {
         let store = self.store.clone();
         let mut install = self.session_install(cx);
         let work = cx.background_executor().spawn(async move {
+            let shown = &transfer.history[..transfer.end];
+            let brief = if transfer.origin == 0 {
+                response::handoff(shown)
+            } else {
+                // The recap names files edited anywhere in the conversation.
+                let mut rows = locked(&store)?.load(transfer.session)?.rows;
+                rows.truncate(transfer.origin);
+                rows.extend_from_slice(shown);
+                response::handoff(&rows)
+            };
             let settings = Settings {
                 revision: response::now_ms() * 1_000_000,
                 model: transfer.target.model.clone(),
@@ -916,7 +926,7 @@ impl Shell {
                     )?),
                 handoff: Some(Handoff {
                     from: transfer.from,
-                    brief: response::handoff(&transfer.history[..transfer.end]),
+                    brief,
                 }),
                 ..Settings::default()
             };

@@ -237,7 +237,6 @@ impl Conversation {
         drop(store);
         self.loaded_history_revision = Some(appended.to);
         self.transcript.update(cx, |view, cx| {
-            view.observe_turn_tail(appended.from, appended.to);
             view.patch(view.source_rows().len(), appended.rows, cx);
         });
         self.summary.has_messages = true;

@@ -377,3 +377,74 @@ fn visible_and_running_histories_are_pinned() {
         assert!(view.history_position.is_none());
     });
 }
+
+#[test]
+fn a_suspended_window_returns_with_its_state_after_the_conversation_grew() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let store = vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap();
+    let id = store.create("codex", "/project").unwrap().id;
+    let block = |i: usize| {
+        let role = if i.is_multiple_of(2) {
+            "user"
+        } else {
+            "assistant"
+        };
+        serde_json::json!({"id":format!("block-{i}"),"role":role,"text":format!("text {i}")})
+    };
+    store
+        .seed_blocks(id, &(0..50).map(block).collect::<Vec<_>>())
+        .unwrap();
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+    let read = || {
+        let store = vorkspace_core::store::locked(&store).unwrap();
+        let mut page = store.indexed_history_page(id, None, 10).unwrap();
+        let prepared = PreparedHistory::new(std::mem::take(&mut page.rows));
+        (page, prepared)
+    };
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        let (page, prepared) = read();
+        view.install_storage_history(page, prepared, store.clone(), id, cx);
+        assert_eq!(view.storage_origin(), Some(30));
+        // Global rows 31 and 45. The first falls out of the next window.
+        view.expanded.extend([1, 15]);
+        view.visible = false;
+        view.list.follow_tail();
+        assert!(view.suspend_history(cx));
+        assert_eq!(view.storage_origin(), None);
+        assert_eq!(view.suspended_anchor(), None);
+    });
+    vorkspace_core::store::locked(&store)
+        .unwrap()
+        .seed_blocks(id, &(0..54).map(block).collect::<Vec<_>>())
+        .unwrap();
+    view.update(cx, |view, cx| {
+        let (page, prepared) = read();
+        view.restore_storage_history(page, prepared, store.clone(), id, cx);
+        assert_eq!(view.storage_origin(), Some(34));
+        assert_eq!(view.source.last().unwrap().text, "text 53");
+        assert_eq!(view.expanded, HashSet::from([11]));
+        assert!(view.list.is_following_tail());
+
+        // A reader who left higher up needs those rows, by their place in the
+        // whole conversation.
+        view.list.pause_following_tail();
+        let item_ix = view.rows.iter().position(|row| row.key.0 == 4).unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(3.),
+        });
+        assert!(view.suspend_history(cx));
+        assert_eq!(view.suspended_anchor(), Some(38));
+        let rows = vorkspace_core::store::locked(&store)
+            .unwrap()
+            .load(id)
+            .unwrap()
+            .rows;
+        view.restore_prepared_history(PreparedHistory::for_restore(rows, Some(38)), cx);
+        let top = view.list.logical_scroll_top();
+        assert_eq!(view.rows[top.item_ix].key.0, 38);
+        assert_eq!(top.offset_in_item, px(3.));
+        assert!(view.expanded.contains(&45));
+    });
+}

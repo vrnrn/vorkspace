@@ -17,7 +17,8 @@ impl Conversation {
             return;
         }
         if self.history_unloaded {
-            self.reload_history(cx);
+            self.complete_history_requested |= complete && self.history_loading();
+            self.reload_history(complete, cx);
             return;
         }
         if self.history_partial {
@@ -29,7 +30,9 @@ impl Conversation {
                     self.pending_search = Some(search);
                 }
                 self.history_unloaded = true;
-                self.reload_history(cx);
+                self.reload_history(true, cx);
+            } else {
+                self.refresh_if_stale(cx);
             }
             return;
         }
@@ -45,28 +48,16 @@ impl Conversation {
         let store = self.store.clone();
         let id = self.summary.id;
         let bot = self.settings.bot.is_some();
-        let page_bot = bot && self.allow_storage_paging && !complete;
+        let paged = !complete && (!bot || self.allow_storage_paging);
         let recovery_epoch = self.submission_recovery_epoch;
         let work = cx.background_executor().spawn(async move {
             let history::InitialRead {
                 rows,
                 settings,
                 revision,
-            } = history::InitialRead::read(&store, id, page_bot);
+            } = history::InitialRead::read(&store, id, paged);
             (
-                rows.map(|rows| match rows {
-                    history::InitialRows::Complete(rows, turns) => {
-                        history::InitialHistory::Complete(
-                            crate::transcript::PreparedHistory::new(rows),
-                            turns,
-                        )
-                    }
-                    history::InitialRows::Window(mut page) => {
-                        let prepared =
-                            crate::transcript::PreparedHistory::new(std::mem::take(&mut page.rows));
-                        history::InitialHistory::Window(page, prepared)
-                    }
-                }),
+                rows.map(|rows| rows.prepare(None)),
                 settings,
                 locked(&store).and_then(|s| {
                     if bot && !s.session(id)?.is_some_and(|s| s.provider_id.is_some()) {
@@ -264,16 +255,17 @@ impl Conversation {
         {
             return;
         }
-        // A partial transcript is refreshed when a cursor or mutation guard
-        // detects a change; replacing it here would lose its reading anchor.
-        if self.history_partial {
-            if recovering {
-                self.load_complete(cx);
-            }
+        if self.history_partial && recovering {
+            self.load_complete(cx);
+            return;
+        }
+        // A Bot's window is refreshed when a cursor or mutation guard detects a
+        // change. Its cards and reports arrive through their own path.
+        if self.history_partial && self.settings.bot.is_some() {
             return;
         }
         if self.history_unloaded {
-            self.reload_history(cx);
+            self.reload_history(false, cx);
             return;
         }
 
@@ -284,6 +276,7 @@ impl Conversation {
         let store = self.store.clone();
         let current_rev = self.loaded_history_revision;
         let submission = self.submission_generation;
+        let partial = self.history_partial;
         let work = cx.background_executor().spawn(async move {
             let store = locked(&store)?;
             let rev = store.session_history_revision(id).unwrap_or(0);
@@ -312,7 +305,7 @@ impl Conversation {
                     || this.loaded_history_revision != current_rev
                     || (this.history_loading() && !recovering)
                     || this.history_unloaded
-                    || this.history_partial
+                    || this.history_partial != partial
                     || this.turn_in_flight()
                 {
                     return;
@@ -333,9 +326,14 @@ impl Conversation {
                     this.transcript.update(cx, |view, cx| {
                         view.turns = turns;
                         // Keep the existing rows, reading anchor and opened
-                        // Bot pages while applying the authoritative snapshot.
-                        view.install_prepared_history(history, cx);
+                        // pages while applying the authoritative snapshot.
+                        if partial {
+                            view.complete_storage_history(history, cx);
+                        } else {
+                            view.install_prepared_history(history, cx);
+                        }
                     });
+                    this.history_partial = false;
                     this.loaded_history_revision = Some(rev);
                     if !matches!(
                         this.turn.state,

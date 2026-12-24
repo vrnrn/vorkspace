@@ -197,10 +197,9 @@ impl Conversation {
     }
 
     pub(super) fn response_provider(&self, turn: usize, cx: &App) -> String {
-        self.transcript
-            .read(cx)
-            .turns
-            .get(&turn)
+        let transcript = self.transcript.read(cx);
+        turn.checked_sub(transcript.storage_origin().unwrap_or(0))
+            .and_then(|row| transcript.turns.get(&row))
             .map(|t| t.provider.as_str())
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.summary.provider)

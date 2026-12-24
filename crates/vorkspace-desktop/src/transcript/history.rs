@@ -66,6 +66,56 @@ fn prepare_parsers(rows: &[Row], offset: usize) -> HashMap<usize, MarkdownParser
     parsers
 }
 
+/// What the reader opened or folded, by source row. Rows are numbered from the
+/// start of the loaded window, or of the whole conversation while suspended.
+struct RowState {
+    live_start: usize,
+    expanded: HashSet<usize>,
+    tool_details: HashSet<usize>,
+    expanded_prompts: HashSet<usize>,
+    clamped_prompts: HashSet<usize>,
+    windowed_phases: HashSet<usize>,
+    phases: HashMap<usize, bool>,
+    phase_scrolls: HashMap<usize, live_phase::LiveScroll>,
+    work_folds: HashMap<usize, bool>,
+    fold_targets: HashMap<usize, Option<usize>>,
+    elapsed: HashMap<usize, std::time::Duration>,
+}
+
+impl RowState {
+    /// State for rows that fall before the new start is dropped with them.
+    fn shifted(self, by: isize) -> Self {
+        let set = |values: HashSet<usize>| -> HashSet<usize> {
+            values
+                .into_iter()
+                .filter_map(|at| at.checked_add_signed(by))
+                .collect()
+        };
+        fn map<T>(values: HashMap<usize, T>, by: isize) -> HashMap<usize, T> {
+            values
+                .into_iter()
+                .filter_map(|(at, value)| Some((at.checked_add_signed(by)?, value)))
+                .collect()
+        }
+        Self {
+            live_start: self.live_start.saturating_add_signed(by),
+            expanded: set(self.expanded),
+            tool_details: set(self.tool_details),
+            expanded_prompts: set(self.expanded_prompts),
+            clamped_prompts: set(self.clamped_prompts),
+            windowed_phases: set(self.windowed_phases),
+            phases: map(self.phases, by),
+            phase_scrolls: map(self.phase_scrolls, by),
+            work_folds: map(self.work_folds, by),
+            fold_targets: map(self.fold_targets, by)
+                .into_iter()
+                .map(|(at, target)| (at, target.and_then(|at| at.checked_add_signed(by))))
+                .collect(),
+            elapsed: map(self.elapsed, by),
+        }
+    }
+}
+
 pub(super) struct HistoryPosition {
     key: Option<(usize, usize)>,
     offset: ListOffset,
@@ -80,9 +130,35 @@ impl TranscriptView {
         session: i64,
         cx: &mut Context<Self>,
     ) {
+        self.replace_prepared_history(prepared, cx);
+        self.attach_storage(page, store, session, cx);
+    }
+
+    /// Bring back the recent page of a view that was suspended at its tail.
+    pub(crate) fn restore_storage_history(
+        &mut self,
+        page: vorkspace_core::store::IndexedHistoryPage,
+        prepared: PreparedHistory,
+        store: vorkspace_core::store::Database,
+        session: i64,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.take_row_state();
+        self.restore_prepared_history(prepared, cx);
+        self.put_row_state(state.shifted(-(page.global_start as isize)));
+        self.attach_storage(page, store, session, cx);
+        self.list.follow_tail();
+    }
+
+    fn attach_storage(
+        &mut self,
+        page: vorkspace_core::store::IndexedHistoryPage,
+        store: vorkspace_core::store::Database,
+        session: i64,
+        cx: &mut Context<Self>,
+    ) {
         let origin = page.global_start;
         let turns = page.turns;
-        self.replace_prepared_history(prepared, cx);
         self.turns = turns
             .iter()
             .filter_map(|(&at, info)| at.checked_sub(origin).map(|at| (at, info.clone())))
@@ -99,15 +175,36 @@ impl TranscriptView {
         self.rebuild(0, cx);
     }
 
-    pub(crate) fn observe_turn_tail(&mut self, from: i64, to: i64) {
-        if let Some(cursor) = self
-            .storage_history
-            .as_mut()
-            .and_then(|s| s.cursor.as_mut())
-        {
-            cursor.observe_turn_tail(from, to);
+    fn take_row_state(&mut self) -> RowState {
+        RowState {
+            live_start: self.live_start,
+            expanded: std::mem::take(&mut self.expanded),
+            tool_details: std::mem::take(&mut self.tool_details),
+            expanded_prompts: std::mem::take(&mut self.expanded_prompts),
+            clamped_prompts: std::mem::take(&mut self.clamped_prompts),
+            windowed_phases: std::mem::take(&mut self.windowed_phases),
+            phases: std::mem::take(&mut self.phases),
+            phase_scrolls: std::mem::take(&mut self.phase_scrolls),
+            work_folds: std::mem::take(&mut self.work_folds),
+            fold_targets: std::mem::take(&mut self.fold_targets),
+            elapsed: std::mem::take(&mut self.elapsed),
         }
     }
+
+    fn put_row_state(&mut self, state: RowState) {
+        self.live_start = state.live_start;
+        self.expanded = state.expanded;
+        self.tool_details = state.tool_details;
+        self.expanded_prompts = state.expanded_prompts;
+        self.clamped_prompts = state.clamped_prompts;
+        self.windowed_phases = state.windowed_phases;
+        self.phases = state.phases;
+        self.phase_scrolls = state.phase_scrolls;
+        self.work_folds = state.work_folds;
+        self.fold_targets = state.fold_targets;
+        self.elapsed = state.elapsed;
+    }
+
     pub(crate) fn storage_origin(&self) -> Option<usize> {
         self.storage_history.as_ref().map(|state| state.origin)
     }
@@ -171,57 +268,18 @@ impl TranscriptView {
         shift: usize,
         cx: &mut Context<Self>,
     ) {
-        fn set(values: HashSet<usize>, shift: usize) -> HashSet<usize> {
-            values
-                .into_iter()
-                .map(|at| at.saturating_add(shift))
-                .collect()
-        }
-        fn map<T>(values: HashMap<usize, T>, shift: usize) -> HashMap<usize, T> {
-            values
-                .into_iter()
-                .map(|(at, value)| (at.saturating_add(shift), value))
-                .collect()
-        }
         let selection = std::mem::take(&mut self.selection);
         selection.shift_source(shift);
-        let tool_details = set(std::mem::take(&mut self.tool_details), shift);
-        let expanded = set(std::mem::take(&mut self.expanded), shift);
-        let prompts = set(std::mem::take(&mut self.expanded_prompts), shift);
-        let clamped = set(std::mem::take(&mut self.clamped_prompts), shift);
-        let phases = map(std::mem::take(&mut self.phases), shift);
-        let phase_scrolls = map(std::mem::take(&mut self.phase_scrolls), shift);
-        let folds = map(std::mem::take(&mut self.work_folds), shift);
-        let windowed = set(std::mem::take(&mut self.windowed_phases), shift);
-        let elapsed = map(std::mem::take(&mut self.elapsed), shift);
-        let fold_targets = std::mem::take(&mut self.fold_targets)
-            .into_iter()
-            .map(|(at, target)| {
-                (
-                    at.saturating_add(shift),
-                    target.map(|at| at.saturating_add(shift)),
-                )
-            })
-            .collect();
+        let state = self.take_row_state().shifted(shift as isize);
         let search = self
             .search_match
             .take()
             .map(|(at, query)| (at.saturating_add(shift), query));
         let turn_id = self.active_provider_turn_id.take();
         self.replace_prepared_history(history, cx);
-        self.live_start = self.live_start.saturating_add(shift);
         self.active_provider_turn_id = turn_id;
         self.selection = selection;
-        self.expanded = expanded;
-        self.tool_details = tool_details;
-        self.expanded_prompts = prompts;
-        self.clamped_prompts = clamped;
-        self.phases = phases;
-        self.phase_scrolls = phase_scrolls;
-        self.work_folds = folds;
-        self.windowed_phases = windowed;
-        self.elapsed = elapsed;
-        self.fold_targets = fold_targets;
+        self.put_row_state(state);
         self.search_match = search;
         self.target_action = None;
         self.rebuild(0, cx);
@@ -552,11 +610,18 @@ impl TranscriptView {
         }
         let offset = self.list.logical_scroll_top();
         self.selection.clear();
+        // Another window, or the whole conversation, can replace this one.
+        let origin = self.storage_history.take().map_or(0, |state| state.origin);
         self.history_position = Some(HistoryPosition {
-            key: self.rows.get(offset.item_ix).map(|row| row.key),
+            key: self
+                .rows
+                .get(offset.item_ix)
+                .map(|row| (row.key.0 + origin, row.key.1)),
             offset,
             following: self.list.is_following_tail(),
         });
+        let state = self.take_row_state();
+        self.put_row_state(state.shifted(origin as isize));
         self.source = Arc::default();
         self.source_bytes = 0;
         self.history_start = 0;

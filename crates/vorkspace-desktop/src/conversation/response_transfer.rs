@@ -3,7 +3,8 @@ use super::*;
 
 impl Conversation {
     fn recall_prompt(&mut self, turn: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.history_ready() || self.turn_in_flight() {
+        if !self.loaded || self.history_unloaded || self.history_loading() || self.turn_in_flight()
+        {
             return;
         }
         let input = self.input.read(cx);
@@ -72,26 +73,24 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.history_partial && !matches!(request, ResponseRequest::QuoteSelection { .. }) {
-            self.status = "Loading complete history; please retry the action".into();
-            self.load_complete(cx);
-            return;
-        }
         match request {
             ResponseRequest::QuoteSelection { text } => self.bot_quote(text, window, cx),
             ResponseRequest::RecallPrompt { turn } => self.recall_prompt(*turn, window, cx),
             ResponseRequest::Target { turn, anchor } => {
-                if self.response_request.is_some_and(|(at, _)| at == *turn) {
+                let row = *turn;
+                // Earlier turns can load while the menu is open, which renumbers
+                // the rows on screen. Name the turn by its place in the history.
+                let turn = row + self.transcript.read(cx).storage_origin().unwrap_or(0);
+                if self.response_request.is_some_and(|(at, _)| at == turn) {
                     self.close_response_menu(cx);
                     return;
                 }
-                let turn = *turn;
                 let token = Instant::now();
                 let anchor = anchor.clone();
                 self.menu = None;
                 self.response_request = Some((turn, token));
                 self.transcript.update(cx, |view, cx| {
-                    view.target_action = Some(turn);
+                    view.target_action = Some(row);
                     cx.notify();
                 });
                 self.open_response_menu(turn, token, anchor, window, cx);
@@ -105,14 +104,20 @@ impl Conversation {
         };
         let from = self.response_provider(turn, cx);
         let transcript = self.transcript.read(cx);
-        if turn >= transcript.source_rows().len() {
+        let origin = transcript.storage_origin().unwrap_or(0);
+        let Some(row) = turn
+            .checked_sub(origin)
+            .filter(|row| *row < transcript.source_rows().len())
+        else {
             self.close_response_menu(cx);
             return;
-        }
-        let (_, through) = transcript.response_slices(turn);
+        };
+        let (_, through) = transcript.response_slices(row);
         let transfer = Transfer {
             target,
             from,
+            session: self.summary.id,
+            origin,
             history: transcript.source_snapshot(),
             end: through.len(),
             cwd: self.summary.cwd.clone(),

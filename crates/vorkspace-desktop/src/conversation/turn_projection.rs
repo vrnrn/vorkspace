@@ -86,8 +86,6 @@ impl TurnProjection {
             {
                 store.observe_turn_tail(this.summary.id, from, to);
                 this.loaded_history_revision = Some(to);
-                this.transcript
-                    .update(cx, |view, _| view.observe_turn_tail(from, to));
             } else {
                 this.complete_history_requested = true;
             }

@@ -314,7 +314,7 @@ fn partial_history_allows_settings_and_send_without_expanding_the_transcript() {
     });
     cx.run_until_parked();
     second.update(cx, |chat, cx| {
-        assert!(chat.history_ready());
+        assert_eq!(chat.bot_row_origin(cx), 0, "earlier turns load in pages");
         assert_eq!(
             chat.transcript.read(cx).source_rows()[0].text,
             "external needle"
@@ -411,4 +411,101 @@ fn hidden_conversations_do_not_queue_prompt_or_settings_changes() {
             vec![std::path::PathBuf::from("/tmp/new-composer-image.png")]
         );
     });
+}
+
+fn saved_chat(turns: usize, cx: &mut vorkui::TestAppContext) -> (Database, Entity<Conversation>) {
+    let store = Store::test(Path::new(":memory:")).unwrap();
+    let session = store.create("codex", "/project").unwrap();
+    let blocks: Vec<_> = (0..turns * 2)
+        .map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            serde_json::json!({"id":format!("block-{i}"),"role":role,"text":format!("message {i}")})
+        })
+        .collect();
+    store.seed_blocks(session.id, &blocks).unwrap();
+    let store = Arc::new(Mutex::new(store));
+    let chat = cx.new_entity(|cx| Conversation::new(session, store.clone(), cx));
+    chat.update(cx, |chat, cx| chat.load(cx));
+    cx.run_until_parked();
+    (store, chat)
+}
+
+fn rows(chat: &Entity<Conversation>, cx: &mut vorkui::TestAppContext) -> usize {
+    chat.update(cx, |chat, cx| chat.transcript.read(cx).source_rows().len())
+}
+
+#[test]
+fn project_chats_open_and_return_with_recent_turns() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (_, chat) = saved_chat(25, cx);
+    assert_eq!(rows(&chat, cx), 20);
+    for complete in [false, true] {
+        chat.update(cx, |chat, cx| {
+            assert!(chat.history_partial);
+            chat.transcript
+                .update(cx, |view, cx| view.visible(false, cx));
+            assert!(chat.unload_history(cx), "a window can leave memory");
+            assert_eq!(chat.history_weight(cx), 0);
+            chat.load(cx);
+            if complete {
+                // The recent turns are already on their way.
+                chat.load_complete(cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(rows(&chat, cx), if complete { 50 } else { 20 });
+        chat.update(cx, |chat, _| assert_eq!(chat.history_partial, !complete));
+    }
+}
+
+#[test]
+fn an_external_edit_reaches_a_paged_chat_when_it_is_shown_again() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (store, chat) = saved_chat(25, cx);
+    let id = chat.update(cx, |chat, _| chat.summary.id);
+    let blocks: Vec<_> = (0..52)
+        .map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            serde_json::json!({"id":format!("block-{i}"),"role":role,"text":format!("edited {i}")})
+        })
+        .collect();
+    locked(&store).unwrap().seed_blocks(id, &blocks).unwrap();
+    chat.update(cx, |chat, cx| chat.load(cx));
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        let rows = chat.transcript.read(cx).source_rows();
+        assert_eq!(rows.last().unwrap().text, "edited 51");
+    });
+}
+
+#[test]
+fn handoff_names_the_same_turn_after_earlier_turns_load() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (_, chat) = saved_chat(25, cx);
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = sent.clone();
+    let _events = cx.update(|cx| {
+        cx.subscribe(&chat, move |_, transfer: &Transfer, _| {
+            log.borrow_mut().push(transfer.clone())
+        })
+    });
+    for origin in [30, 10] {
+        chat.update(cx, |chat, cx| {
+            assert_eq!(chat.transcript.read(cx).storage_origin(), Some(origin));
+            // The menu was opened on the answer at row 41 of the conversation.
+            chat.finish_response_target(41, r#"{"provider":"claude"}"#, cx);
+            chat.transcript
+                .update(cx, |view, cx| view.reveal_storage_search(11, "message", cx));
+        });
+        cx.run_until_parked();
+    }
+    let sent = sent.borrow();
+    assert_eq!(sent.len(), 2);
+    for (transfer, origin) in sent.iter().zip([30, 10]) {
+        assert_eq!(
+            (transfer.origin, transfer.origin + transfer.end),
+            (origin, 42)
+        );
+        assert_eq!(transfer.history[transfer.end - 1].text, "message 41");
+    }
 }
