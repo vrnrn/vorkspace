@@ -9,23 +9,11 @@ pub struct Preferences {
     pub sounds: bool,
     pub notifications: bool,
     pub project_notifications: serde_json::Value,
-    pub notification_projects: serde_json::Value,
     pub file_word_wrap: bool,
     pub file_view_mode: String,
-    pub tab_animations: bool,
-    pub notes: bool,
-    pub quick_composer: bool,
     pub working_agents: bool,
     // Appearance
-    pub theme: String,
-    pub workspace_theme: String,
-    pub accent_color: Option<String>,
-    pub diff_palette: String,
-    pub theme_hue: u32,
-    pub theme_saturation: u32,
-    pub theme_dark_lightness: u32,
     pub sidebar_opacity: u32,
-    // Retain the saved value for compatibility; native window blur is fixed.
     pub sidebar_blur: u32,
     pub body_glass: bool,
     pub chat_background: Option<String>,
@@ -40,23 +28,13 @@ pub struct Preferences {
     // Chat
     pub transcript_layout: String,
     pub anchor_prompts: bool,
-    pub paced_reveal: bool,
-    pub follow_up: String,
     pub model_controls: String,
-    pub autocorrect: bool,
-    pub format_on_save: bool,
-    pub autosave: bool,
-    pub diff_view: String,
     // Providers
-    pub show_remaining_usage: bool,
     pub mask_emails: bool,
-    /// Where clicking AWS Bedrock in Subscriptions goes (empty when unset).
-    pub bedrock_cost_url: String,
+    pub auto_update_clis: bool,
     pub idle_agents: u32,
     pub claude_hooks: bool,
     pub binary_paths: HashMap<String, String>,
-    /// Project path to the command that prepares its new worktrees.
-    pub worktree_setup: HashMap<String, String>,
     pub disabled_skill_paths: Vec<String>,
     pub skill_source_paths: Vec<String>,
     pub default_provider: Option<String>,
@@ -64,7 +42,6 @@ pub struct Preferences {
     pub hidden_providers: Vec<String>,
     /// Models left out of the picker, as `provider:model` (see `model_key`).
     pub hidden_models: Vec<String>,
-    pub favorite_models: Vec<ModelChoice>,
     pub recent_models: Vec<ModelChoice>,
     pub model_picker_tab: Option<String>,
     /// The last access mode picked in a composer; new chats start with it.
@@ -73,8 +50,6 @@ pub struct Preferences {
     pub provider_efforts: HashMap<String, String>,
     // Bots
     pub bots: bool,
-    /// Experimental: Bots may spawn minions that share their memory.
-    pub minions: bool,
     // Archive
     pub show_archived: bool,
     // Keybindings: a changed shortcut, or `None` for a disabled one.
@@ -110,20 +85,9 @@ impl Default for Preferences {
             sounds: true,
             notifications: false,
             project_notifications: serde_json::json!({}),
-            notification_projects: serde_json::json!([]),
             file_word_wrap: true,
             file_view_mode: "preview".into(),
-            tab_animations: false,
-            notes: true,
-            quick_composer: false,
             working_agents: true,
-            theme: "dark".into(),
-            workspace_theme: "default".into(),
-            accent_color: None,
-            diff_palette: "default".into(),
-            theme_hue: 240,
-            theme_saturation: 0,
-            theme_dark_lightness: 9,
             sidebar_opacity: 85,
             sidebar_blur: 24,
             body_glass: true,
@@ -137,33 +101,23 @@ impl Default for Preferences {
             show_excluded_files: false,
             transcript_layout: "chat".into(),
             anchor_prompts: true,
-            paced_reveal: true,
-            follow_up: "steer".into(),
             model_controls: "menu".into(),
-            autocorrect: true,
-            format_on_save: true,
-            autosave: false,
-            diff_view: "unified".into(),
-            show_remaining_usage: false,
             mask_emails: true,
-            bedrock_cost_url: String::new(),
-            idle_agents: 3,
+            auto_update_clis: true,
+            idle_agents: 0,
             claude_hooks: true,
             binary_paths: HashMap::new(),
-            worktree_setup: HashMap::new(),
             disabled_skill_paths: Vec::new(),
             skill_source_paths: Vec::new(),
             default_provider: None,
             default_models: HashMap::new(),
             hidden_providers: Vec::new(),
             hidden_models: Vec::new(),
-            favorite_models: Vec::new(),
             recent_models: Vec::new(),
             model_picker_tab: None,
             default_access: None,
             provider_efforts: HashMap::new(),
             bots: true,
-            minions: false,
             show_archived: false,
             keybindings: HashMap::new(),
         }
@@ -199,18 +153,6 @@ impl Preferences {
             .expect("deserialize preferences");
     }
 
-    /// The saved cost monitoring link, only when it is a plain web link.
-    pub fn cost_link(&self) -> Option<&str> {
-        let url = self.bedrock_cost_url.trim();
-        let host = url
-            .strip_prefix("https://")
-            .or_else(|| url.strip_prefix("http://"))?;
-        (!host.is_empty()
-            && !host.starts_with('/')
-            && url.len() <= 2048
-            && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
-        .then_some(url)
-    }
     pub const MIN_UI_SCALE_PERCENT: u32 = 60;
     pub const MAX_UI_SCALE_PERCENT: u32 = 160;
 
@@ -227,14 +169,10 @@ impl Preferences {
 
         Some(Background {
             path: self.chat_background.clone()?,
-            effect: match self.chat_background_effect.as_str() {
-                "dither" => Effect::Dither,
-                "ascii" => Effect::Ascii,
-                "halftone" => Effect::Halftone,
-                "scanlines" => Effect::Scanlines,
-                "gradient-blur" => Effect::GradientBlur,
-                _ => Effect::None,
-            },
+            effect: Effect::ALL
+                .into_iter()
+                .find(|effect| effect.id() == self.chat_background_effect)
+                .unwrap_or_default(),
             scope: if self.chat_background_scope == "empty" {
                 Scope::Empty
             } else {
@@ -247,31 +185,16 @@ impl Preferences {
 }
 
 impl Preferences {
-    pub fn apply_workspace_theme(&mut self, id: String) {
-        let color: gpui::Hsla = gpui::rgb(crate::palettes::palette(&id, false).surface).into();
-        self.theme_hue = (color.h * 360.).round() as u32;
-        self.theme_saturation = (color.s * 100.).round() as u32;
-        self.theme_dark_lightness = ((color.l * 100.).round() as u32).min(30);
-        self.workspace_theme = id;
-    }
-
     /// SettingsView's Restore defaults: the Appearance page only.
     pub fn restore_appearance(&mut self) {
         let d = Self::default();
-        self.theme = d.theme;
-        self.accent_color = d.accent_color;
-        self.workspace_theme = d.workspace_theme;
         self.sidebar_opacity = d.sidebar_opacity;
         self.sidebar_blur = d.sidebar_blur;
-        self.theme_hue = d.theme_hue;
-        self.theme_saturation = d.theme_saturation;
-        self.theme_dark_lightness = d.theme_dark_lightness;
         self.body_glass = d.body_glass;
         self.show_excluded_files = d.show_excluded_files;
         self.chat_background_empty = d.chat_background_empty;
         self.chat_background_session = d.chat_background_session;
         self.chat_background_scope = d.chat_background_scope;
-        self.diff_palette = d.diff_palette;
         self.chat_background_effect = d.chat_background_effect;
         self.chat_background = d.chat_background;
         self.ui_scale = d.ui_scale;
@@ -290,7 +213,7 @@ pub fn model_key(provider: &str, model: &str) -> String {
     format!("{provider}:{model}")
 }
 
-impl gpui::Global for Preferences {}
+impl vorkui::Global for Preferences {}
 impl Preferences {
     pub fn model_hidden(&self, provider: &str, model: &str) -> bool {
         self.hidden_models.iter().any(|key| {

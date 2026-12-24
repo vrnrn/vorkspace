@@ -10,12 +10,11 @@ pub fn parse(v: &Value) -> Result<Value, String> {
     let kind = v
         .get("type")
         .and_then(Value::as_str)
-        .ok_or("Card type must be session, choices or habit")?;
+        .ok_or("Card type must be choices or habit")?;
     let allowed = match kind {
-        "session" => vec!["sessionId", "note"],
         "choices" => vec!["options"],
         "habit" => vec!["name", "instructions", "schedule"],
-        _ => return Err("Card type must be session, choices or habit".into()),
+        _ => return Err("Card type must be choices or habit".into()),
     };
     if v.as_object()
         .ok_or("Provide a card object")?
@@ -24,15 +23,7 @@ pub fn parse(v: &Value) -> Result<Value, String> {
     {
         return Err(format!("Unexpected {kind} card field"));
     }
-    let mut result = match kind {
-        "session" => {
-            let session = v
-                .get("sessionId")
-                .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
-                .filter(|n| *n > 0)
-                .ok_or("Provide sessionId")?;
-            json!({"type":"session","sessionId":session})
-        }
+    let result = match kind {
         "choices" => {
             let options = v
                 .get("options")
@@ -59,9 +50,6 @@ pub fn parse(v: &Value) -> Result<Value, String> {
         }
         _ => unreachable!(),
     };
-    if v.get("note").is_some() {
-        result["note"] = json!(text(v, "note", 280)?);
-    }
     Ok(result)
 }
 #[cfg(test)]
@@ -69,15 +57,8 @@ mod tests {
     use super::*;
     #[test]
     fn cards_validate_fields_and_do_not_accept_arbitrary_links_or_commands() {
-        assert!(
-            parse(&json!({"type":"session","sessionId":1,"url":"https://example.com/"})).is_err()
-        );
         assert!(parse(&json!({"type":"choices","options":["a"],"command":"rm"})).is_err());
         assert!(parse(&json!({"type":"choices","options":["a","b","c","d","e"]})).is_err());
-        assert_eq!(
-            parse(&json!({"type":"session","sessionId":"12"})).unwrap()["sessionId"],
-            12
-        );
         assert!(parse(&json!({"type":"habit","name":"Report","instructions":"Report builds","schedule":{"kind":"daily","time":"09:00"}})).is_ok());
     }
 }

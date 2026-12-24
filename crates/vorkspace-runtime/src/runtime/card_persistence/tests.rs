@@ -271,7 +271,7 @@ fn ticket_drop_releases_both_inflight_and_settled_observation_state() {
 }
 
 #[test]
-fn append_and_queue_delivery_are_not_admitted_through_the_card_worker() {
+fn live_input_persists_alongside_the_card_worker() {
     let (store, id, base) = fixture();
     let mut queue = Queue::default();
     let Admission {
@@ -283,20 +283,19 @@ fn append_and_queue_delivery_are_not_admitted_through_the_card_worker() {
     let job = queue.next().unwrap();
     let mut history: Transcript = locked(&store).unwrap().load(id).unwrap();
     let from = history.begin("user");
-    history.append("Synthetic queued prompt");
+    history.append("Synthetic live prompt");
     locked(&store)
         .unwrap()
-        .write_rows_with_message(id, from, &history.rows[from..], Some("queued-receipt"))
+        .deliver_message(id, from, &history.rows[from..], "live-receipt")
         .unwrap();
     let result = job.save();
     queue.finish(job, result);
     assert!(reply.try_recv().unwrap().unwrap().is_some());
     let store = locked(&store).unwrap();
     assert_eq!(store.load(id).unwrap().rows[1..], history.rows[1..]);
-    assert_eq!(
-        store
-            .setting(&format!("bot-delivered:{id}:queued-receipt"))
-            .unwrap(),
-        Some("1".into())
-    );
+    let (delivery, _) = store
+        .local_submission_by_message(id, "live-receipt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.outcome.as_deref(), Some("completed"));
 }

@@ -1,7 +1,7 @@
 //! Attachment manifests travel beside prompt text. The saved representation
 //! stays on the original user message and needs no database schema change.
 use super::{Row, Transcript};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub const ROLE: &str = "user-attachments";
 
@@ -38,30 +38,6 @@ pub fn paths(row: &Row) -> Result<Vec<PathBuf>, String> {
                 .ok_or_else(|| "An original attachment cannot be restored safely".to_owned())
         })
         .collect()
-}
-
-/// Older native prompts kept their attachments as trailing local file links.
-/// Keep those histories readable without rewriting them.
-pub fn legacy_tail(text: &str) -> (&str, Vec<PathBuf>) {
-    let mut body = text;
-    let mut paths = Vec::new();
-    while let Some((before, tail)) = body.rsplit_once("\n\n") {
-        let Some((name, path)) = tail
-            .strip_prefix('[')
-            .and_then(|tail| tail.split_once("](<"))
-            .and_then(|(name, path)| path.strip_suffix(">)").map(|path| (name, path)))
-        else {
-            break;
-        };
-        let path = Path::new(path);
-        if !path.is_absolute() || path.file_name().unwrap_or_default().to_string_lossy() != name {
-            break;
-        }
-        paths.push(path.to_path_buf());
-        body = before;
-    }
-    paths.reverse();
-    (body, paths)
 }
 
 impl Transcript {

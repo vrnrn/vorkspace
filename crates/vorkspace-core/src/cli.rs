@@ -1,14 +1,46 @@
-//! Bounded CLI invocations for Settings management. Call only from workers.
+//! CLI discovery, installation locking and bounded subprocess calls.
 mod discovery;
-use crate::kind::Kind;
+use crate::{kind::Kind, process};
 use std::{
     collections::HashMap,
-    io::Read,
+    fs::File,
+    io::{self, Read},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{OnceLock, RwLock},
-    time::{Duration, Instant},
+    sync::{Arc, OnceLock, RwLock},
+    time::Duration,
 };
+
+// Shared with detached runners. A warm CLI still has a live process.
+pub(crate) fn install_lock(kind: Kind) -> io::Result<File> {
+    let dir = crate::shell_env::home()
+        .ok_or_else(|| io::Error::other("No home directory"))?
+        .join("Library/Caches/Vorkspace");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(dir.join(format!("{}.lock", kind.id())))
+}
+
+pub(crate) fn in_use(kind: Kind) -> Result<Option<File>, String> {
+    // An unavailable cache also disables installation. Keep the CLI usable.
+    let Ok(file) = install_lock(kind) else {
+        return Ok(None);
+    };
+    file.try_lock_shared()
+        .map_err(|_| format!("{} is updating. Try again shortly.", kind.label()))?;
+    Ok(Some(file))
+}
+
 fn paths() -> &'static RwLock<HashMap<String, String>> {
     static PATHS: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
     PATHS.get_or_init(Default::default)
@@ -33,6 +65,8 @@ pub fn output(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<String, String> {
+    let (closed, shutdown) = io::pipe().map_err(|e| e.to_string())?;
+    let closed = Arc::new(closed);
     let mut command = Command::new(binary);
     crate::shell_env::apply_gui_env(&mut command);
     command
@@ -41,9 +75,9 @@ pub fn output(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::process::isolate(&mut command);
+    process::isolate(&mut command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let _registration = crate::process::register(child.id());
+    let registration = process::register(child.id());
     let read = |mut pipe: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut result = Vec::new();
@@ -60,21 +94,23 @@ pub fn output(
             String::from_utf8_lossy(&result).trim().to_owned()
         })
     };
-    let stdout = read(Box::new(child.stdout.take().unwrap()));
-    let stderr = read(Box::new(child.stderr.take().unwrap()));
-    let deadline = Instant::now() + timeout;
-    let result = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Err(e) => break Err(e.to_string()),
-            Ok(None) if Instant::now() >= deadline => break Err("CLI command timed out".into()),
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-        }
-    };
-    crate::process::terminate(&mut child);
+    let stdout = read(Box::new(process::Output::new(
+        child.stdout.take().unwrap(),
+        closed.clone(),
+    )));
+    let stderr = read(Box::new(process::Output::new(
+        child.stderr.take().unwrap(),
+        closed,
+    )));
+    let timed_out = !process::wait_for_exit(&child, timeout);
+    let status = process::terminate(&mut child, &registration);
+    drop(shutdown);
     let out = stdout.join().unwrap_or_default();
     let err = stderr.join().unwrap_or_default();
-    if result?.success() {
+    if timed_out {
+        return Err("CLI command timed out".into());
+    }
+    if status.map_err(|e| e.to_string())?.success() {
         Ok(out)
     } else {
         Err(format!("{err} {out}").trim().to_owned())
@@ -87,7 +123,7 @@ pub struct Inspection {
 }
 pub fn inspect(kind: Kind, path: Option<&str>) -> Result<Inspection, String> {
     if !kind.is_supported() {
-        return Err("This provider is no longer supported.".into());
+        return Err("Unknown provider.".into());
     }
     let path = match path.filter(|s| !s.trim().is_empty()) {
         Some(p) => {
@@ -141,18 +177,18 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
             .into_iter()
             .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
             .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.join(kind.binary_name()))
+            .map(|p| p.join(kind.id()))
             .collect();
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let home = PathBuf::from(home);
-        for dir in kind.install_dirs().iter().copied().chain([
+        for dir in [
             ".local/bin",
             ".bun/bin",
             ".npm-global/bin",
             ".cargo/bin",
             "n/bin",
-        ]) {
-            candidates.push(home.join(dir).join(kind.binary_name()));
+        ] {
+            candidates.push(home.join(dir).join(kind.id()));
         }
         if kind == Kind::Claude {
             candidates.push(home.join(".claude/local/claude"));
@@ -180,15 +216,7 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
         "/usr/bin",
         "/snap/bin",
     ] {
-        candidates.push(Path::new(dir).join(kind.binary_name()));
-    }
-    if kind == Kind::Pi {
-        let alias = "pi-coding-agent";
-        let paths: Vec<_> = candidates
-            .iter()
-            .filter_map(|p| p.parent().map(|dir| dir.join(alias)))
-            .collect();
-        candidates.extend(paths);
+        candidates.push(Path::new(dir).join(kind.id()));
     }
     candidates
         .into_iter()
@@ -209,6 +237,50 @@ fn executable(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn output_keeps_parent_diagnostics_without_waiting_for_detached_writers() {
+        let python = crate::shell_env::resolve_gui_binary("python3").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let script = r#"
+import os, pathlib, time
+root = pathlib.Path.cwd()
+read_ready, write_ready = os.pipe()
+if os.fork() == 0:
+    os.close(read_ready)
+    os.setsid()
+    os.write(write_ready, b'1')
+    os.close(write_ready)
+    until = time.monotonic() + 10
+    while root.exists() and not (root / 'release').exists() and time.monotonic() < until:
+        time.sleep(0.01)
+    os._exit(0)
+os.close(write_ready)
+assert os.read(read_ready, 1) == b'1'
+os.write(1, b'installer stdout\n')
+os.write(2, b'installer stderr\n')
+os._exit(17)
+"#;
+            let result = output(
+                &python,
+                &["-c".into(), script.into()],
+                &cwd,
+                Duration::from_secs(3),
+            );
+            tx.send(result).unwrap();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(3));
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        worker.join().unwrap();
+        assert_eq!(
+            result.expect("detached writer kept output capture open"),
+            Err("installer stderr installer stdout".into())
+        );
+    }
+
     #[test]
     fn validates_executable_and_provider_version_before_saving() {
         let dir = tempfile::tempdir().unwrap();
@@ -238,7 +310,7 @@ mod tests {
 
         assert!(inspect(Kind::Unsupported, path.to_str())
             .unwrap_err()
-            .contains("no longer supported"));
+            .contains("Unknown provider"));
         assert!(!marker.exists());
     }
 }

@@ -1,17 +1,20 @@
 //! Provider-to-view publication of transcript changes and turn outcomes.
 use vorkspace_core::{agent::Approval, provider, transcript::Row};
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Update {
     pub transition: TurnTransition,
+    pub committed_range: Option<(i64, i64)>,
+    pub reconnected: bool,
+    pub title: Option<String>,
+    /// Only the runner needs to distinguish a proven refusal from uncertain delivery.
+    #[serde(skip)]
+    pub input_refused: bool,
     pub transcript: TranscriptPatch,
-    pub worktree_cwd: Option<String>,
     pub commands: Option<Vec<provider::NativeCommand>>,
     pub provider_turn_id: Option<String>,
     pub turn_ready: bool,
-    pub follow_up_delivered: Vec<String>,
-    pub follow_up_errors: Vec<(String, String)>,
-    pub delivered: Option<String>,
+    pub input_result: Option<(String, Result<(), String>)>,
     pub binding: ProviderBinding,
     pub model: Option<String>,
     pub configuration: Option<ProviderConfiguration>,
@@ -21,12 +24,12 @@ pub struct Update {
     pub approvals_resolved: Vec<String>,
     pub questions: Vec<vorkspace_core::agent::Question>,
     pub questions_resolved: Vec<String>,
-    pub handoff: Option<Option<vorkspace_core::agent::Handoff>>,
+    pub handoff_retired: bool,
     pub status: String,
 }
 
 /// An observed binding is published only after its owner commits it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProviderBinding {
     #[default]
     Unchanged,
@@ -34,7 +37,7 @@ pub enum ProviderBinding {
 }
 
 /// A saved provider observation and the local choice it is allowed to refresh.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProviderConfiguration {
     pub revision: u64,
     pub provider_id: Option<String>,
@@ -54,12 +57,18 @@ impl ProviderConfiguration {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub enum TurnTransition {
     #[default]
     Progress,
-    /// The input was transferred to a durable receipt or journal.
-    AcceptedComposer(vorkspace_core::store::ComposerOrigin),
+    /// The provider confirmed this exact input.
+    MessageAccepted(String),
+    /// The display connection is down. No provider state was observed.
+    #[serde(skip)]
+    Reconnecting,
+    /// A local Stop request failed before the runner could confirm it.
+    #[serde(skip)]
+    StopFailed(String),
     Settled(TurnSettlement),
 }
 
@@ -67,18 +76,18 @@ impl TurnTransition {
     pub fn settled(outcome: TurnOutcome) -> Self {
         Self::Settled(TurnSettlement {
             outcome,
-            history_recovery: None,
+            refresh_history: false,
             usage_limit: None,
         })
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TurnSettlement {
     pub outcome: TurnOutcome,
-    /// The losing turn has a separate owner in the same chat. Replace the projected
-    /// transcript from storage instead of applying the losing row offsets.
-    pub history_recovery: Option<HistoryRecovery>,
-    pub usage_limit: Option<vorkspace_core::usage::Limit>,
+    /// Independent edits were kept in storage. Refresh after the last live patch.
+    pub refresh_history: bool,
+    pub usage_limit: Option<vorkspace_core::limit::Limit>,
 }
 
 impl Update {
@@ -86,6 +95,7 @@ impl Update {
         matches!(self.transition, TurnTransition::Settled(_))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn settlement(&self) -> Option<&TurnSettlement> {
         match &self.transition {
             TurnTransition::Settled(settlement) => Some(settlement),
@@ -94,37 +104,20 @@ impl Update {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TurnOutcome {
     Completed,
     Cancelled,
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HistoryRecovery {
-    Saved,
-    Unsaved,
-}
-
-/// Transcript updates use absolute source row indices. Only an authoritative
-/// snapshot can remove a previously visible suffix.
-#[derive(Default)]
+/// A live patch is always relative to the stored transcript, never to the viewport.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub enum TranscriptPatch {
     #[default]
     Unchanged,
     Tail {
         start: usize,
-        rows: Vec<Row>,
-    },
-    Snapshot {
-        start: usize,
-        rows: Vec<Row>,
-    },
-    /// Includes the complete Bot history admitted for this run, even if the
-    /// view skipped the first update while stopping.
-    BotSnapshot {
-        turn_start: usize,
         rows: Vec<Row>,
     },
 }
@@ -142,9 +135,7 @@ impl TranscriptPatch {
     pub(super) fn rows(&self) -> &[Row] {
         match self {
             Self::Unchanged => &[],
-            Self::Tail { rows, .. }
-            | Self::Snapshot { rows, .. }
-            | Self::BotSnapshot { rows, .. } => rows,
+            Self::Tail { rows, .. } => rows,
         }
     }
 }

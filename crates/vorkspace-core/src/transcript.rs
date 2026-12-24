@@ -26,7 +26,7 @@ pub struct Row {
     pub role: String,
     pub text: String,
     pub first: bool,
-    /// Wall-clock send time on the first row; older histories may not have one.
+    /// Wall-clock send time, when known, on the first row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<u64>,
 }
@@ -43,22 +43,37 @@ pub struct Transcript {
 
 impl Transcript {
     pub fn begin(&mut self, role: &str) -> usize {
-        let ix = self.rows.len();
-        self.rows.push(Row {
-            role: role.into(),
-            text: String::new(),
-            first: true,
-            sent_at: Some(crate::time::now_ms()),
-        });
+        self.begin_at(self.rows.len(), role)
+    }
+    pub fn begin_at(&mut self, ix: usize, role: &str) -> usize {
+        self.rows.insert(
+            ix,
+            Row {
+                role: role.into(),
+                text: String::new(),
+                first: true,
+                sent_at: Some(crate::time::now_ms()),
+            },
+        );
         ix
     }
 
     /// Returns the first changed row. Earlier rows retain their identities and content.
-    pub fn append(&mut self, mut text: &str) -> usize {
-        assert!(!self.rows.is_empty(), "begin a message before appending");
-        let changed = self.rows.len() - 1;
+    pub fn append(&mut self, text: &str) -> usize {
+        let changed = self
+            .rows
+            .len()
+            .checked_sub(1)
+            .expect("begin a message before appending");
+        self.append_at(changed, text);
+        changed
+    }
+
+    /// A CLI may keep streaming a reply above a newly accepted user message.
+    /// Return the last row of the extended reply, preserving all later rows.
+    pub fn append_at(&mut self, mut at: usize, mut text: &str) -> usize {
         while !text.is_empty() {
-            let last = self.rows.last_mut().unwrap();
+            let last = &mut self.rows[at];
             let lines = last.text.matches('\n').count();
             let room = if lines >= 12 {
                 0
@@ -73,29 +88,23 @@ impl Transcript {
             if let Some((ix, _)) = text[..end].match_indices('\n').nth(11 - lines.min(11)) {
                 end = ix + 1;
             }
-            if end == 0 {
-                let role = last.role.clone();
-                self.rows.push(Row {
-                    role,
-                    text: String::new(),
-                    first: false,
-                    sent_at: None,
-                });
-                continue;
-            }
             last.text.push_str(&text[..end]);
             text = &text[end..];
             if !text.is_empty() {
                 let role = last.role.clone();
-                self.rows.push(Row {
-                    role,
-                    text: String::new(),
-                    first: false,
-                    sent_at: None,
-                });
+                at += 1;
+                self.rows.insert(
+                    at,
+                    Row {
+                        role,
+                        text: String::new(),
+                        first: false,
+                        sent_at: None,
+                    },
+                );
             }
         }
-        changed
+        at
     }
 }
 

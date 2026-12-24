@@ -80,7 +80,6 @@ jobs:
           python3 scripts/release/package-native-update.py target/aarch64-apple-darwin/release/vorkspace.app build/native-updates \
             --ed-key-file "$VORKSPACE_SPARKLE_SIGNING_KEY" \
             --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
-          cp scripts/release/legacy-macos-update.json build/native-updates/latest.json
           mkdir -p build/dmg-root
           ditto target/aarch64-apple-darwin/release/vorkspace.app build/dmg-root/vorkspace.app
           ln -s /Applications build/dmg-root/Applications
@@ -90,14 +89,13 @@ jobs:
         run: |
           APP=target/aarch64-apple-darwin/release/vorkspace.app
           codesign --verify --deep --strict "$APP"
-          test "$(lipo -archs "$APP/Contents/MacOS/vorkspace-gpui")" = arm64
+          test "$(lipo -archs "$APP/Contents/MacOS/vorkspace-desktop")" = arm64
           test "$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")" = "$RELEASE_VERSION"
           test "$(plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")" = "$RELEASE_BUILD_NUMBER"
           test "$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")" = "$MACOSX_DEPLOYMENT_TARGET"
-          cmp crates/vorkspace-gpui/assets/icon.icns "$APP/Contents/Resources/vorkspace.icns"
+          cmp crates/vorkspace-desktop/assets/icon.icns "$APP/Contents/Resources/vorkspace.icns"
           test -s build/release-notes.md
           test -s build/native-updates/appcast.xml
-          cmp scripts/release/legacy-macos-update.json build/native-updates/latest.json
       - name: Create or resume this run's draft and upload verified artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -121,7 +119,9 @@ jobs:
           fi
           read_release
           node scripts/release/verify-release-draft.mjs "$RUNNER_TEMP/release-state.json"
-          gh release upload "$RELEASE_TAG" --clobber build/native-updates/* LICENSE
+          gh release upload "$RELEASE_TAG" --clobber build/native-updates/appcast.xml \
+            "build/native-updates/vorkspace-native-${RELEASE_BUILD_NUMBER}.zip" \
+            build/native-updates/vorkspace_aarch64.dmg LICENSE
           read_release
           node scripts/release/verify-release-draft.mjs "$RUNNER_TEMP/release-state.json"
           gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file "$RUNNER_TEMP/macos-release-notes.md"

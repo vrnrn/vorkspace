@@ -17,22 +17,13 @@ fn dither_matches_the_react_workers_palette_and_two_pixel_bayer_cells() {
     assert_eq!(background_texture(&source, Effect::GradientBlur), source);
 }
 #[test]
-fn background_settings_normalize_and_round_trip() {
-    let mut background = Background {
-        path: "a.png".into(),
-        empty_opacity: f32::NAN,
-        session_opacity: 4.,
+fn empty_only_artwork_is_hidden_after_the_first_prompt() {
+    let background = Background {
         scope: Scope::Empty,
         ..Default::default()
     };
-    background.normalize();
     assert_eq!(background.opacity(true), 0.24);
     assert_eq!(background.opacity(false), 0.);
-    assert_eq!(background.session_opacity, 0.65);
-    assert_eq!(
-        serde_json::from_str::<Background>(&serde_json::to_string(&background).unwrap()).unwrap(),
-        background
-    );
 }
 #[test]
 fn importing_owns_the_image_and_rejects_invalid_files() {
@@ -60,23 +51,4 @@ fn importing_owns_the_image_and_rejects_invalid_files() {
     let bad = directory.path().join("bad.png");
     std::fs::write(&bad, b"not an image").unwrap();
     assert!(import_image(&bad, &directory.path().join("assets"), "/project").is_err());
-}
-
-#[test]
-fn the_rendered_bot_body_keeps_its_shape_across_print_patterns() {
-    for shape in BADGE_SHAPES {
-        let body =
-            |pattern| render_bot_body(shape, pattern, "full", true, 7, 4, 0x223344, 0xeeddcc, 48);
-        let plain = body("solid");
-        assert_eq!(plain.get_pixel(24, 24).0[3], 255);
-        assert_eq!(plain.get_pixel(0, 0).0[3], 0);
-        for pattern in BOT_PATTERNS.into_iter().filter(|p| *p != "solid") {
-            let printed = body(pattern);
-            assert_ne!(printed, plain, "{shape}/{pattern}");
-            assert!(printed
-                .pixels()
-                .zip(plain.pixels())
-                .all(|(a, b)| a[3] == b[3]));
-        }
-    }
 }

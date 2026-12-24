@@ -1,7 +1,7 @@
 //! Provider-owned commands. Local composer commands never become ordinary prompts.
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeCommand {
     pub name: String,
     pub description: String,
@@ -12,7 +12,7 @@ pub struct NativeCommand {
     pub input_hint: Option<String>,
     pub subcommands: Vec<NativeSubcommand>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSubcommand {
     pub name: String,
     pub description: Option<String>,
@@ -75,16 +75,8 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
             {
                 return None;
             }
-            // Pi's command API advertises only skill commands to the shared picker.
-            if kind == Kind::Pi && (row["source"] != "skill" || !name.starts_with("skill:")) {
-                return None;
-            }
             Some(NativeCommand {
-                name: name
-                    .strip_prefix("skill:")
-                    .filter(|_| kind == Kind::Pi)
-                    .unwrap_or(name)
-                    .into(),
+                name: name.into(),
                 description: row["description"].as_str().unwrap_or("").into(),
                 invocation: native_invocation(kind, name),
                 source: kind,
@@ -124,14 +116,14 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
 }
 
 pub fn supports_compact(kind: Kind) -> bool {
-    matches!(kind, Kind::Codex | Kind::Claude | Kind::Pi | Kind::Omp)
+    matches!(kind, Kind::Codex | Kind::Claude | Kind::Omp)
 }
 
 /// Compaction owns the provider transport, but creates no user or assistant turn.
 pub fn compact(
     mut request: Request,
     cancel: Arc<AtomicBool>,
-    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+    emit: impl FnMut(SessionStep<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     if !supports_compact(request.kind) {
         return Err(format!(
@@ -144,16 +136,16 @@ pub fn compact(
     }
     request.prompt = "/compact".into();
     request.settings.attachments.clear();
-    run_operation(request, cancel, None, Operation::Compact, emit).map(|_| ())
+    runner::drive(request, cancel, None, Operation::Compact, emit).map(|_| ())
 }
 
-/// Pi-family command discovery is an isolated no-session RPC. It never
+/// omp command discovery is an isolated no-session RPC. It never
 /// submits an empty prompt or resumes the main session.
 pub fn discover_commands(
     mut request: Request,
     cancel: Arc<AtomicBool>,
 ) -> Result<Vec<NativeCommand>, String> {
-    if !request.kind.is_pi() {
+    if request.kind != Kind::Omp {
         return Ok(Vec::new());
     }
     request.provider_id = None;
@@ -177,13 +169,6 @@ impl Protocol {
             if self.request.kind == Kind::Claude && v["type"] == "system" && v["subtype"] == "init"
             {
                 v.get("slash_commands")?
-            } else if self.request.kind.is_acp() {
-                let params = v.get("params")?;
-                let update = params.get("update").unwrap_or(params);
-                if update["sessionUpdate"] != "available_commands_update" {
-                    return None;
-                }
-                update.get("availableCommands")?
             } else if self.request.kind == Kind::Omp && v["type"] == "available_commands_update" {
                 v.get("commands")?
             } else {
@@ -206,7 +191,6 @@ mod tests {
             native_prompt(Kind::Omp, "/omp:custom tail"),
             "/omp:custom tail"
         );
-        assert_eq!(native_prompt(Kind::Pi, "/omp:compact"), "/omp:compact");
     }
     #[test]
     fn catalogs_validate_deduplicate_and_preserve_provider_ownership() {
@@ -223,9 +207,6 @@ mod tests {
             commands[1].subcommands[0].usage.as_deref(),
             Some("list [filter]")
         );
-        assert!(
-            parse_commands(Kind::Pi, &json!([{"name":"compact","source":"builtin"}])).is_empty()
-        );
     }
     #[test]
     fn raw_provider_commands_preserve_their_arguments_without_local_expansion() {
@@ -241,72 +222,71 @@ mod tests {
         );
     }
     #[test]
-    fn pi_command_probe_never_starts_or_resumes_a_user_prompt() {
-        for kind in [Kind::Pi, Kind::Omp] {
-            let mut protocol = Protocol::new(Request {
-                kind,
-                binary: "unused".into(),
-                cwd: "/tmp".into(),
-                prompt: String::new(),
-                provider_id: None,
-                model: None,
-                settings: Settings::default(),
-            });
-            protocol.command_probe = true;
-            let mut output = Vec::new();
-            protocol.pi_start(&mut output).unwrap();
-            let wire = String::from_utf8(output).unwrap();
-            assert!(wire.contains(if kind == Kind::Pi {
-                "get_commands"
-            } else {
-                "get_available_commands"
-            }));
-            assert!(!wire.contains("native-state"));
-            assert!(!wire.contains("native-prompt"));
-            let events = protocol.frame(json!({"id":"native-commands","type":"response","success":true,"data":{"commands":[]}}), &mut Vec::new()).unwrap();
-            assert_eq!(events, vec![Event::Commands(Vec::new())]);
-            assert!(protocol.done);
-        }
+    fn omp_command_probe_never_starts_or_resumes_a_user_prompt() {
+        let kind = Kind::Omp;
+        let mut protocol = Protocol::new(Request {
+            kind,
+            binary: "unused".into(),
+            cwd: "/tmp".into(),
+            prompt: String::new(),
+            provider_id: None,
+            model: None,
+            settings: Settings::default(),
+        });
+        protocol.command_probe = true;
+        let mut output = Vec::new();
+        protocol.omp_start(&mut output).unwrap();
+        let wire = String::from_utf8(output).unwrap();
+        assert!(wire.contains("get_available_commands"));
+        assert!(!wire.contains("native-state"));
+        assert!(!wire.contains("native-prompt"));
+        let events = protocol.frame(json!({"id":"native-commands","type":"response","success":true,"data":{"commands":[]}}), &mut Vec::new()).unwrap();
+        assert_eq!(events, vec![Event::Commands(Vec::new())]);
+        assert!(protocol.done);
     }
     #[test]
-    fn pi_compaction_is_an_rpc_and_its_acknowledgement_reports_context() {
-        for kind in [Kind::Pi, Kind::Omp] {
-            let mut protocol = Protocol::new(Request {
-                kind,
-                binary: "unused".into(),
-                cwd: "/tmp".into(),
-                prompt: "/compact".into(),
-                provider_id: Some("session".into()),
-                model: None,
-                settings: Settings::default(),
-            });
-            protocol.compact = true;
-            let mut output = Vec::new();
-            protocol
-                .frame(
-                    json!({"type":"response","id":"native-state","success":true,"data":{}}),
-                    &mut output,
-                )
-                .unwrap();
-            if kind == Kind::Omp {
-                protocol
-                    .frame(
-                        json!({"type":"response","id":"native-fast","success":true}),
-                        &mut output,
-                    )
-                    .unwrap();
-            }
-            let wire = String::from_utf8(output).unwrap();
-            assert!(wire.contains("native-compact"));
-            assert!(!wire.contains("native-prompt"));
-            let events = protocol.frame(json!({"type":"response","id":"native-compact","success":true,"data":{"estimatedTokensAfter":42}}), &mut Vec::new()).unwrap();
-            assert!(events.contains(&Event::Context {
-                used: Some(42),
-                window: None
-            }));
-            assert!(events.contains(&Event::Done));
-            assert!(protocol.done);
-        }
+    fn omp_compaction_is_an_rpc_and_its_acknowledgement_reports_context() {
+        let kind = Kind::Omp;
+        let mut protocol = Protocol::new(Request {
+            kind,
+            binary: "unused".into(),
+            cwd: "/tmp".into(),
+            prompt: "/compact".into(),
+            provider_id: Some("session".into()),
+            model: None,
+            settings: Settings::default(),
+        });
+        protocol.compact = true;
+        let mut output = Vec::new();
+        protocol
+            .frame(
+                json!({"type":"response","id":"native-state","success":true,"data":{"sessionId":"session"}}),
+                &mut output,
+            )
+            .unwrap();
+        protocol
+            .frame(
+                json!({"type":"response","id":"native-fast","success":true}),
+                &mut output,
+            )
+            .unwrap();
+        let wire = String::from_utf8(output).unwrap();
+        assert!(wire.contains("native-compact"));
+        assert!(!wire.contains("native-prompt"));
+        let mut output = Vec::new();
+        let compacted = protocol.frame(json!({"type":"response","id":"native-compact","success":true,"data":{"summary":"Brief", "firstKeptEntryId":"item", "tokensBefore":400}}), &mut output).unwrap();
+        assert!(compacted.is_empty());
+        assert!(!protocol.done);
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains("get_session_stats"));
+        let events = protocol.frame(json!({"type":"response","id":"native-stats","success":true,"data":{"contextUsage":{"tokens":42}}}), &mut Vec::new()).unwrap();
+        assert!(events.contains(&Event::Context {
+            used: Some(42),
+            window: None
+        }));
+        assert!(events.contains(&Event::Done));
+        assert!(protocol.done);
     }
     #[test]
     fn codex_compaction_resumes_without_starting_a_prompt_turn() {

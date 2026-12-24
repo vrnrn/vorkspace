@@ -1,4 +1,4 @@
-import { LanguageSupport, StreamLanguage } from "@codemirror/language";
+import { StreamLanguage } from "@codemirror/language";
 import { tagHighlighter, tags } from "@lezer/highlight";
 import { basename } from "./path.js";
 const HIGHLIGHT_TAGS = {
@@ -51,8 +51,7 @@ const HIGHLIGHT_TAGS = {
     tags.heading6,
   ],
 };
-// Every colour is a `--syntax-*` variable (index.css), so a scheme flip or a
-// workspace theme recolours code without highlighting it again.
+// Colors are assigned by the native theme after tokenization.
 const HIGHLIGHT_PALETTE = {
   keyword: "var(--syntax-keyword)",
   heading: "var(--color-markdown-heading)",
@@ -81,26 +80,6 @@ function legacyLanguage(parser) {
 export async function languageForPath(path) {
   const name = basename(path).toLowerCase();
   const extension = name.includes(".") ? name.slice(name.lastIndexOf(".")) : "";
-  if ([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"].includes(extension)) {
-    const { javascript } = await import("@codemirror/lang-javascript");
-    return javascript({
-      jsx: extension === ".jsx" || extension === ".tsx",
-      typescript: extension === ".ts" || extension === ".tsx",
-    });
-  }
-  if (extension === ".json" || name === "package-lock.json") {
-    const { json } = await import("@codemirror/lang-json");
-    return json();
-  }
-  if (extension === ".jsonc") {
-    // Lezer's JSON grammar rejects comments; the legacy JS-based mode tokenizes them.
-    const { json } = await import("@codemirror/legacy-modes/mode/javascript");
-    return legacyLanguage(json);
-  }
-  if (extension === ".css") {
-    const { css } = await import("@codemirror/lang-css");
-    return css();
-  }
   if ([".scss", ".sass"].includes(extension)) {
     const { sass } = await import("@codemirror/lang-sass");
     return sass({ indented: extension === ".sass" });
@@ -108,10 +87,6 @@ export async function languageForPath(path) {
   if (extension === ".less") {
     const { less } = await import("@codemirror/lang-less");
     return less();
-  }
-  if ([".html", ".htm"].includes(extension)) {
-    const { html } = await import("@codemirror/lang-html");
-    return html();
   }
   if (extension === ".vue") {
     const { vue } = await import("@codemirror/lang-vue");
@@ -125,35 +100,6 @@ export async function languageForPath(path) {
     const { markdown } = await import("@codemirror/lang-markdown");
     return markdown();
   }
-  if (extension === ".rs") {
-    const { rustLanguage } = await import("@codemirror/lang-rust");
-    const { completeFromList } = await import("@codemirror/autocomplete");
-    const keywords =
-      "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while"
-        .split(" ")
-        .map((label) => ({ label, type: "keyword" }));
-    return new LanguageSupport(rustLanguage, [
-      rustLanguage.data.of({ autocomplete: completeFromList(keywords) }),
-    ]);
-  }
-  if (extension === ".py") {
-    const { python } = await import("@codemirror/lang-python");
-    return python();
-  }
-  if (extension === ".c") {
-    const { c } = await import("@codemirror/legacy-modes/mode/clike");
-    return legacyLanguage(c);
-  }
-  if (
-    [".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx"].includes(extension)
-  ) {
-    const { cpp } = await import("@codemirror/lang-cpp");
-    return cpp();
-  }
-  if (extension === ".java") {
-    const { java } = await import("@codemirror/lang-java");
-    return java();
-  }
   if ([".php", ".phtml"].includes(extension)) {
     const { php } = await import("@codemirror/lang-php");
     return php();
@@ -166,17 +112,9 @@ export async function languageForPath(path) {
     const { xml } = await import("@codemirror/lang-xml");
     return xml();
   }
-  if ([".yaml", ".yml"].includes(extension)) {
-    const { yaml } = await import("@codemirror/lang-yaml");
-    return yaml();
-  }
   if (extension === ".cs") {
     const { csharp } = await import("@codemirror/legacy-modes/mode/clike");
     return legacyLanguage(csharp);
-  }
-  if (extension === ".go") {
-    const { go } = await import("@codemirror/legacy-modes/mode/go");
-    return legacyLanguage(go);
   }
   if (extension === ".dart") {
     const { dart } = await import("@codemirror/legacy-modes/mode/clike");
@@ -189,20 +127,6 @@ export async function languageForPath(path) {
   if ([".kt", ".kts"].includes(extension)) {
     const { kotlin } = await import("@codemirror/legacy-modes/mode/clike");
     return legacyLanguage(kotlin);
-  }
-  if (
-    [".rb", ".rake"].includes(extension) ||
-    ["gemfile", "rakefile"].includes(name)
-  ) {
-    const { ruby } = await import("@codemirror/legacy-modes/mode/ruby");
-    return legacyLanguage(ruby);
-  }
-  if (
-    [".sh", ".bash", ".zsh"].includes(extension) ||
-    [".bashrc", ".bash_profile", ".zshrc", ".zprofile"].includes(name)
-  ) {
-    const { shell } = await import("@codemirror/legacy-modes/mode/shell");
-    return legacyLanguage(shell);
   }
   if (name === ".env" || name.startsWith(".env.")) {
     const { properties } =
@@ -217,10 +141,6 @@ export async function languageForPath(path) {
       },
       tokenTable: { envKey: tags.labelName },
     });
-  }
-  if (extension === ".toml") {
-    const { toml } = await import("@codemirror/legacy-modes/mode/toml");
-    return legacyLanguage(toml);
   }
   if ([".scala", ".sc"].includes(extension)) {
     const { scala } = await import("@codemirror/legacy-modes/mode/clike");

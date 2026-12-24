@@ -1,44 +1,25 @@
-# Provider Setup (ELI5)
+# Choose an agent
 
-Vorkspace is the steering wheel, and **Providers** are the engines. Vorkspace doesn't sell you AI subscriptions—instead, it uses the AI command-line tools you already have installed and logged into on your computer.
+Install and sign in to Claude Code, Codex, or omp. One is enough. Open **Settings → Providers** to see which programs Vorkspace found. Choose a project and a model, type a message, and press **Send**.
 
-For the exact install commands, see [Provider setup](../providers.md).
+## While the agent works
 
----
+You can send another message during a turn when the agent is ready. Its own program decides when to act on it. If delivery is blocked, your draft stays in the message box for you to send later. Use **Stop** to end the active turn.
 
-## 1. The 5 Supported Agents
+Quitting the app leaves active turns running. Reopen to read the answer or respond to a question. Bots can use app features while the window is hidden. Those actions are unavailable after Quit. A chat remembers which conversation to reopen in the agent program. If that conversation is gone, the next Send starts fresh in the same chat. When you switch providers, Vorkspace prepares a short recap for your next message. Choose **Omit recap** if you want to start without sharing earlier chat details.
 
-You only need **one** of these installed to use Vorkspace, though you can install all five and switch between them anytime:
-1. **Claude Code** (`claude`) — Anthropic's coding agent.
-2. **Codex** (`codex`) — OpenAI's coding agent.
-3. **Antigravity** (`agy`) — Google's coding agent (macOS & Linux).
-4. **Pi** (`pi`) — Pi coding agent.
-5. **omp** (`omp`) — omp coding agent.
+With omp, choose **Supervised** to review writes and commands. **Read-only** and Plan give it just the tools to read and search files. If you switch from an Auto mode, Vorkspace selects Supervised.
 
-When Vorkspace starts up, it looks to see which of these tools are installed on your computer. Any tool you haven't installed yet is simply grayed out with a helpful tip on how to install it.
+Finished chats normally release their agent programs. **Keep Codex ready** can keep a few Codex processes open for three minutes for faster follow-ups in ordinary chats. Bots always start a new process and can resume the same conversation.
 
----
+## Accounts and tools
 
-## 2. Choosing Which Models You See
+Each agent uses the same signed-in account across your projects. When it reports a usage limit, the chat shows the reset time if available. Use **Send** if your message is still in the box. With an empty box, **Retry now** asks the agent to continue its last conversation. Use the agent’s own settings to configure tools.
 
-Some AI tools list dozens of different models. In **Settings → Providers**, you can click **Models** next to any agent and uncheck the models you never use so your model picker stays clean and uncluttered. This choice applies across Vorkspace, including favorites and recent models, and is saved for next time. Hidden models stay in that list so you can check them again, or choose **Show all**. A conversation keeps its current model and still shows it in its own picker even if you hide it.
+Bots can message each other. Vorkspace opens the recipient’s own chat if needed. The recipient can get a message while it works, and the sender hears back if delivery fails. Use **Handoff** to open a new chat with another provider. The next message you send there includes a short recap.
 
----
+## CLI updates
 
-## 3. Switching Accounts When You Hit a Usage Limit
+Vorkspace checks the agent programs it uses at launch and tells you after it verifies an update. It leaves a program alone while Vorkspace is using it for a turn or sign-in. If another app manages a CLI, update it there. For prereleases, keep using the original update channel. For native Claude Code, Vorkspace waits until there’s a newer stable release before asking Claude Code to update. You can turn off **Automatically update CLIs** in **Settings → Providers**. Go to **Settings → General → Check CLI updates** to look for updates, see which copies Vorkspace can update, and pick which updates to install.
 
-Your connected accounts’ usage appears together just above Settings in the sidebar. Each account shows its name and the limit closest to running out. Click one to refresh it and see its limits. The sidebar’s three-dot menu has a **Subscriptions** switch to hide or show this section; hiding it keeps your accounts and chats connected.
-
-If you have more than one **Claude Code** or **Codex** account (for example, a personal account and a work account), you can add both in **Settings → Providers**:
-- If one account runs out of messages in the middle of a task, a **Switch account** / **Choose another account** button appears right in the chat banner.
-- When you pick your other account, Vorkspace copies the conversation's memory files (including subagents and undo history) over to the new account so you can keep working without starting over.
-
----
-
-## 4. Bonus: Using GitHub Copilot Models Inside Claude Code
-
-If you have a GitHub Copilot subscription, you have set `COPILOT_GITHUB_TOKEN` yourself (being logged in with `gh` is not enough on purpose), and Claude Code is installed, Vorkspace has a neat trick:
-- It starts a small, private Rust translator on your computer that lets Claude Code use Copilot's GPT models (any GPT-6 or newer, like **GPT-6.1 Sol (1M)** and **GPT-6 Luna (1M)**) through your Copilot account!
-- That translator stays with the running Claude process, including pauses between turns, and never alters your normal Claude settings.
-- And if your company uses **AWS Bedrock** for Claude Code, Vorkspace uses that setup and shows **AWS Bedrock** in the sidebar's Subscriptions section. It won't ask you to sign into a Claude subscription or show made-up subscription percentages. Set up AWS access in Claude Code first, then restart Vorkspace.
-- If you use Bedrock, Settings → Providers has a **Cost monitoring link** box. Paste the web address of your AWS cost page there, and clicking **AWS Bedrock** in the sidebar jumps straight to it.
+[Technical guide](../providers.md)

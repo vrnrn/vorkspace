@@ -1,20 +1,14 @@
-//! UI batches stay responsive while the shared JSON transcript is saved at a
-//! bounded cadence. Delivery receipts and settled turns always flush immediately.
+//! Streaming rows flush at a bounded cadence. Delivery and settlement flush immediately.
 use super::*;
 use std::time::Instant;
-const SHARED_SAVE_INTERVAL: Duration = Duration::from_millis(250);
+// SQLite stores each message as a block. Reattaching reads the runner's
+// current in-memory tail, even between these ordinary text checkpoints.
+const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) struct PendingSave {
     from: Option<usize>,
     context_dirty: bool,
     last_flush: Instant,
-    context_owner: Option<ContextOwner>,
     pub(super) writer: Option<vorkspace_core::store::TurnHistory>,
-    pub(super) overlap: bool,
-}
-struct ContextOwner {
-    provider: String,
-    account: String,
-    thread: Option<String>,
 }
 impl PendingSave {
     pub(super) fn new(now: Instant) -> Self {
@@ -22,21 +16,7 @@ impl PendingSave {
             from: None,
             context_dirty: false,
             last_flush: now,
-            context_owner: None,
             writer: None,
-            overlap: false,
-        }
-    }
-    pub(super) fn own_context(&mut self, provider: &str, account: &str, thread: Option<&str>) {
-        self.context_owner = Some(ContextOwner {
-            provider: provider.into(),
-            account: account.into(),
-            thread: thread.map(str::to_owned),
-        });
-    }
-    pub(super) fn own_context_thread(&mut self, thread: Option<&str>) {
-        if let Some(owner) = &mut self.context_owner {
-            owner.thread = thread.map(str::to_owned);
         }
     }
     pub(super) fn changed(&mut self, row: usize) {
@@ -47,12 +27,12 @@ impl PendingSave {
     }
     pub(super) fn due(&self, boundary: bool, now: Instant) -> bool {
         (self.from.is_some() || self.context_dirty)
-            && (boundary || now.saturating_duration_since(self.last_flush) >= SHARED_SAVE_INTERVAL)
+            && (boundary || now.saturating_duration_since(self.last_flush) >= SAVE_INTERVAL)
     }
     pub(super) fn flush(
         &mut self,
         store: &Database,
-        session: i64,
+        source: &vorkspace_core::store::ProviderSource,
         transcript: &Transcript,
         context: &vorkspace_core::context::Usage,
         now: Instant,
@@ -60,45 +40,33 @@ impl PendingSave {
         if self.from.is_none() && !self.context_dirty {
             return Ok(());
         }
-        let mut store = locked(store)?;
+        // Bound retries even if storage remains unavailable during a stream.
+        self.last_flush = now;
+        let store = locked(store)?;
         if let Some(from) = self.from {
-            self.write(&mut store, session, from, &transcript.rows[from..], None)?;
+            self.write(&store, source.session, from, &transcript.rows, None)?;
+            self.from = None;
         }
         if self.context_dirty {
-            if let Some(owner) = &self.context_owner {
-                store.save_context_usage_if_owner(
-                    session,
-                    context,
-                    &owner.provider,
-                    &owner.account,
-                    owner.thread.as_deref(),
-                )?;
-            } else {
-                store.save_context_usage(session, context)?;
-            }
+            store.save_context_usage_if_owner(source, context)?;
         }
-        // Keep pending changes after a failed write so final cleanup retries.
-        self.from = None;
         self.context_dirty = false;
-        self.last_flush = now;
         Ok(())
     }
+    pub(super) fn unsaved_rows(&self) -> bool {
+        self.from.is_some()
+    }
+
     pub(super) fn write(
         &mut self,
-        store: &mut Store,
+        store: &Store,
         session: i64,
         from: usize,
         rows: &[Row],
-        message: Option<&str>,
+        prompt: Option<vorkspace_core::store::Prompt<'_>>,
     ) -> Result<(), String> {
-        if !self.overlap {
-            self.overlap =
-                !store.write_turn_rows(session, from, rows, message, self.writer.as_mut())?;
-        }
-        if self.overlap {
-            return Err("The saved conversation changed during this turn".into());
-        }
-        Ok(())
+        let writer = self.writer.as_mut().ok_or("No active history writer")?;
+        store.write_turn_rows(session, from, rows, prompt, writer)
     }
     pub(super) fn receipt(
         &mut self,
@@ -107,14 +75,8 @@ impl PendingSave {
         at: usize,
         info: vorkspace_core::agent::TurnInfo,
     ) -> Result<(), String> {
-        if !self.overlap {
-            self.overlap =
-                !locked(store)?.save_turn_info(session, at, info, self.writer.as_mut())?;
-        }
-        if self.overlap {
-            return Err("The saved conversation changed during this turn".into());
-        }
-        Ok(())
+        let writer = self.writer.as_mut().ok_or("No active history writer")?;
+        locked(store)?.save_turn_info(session, writer.offset + at, &info, writer)
     }
     pub(super) fn accept(
         &mut self,
@@ -122,19 +84,19 @@ impl PendingSave {
         session: i64,
         from: usize,
         transcript: &Transcript,
-        message: &str,
+        prompt: vorkspace_core::store::Prompt<'_>,
         now: Instant,
     ) -> Result<(), String> {
         let from = self.from.map_or(from, |old| old.min(from));
+        self.last_flush = now;
         self.write(
-            &mut *locked(store)?,
+            &*locked(store)?,
             session,
             from,
-            &transcript.rows[from..],
-            Some(message),
+            &transcript.rows,
+            Some(prompt),
         )?;
         self.from = None;
-        self.last_flush = now;
         Ok(())
     }
 }

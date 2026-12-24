@@ -16,7 +16,7 @@ case "$native_data_mode" in
   dev-data|vorkspace-data) ;;
   *) echo "Unknown data mode: $native_data_mode" >&2; exit 1 ;;
 esac
-native_binary="$native_target/vorkspace-gpui"
+native_binary="$native_target/vorkspace-desktop"
 if [ ! -f "$native_binary" ]; then
   echo "Missing native executable: $native_binary" >&2
   echo 'Build it with cargo first, or use npm run build.' >&2
@@ -30,28 +30,25 @@ stage=$(mktemp -d "$native_target/.vorkspace-bundle.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 native_bundle="$stage/vorkspace.app"
 mkdir -p "$native_bundle/Contents/MacOS" "$native_bundle/Contents/Resources"
-cp "$native_binary" "$native_bundle/Contents/MacOS/vorkspace-gpui"
-cp crates/vorkspace-gpui/assets/icon.icns "$native_bundle/Contents/Resources/vorkspace.icns"
-# Ship the app's attribution and the license texts for GPUI and embedded assets.
+cp "$native_binary" "$native_bundle/Contents/MacOS/vorkspace-desktop"
+cp crates/vorkspace-desktop/assets/icon.icns "$native_bundle/Contents/Resources/vorkspace.icns"
+# Ship the app's attribution and the license texts for embedded assets.
 # Add these before signing so the signature covers the notices too.
 native_licenses="$native_bundle/Contents/Resources/licenses"
 mkdir -p "$native_licenses"
-cp LICENSE NOTICE licenses/LICENSE-GPUI-APACHE licenses/LICENSE-UPSTREAM-MIT "$native_licenses/"
-cp crates/vorkspace-gpui/assets/hugeicons.LICENSE \
-  crates/vorkspace-gpui/assets/dark-plus.LICENSE \
+cp crates/vorkspace-ui/fonts/obel-mono/OFL.txt "$native_licenses/ObelMono-OFL.txt"
+cp LICENSE NOTICE licenses/LICENSE-UPSTREAM-MIT licenses/LICENSE-SYNTAX "$native_licenses/"
+cp crates/vorkspace-desktop/assets/hugeicons.LICENSE \
+  crates/vorkspace-desktop/assets/dark-plus.LICENSE \
   crates/vorkspace-editor/assets/native-editor.LICENSE.txt "$native_licenses/"
-cp crates/vorkspace-gpui/assets/material/LICENSE "$native_licenses/material-icons.LICENSE"
-# libghostty-vt and its Unicode implementation are linked into the executable.
-cp vendor/libghostty-vt/LICENSE "$native_licenses/ghostty-vt.LICENSE"
-cp vendor/libghostty-vt/UUCODE-LICENSE vendor/libghostty-vt/UNICODE-LICENSE \
-  vendor/libghostty-vt/BJOERN-HOEHRMANN-LICENSE "$native_licenses/"
+cp crates/vorkspace-desktop/assets/material/LICENSE "$native_licenses/material-icons.LICENSE"
 cat > "$native_bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>vorkspace-gpui</string>
+<key>CFBundleExecutable</key><string>vorkspace-desktop</string>
 <key>VorkspaceDataMode</key><string>$native_data_mode</string>
-<key>CFBundleIdentifier</key><string>com.vorkspace.gpui</string>
+<key>CFBundleIdentifier</key><string>com.vorkspace.native</string>
 <key>CFBundleName</key><string>vorkspace</string>
 <key>CFBundleDisplayName</key><string>vorkspace</string>
 <key>CFBundlePackageType</key><string>APPL</string>

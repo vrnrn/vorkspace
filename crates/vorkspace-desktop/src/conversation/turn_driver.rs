@@ -1,0 +1,629 @@
+//! Optional view projection of turns whose admission belongs to the runtime.
+use super::{Conversation, turn_projection::TurnProjection};
+use runtime::{
+    runner::{ActiveRun, Channels, Endpoint, Idle, ObserveError},
+    turns::{self, SessionKey},
+};
+use std::{
+    collections::HashMap,
+    sync::{Arc, atomic::AtomicBool},
+};
+use vorkspace_core::bot::bridge;
+use vorkspace_core::{agent::Control, process::TurnToken};
+use vorkspace_runtime::runtime::{self, Database, Update};
+use vorkui::{App, Entity, Global, WeakEntity};
+
+struct Active {
+    token: TurnToken,
+    remote: Option<(String, i64)>,
+    updates: Option<async_channel::WeakSender<Update>>,
+    view: WeakEntity<Conversation>,
+}
+
+#[derive(Default)]
+struct RunViews {
+    runtime: turns::Runs,
+    views: HashMap<SessionKey, Active>,
+    endpoint: Option<Endpoint>,
+    startup_error: Option<String>,
+    rejoining: Vec<ActiveRun>,
+    bot_sender: Option<async_channel::Sender<bridge::Call>>,
+    idle: Idle,
+    configuring_idle: bool,
+    stops: Vec<async_channel::Receiver<()>>,
+}
+impl Global for RunViews {}
+
+pub(crate) fn install(runner: Result<Endpoint, String>, rejoining: Vec<ActiveRun>, cx: &mut App) {
+    let mut views = RunViews {
+        rejoining,
+        ..Default::default()
+    };
+    match runner {
+        Ok(endpoint) => views.endpoint = Some(endpoint),
+        Err(error) => {
+            views.startup_error = Some(format!(
+                "Couldn’t check active work. Reopen Vorkspace to resume sending and scheduled habits. {error}"
+            ))
+        }
+    }
+    cx.set_global(views);
+}
+
+pub(crate) fn startup_error(cx: &App) -> Option<&str> {
+    cx.try_global::<RunViews>()?.startup_error.as_deref()
+}
+
+pub(crate) fn set_accepting(accepting: bool, cx: &App) {
+    if let Some(runner) = cx
+        .try_global::<RunViews>()
+        .and_then(|r| r.endpoint.as_ref())
+    {
+        runner.set_accepting(accepting);
+    }
+}
+
+pub(crate) fn set_bot_sender(sender: async_channel::Sender<bridge::Call>, cx: &mut App) {
+    cx.default_global::<RunViews>().bot_sender = Some(sender);
+}
+
+pub(crate) fn active(cx: &App) -> Vec<ActiveRun> {
+    cx.try_global::<RunViews>()
+        .map(|runs| runs.rejoining.clone())
+        .unwrap_or_default()
+}
+
+pub(crate) fn owns_call(call: &bridge::Call, cx: &App) -> bool {
+    let Some(id) = call.run_id.as_deref() else {
+        return cx.is_test();
+    };
+    !cx.has_global::<crate::Exit>()
+        && cx.try_global::<RunViews>().is_some_and(|runs| {
+            runs.views.values().any(|active| {
+                active
+                    .remote
+                    .as_ref()
+                    .is_some_and(|(run, session)| run == id && *session == call.session)
+            })
+        })
+}
+
+pub(crate) fn agents(
+    cx: &App,
+) -> impl FnOnce() -> Result<Vec<vorkspace_core::process::Agent>, String> + Send + 'static + use<> {
+    let request = cx.try_global::<RunViews>().and_then(|runs| {
+        let endpoint = runs.endpoint.clone()?;
+        let owners = runs
+            .views
+            .values()
+            .filter_map(|view| {
+                let (id, session) = view.remote.as_ref()?;
+                Some((id.clone(), (*session, view.token.clone())))
+            })
+            .collect::<HashMap<_, _>>();
+        Some((endpoint, owners))
+    });
+    move || {
+        if let Some((endpoint, owners)) = request
+            && !owners.is_empty()
+        {
+            return endpoint.agents(&owners);
+        }
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn remote_tool(turn: &TurnToken, cx: &App) -> Option<(Endpoint, String)> {
+    let runs = cx.try_global::<RunViews>()?;
+    let view = runs.views.values().find(|view| &view.token == turn)?;
+    let (id, _) = view.remote.as_ref()?;
+    Some((runs.endpoint.clone()?, id.clone()))
+}
+
+pub(crate) fn idle(limit: usize, visible: std::collections::HashSet<i64>, cx: &mut App) {
+    let runs = cx.default_global::<RunViews>();
+    let policy = Idle { limit, visible };
+    if policy == runs.idle {
+        return;
+    }
+    runs.idle = policy;
+    let Some(endpoint) = runs.endpoint.clone() else {
+        return;
+    };
+    if runs.configuring_idle {
+        return;
+    }
+    runs.configuring_idle = true;
+    let mut pending = runs.idle.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            let runner = endpoint.clone();
+            let sent = cx
+                .background_executor()
+                .spawn(async move {
+                    let _ = runner.configure_idle(pending.clone());
+                    pending
+                })
+                .await;
+            let Some(next) = cx.update(|cx| {
+                let runs = cx.default_global::<RunViews>();
+                runs.configuring_idle = runs.idle != sent;
+                runs.configuring_idle.then(|| runs.idle.clone())
+            }) else {
+                break;
+            };
+            pending = next;
+        }
+    })
+    .detach();
+}
+
+impl RunViews {
+    fn request_stop(
+        &mut self,
+        id: String,
+        updates: Option<async_channel::WeakSender<Update>>,
+    ) -> bool {
+        let Some(endpoint) = self.endpoint.clone() else {
+            return false;
+        };
+        self.stops.retain(|done| !done.is_closed());
+        let (pending, done) = async_channel::bounded(1);
+        self.stops.push(done);
+        // Independent of the display socket, its decoder and any outstanding save.
+        std::thread::spawn(move || {
+            let _pending = pending;
+            endpoint.request_stop(&id, updates.as_ref());
+        });
+        true
+    }
+}
+
+pub(crate) fn pending_stops(cx: &mut App) -> Vec<async_channel::Receiver<()>> {
+    std::mem::take(&mut cx.default_global::<RunViews>().stops)
+}
+
+pub(crate) fn stop_rejoining_bot(bot: &str, cx: &mut App) {
+    let runs = cx.default_global::<RunViews>();
+    let deleted = runs
+        .rejoining
+        .extract_if(.., |run| run.bot.as_deref() == Some(bot))
+        .collect::<Vec<_>>();
+    for run in deleted {
+        runs.request_stop(run.id, None);
+    }
+}
+
+pub(super) fn stop_remote(store: &Database, session: i64, token: &TurnToken, cx: &mut App) -> bool {
+    let runs = cx.default_global::<RunViews>();
+    let Some(active) = runs.views.get(&SessionKey::new(store, session)) else {
+        return false;
+    };
+    if &active.token == token
+        && let Some((id, _)) = active.remote.clone()
+    {
+        return runs.request_stop(id, active.updates.clone());
+    }
+    false
+}
+
+impl Conversation {
+    pub(crate) fn reattach_turn(&mut self, cx: &mut vorkui::Context<Self>) -> bool {
+        let runs = cx.default_global::<RunViews>();
+        let Some(index) = runs
+            .rejoining
+            .iter()
+            .position(|run| run.session == self.summary.id)
+        else {
+            return false;
+        };
+        let run = runs.rejoining.remove(index);
+        let Some(admission) = admit(&self.store, self.summary.id, cx.weak_entity(), cx) else {
+            return false;
+        };
+        self.begin_turn(cx);
+        self.summary.updated_at = run.started_at;
+        self.transcript.update(cx, |view, _| {
+            view.identity(
+                &run.provider,
+                run.model_label.as_deref().unwrap_or(&run.provider),
+            );
+            view.resume_clock(run.started_at);
+        });
+        self.turn_access = Some(run.access);
+        self.cancel = admission.cancel_handle();
+        self.status = "Reconnecting…".into();
+        let mut projection = TurnProjection::new(
+            self.submission_generation,
+            run.provider,
+            run.provider_id,
+            run.model,
+        );
+        projection.message_id = Some(run.message_id);
+        self.controls = Some(admission.observe(run.id, None, projection, None, cx));
+        cx.emit(super::SessionChanged::Turn);
+        cx.notify();
+        true
+    }
+}
+
+pub(super) fn unavailable_reason(cx: &App) -> &str {
+    startup_error(cx)
+        .unwrap_or("This conversation is still settling an earlier turn. Your input was preserved.")
+}
+
+pub(super) fn available(store: &Database, session: i64, cx: &App) -> bool {
+    cx.try_global::<RunViews>().is_none_or(|runs| {
+        runs.startup_error.is_none()
+            && !runs.rejoining.iter().any(|run| run.session == session)
+            && runs.runtime.available(store, session)
+    })
+}
+
+pub(crate) fn running_view(
+    store: &Database,
+    session: i64,
+    token: &TurnToken,
+    cx: &App,
+) -> Option<Entity<Conversation>> {
+    let runs = cx.try_global::<RunViews>()?;
+    let active = runs.views.get(&SessionKey::new(store, session))?;
+    if &active.token == token && runs.runtime.owns(store, session, token) {
+        active.view.upgrade()
+    } else {
+        None
+    }
+}
+
+pub(super) struct Admission {
+    worker: turns::Admission,
+    view: WeakEntity<Conversation>,
+}
+
+pub(super) struct ProjectionOwner {
+    key: SessionKey,
+    token: TurnToken,
+}
+
+pub(crate) fn stop_running(
+    store: &Database,
+    session: i64,
+    token: &TurnToken,
+    cx: &mut App,
+) -> bool {
+    if let Some(view) = running_view(store, session, token, cx)
+        && view.update(cx, |view, cx| view.stop_running_turn(token, cx))
+    {
+        return true;
+    }
+    let stopped = cx
+        .try_global::<RunViews>()
+        .is_some_and(|runs| runs.runtime.stop(store, session, token));
+    if stopped {
+        stop_remote(store, session, token, cx);
+    }
+    stopped
+}
+
+pub(super) fn admit(
+    store: &Database,
+    session: i64,
+    view: WeakEntity<Conversation>,
+    cx: &mut App,
+) -> Option<Admission> {
+    if cx.has_global::<crate::Exit>() || startup_error(cx).is_some() {
+        return None;
+    }
+    let runs = cx.default_global::<RunViews>();
+    if runs.rejoining.iter().any(|run| run.session == session) {
+        return None;
+    }
+    let worker = runs.runtime.admit(store, session)?;
+    runs.views.insert(
+        worker.key(),
+        Active {
+            token: worker.token(),
+            remote: None,
+            updates: None,
+            view: view.clone(),
+        },
+    );
+    Some(Admission { worker, view })
+}
+
+impl Admission {
+    pub(super) fn cancel_handle(&self) -> Arc<AtomicBool> {
+        self.worker.cancel_handle()
+    }
+
+    pub(super) fn into_worker(self) -> (turns::Admission, ProjectionOwner) {
+        let owner = ProjectionOwner {
+            key: self.worker.key(),
+            token: self.worker.token(),
+        };
+        (self.worker, owner)
+    }
+
+    pub(super) fn launch(
+        self,
+        input: runtime::TurnInput,
+        mut projection: TurnProjection,
+        settings_write: Option<async_channel::Receiver<Result<(), String>>>,
+        cx: &mut App,
+    ) -> std::sync::mpsc::Sender<Control> {
+        projection.message_id = Some(input.message_id.clone());
+        self.observe(
+            vorkspace_core::session::new_id(),
+            Some(input),
+            projection,
+            settings_write,
+            cx,
+        )
+    }
+
+    fn observe(
+        self,
+        id: String,
+        input: Option<runtime::TurnInput>,
+        projection: TurnProjection,
+        settings_write: Option<async_channel::Receiver<Result<(), String>>>,
+        cx: &mut App,
+    ) -> std::sync::mpsc::Sender<Control> {
+        let view = self.view.clone();
+        let runs = cx.default_global::<RunViews>();
+        let endpoint = runs.endpoint.clone();
+        let idle = runs.idle.clone();
+        let bot_sender = runs.bot_sender.clone();
+        let (tx, rx) = async_channel::bounded(8);
+        if let Some(active) = runs.views.get_mut(&self.worker.key()) {
+            active.updates = Some(tx.downgrade());
+            active.remote = Some((id.clone(), self.worker.session()));
+        }
+        let (worker, projection_owner) = self.into_worker();
+        let (controls, control_rx) = std::sync::mpsc::channel();
+        let (worker_alive, done) = async_channel::bounded::<()>(1);
+        cx.background_executor()
+            .spawn(async move {
+                let _worker_alive = worker_alive;
+                if let Some(pending) = settings_write
+                    && let Err(error) = pending
+                        .recv()
+                        .await
+                        .unwrap_or_else(|_| Err("Settings save interrupted.".into()))
+                {
+                    let _ = tx
+                        .send(Update {
+                            transition: runtime::TurnTransition::settled(
+                                runtime::TurnOutcome::Failed,
+                            ),
+                            status: format!("Could not save settings: {error}"),
+                            ..Default::default()
+                        })
+                        .await;
+                    return;
+                }
+                #[cfg(test)]
+                if endpoint.is_none() {
+                    worker.run(input.unwrap(), control_rx, tx, |_| None);
+                    return;
+                }
+                let cancel = worker.cancel_handle();
+                let updates = tx.clone();
+                std::thread::spawn(move || {
+                    let _alive = _worker_alive;
+                    let _admission = worker;
+                    let result = endpoint
+                        .ok_or_else(|| ObserveError::Rejected("The runner is unavailable.".into()))
+                        .and_then(|endpoint| {
+                            endpoint.observe(
+                                id,
+                                input.map(|input| (input, idle)),
+                                Channels {
+                                    cancel,
+                                    controls: control_rx,
+                                    updates,
+                                    bot_sender,
+                                },
+                            )
+                        });
+                    // A disconnected observer closes the stream. It is not
+                    // evidence that a provider or habit failed.
+                    if let Err(ObserveError::Rejected(status)) = result {
+                        let _ = tx.send_blocking(Update {
+                            transition: runtime::TurnTransition::settled(
+                                runtime::TurnOutcome::Failed,
+                            ),
+                            status,
+                            ..Default::default()
+                        });
+                    }
+                });
+            })
+            .detach();
+        project(view, rx, projection, Some((projection_owner, done)), cx);
+        controls
+    }
+}
+
+impl ProjectionOwner {
+    pub(super) fn release(self, cx: &mut App) -> bool {
+        let runs = &mut cx.default_global::<RunViews>().views;
+        if runs
+            .get(&self.key)
+            .is_some_and(|run| run.token == self.token)
+        {
+            runs.remove(&self.key);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(super) fn project(
+    view: WeakEntity<Conversation>,
+    rx: async_channel::Receiver<Update>,
+    mut projection: TurnProjection,
+    run: Option<(ProjectionOwner, async_channel::Receiver<()>)>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let mut attached = true;
+        let terminal = loop {
+            let Ok(update) = rx.recv().await else {
+                break None;
+            };
+            if update.finished() {
+                break Some(update);
+            }
+            if attached
+                && view
+                    .update(cx, |view, cx| projection.apply(view, update, cx))
+                    .is_err()
+            {
+                attached = false;
+                if run.is_none() {
+                    break None;
+                }
+            }
+            if attached {
+                // A ready channel can refill without yielding to input or paint.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
+            }
+        };
+        drop(rx);
+        let lease = if let Some((lease, done)) = run {
+            let _ = done.recv().await;
+            Some(lease)
+        } else {
+            None
+        };
+        cx.update(|cx| {
+            if !lease.is_none_or(|lease| lease.release(cx)) {
+                return;
+            }
+            let _ = view.update(cx, |view, cx| match terminal {
+                Some(update) => projection.apply(view, update, cx),
+                None => view.turn_updates_closed(
+                    projection.generation,
+                    projection.message_id.as_deref(),
+                    cx,
+                ),
+            });
+        });
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vorkui::AppContext as _;
+
+    #[test]
+    fn a_detached_view_keeps_the_session_claimed_until_its_worker_exits() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let store = Arc::new(std::sync::Mutex::new(
+            vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let summary = runtime::locked(&store)
+            .unwrap()
+            .create("codex", "/tmp")
+            .unwrap();
+        let id = summary.id;
+        let view = cx.new_entity(|cx| Conversation::new(summary.clone(), store.clone(), cx));
+        let (updates, rx) = async_channel::bounded(1);
+        let (alive, done) = async_channel::bounded(1);
+        let (worker, token) = cx.update(|cx| {
+            let admission = admit(&store, id, view.downgrade(), cx).unwrap();
+            let token = admission.worker.token();
+            assert_eq!(running_view(&store, id, &token, cx), Some(view.clone()));
+            assert!(admit(&store, id, view.downgrade(), cx).is_none());
+            let (worker, owner) = admission.into_worker();
+            project(
+                view.downgrade(),
+                rx,
+                TurnProjection::new(0, "codex".into(), None, None),
+                Some((owner, done)),
+                cx,
+            );
+            (worker, token)
+        });
+        drop(view);
+        updates.try_send(Update::default()).unwrap();
+        cx.run_until_parked();
+        assert!(
+            !updates.is_closed(),
+            "the admitted worker keeps its progress receiver"
+        );
+        cx.update(|cx| {
+            assert!(!available(&store, id, cx));
+            assert!(stop_running(&store, id, &token, cx));
+        });
+        assert!(
+            worker
+                .cancel_handle()
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+        drop(updates);
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!available(&store, id, cx)));
+        drop(worker);
+        let successor = cx.new_entity(|cx| Conversation::new(summary, store.clone(), cx));
+        let (worker, owner, next) = cx.update(|cx| {
+            let admission = admit(&store, id, successor.downgrade(), cx).unwrap();
+            assert!(running_view(&store, id, &token, cx).is_none());
+            let next = admission.worker.token();
+            let (worker, owner) = admission.into_worker();
+            (worker, owner, next)
+        });
+        // The earlier projection cleanup reaches the UI after its successor
+        // registered. It cannot remove that successor's view or cancellation.
+        drop(alive);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(running_view(&store, id, &next, cx), Some(successor));
+            assert!(!stop_running(&store, id, &token, cx));
+            assert!(!available(&store, id, cx));
+            assert!(owner.release(cx));
+        });
+        assert!(
+            !worker
+                .cancel_handle()
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+        drop(worker);
+        cx.update(|cx| assert!(available(&store, id, cx)));
+    }
+
+    #[test]
+    fn a_detached_observer_retires_without_retaining_a_runtime_run() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let store = Arc::new(std::sync::Mutex::new(
+            vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let summary = runtime::locked(&store)
+            .unwrap()
+            .create("codex", "/tmp")
+            .unwrap();
+        let id = summary.id;
+        let view = cx.new_entity(|cx| Conversation::new(summary, store.clone(), cx));
+        let (updates, rx) = async_channel::bounded(1);
+        cx.update(|cx| {
+            project(
+                view.downgrade(),
+                rx,
+                TurnProjection::new(0, "codex".into(), None, None),
+                None,
+                cx,
+            )
+        });
+        drop(view);
+        updates.try_send(Update::default()).unwrap();
+        cx.run_until_parked();
+        assert!(updates.is_closed());
+        cx.update(|cx| assert!(available(&store, id, cx)));
+    }
+}

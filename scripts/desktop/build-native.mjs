@@ -75,8 +75,8 @@ export function buildNative() {
   const metadata = JSON.parse(
     run(env, "cargo", ["metadata", "--manifest-path", "Cargo.toml", "--locked", "--no-deps", "--format-version", "1"], true),
   );
-  const app = metadata.packages.find((pkg) => pkg.name === "vorkspace-gpui");
-  if (!app) throw new Error("The vorkspace-gpui package was not found.");
+  const app = metadata.packages.find((pkg) => pkg.name === "vorkspace-desktop");
+  if (!app) throw new Error("The vorkspace-desktop package was not found.");
 
   run(env, "cargo", ["build", "--manifest-path", "Cargo.toml", "--locked", "-p", app.name, "--release"]);
   const target = process.env.CARGO_BUILD_TARGET

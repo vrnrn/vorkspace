@@ -26,9 +26,9 @@ test("keeps the newest outputs per name and every library", (t) => {
   mkdirSync(incremental, { recursive: true });
   // Three linked test binaries of one crate, newest first by age.
   for (const [hash, age] of [["aaaaaaaaaaaaaaaa", 10], ["bbbbbbbbbbbbbbbb", 20], ["cccccccccccccccc", 30]]) {
-    file(join(deps, `vorkspace_gpui-${hash}`), age);
-    file(join(deps, `vorkspace_gpui-${hash}.d`), age);
-    file(join(deps, `vorkspace_gpui-${hash}.01rzebpm.rcgu.o`), age);
+    file(join(deps, `vorkspace_desktop-${hash}`), age);
+    file(join(deps, `vorkspace_desktop-${hash}.d`), age);
+    file(join(deps, `vorkspace_desktop-${hash}.01rzebpm.rcgu.o`), age);
   }
   // Libraries are shared by every build and always stay.
   file(join(deps, "libserde-1111111111111111.rlib"), 99);
@@ -36,23 +36,23 @@ test("keeps the newest outputs per name and every library", (t) => {
   file(join(deps, "libserde-3333333333333333.rlib"), 97);
   // rustc incremental directories use 13-character base-36 suffixes.
   for (const [hash, age] of [["0lf6r14n965nd", 5], ["2x07w7tarx0df", 6], ["0h32cv21lt6eb", 7]]) {
-    dir(join(incremental, `vorkspace_gpui-${hash}`), age);
+    dir(join(incremental, `vorkspace_desktop-${hash}`), age);
   }
   dir(join(incremental, "vorkspace_ui-3li0crdfhhgsu"), 50);
 
   const removed = pruneTarget(target);
 
-  assert.ok(existsSync(join(deps, "vorkspace_gpui-aaaaaaaaaaaaaaaa")));
-  assert.ok(existsSync(join(deps, "vorkspace_gpui-bbbbbbbbbbbbbbbb")));
-  assert.ok(!existsSync(join(deps, "vorkspace_gpui-cccccccccccccccc")));
-  assert.ok(!existsSync(join(deps, "vorkspace_gpui-cccccccccccccccc.d")), "its dep-info goes too");
-  assert.ok(!existsSync(join(deps, "vorkspace_gpui-cccccccccccccccc.01rzebpm.rcgu.o")), "its unpacked debug object goes too");
+  assert.ok(existsSync(join(deps, "vorkspace_desktop-aaaaaaaaaaaaaaaa")));
+  assert.ok(existsSync(join(deps, "vorkspace_desktop-bbbbbbbbbbbbbbbb")));
+  assert.ok(!existsSync(join(deps, "vorkspace_desktop-cccccccccccccccc")));
+  assert.ok(!existsSync(join(deps, "vorkspace_desktop-cccccccccccccccc.d")), "its dep-info goes too");
+  assert.ok(!existsSync(join(deps, "vorkspace_desktop-cccccccccccccccc.01rzebpm.rcgu.o")), "its unpacked debug object goes too");
   for (const hash of ["1111111111111111", "2222222222222222", "3333333333333333"]) {
     assert.ok(existsSync(join(deps, `libserde-${hash}.rlib`)));
   }
-  assert.ok(existsSync(join(incremental, "vorkspace_gpui-0lf6r14n965nd")));
-  assert.ok(existsSync(join(incremental, "vorkspace_gpui-2x07w7tarx0df")));
-  assert.ok(!existsSync(join(incremental, "vorkspace_gpui-0h32cv21lt6eb")));
+  assert.ok(existsSync(join(incremental, "vorkspace_desktop-0lf6r14n965nd")));
+  assert.ok(existsSync(join(incremental, "vorkspace_desktop-2x07w7tarx0df")));
+  assert.ok(!existsSync(join(incremental, "vorkspace_desktop-0h32cv21lt6eb")));
   assert.ok(existsSync(join(incremental, "vorkspace_ui-3li0crdfhhgsu")), "a lone cache stays");
   assert.equal(removed.length, 2);
 });

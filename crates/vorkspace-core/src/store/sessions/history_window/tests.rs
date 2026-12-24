@@ -5,29 +5,20 @@ use std::sync::{atomic::AtomicBool, Arc};
 fn pages_are_ordered_and_snapshot_bound_across_edits_and_retries() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
-    let mut store = Store::open_vorkspace(&path).unwrap();
-    store
-        .conn
-        .execute_batch(include_str!("../../../../tests/fixtures/bot-schema.sql"))
-        .unwrap();
+    let store = Store::open_vorkspace(&path).unwrap();
     let id = store.create("codex", "/project").unwrap().id;
-    let original = store.persisted_session_id(id).unwrap();
-    store
-        .conn
-        .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
-        .unwrap();
     let blocks: Vec<_> = (0..50)
             .map(|i| {
                 json!({
                     "id": format!("{i}"), "role": if i % 2 == 0 { "user" } else { "assistant" },
                     "text": format!("needle {i}"), "future": {"keep": i},
-                    "turnModel": if i % 2 == 0 { json!({"harness":"codex", "name":format!("model-{i}")}) } else { Value::Null }
+                    "turn": if i % 2 == 0 { json!({"provider":"codex", "model":format!("model-{i}")}) } else { Value::Null }
                 })
             })
             .collect();
-    store.shared_store_blocks(id, &blocks).unwrap();
+    store.replace_blocks(id, &blocks).unwrap();
     let full = blocks::project(&blocks).unwrap();
-    let newest = store.indexed_history_page(id, None, 10).unwrap().unwrap();
+    let newest = store.indexed_history_page(id, None, 10).unwrap();
     assert_eq!(newest.global_start, 30);
     assert_eq!(newest.rows, full[30..]);
     let full_turns = project_turns(&blocks).unwrap();
@@ -36,10 +27,7 @@ fn pages_are_ordered_and_snapshot_bound_across_edits_and_retries() {
         assert_eq!(info.model, full_turns[row].model);
     }
     let cursor = newest.before.unwrap();
-    let middle = store
-        .indexed_history_page(id, Some(&cursor), 10)
-        .unwrap()
-        .unwrap();
+    let middle = store.indexed_history_page(id, Some(&cursor), 10).unwrap();
     assert_eq!(middle.global_start, 10);
     assert_eq!(middle.rows, full[10..30]);
     for (row, info) in &middle.turns {
@@ -47,7 +35,6 @@ fn pages_are_ordered_and_snapshot_bound_across_edits_and_retries() {
     }
     let first = store
         .indexed_history_page(id, middle.before.as_ref(), 10)
-        .unwrap()
         .unwrap();
     assert_eq!(first.global_start, 0);
     assert_eq!(first.rows, full[..10]);
@@ -62,69 +49,45 @@ fn pages_are_ordered_and_snapshot_bound_across_edits_and_retries() {
         }));
 
     let other = Connection::open(&path).unwrap();
-    other.execute("UPDATE bot_blocks SET block_json=json_set(block_json,'$.text','external') WHERE session_id=?1 AND seq=1", [&original]).unwrap();
+    other.execute("UPDATE session_blocks SET block_json=json_set(block_json,'$.text','external') WHERE session_id=?1 AND position=0", [id]).unwrap();
     assert!(store
         .indexed_history_page(id, Some(&cursor), 10)
         .unwrap_err()
         .contains("changed"));
-    let retry = store.indexed_history_page(id, None, 10).unwrap().unwrap();
+    let retry = store.indexed_history_page(id, None, 10).unwrap();
     assert!(store
         .indexed_history_page(id, retry.before.as_ref(), 10)
-        .unwrap()
-        .is_some());
-
-    other
-        .execute(
-            "DELETE FROM bot_turns WHERE session_id=?1 AND seq=1",
-            [&original],
-        )
-        .unwrap();
+        .is_ok());
+    assert!(store.indexed_history_page(id, None, 0).is_err());
+    let other = store.create("codex", "/other").unwrap();
     assert!(store
-        .indexed_history_page(id, retry.before.as_ref(), 10)
-        .unwrap_err()
-        .contains("changed"));
-    other
-        .execute(
-            "INSERT INTO bot_turns(session_id,seq) VALUES(?1,1)",
-            [&original],
-        )
-        .unwrap();
-    let retry = store.indexed_history_page(id, None, 10).unwrap().unwrap();
-    other
-        .execute(
-            "UPDATE bot_blocks SET seq=9999 WHERE session_id=?1 AND seq=50",
-            [&original],
-        )
-        .unwrap();
-    assert!(store
-        .indexed_history_page(id, retry.before.as_ref(), 10)
-        .unwrap_err()
-        .contains("changed"));
-    other
-        .execute(
-            "UPDATE bot_blocks SET seq=50 WHERE session_id=?1 AND seq=9999",
-            [&original],
-        )
-        .unwrap();
-
-    let mut complete = store.load(id).unwrap();
-    let at = complete.begin("user");
-    complete.append("new tail");
-    store.write_rows(id, at, &complete.rows[at..]).unwrap();
-    assert!(store
-        .indexed_history_page(id, retry.before.as_ref(), 10)
-        .unwrap_err()
-        .contains("changed"));
-    let stored = store.shared_blocks(id).unwrap();
-    assert_eq!(stored.len(), 51);
-    assert_eq!(stored[0]["text"], "external");
-    assert_eq!(stored[0]["future"]["keep"], 0);
+        .indexed_history_page(other.id, retry.before.as_ref(), 10)
+        .is_err());
 }
 
 #[test]
-fn unsupported_histories_and_invalid_page_sizes_fail_closed() {
-    let store = Store::test(Path::new(":memory:")).unwrap();
-    let id = store.create("codex", "/project").unwrap().id;
-    assert!(store.indexed_history_page(id, None, 10).unwrap().is_none());
-    assert!(store.indexed_history_page(id, None, 0).is_err());
+fn last_page_does_not_decode_earlier_payloads() {
+    let store = Store::open_vorkspace(Path::new(":memory:")).unwrap();
+    let session = store.create("codex", "/project").unwrap();
+    let blocks = [
+        json!({"id":"old","role":"user","text":"Initial question"}),
+        json!({"id":"large","role":"assistant","text":"a".repeat(1<<20)}),
+        json!({"id":"recent","role":"user","text":"Latest question"}),
+        json!({"id":"answer","role":"assistant","text":"Short answer"}),
+    ];
+    store.seed_blocks(session.id, &blocks).unwrap();
+    HISTORY_READ_BYTES.with(|count| count.set(0));
+    let page = store.indexed_history_page(session.id, None, 1).unwrap();
+    let bytes = HISTORY_READ_BYTES.with(|count| count.get());
+    assert!(bytes < 256, "Read {bytes} bytes for the last two messages");
+    assert_eq!(page.rows[0].text, "Latest question");
+    assert_eq!(
+        page.global_start,
+        blocks::project(&blocks[..2]).unwrap().len()
+    );
+    let older = store
+        .indexed_history_page(session.id, page.before.as_ref(), 1)
+        .unwrap();
+    assert_eq!(older.rows.len(), page.global_start);
+    assert!(older.before.is_none());
 }

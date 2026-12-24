@@ -14,6 +14,18 @@ impl Protocol {
             )?;
             return Ok(Some(Vec::new().into()));
         }
+        // A reused process can still emit the previous request's RPC reply.
+        // Provider-initiated requests have their own ID space and carry a method.
+        if v.get("method").is_none()
+            && v["id"].as_u64().is_some_and(|id| {
+                (id == 1 && self.initialized)
+                    || (id > 1 && id < self.codex_thread_rpc)
+                    || (id == self.codex_thread_rpc
+                        && (self.prompted || self.opening_prompt.is_some()))
+            })
+        {
+            return Ok(Some(Vec::new().into()));
+        }
         let turn = v["params"]["turnId"]
             .as_str()
             .or_else(|| v["params"]["turn"]["id"].as_str());
@@ -31,13 +43,29 @@ impl Protocol {
                         vec![Event::Status(message), Event::Question(question)].into(),
                     ));
                 }
-                return Ok(Some(vec![Event::QuestionResolved(question.id)].into()));
+                // A submitted answer leaves the actionable set when its
+                // steer is written. Only a rejection reopens the question.
+                return Ok(Some(Vec::new().into()));
             }
             if id.starts_with("native-answer-") || id.starts_with("native-interrupt-") {
                 return Ok(Some(Vec::new().into()));
             }
         }
         let method = v["method"].as_str().unwrap_or("");
+        let params = &v["params"];
+        let thread = params["threadId"]
+            .as_str()
+            .or_else(|| params["thread_id"].as_str())
+            .or_else(|| params["thread"]["id"].as_str());
+        // Native work can emit frames for a different thread on this transport.
+        // Resolve RPC requests through the usual access checks; only project
+        // notifications from the conversation this turn owns.
+        if v.get("id").is_none()
+            && thread.is_some()
+            && thread != self.request.provider_id.as_deref()
+        {
+            return Ok(Some(Vec::new().into()));
+        }
         if self.previous_turn.is_some()
             && self.active_turn.is_none()
             && method != "turn/started"
@@ -49,6 +77,37 @@ impl Protocol {
         Ok(None)
     }
 
+    pub(super) fn codex_open_thread(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        let (policy, sandbox, sandbox_policy, reviewer) = self.codex_access();
+        let mut params = json!({"cwd":self.request.cwd,"approvalPolicy":policy,"sandbox":sandbox,"sandboxPolicy":sandbox_policy,"approvalsReviewer":reviewer,
+                            "developerInstructions":format!("You are the coding agent in vorkspace. Use the available tools to inspect and work in the supplied cwd. Inspect available files and command output yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
+        if let Some(model) = &self.request.model {
+            params["model"] = model.clone().into();
+        }
+        if let Some(tier) = self
+            .request
+            .settings
+            .service_tier
+            .as_deref()
+            .filter(|tier| *tier != "default")
+        {
+            params["serviceTier"] = tier.into();
+        }
+        let method = if let Some(id) = &self.request.provider_id {
+            params["threadId"] = id.clone().into();
+            // The app already owns its transcript. Resume the
+            // provider context without serializing its history.
+            params["excludeTurns"] = true.into();
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        write_json(
+            stdin,
+            json!({"id":self.codex_thread_rpc,"method":method,"params":params}),
+        )
+    }
+
     pub(super) fn codex_frame(
         &mut self,
         v: Value,
@@ -56,23 +115,7 @@ impl Protocol {
         stdin: &mut impl Write,
     ) -> Result<DecodedFrame, String> {
         if let Some(error) = v.get("error").filter(|e| !e.is_null()) {
-            let message = codex_error(error, "RPC request failed");
-            if v["id"] == 2
-                && self.request.provider_id.is_some()
-                && lifecycle::recoverable_codex_resume(&message)
-            {
-                if self.compact {
-                    return Err(
-                        "The saved Codex context could not be resumed for compaction.".into(),
-                    );
-                }
-                if self.request.settings.bot.is_some() {
-                    return Err("The saved Bot Codex context could not be resumed. Retry to keep its saved context.".into());
-                }
-                self.request.provider_id = None;
-                return self.decode_frame(json!({"id":1,"result":{}}), stdin);
-            }
-            return Err(message);
+            return Err(codex_error(error, "RPC request failed"));
         }
         match v["id"].as_u64() {
             Some(1) if v.get("result").is_some() => {
@@ -80,37 +123,9 @@ impl Protocol {
                     write_json(stdin, json!({"method":"initialized"}))?;
                     self.initialized = true;
                 }
-                let (policy, sandbox, sandbox_policy, reviewer) = self.codex_access();
-                let mut params = json!({"cwd":self.request.cwd,"approvalPolicy":policy,"sandbox":sandbox,"sandboxPolicy":sandbox_policy,"approvalsReviewer":reviewer,
-                            "developerInstructions":format!("You are the coding agent in vorkspace. Use the available tools to inspect and work in the supplied cwd. Do not ask the user to paste files or git output you can inspect yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
-                if self.request.settings.text_only {
-                    params["ephemeral"] = true.into();
-                    params["developerInstructions"] = "Answer the supplied text request directly. Do not call tools or inspect the workspace.".into();
-                }
-                if let Some(model) = &self.request.model {
-                    params["model"] = model.clone().into();
-                }
-                if let Some(tier) = self
-                    .request
-                    .settings
-                    .service_tier
-                    .as_deref()
-                    .filter(|tier| *tier != "default")
-                {
-                    params["serviceTier"] = tier.into();
-                }
-                let method = if let Some(id) = &self.request.provider_id {
-                    params["threadId"] = id.clone().into();
-                    // The app already owns its transcript. Resume the
-                    // provider context without serializing its history.
-                    params["excludeTurns"] = true.into();
-                    "thread/resume"
-                } else {
-                    "thread/start"
-                };
-                write_json(stdin, json!({"id":2,"method":method,"params":params}))?;
+                self.codex_open_thread(stdin)?;
             }
-            Some(2) if v.get("result").is_some() => {
+            Some(id) if id == self.codex_thread_rpc && v.get("result").is_some() => {
                 return self.codex_start_turn(v, events, stdin);
             }
             _ => {}
@@ -127,19 +142,27 @@ impl Protocol {
         let id = v["result"]["thread"]["id"]
             .as_str()
             .ok_or("Codex returned no thread id")?;
+        if self
+            .request
+            .provider_id
+            .as_deref()
+            .is_some_and(|saved| saved != id)
+        {
+            return Err("Codex returned a different thread. The saved session was kept.".into());
+        }
+        self.request.provider_id = Some(id.into());
         events.push(Event::SessionId(id.into()));
         if let Some(model) = v["result"]["model"].as_str() {
             events.push(Event::Model(model.into()));
         }
         if self.compact {
-            write_json(
-                stdin,
-                json!({"id":3,"method":"thread/compact/start","params":{"threadId":id}}),
-            )?;
+            self.opening_prompt = Some(
+                json!({"id":self.codex_thread_rpc+1,"method":"thread/compact/start","params":{"threadId":id}}),
+            );
             return Ok(events.into());
         }
         let (policy, _, sandbox, reviewer) = self.codex_access();
-        let mut params = json!({"threadId":id,"input":self.request.codex_input(),
+        let mut params = json!({"threadId":id,"input":self.request.content().codex_input(),
                             "approvalPolicy":policy,"sandboxPolicy":sandbox,"approvalsReviewer":reviewer});
         if let Some(effort) = &self.request.settings.effort {
             params["effort"] = effort.clone().into();
@@ -158,9 +181,6 @@ impl Protocol {
         }
         if self.request.settings.plan {
             params["sandboxPolicy"] = json!({"type":"readOnly"});
-            if self.request.settings.operator || self.request.settings.orchestrator {
-                params["sandboxPolicy"]["networkAccess"] = true.into();
-            }
             params["approvalPolicy"] = "never".into();
         }
         if let Some(model) = self
@@ -174,7 +194,8 @@ impl Protocol {
         if let Some(model) = &self.request.model {
             params["model"] = model.clone().into();
         }
-        write_json(stdin, json!({"id":3,"method":"turn/start","params":params}))?;
+        self.opening_prompt =
+            Some(json!({"id":self.codex_thread_rpc+1,"method":"turn/start","params":params}));
 
         self.codex_message(v, events, stdin)
     }
@@ -187,6 +208,17 @@ impl Protocol {
     ) -> Result<DecodedFrame, String> {
         let p = &v["params"];
         match v["method"].as_str().unwrap_or("") {
+            "turn/plan/updated" => {
+                let turn = p["turnId"]
+                    .as_str()
+                    .or(self.active_turn.as_deref())
+                    .unwrap_or("turn");
+                let mut plan = ToolCall::new(&format!("plan:{turn}"), "update_plan");
+                plan.state = ToolState::Completed;
+                plan.output = p["plan"].to_string();
+                plan.bound_output();
+                events.push(Event::Tool(Box::new(plan)));
+            }
             "thread/tokenUsage/updated" => {
                 self.codex_usage(p, &mut events);
             }
@@ -353,7 +385,7 @@ impl Protocol {
                 .filter(|tool| tool.state == ToolState::Running)
             {
                 tool.state = ToolState::Cancelled;
-                events.push(Event::Tool(tool.clone()));
+                events.push(Event::Tool(Box::new(tool.clone())));
             }
         }
         events.push(Event::Done);
@@ -378,11 +410,19 @@ impl Protocol {
         }
         if !matches!(
             name,
-            "commandExecution" | "fileChange" | "mcpToolCall" | "webSearch" | "dynamicToolCall"
+            "commandExecution"
+                | "fileChange"
+                | "mcpToolCall"
+                | "webSearch"
+                | "dynamicToolCall"
+                | "collabAgentToolCall"
+                | "subAgentActivity"
         ) {
             return;
         }
-        let id = item["id"].as_str().unwrap_or("");
+        let Some(id) = item["id"].as_str() else {
+            return;
+        };
         let tool = self
             .tools
             .entry(id.into())
@@ -400,7 +440,7 @@ impl Protocol {
             .or_else(|| item["output"].as_str())
         {
             tool.output = output.to_owned();
-        } else if let Some(result) = item.get("result") {
+        } else if let Some(result) = item.get("result").or_else(|| item.get("agentsStates")) {
             tool.output = serde_json::to_string_pretty(result).unwrap_or_default();
         }
         tool.bound_output();
@@ -417,27 +457,14 @@ impl Protocol {
         if item["exitCode"].as_i64().is_some_and(|code| code != 0) {
             tool.state = ToolState::Failed;
         }
-        events.push(Event::Tool(tool.clone()));
+        events.push(Event::Tool(Box::new(tool.clone())));
     }
 
     fn codex_tool_input(tool: &mut ToolCall, item: &Value, name: &str) {
-        let previous_input = tool.input.clone();
-        tool.input = item["command"]
-            .as_str()
-            .or_else(|| item["query"].as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                serde_json::to_string_pretty(
-                    item.get("arguments")
-                        .or_else(|| item.get("changes"))
-                        .unwrap_or(&Value::Null),
-                )
-                .unwrap_or_default()
-            });
         if name == "commandExecution" {
             // Keep argv and parsed provider metadata intact. Presentation unwraps
             // recognized launchers without changing the recorded execution.
-            let previous = serde_json::from_str::<Value>(&previous_input).ok();
+            let previous = serde_json::from_str::<Value>(&tool.input).ok();
             let mut input = previous
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
@@ -455,25 +482,34 @@ impl Protocol {
                 }
             }
             tool.input = input.to_string();
-        }
-        if let Some(changes) = item["changes"].as_array().filter(|_| name == "fileChange") {
-            let mut input = json!({"path": changes.first().and_then(|c| c["path"].as_str()).unwrap_or("Files")});
-            if changes.len() > 1 {
-                // The caption names the first file; this keeps the rest.
-                input["paths"] = changes.iter().filter_map(|c| c["path"].as_str()).collect();
+        } else if name == "fileChange" {
+            // File activity only needs the affected paths. Avoid serializing the
+            // provider's copy of every edited file into the transcript.
+            let paths: Vec<_> = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|change| change["path"].as_str())
+                .collect();
+            let mut input = json!({"path": paths.first().copied().unwrap_or("Files")});
+            if paths.len() > 1 {
+                input["paths"] = json!(paths);
             }
             tool.input = input.to_string();
-            tool.output = changes
-                .iter()
-                .map(|c| {
-                    format!(
-                        "{}\n{}",
-                        c["path"].as_str().unwrap_or(""),
-                        c["diff"].as_str().unwrap_or("")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+        } else if matches!(name, "collabAgentToolCall" | "subAgentActivity") {
+            tool.input = item["description"]
+                .as_str()
+                .or_else(|| item["prompt"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+        } else {
+            tool.input = item["command"]
+                .as_str()
+                .or_else(|| item["query"].as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    serde_json::to_string_pretty(&item["arguments"]).unwrap_or_default()
+                });
         }
     }
 }

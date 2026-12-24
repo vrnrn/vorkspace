@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+use crate::shell_env::OPERATOR_ENV;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
@@ -19,41 +21,17 @@ use std::{
 // same signatures. Keep explanatory help separate from the action catalog.
 const ACTIONS: &str = r#"models.list {}
 bots.list {}
-bots.read {bot,before?,limit?,maxChars?}
-bots.historyStatus {bot}
-bots.recoverHistory {bot,expectedHistory,confirmStopped}
-bots.send {to,message,expectReply?}
-bots.configure {compactionMode}
-sessions.list {project?}
-sessions.read {sessionId,project?,before?,limit?,maxChars?}
-sessions.start {prompt,project?,harness?,model?,modelSettings?,runtimeMode?,title?,draft?,reveal?,workspaceMode?,worktreeBase?,worktreeCwd?,notifyOnComplete?,placement?,besideSessionId?}
-sessions.send {sessionId,prompt,project?,notifyOnComplete?}
-sessions.draft {sessionId,prompt,project?}
-sessions.stop {sessionId,project?}
-sessions.archive {sessionId,project?}
-sessions.delete {sessionId,project?}
+bots.send {to,message}
 workspace.list {project?}
-workspace.open {kind,sessionId?,noteId?,bot?,document?,path?,placement?,targetPaneId?,project?}
+workspace.open {kind,bot?,document?,path?,placement?,targetPaneId?,project?}
 workspace.focus {paneId,project?}
-workspace.close {paneId,confirmRunning?,expectedProcess?,project?}
+workspace.close {paneId,project?}
 workspace.move {paneId?,tabId?,targetPaneId,edge,project?}
 workspace.detach {paneId,index?,project?}
 workspace.reorder {tabId,index,project?}
 workspace.resize {tabId,sashPath,index,ratio,project?}
-worktrees.list {project?}
-worktrees.create {branch,base?,existing?,project?}
-worktrees.remove {path,project?}
 folders.list {project?}
 folders.move {sessionId,folderId?,newFolderName?,project?}
-notes.list {project?,limit?,offset?}
-notes.read {id?,noteId?,project?}
-notes.write {id?,noteId?,title,body,tags?,project?}
-minions.hire {name,role,specialties?,project?}
-minions.fire {minion}
-minions.list {}
-minions.retry {minion,messageId}
-minions.discard {minion,messageId}
-minions.spawn {prompt,name?,role?,specialties?,project?,harness?,model?}
 artifacts.list {kind?,limit?,offset?}
 artifacts.read {id}
 artifacts.write {id?,kind,title,body,summary?}
@@ -69,41 +47,24 @@ habits.add {name,instructions,schedule:{kind,time?,minute?,dayOfWeek?}}
 habits.update {id,name?,instructions?,schedule?,enabled?}
 habits.run {id}
 habits.remove {id}
-chat.card {type:"session",sessionId,note?} / {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
+chat.card {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
 "#;
 
-const COMMAND_NOTES: &str = "The CLI returns {ok,result,requestId}. Retry uncertain mutations with the same request ID. Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.";
+const COMMAND_NOTES: &str = "The CLI returns {ok,result,requestId}. Reuse the request ID to check a previous action. Never replay an unconfirmed action. Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.";
 
 fn help() -> String {
     format!(
-        "vorkspace app access\nUsage: vorkspace-gpui app ACTION --json '{{...}}' [--request-id ID]\nPass --input FILE or --input - to read a JSON object instead.\nActions:\n{ACTIONS}\n\
-         Peer replies arrive in the sender's conversation after the recipient finishes. End your turn to allow queued replies to run.\n\
-         bots.configure changes only the calling Bot's context policy for subsequent turns. compactionMode is sessionRollover (the default fresh session at 80%) or native (provider compaction). Minions cannot change this setting.\n\
-         bots.historyStatus checks an accessible peer Bot's native transcript. After the user confirms its external CLI has stopped, bots.recoverHistory accepts the returned expectedHistory and confirmStopped:true to release that unfinished turn. It preserves the session and never resends input. New native writes invalidate the token. Minions cannot recover another Bot.\n\
-         worktrees.list reports dirty, merged, unpublishedCommits, sessions and removable for each worktree. worktrees.remove refuses uncommitted or unique work, ignored files tools can't regenerate, open terminals and unarchived sessions. A merged branch goes with it.\n\
-         Workspace pane IDs from workspace.list are valid only in the caller's project. Open kinds: session, notes, note, bot, botDocument, terminal, search, automations, file. Split with placement right/down and targetPaneId; move one pane with paneId or an entire tab layout with tabId, plus targetPaneId and edge left/right/top/bottom. Reorder a standalone tab with tabId and index. Resize uses a listed sashPath/index and normalized ratio. Closing a running terminal first returns a confirmation-required error; repeat with a new request ID, confirmRunning:true and the listed expectedProcess. Notes list returns both legacy numeric id and native string noteId; use either for notes.read/write, but use noteId to target an exact native note.\n\
-         Minions are persistent team members. Reuse bots.send/bots.read for work; users cannot message Minions. minions.spawn is compatibility hire plus an initial peer task.\n\
+        "vorkspace app access\nUsage: vorkspace-desktop app ACTION --json '{{...}}' [--request-id ID]\nPass --input FILE or --input - to read a JSON object instead.\nActions:\n{ACTIONS}\n\
+         bots.send delivers directly to the recipient CLI and returns its delivery result. If delivery fails or is unconfirmed, report it and do not retry automatically.\n\
+         Workspace actions apply to the caller's assigned project. Open kinds are bot, botDocument, search and file. Split with placement right/down and targetPaneId. Move a pane or tab with targetPaneId and edge. Resize with the listed sashPath/index and a normalized ratio.\n\
          {COMMAND_NOTES}\n"
     )
 }
 
-pub(super) fn command_reference(minion: bool, minions_enabled: bool) -> String {
-    let mut reference = String::from(
-        "Use this reference directly. A question mark marks an optional JSON field. Pass --input FILE or --input - for larger JSON.\nAvailable app actions:\n",
-    );
-    for line in ACTIONS.lines() {
-        let action = line.split_once(' ').expect("action followed by fields").0;
-        if minion && !super::api::minion_allowed(action)
-            || !minions_enabled && action.starts_with("minions.")
-        {
-            continue;
-        }
-        reference.push_str(line);
-        reference.push('\n');
-    }
-    reference.push_str(COMMAND_NOTES);
-    reference.push_str("\nFor a requested copy of your saved files, soul.read {} returns SOUL.md in result.text. memory.read {} returns MEMORY.md in result.text. Use memory.read with each listed topic name for memory/<topic>.md, and with topic archive for memory/archive.md. A null text means the file is absent.");
-    reference
+pub(super) fn command_reference() -> String {
+    format!(
+        "Operator is built in. For external services, discover the MCP tools and resources your provider exposes. Respect project scope and required approvals. In a read-only or planning turn, use only read actions. If a required tool is missing or denied, report which action is blocked and what access is needed.\nA question mark marks an optional JSON field. Pass --input FILE or --input - for larger JSON.\nAvailable app actions:\n{ACTIONS}{COMMAND_NOTES}\nFor a requested copy of your saved files, soul.read {{}} returns SOUL.md in result.text. memory.read {{}} returns MEMORY.md in result.text. Use memory.read with each listed topic name for memory/<topic>.md, and with topic archive for memory/archive.md. A null text means the file is absent."
+    )
 }
 
 #[derive(Serialize, Deserialize)]
@@ -115,6 +76,9 @@ struct Wire {
     input: Value,
 }
 pub struct Call {
+    pub run_id: Option<String>,
+    /// Forwarding limit metadata supplied by the runner.
+    pub peer_hop: u8,
     pub session: i64,
     pub request_id: String,
     pub action: String,
@@ -162,7 +126,7 @@ impl Server {
                             std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
                         ) =>
                     {
-                        continue
+                        continue;
                     }
                     Err(_) => break,
                 }
@@ -178,10 +142,11 @@ impl Server {
         ))
     }
     pub fn environment(&self, session: i64) -> HashMap<String, String> {
+        let [endpoint, credential, owner] = OPERATOR_ENV;
         HashMap::from([
-            ("VORKSPACE_APP_ENDPOINT".into(), self.endpoint.clone()),
-            ("VORKSPACE_APP_TOKEN".into(), token(&self.secret, session)),
-            ("VORKSPACE_APP_SESSION".into(), session.to_string()),
+            (endpoint.into(), self.endpoint.clone()),
+            (credential.into(), token(&self.secret, session)),
+            (owner.into(), session.to_string()),
         ])
     }
 }
@@ -257,6 +222,8 @@ fn serve(
     let (reply, result) = mpsc::channel();
     let request_id = wire.request_id;
     tx.send_blocking(Call {
+        run_id: None,
+        peer_hop: 0,
         session: wire.session,
         request_id: request_id.clone(),
         action: wire.action,
@@ -268,7 +235,7 @@ fn serve(
         Ok(Ok(value)) => json!({"ok":true,"result":value,"requestId":request_id}),
         Ok(Err(error)) => json!({"ok":false,"error":error,"requestId":request_id}),
         Err(_) => {
-            json!({"ok":false,"error":"App request timed out; retry using the same request ID","requestId":request_id})
+            json!({"ok":false,"error":"App request timed out. Delivery is unconfirmed. Do not resend.","requestId":request_id})
         }
     };
     writeln!(stream, "{response}").map_err(|e| e.to_string())
@@ -300,9 +267,6 @@ pub fn client(args: &[String]) -> Result<Value, String> {
                 };
             }
             "--request-id" => request_id = args.next().ok_or("--request-id needs an ID")?.clone(),
-            json if json.starts_with('{') => {
-                input = serde_json::from_str(json).map_err(|e| e.to_string())?
-            }
             _ => return Err(format!("Unknown app argument: {arg}")),
         }
     }
@@ -369,9 +333,7 @@ mod capability_tests {
     fn bot_reference_and_offline_help_share_valid_actions() {
         let result = client(&["help".into()]).unwrap();
         let help = result["help"].as_str().unwrap();
-        let bot = command_reference(false, true);
-        let minion = command_reference(true, true);
-        let disabled = command_reference(false, false);
+        let bot = command_reference();
         let mut seen = std::collections::HashSet::new();
         for line in ACTIONS.lines() {
             let (action, _) = line.split_once(' ').unwrap();
@@ -386,16 +348,6 @@ mod capability_tests {
             );
             assert!(help.lines().any(|candidate| candidate == line), "{action}");
             assert!(bot.lines().any(|candidate| candidate == line), "{action}");
-            assert_eq!(
-                minion.lines().any(|candidate| candidate == line),
-                super::super::api::minion_allowed(action),
-                "{action}"
-            );
-            assert_eq!(
-                disabled.lines().any(|candidate| candidate == line),
-                !action.starts_with("minions."),
-                "{action}"
-            );
         }
     }
 

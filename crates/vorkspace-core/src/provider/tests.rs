@@ -1,28 +1,25 @@
 use super::*;
 #[test]
-fn unsupported_history_never_resolves_or_starts_a_provider() {
-    for id in [
-        "cursor", "grok", "opencode", "fx", "hermes", "devin", "unknown",
-    ] {
-        let kind = Kind::from_id(id);
-        assert!(resolve(kind).is_none());
-        assert!(resolve_auto(kind).is_none());
-        let error = run(
-            Request {
-                kind,
-                binary: "must-not-run".into(),
-                cwd: "/missing-historical-project".into(),
-                prompt: "Continue".into(),
-                provider_id: Some("preserved-thread".into()),
-                model: Some("preserved-model".into()),
-                settings: Default::default(),
-            },
-            Arc::new(AtomicBool::new(false)),
-            |_| panic!("unsupported history must fail before publishing provider events"),
-        )
-        .unwrap_err();
-        assert!(error.contains("no longer supported"), "{error}");
-    }
+fn invalid_provider_never_resolves_or_starts_a_cli() {
+    let id = "unknown";
+    let kind = Kind::from_id(id);
+    assert!(resolve(kind).is_none());
+    assert!(resolve_auto(kind).is_none());
+    let error = run(
+        Request {
+            kind,
+            binary: "must-not-run".into(),
+            cwd: "/missing-project".into(),
+            prompt: "Continue".into(),
+            provider_id: Some("preserved-thread".into()),
+            model: Some("preserved-model".into()),
+            settings: Default::default(),
+        },
+        Arc::new(AtomicBool::new(false)),
+        |_| panic!("invalid provider must fail before publishing provider events"),
+    )
+    .unwrap_err();
+    assert!(error.contains("Unknown provider"), "{error}");
 }
 fn protocol(kind: Kind) -> Protocol {
     Protocol::new(Request {
@@ -34,6 +31,33 @@ fn protocol(kind: Kind) -> Protocol {
         model: None,
         settings: Default::default(),
     })
+}
+#[test]
+fn only_interactive_bots_receive_operator_credentials() {
+    let mut p = protocol(Kind::Codex);
+    for key in crate::shell_env::OPERATOR_ENV {
+        p.request
+            .settings
+            .environment
+            .insert(key.into(), "scoped".into());
+    }
+    let verify = |p: &Protocol, interactive, expected| {
+        let mut command = Command::new("unused");
+        command.env("VORKSPACE_APP_TOKEN", "ambient");
+        p.request.apply_environment(&mut command, interactive);
+        for key in crate::shell_env::OPERATOR_ENV {
+            let (_, value) = command.get_envs().find(|(k, _)| *k == key).unwrap();
+            assert_eq!(value.and_then(|s| s.to_str()), expected);
+        }
+    };
+    verify(&p, true, None);
+    p.request.settings.bot = Some(crate::agent::BotContext {
+        bot: crate::bot::Roster::default().draft(vec![]),
+        root: "/bot".into(),
+        executable: "/vorkspace".into(),
+    });
+    verify(&p, false, None);
+    verify(&p, true, Some("scoped"));
 }
 #[test]
 fn codex_compaction_rejects_missing_or_different_threads_before_provider_input() {
@@ -165,7 +189,7 @@ fn approvals_wait_for_a_decision_and_keep_the_requested_input() {
         out.is_empty(),
         "never answer an approval before a native decision"
     );
-    codex
+    let resolved = codex
         .respond(
             Control {
                 id: approval.id.clone(),
@@ -174,6 +198,7 @@ fn approvals_wait_for_a_decision_and_keep_the_requested_input() {
             &mut out,
         )
         .unwrap();
+    assert_eq!(resolved, Some(Event::ApprovalResolved(approval.id.clone())));
     let response: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(response["id"], "permission-1");
     assert_eq!(response["result"]["decision"], "decline");
@@ -185,7 +210,7 @@ fn approvals_wait_for_a_decision_and_keep_the_requested_input() {
         panic!("expected an approval")
     };
     assert!(out.is_empty());
-    claude
+    let resolved = claude
         .respond(
             Control {
                 id: approval.id.clone(),
@@ -194,6 +219,7 @@ fn approvals_wait_for_a_decision_and_keep_the_requested_input() {
             &mut out,
         )
         .unwrap();
+    assert_eq!(resolved, Some(Event::ApprovalResolved(approval.id.clone())));
     let response: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(response["response"]["request_id"], "permission-2");
     assert_eq!(response["response"]["response"]["behavior"], "allow");

@@ -76,11 +76,6 @@ impl Pressure {
             self.reasons = reasons;
         }
     }
-    /// A hidden window's timers stall by design; start counting afresh.
-    pub fn pause(&mut self) {
-        self.high = 0;
-        self.low = 0;
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,8 +83,8 @@ pub struct OwnedProcess {
     pub pid: u32,
     pub identity: String,
     pub session: i64,
-    pub turn: Option<TurnToken>,
-    pub command: String,
+    pub turn: TurnToken,
+    pub name: String,
     pub cpu_percent: Option<f64>,
     pub memory_bytes: Option<u64>,
     /// The provider process itself, rather than a tool it started.
@@ -106,7 +101,7 @@ pub struct ProcessSnapshot {
 struct Process {
     pid: u32,
     parent: u32,
-    command: String,
+    name: String,
     cpu: f64,
     memory: u64,
 }
@@ -114,11 +109,10 @@ struct Process {
 /// Kernel process birth time prevents PID reuse from authorizing a stop.
 pub use crate::process::identity;
 
-/// System CPU since the previous call, and the kernel's memory pressure level.
-pub fn usage() -> Usage {
+/// System CPU since the caller's previous sample, and current kernel memory pressure.
+pub fn usage(previous: &mut Option<[u32; 4]>) -> Usage {
     unsafe {
-        use std::sync::{Mutex, OnceLock};
-        static CPU: Mutex<Option<[u32; 4]>> = Mutex::new(None);
+        use std::sync::OnceLock;
         static HOST: OnceLock<u32> = OnceLock::new();
         let host = *HOST.get_or_init(|| mach_host_self());
         let mut ticks = [0u32; 4];
@@ -131,7 +125,6 @@ pub fn usage() -> Usage {
             &mut count,
         ) == 0
         {
-            let mut previous = CPU.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(before) = *previous {
                 let delta: [u64; 4] =
                     std::array::from_fn(|i| u64::from(ticks[i].wrapping_sub(before[i])));
@@ -161,7 +154,8 @@ pub fn usage() -> Usage {
 fn process_snapshot() -> Result<HashMap<u32, Process>, String> {
     let output = Command::new("/bin/ps")
         .env("LC_ALL", "C")
-        .args(["-axww", "-o", "pid=,ppid=,%cpu=,rss=,command="])
+        // Ask macOS for executable names only. Arguments can contain prompts or credentials.
+        .args(["-axc", "-o", "pid=,ppid=,%cpu=,rss=,comm="])
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
@@ -181,7 +175,7 @@ fn parse_process(line: &str) -> Option<Process> {
         parent: fields.next()?.parse().ok()?,
         cpu: fields.next()?.parse().ok()?,
         memory: fields.next()?.parse::<u64>().ok()?.saturating_mul(1024),
-        command: fields.collect::<Vec<_>>().join(" "),
+        name: fields.collect::<Vec<_>>().join(" "),
     })
 }
 
@@ -200,17 +194,18 @@ fn owner<'a>(pid: u32, processes: &HashMap<u32, Process>, roots: &'a [Agent]) ->
     None
 }
 
-fn verified_roots() -> Vec<Agent> {
+fn verified_roots(remote: Vec<Agent>) -> Vec<Agent> {
     process::agents()
         .into_iter()
+        .chain(remote)
         .filter(|root| root.identity.is_some() && identity(root.pid) == root.identity)
         .collect()
 }
 
 /// Every live provider process and its observed descendants, busiest first.
 /// Verified provider roots remain controllable if usage enumeration fails. Blocking.
-pub fn processes() -> ProcessSnapshot {
-    let roots = verified_roots();
+pub fn processes(remote: Vec<Agent>) -> ProcessSnapshot {
+    let roots = verified_roots(remote);
     if roots.is_empty() {
         return ProcessSnapshot::default();
     }
@@ -235,7 +230,7 @@ fn observe_processes(
                         identity: root.identity.clone()?,
                         session: root.session,
                         turn: root.turn.clone(),
-                        command: "Provider process".into(),
+                        name: "Provider process".into(),
                         cpu_percent: None,
                         memory_bytes: None,
                         agent: true,
@@ -261,7 +256,7 @@ fn owned(
                 identity: identity(process.pid)?,
                 session: root.session,
                 turn: root.turn.clone(),
-                command: process.command.clone(),
+                name: process.name.clone(),
                 cpu_percent: Some(process.cpu),
                 memory_bytes: Some(process.memory),
                 agent: process.pid == root.pid,
@@ -289,7 +284,7 @@ fn validate_tool<'a>(
         return Err("The owning agent has exited or changed".into());
     }
     if root.pid == pid {
-        return Err("Use Stop agent for the agent process".into());
+        return Err("Use the session’s Stop button for the agent process".into());
     }
     if identity(pid).as_deref() != Some(stamp) {
         return Err("This process has exited or changed; refresh the list".into());
@@ -330,21 +325,41 @@ fn live_descendant(pid: u32, ancestor: u32, stamp: &str) -> bool {
 
 /// Called only by the user's Stop action for a build or tool, never by
 /// pressure detection. The agent keeps running. Blocking.
-pub fn stop_tool(pid: u32, stamp: &str) -> Result<(), String> {
-    stop_tool_in(pid, stamp, &verified_roots())
+pub fn stop_tool(pid: u32, stamp: &str, turn: &process::TurnToken) -> Result<(), String> {
+    let roots: Vec<_> = process::agents()
+        .into_iter()
+        .filter(|root| &root.turn == turn)
+        .collect();
+    if roots.is_empty() {
+        return Err("This turn has already ended.".into());
+    }
+    let processes = process_snapshot()?;
+    let root = validate_tool(pid, stamp, &processes, &roots)?;
+    let targets = subtree_targets(pid, stamp, &processes);
+    process::with_agent(root, || {
+        if !live_descendant(pid, root.pid, root.identity.as_deref().unwrap_or_default()) {
+            return Err("This process is no longer owned by vorkspace".into());
+        }
+        process::signal_verified(&targets, libc::SIGTERM);
+        Ok(targets)
+    })
+    .unwrap_or_else(|| Err("This turn has already ended.".into()))
+    .map(escalate_tool_stop)
 }
 
-fn stop_tool_in(pid: u32, stamp: &str, roots: &[Agent]) -> Result<(), String> {
-    let processes = process_snapshot()?;
-    let root = validate_tool(pid, stamp, &processes, roots)?;
+pub(crate) fn descendant_targets(pid: u32, stamp: &str) -> Result<Vec<(u32, String)>, String> {
+    let snapshot = process_snapshot()?;
+    let mut targets = subtree_targets(pid, stamp, &snapshot);
+    targets.retain(|(candidate, _)| *candidate != pid);
+    Ok(targets)
+}
+
+fn subtree_targets(pid: u32, stamp: &str, processes: &HashMap<u32, Process>) -> Vec<(u32, String)> {
     let mut subtree = HashSet::from([pid]);
     loop {
         let before = subtree.len();
         for process in processes.values() {
-            if subtree.contains(&process.parent)
-                && owner(process.pid, &processes, roots).is_some_and(|entry| entry.pid == root.pid)
-                && process.pid != root.pid
-            {
+            if subtree.contains(&process.parent) {
                 subtree.insert(process.pid);
             }
         }
@@ -352,7 +367,7 @@ fn stop_tool_in(pid: u32, stamp: &str, roots: &[Agent]) -> Result<(), String> {
             break;
         }
     }
-    let targets: Vec<_> = subtree
+    subtree
         .into_iter()
         .filter_map(|candidate| {
             let birth = identity(candidate)?;
@@ -363,31 +378,19 @@ fn stop_tool_in(pid: u32, stamp: &str, roots: &[Agent]) -> Result<(), String> {
             }
             Some((candidate, birth))
         })
-        .collect();
-    for (pid, stamp) in &targets {
-        if identity(*pid).as_ref() == Some(stamp) {
-            unsafe {
-                libc::kill(*pid as i32, libc::SIGTERM);
-            }
-        }
-    }
+        .collect()
+}
+
+fn escalate_tool_stop(targets: Vec<(u32, String)>) {
     // Escalation belongs to this explicit stop request; recheck birth times.
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2));
-        for (pid, stamp) in targets {
-            if identity(pid).as_ref() == Some(&stamp) {
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGKILL);
-                }
-            }
-        }
-    });
-    Ok(())
+    std::thread::sleep(Duration::from_secs(2));
+    process::signal_verified(&targets, libc::SIGKILL);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{atomic::AtomicBool, Arc};
 
     fn high() -> Sample {
         Sample {
@@ -438,8 +441,8 @@ mod tests {
     fn ancestry_never_includes_unrelated_or_ancestor_processes() {
         let rows = [
             "10 1 0.0 100 agent",
-            "11 10 120.0 2048 cargo build",
-            "12 11 100.0 4096 rustc module.rs",
+            "11 10 120.0 2048 cargo",
+            "12 11 100.0 4096 rustc",
             "20 1 10.0 100 unrelated",
         ];
         let processes = rows
@@ -449,7 +452,7 @@ mod tests {
             .collect();
         let roots = [Agent {
             session: 7,
-            turn: None,
+            turn: (&Arc::new(AtomicBool::new(false))).into(),
             pid: 10,
             identity: Some("10:1:1".into()),
         }];
@@ -467,12 +470,11 @@ mod tests {
 
     #[test]
     fn usage_failure_preserves_verified_turn_controls_without_fabricated_statistics() {
-        use std::sync::{atomic::AtomicBool, Arc};
         let cancel = Arc::new(AtomicBool::new(false));
         let pid = std::process::id();
         let root = Agent {
             session: 42,
-            turn: Some((&cancel).into()),
+            turn: (&cancel).into(),
             pid,
             identity: identity(pid),
         };
@@ -484,7 +486,7 @@ mod tests {
             assert_eq!(process.pid, pid);
             assert_eq!(Some(&process.identity), root.identity.as_ref());
             assert_eq!(process.session, 42);
-            assert!(process.turn.as_ref().unwrap().matches(&cancel));
+            assert!(process.turn.matches(&cancel));
             assert!(process.agent);
             assert_eq!(process.cpu_percent, None);
             assert_eq!(process.memory_bytes, None);
@@ -512,7 +514,7 @@ mod tests {
         let root_pid = std::process::id();
         let root = Agent {
             session: 1,
-            turn: None,
+            turn: (&Arc::new(AtomicBool::new(false))).into(),
             pid: root_pid,
             identity: identity(root_pid),
         };
@@ -520,9 +522,21 @@ mod tests {
         let mut sibling = Child(Command::new("/bin/sleep").arg("30").spawn().unwrap());
         let pid = tool.0.id();
         let stamp = identity(pid).unwrap();
-        assert!(stop_tool_in(pid, "stale identity", std::slice::from_ref(&root)).is_err());
+        let processes = process_snapshot().unwrap();
+        assert_eq!(
+            processes[&pid].name, "sleep",
+            "omit command paths and arguments"
+        );
+        assert!(validate_tool(
+            pid,
+            "stale identity",
+            &processes,
+            std::slice::from_ref(&root)
+        )
+        .is_err());
         assert!(tool.0.try_wait().unwrap().is_none());
-        stop_tool_in(pid, &stamp, std::slice::from_ref(&root)).unwrap();
+        validate_tool(pid, &stamp, &processes, std::slice::from_ref(&root)).unwrap();
+        process::signal_verified(&subtree_targets(pid, &stamp, &processes), libc::SIGTERM);
         let deadline = Instant::now() + Duration::from_secs(3);
         while tool.0.try_wait().unwrap().is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -534,7 +548,6 @@ mod tests {
 
     #[test]
     fn owned_children_are_listed_under_their_exact_turn_even_when_the_pid_stays_warm() {
-        use std::sync::{atomic::AtomicBool, Arc};
         let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
         let before = Arc::new(AtomicBool::new(false));
         let after = Arc::new(AtomicBool::new(false));
@@ -542,16 +555,15 @@ mod tests {
         let agents = process::agents();
         let mine = agents.iter().find(|a| a.pid == child.id()).unwrap();
         assert_eq!(mine.session, 42);
-        let prior = mine.turn.as_ref().unwrap();
-        assert!(prior.matches(&before));
-        process::mark_idle(child.id(), true);
+        assert!(mine.turn.matches(&before));
+        registration.mark_idle(true);
         assert!(process::agents().iter().all(|a| a.pid != child.id()));
-        process::owned_turn(42, &after, || process::mark_idle(child.id(), false));
+        process::owned_turn(42, &after, || registration.mark_idle(false));
         let agents = process::agents();
         let successor = agents.iter().find(|a| a.pid == child.id()).unwrap();
         assert_eq!(mine.identity, successor.identity);
         assert_ne!(mine.turn, successor.turn);
-        assert!(successor.turn.as_ref().unwrap().matches(&after));
+        assert!(successor.turn.matches(&after));
         drop(registration);
         assert!(process::agents().iter().all(|a| a.pid != child.id()));
         let _ = child.kill();

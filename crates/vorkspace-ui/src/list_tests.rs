@@ -1,9 +1,8 @@
-use gpui::{
-    Context, ListAlignment, ListOffset, ListSizingBehavior, ListState, Pixels, Render, ScrollDelta,
-    ScrollWheelEvent, TestAppContext, TouchPhase, UniformListScrollHandle, VisualTestContext,
-    Window, div, list, point, prelude::*, px, uniform_list,
+use std::{cell::RefCell, rc::Rc};
+use vorkui::{
+    Context, ListAlignment, ListOffset, ListState, Pixels, Render, ScrollDelta, ScrollWheelEvent,
+    VisualTestContext, Window, div, list, point, prelude::*, px,
 };
-use std::{cell::RefCell, ops::Range, rc::Rc};
 
 struct VariableRows {
     state: ListState,
@@ -23,19 +22,18 @@ impl Render for VariableRows {
     }
 }
 
-#[gpui::test]
-fn list_preserves_a_remeasured_anchor_across_prepend_and_reports_the_applied_wheel(
-    cx: &mut TestAppContext,
-) {
+#[test]
+fn list_preserves_a_remeasured_anchor_across_prepend_and_reports_the_applied_wheel() {
+    let cx = &mut vorkui::TestAppContext::new();
     let state = ListState::new(20, ListAlignment::Top, px(200.));
-    let event = Rc::new(RefCell::new(None::<Range<usize>>));
+    let event = Rc::new(RefCell::new(None::<usize>));
     state.set_scroll_handler({
         let event = event.clone();
-        move |scrolled, _, _| *event.borrow_mut() = Some(scrolled.visible_range.clone())
+        move |scrolled, _, _| *event.borrow_mut() = Some(scrolled.item_ix)
     });
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
-            cx.new(|_| VariableRows {
+            cx.new_entity(|_| VariableRows {
                 state: state.clone(),
                 height: px(50.),
             })
@@ -56,7 +54,7 @@ fn list_preserves_a_remeasured_anchor_across_prepend_and_reports_the_applied_whe
     assert_eq!(state.bounds_for_item(3).unwrap().size.height, px(50.));
     window
         .update(visual, |view, _, cx| {
-            state.remeasure();
+            state.remeasure_items(0..state.item_count());
             state.splice(0..0, 1);
             view.height = px(100.);
             cx.notify();
@@ -69,76 +67,50 @@ fn list_preserves_a_remeasured_anchor_across_prepend_and_reports_the_applied_whe
         position: point(px(30.), px(60.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(-110.))),
         modifiers: Default::default(),
-        touch_phase: TouchPhase::Moved,
     });
     let applied = state.logical_scroll_top();
     assert_eq!(applied.item_ix, 5);
-    assert_eq!(event.borrow().as_ref().unwrap().start, applied.item_ix);
+    assert_eq!(event.borrow().unwrap(), applied.item_ix);
 }
 
 struct UniformRows {
-    handle: UniformListScrollHandle,
-    count: usize,
-    sizing: ListSizingBehavior,
-    frame_measures: Rc<RefCell<Vec<usize>>>,
+    state: ListState,
+    requested: Rc<RefCell<Vec<usize>>>,
 }
-
 impl Render for UniformRows {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.frame_measures.borrow_mut().push(0);
-        let measures = self.frame_measures.clone();
+        let requested = self.requested.clone();
+        requested.borrow_mut().clear();
         div().size_full().child(
-            uniform_list("uniform-fixture", self.count, move |range, _, _| {
-                if range == (12..13) {
-                    *measures.borrow_mut().last_mut().unwrap() += 1;
-                }
-                range
-                    .map(|ix| div().h(px(28.)).child(ix.to_string()))
-                    .collect()
+            list(self.state.clone(), move |ix, _, _| {
+                requested.borrow_mut().push(ix);
+                div().h(px(28.)).child(ix.to_string())
             })
-            .with_sizing_behavior(self.sizing)
-            .with_width_from_item(Some(12))
-            .track_scroll(&self.handle)
-            .y_flipped(true)
             .w(px(240.))
             .h(px(96.)),
         )
     }
 }
-
-#[gpui::test]
-fn uniform_list_measures_once_and_keeps_its_visual_bottom_when_flipped(cx: &mut TestAppContext) {
-    for sizing in [ListSizingBehavior::Auto, ListSizingBehavior::Infer] {
-        let handle = UniformListScrollHandle::new();
-        let measures = Rc::new(RefCell::new(Vec::new()));
-        let window = cx.update(|cx| {
-            cx.open_window(Default::default(), |_, cx| {
-                cx.new(|_| UniformRows {
-                    handle: handle.clone(),
-                    count: 20,
-                    sizing,
-                    frame_measures: measures.clone(),
-                })
-            })
-            .unwrap()
-        });
-        let visual = &mut VisualTestContext::from_window(window.into(), cx);
-        window
-            .update(visual, |_, _, cx| {
-                handle.scroll_to_bottom();
-                cx.notify();
-            })
-            .unwrap();
-        visual.refresh().unwrap();
-        assert_eq!(measures.borrow().last(), Some(&1));
-        assert_eq!(handle.is_scrolled_to_end(), Some(true));
-        window
-            .update(visual, |view, _, cx| {
-                view.count = 1;
-                cx.notify();
-            })
-            .unwrap();
-        visual.refresh().unwrap();
-        assert_eq!(handle.0.borrow().base_handle.offset().y, px(0.));
-    }
+#[test]
+fn uniform_rows_visit_only_the_last_page_and_clamp_when_the_list_shrinks() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let requested = Rc::new(RefCell::new(vec![]));
+    let state = ListState::uniform(100_000, px(28.));
+    state.follow_tail();
+    let (view, mut visual) = cx.add_window_view(|_, _| UniformRows {
+        state: state.clone(),
+        requested: requested.clone(),
+    });
+    assert_eq!(&*requested.borrow(), &[99_999, 99_998, 99_997, 99_996]);
+    assert_eq!(
+        state.bounds_for_item(99_999).unwrap().bottom(),
+        state.viewport_bounds().bottom()
+    );
+    view.update(&mut visual, |view, cx| {
+        view.state.reset_with_uniform_height(1, px(28.));
+        cx.notify();
+    });
+    visual.refresh().unwrap();
+    assert_eq!(state.scroll_offset(), px(0.));
+    assert_eq!(requested.borrow().as_slice(), &[0]);
 }

@@ -4,7 +4,7 @@ Vorkspace should feel like one quiet, native macOS tool. Chrome recedes; the
 conversation, code and user's work carry the color. Use this guide for every UI
 change, and extend it when you add a new shared convention.
 
-Paths are relative to `crates/vorkspace-gpui/src/`, except `theme.rs`, `radius.rs`,
+Paths are relative to `crates/vorkspace-desktop/src/`, except `theme.rs`, `radius.rs`,
 `reveal.rs` and `pane_motion.rs`, which live in `crates/vorkspace-ui/src/`.
 
 ---
@@ -32,59 +32,51 @@ Paths are relative to `crates/vorkspace-gpui/src/`, except `theme.rs`, `radius.r
 
 ### Print (`fluid.rs`)
 
-Vorkspace borrows fluidither's printed look for surfaces that carry meaning:
-tracks, gauges, charts, empty pages and notice strips. Hover, selection,
-scrims, switches and diagram nodes stay flat; the pointer passing over a row
-never prints a pattern, and the 50% checkerboard is never used. `vorkspace_ui::fluid` is the only owner; call
-its helpers, never `gpui::dither` directly.
+Use the patterns in `vorkspace_ui::fluid` for tracks, gauges, charts and
+empty pages. Keep hover and selection fills, scrims, switches and diagram
+nodes flat.
 
 | Helper | Use |
 |---|---|
-| `hover(weight)`, `wash(tint)`, `pressed(weight)` | Flat hover and press tints |
+| `hover(weight)`, `wash(tint)` | Flat interaction tints |
 | `track(weight)` | The empty part of a slider, meter or progress bar: a dotted rule (25% Bayer). The filled part is solid ink |
 | `ring_track(color)` | A gauge's unfilled ring, dotted in 1pt cells |
 | `area(color)` / `bar(color)` | Chart fills: solid under the line fading to nothing; bars full at the top printing down to three-quarter tone, never the half-tone checkerboard |
 | `plate()`, `empty_mark(icon, side)` | An empty state's mark: the icon on clean paper standing above a dotted ground that fades from quarter tone to paper (`page::empty` and the Bot empty states use it) |
 | `slider_parts(fraction)` | A compact slider: dotted track, solid fill up to the value, and the upright thumb (project and Bot grid scales) |
-| `field(id)` | A still fluidither aurora field above the empty session prompt, in blue-noise grain at 2pt cells: Bayer mid-tones form a checkerboard over a field this large. Docked beside another pane the field gives way and the question stays |
+| `field(id)` | Static, scattered ink in 2pt cells above an empty session |
 | `hint(weight)`, `hint_in(color, weight)` | Dotted washes for drop targets and split landing zones |
 | `scrim(weight)` | A flat black dim behind dialogs; a printed scrim garbles the text it covers |
 | `rule()` | Markdown's `---`: a line of dots |
-| `strip(tone, radius)` | A notice's leading edge, as fluidither's Banner: a 3pt tone bar over a dotted column, one quad that follows the card's corners (error and approval toasts) |
-| `badge(label, tone)` | A status label, as fluidither's Badge: a square tone cell, label at full contrast |
+| `badge(label, tone)` | A status label with a square tone cell, label at full contrast |
 | `kbd(keys)` | A shortcut chip in Obel Mono on a soft pill (menu shortcuts); chips with macOS key symbols use the system font, which has them |
-| `key_hints(&[(keys, what)])` | A picker's or field's keyboard hints: each key as a `kbd` chip beside what it does (quick open, completions, quick composer) |
-| `step_mark(step, color, slot)` | A step's mark, as fluidither's Steps: solid square done, outlined with dots active, empty outline waiting, a dash skipped (task lists) |
+| `key_hints(&[(keys, what)])` | A picker's or field's keyboard hints: each key as a `kbd` chip beside what it does (Quick Open and completions) |
+| `step_mark(step, color, slot)` | A step's mark with solid square done, outlined with dots active, empty outline waiting, a dash skipped (task lists) |
 | `thumb(color)` | A slider's upright rounded-bar thumb, 8 by 16 |
 | `knob(on)`, `switch_off()` | A switch: a white 3pt-rounded square knob (black on a pale accent) on a solid accent track when on, a flat `content(0.16)` track when off |
 | `on_ink()` | Text and icons on a solid ink fill: primary buttons and the neutral composer submit |
 | `panel_kit::home_relative(path)` | A path as people read it, starting at `~` under the home folder; long hover-card paths also elide their middle |
 | `is_numeric(text)` | Whether a table cell is a number; numeric cells use Obel Mono's tabular digits, and a visual's all-numeric columns right-align |
-| `Count` | A whole number that rolls to each new value on the `QUICK` spring (the diff stat) |
 
-fluidither's own components draw with its theme and, in places, the 50%
-checker, so vorkspace adopts their patterns through these helpers in its own
-ink rather than mounting them. Working states use the loader cells
-(`panel_kit::spinner`): busy controls, the live work receipt and Bot launch
-cards.
-
-The cells are drawn by the GPUI fork's `Background::Dither` (and its vertical
-tone ramp, `vertical_dither`): one quad or path, clipped by its rounded corners,
-with fluidither's 4×4 Bayer ranks, so a tone inks the same cells as fluidither
-on the web. Cell sizes are logical points and scale to device pixels at paint.
+A VorkUI quad or path can carry a `Background::Dots` fill or a vertical tone
+ramp. The shader uses a 4×4 Bayer matrix. Cell sizes are logical points and
+scale to device pixels at paint. The empty page uses a static wave of grain.
 Patterns use content ink or the series' own color; the user's accent stays the
 only chrome color. Mermaid node surfaces stay flat, since a texture behind a
 label costs it legibility. Chart value axes land on round steps (1, 2, 2.5 or
 5 × 10ⁿ) that clear the tallest value (`visuals::nice_scale`).
 
+Use one continuous glass surface for error and approval notices. Keep the
+sides clear and balance the horizontal padding. Use the icon, border or
+approval badge for urgency. Behind the text, preserve the refracted backdrop.
+
 ### Bots
 
-A Bot is a flat body in its colour with a printed pattern rising from its
-base (dither, halftone, grain, stripes or solid; `BOT_PATTERNS`), never past
-quarter tone, and a vector face over it. The body is rasterized once per look
-and size (`render_bot_body`); gaze, blink, hop and squash move only the face
-and the body's bounds (`avatar::paint_bot`), so animation costs quads, not
-frames. Projects keep their ring-textured hex marks.
+A Bot has a cached body with a pattern rising from its base and a vector
+face. The face is still until its status or the pointer changes. Show the
+attention dot until the Bot no longer needs input. Keep motion off the
+idle display loop, including on a screen full of Bots. Projects keep their
+ring-textured hex marks.
 
 ### Tokens (`theme.rs`)
 
@@ -99,7 +91,7 @@ read them only through these helpers:
 | `user_bubble_fill()` | The user's message bubble |
 | `text_selection()` | Text selection highlight |
 | `shell_fill()`, `pane_fill()`, `floating_fill()`, `composer_fill()` | Surfaces (§4) |
-| `syntax_color()`, `diff_foreground()`, `diff_background()` | Code and diffs; these follow the workspace theme and diff palette preferences. The highlighter emits Dark+ colors; code blocks, visual source and diffs all resolve them through `diff_syntax_color`, never `rgb(span.color)` |
+| `syntax_color()`, `highlight_color()` | Map syntax tokens and cached Dark+ colors to the current theme in code blocks and visual source. |
 | `status(StatusColor, alpha)`, `danger()`, `warning()`, `success()` | Danger, warning and success ink or washes, paired for light and dark. Never write the dark values (`#f87171`, `#fbbf24`, `#34d399`) as literals: they fade on light backgrounds |
 | `is_light()` | Only when a value genuinely cannot be expressed as ink alpha |
 
@@ -170,9 +162,8 @@ alpha)` (or `Warning`, `Success`) for ink and translucent washes.
 - Menus keep their distinct pale dark-mode danger ink and stronger red wash.
   In light mode both resting and highlighted danger rows use shared dark red
   ink: a translucent highlight cannot support pale text.
-- Git decoration constants in `right_panel.rs`, diff palettes and visual
-  artifact `ThemeColor` have separate semantics. Do not replace them merely
-  because a hue resembles a status color.
+- A visual artifact’s `ThemeColor` carries meaning chosen by its author.
+  Preserve that choice even when the hue resembles a status color.
 - Danger buttons: red ink; hover `red(0.1)` fill with `red(0.4)` border.
 - Status color is never the only signal; pair it with text or an icon.
 - Brand marks (provider and service logos) keep their own colors.
@@ -182,7 +173,7 @@ alpha)` (or `Warning`, `Success`) for ink and translucent washes.
 ## 3. Typography
 
 - Family: the system UI font (`fonts::UI`) for prose and controls.
-- Monospace: Obel Mono (`fonts::MONO`, from fluidither) for code blocks,
+- Monospace: Obel Mono (`fonts::MONO`) for code blocks,
   inline code, keyboard and menu shortcut hints, hex values and numeric
   readouts (every tabular-figure readout, usage percentages) in the chat and
   chrome. The terminal and code editor keep `fonts::FIXED_FONT`, so their cell
@@ -220,6 +211,10 @@ From back to front:
 | Modal | `popover().modal_surface()` | `radius::MODAL` | `content(0.07)` | popover pair |
 
 - **Glass** is dark-only (`window_glass`). Light themes paint opaque surfaces. Never stack a second tint on glass.
+  Notices, approvals and menus up to 400 × 440 points let you see the
+  distorted backdrop. Dialogs and larger panels use soft frosting so
+  background text stays unreadable. A notice carries its status in the
+  icon, badge and hairline. Leave the leading edge clear.
 - **Floating UI** goes through `popover::popover` (placement, flipping,
   outside-press dismissal, glass and shadow). Don't hand-build floating frames.
 - A card that opens out of a sidebar row, such as usage details, aligns with
@@ -306,7 +301,7 @@ old call sites at it, instead of copying it.
 | Compact icon action | `settings::widgets::icon_action` (20 or 24px) |
 | Switch | `controls::switch` (36×20) or `controls::compact_switch` (28×16); Settings uses `SettingsView::toggle` |
 | Compact icon hint | `controls::Tooltip`; it supplements the accessible name |
-| Tooltip look | fluidither's inverted tip: `fluid::tip()` (an opaque ink pill, `fluid::tip_fill()`, with `fluid::tip_text(alpha)`); popover tooltips use `Popover::tip()` |
+| Tooltip look | Inverted `fluid::tip()` (an opaque ink pill, `fluid::tip_fill()`, with `fluid::tip_text(alpha)`); popover tooltips use `Popover::tip()` |
 | Segmented choice | `SettingsView::segmented` (`RadioGroup`/`RadioButton`) |
 | Text input | `input::Input::field` and its variants (`multiline_field`, `commit_message`) |
 | Menu, dropdown, flyout | `popover::popover` with `MenuAction` items; pick the closest `MenuStyle` |
@@ -342,19 +337,17 @@ Behavior rules for controls:
   `pane_motion.rs` so a retarget keeps its velocity.
 - Popovers and menus animate in (170ms, 8px from the anchor) and **dismiss
   instantly**.
-- The app mirrors macOS Reduce Motion into `cx.reduce_motion()`; GPUI
-  animations then render their final frame, and the loader holds still with
+- Respect macOS Reduce Motion through `cx.reduce_motion()`. Show the
+  settled position and hold the loader still with
   every cell lit. Tests that depend on timing advance the clock past the
   animation duration.
 - Never redraw every display refresh for an image that changes less often.
-  A repeating animation sets `Animation::with_max_fps` to the rate its image
-  actually changes, or keeps its state in keyed state advanced by a timer, as
-  the loader does. The capture harness records any screen that keeps
-  requesting frames once settled (`idle-frames.txt`).
+  A low-rate animation should request a shared timed pulse while it is visible.
+  The capture harness records screens that still request frames when settled.
 - Hover feedback is immediate, or at most a short fade.
 - Selection in a fixed list or strip glides: `vorkspace_ui::glide::GlideList`
   (or `Glide` directly, as the title-bar strip does) springs one thumb
-  (fluidither's `GLIDE` spring) between measured items, so a change of
+  between measured items, so a change of
   selection reads as one shape moving. Items record their bounds in prepaint
   and the thumb steps its springs in paint, from that same frame's layout, so
   it never trails a tab that slides, opens, or is dragged. A layout change
@@ -364,9 +357,9 @@ Behavior rules for controls:
   once. Keep a glide's probes and thumb outside a scroll handle's tracked
   children. Dynamic or virtualized lists (the session list, file trees) keep
   per-row fills.
-- Busy indicators are fluidither's loader: three cells counting up
+- Busy indicators use three cells counting up
   (`panel_kit::spinner`), never a spinning icon.
-- Working and thinking labels shimmer with fluidither's sweep
+- Working and thinking labels shimmer with a soft sweep
   (`fluid::shimmer_sweep`): each glyph's ink follows the band smoothly, from
   soft ink at rest to full ink at its centre. Never dither per glyph; one
   sample per letter reads as random flicker, not a gradient. It needs no
@@ -380,7 +373,7 @@ Behavior rules for controls:
 - Give every control a role and name. Wrap buttons that mouse users reach directly
   in `keyboard_reachable` so they are Tab stops that Enter and Space activate. Its
   focus ring is keyboard-only, and pointer presses leave focus alone.
-- Spinners and other GPUI animations follow macOS Reduce Motion.
+- Spinners and other VorkUI animations follow macOS Reduce Motion.
 
 - Every interactive element sets a `Role` and an `aria_label`; icon-only
   controls always have a label.
@@ -388,7 +381,7 @@ Behavior rules for controls:
   `aria_selected` for tabs and list selection, `aria_expanded` for disclosures.
 - Keyboard: menus and popovers support arrows, Return and Escape. Controls that
   can be reached by keyboard show a visible focus state. Shared buttons and
-  switches use GPUI's Return/Space click path, exclude disabled controls from
+  switches use VorkUI's Return/Space click path, exclude disabled controls from
   tab traversal, and keep input focus on pointer clicks. Hover-hidden actions
   also appear on keyboard focus.
 - Contrast: body text uses ink ≥ 0.7; never put meaning only in color; check
@@ -404,5 +397,5 @@ Behavior rules for controls:
    with and without a custom accent.
 3. Check narrow and wide windows and long, localized or empty content.
 4. Check the full transition, not only the end state.
-5. Cover geometry and state with a GPUI test (`debug_selector` and
+5. Cover geometry and state with a VorkUI test (`debug_selector` and
    `debug_bounds` are the usual hooks); advance the clock past any animation.

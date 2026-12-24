@@ -1,0 +1,2601 @@
+mod state;
+use state::{
+    AppPages, FilePanes, PaneState, ProjectRailState, ProjectSettingsState, SidebarState,
+    TabStripState, WindowState,
+};
+mod app_commands;
+mod app_core;
+mod menus;
+mod pane_placement;
+mod pane_tree;
+mod session_rows;
+mod tab_strip;
+mod titlebar;
+mod workspace_commands;
+pub(crate) use app_core::{AppCore, PreparedCore, bot_write_barriers};
+mod app_panes;
+pub(crate) mod bots;
+mod classic_rail;
+mod classic_sidebar;
+mod file_panes;
+#[cfg(test)]
+mod fluid_capture_tests;
+#[cfg(test)]
+mod glide_tests;
+#[cfg(test)]
+mod hover_cursor_tests;
+mod idle_agents;
+#[cfg(test)]
+mod image_lightbox_tests;
+mod layout;
+mod live_agents;
+mod notifications;
+#[cfg(test)]
+mod perf_tests;
+mod project_delete;
+mod project_settings;
+mod quick_open;
+mod search;
+mod session_directory;
+mod session_filters;
+mod session_groups;
+mod session_loading;
+use session_directory::{SessionDirectory, SessionRecord};
+mod session_rail;
+mod settings;
+mod shortcuts;
+mod title_tabs;
+#[cfg(test)]
+mod titlebar_tests;
+#[cfg(test)]
+mod ui_parity_tests;
+
+use crate::popover::titlebar_drag_area;
+use crate::{
+    conversation::{Conversation, SessionChanged},
+    file_tools::explorer::Explorer,
+    input,
+    pickers::{ProjectPicked, ProjectPicker},
+    popover::{
+        Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side, menu_popover,
+        popover,
+    },
+    resource_pressure::{ResourceMonitor, StopSession},
+    response_actions::Transfer,
+    workspace::{TabId, VisitHistory, Workspace, project_name},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
+use vorkspace_core::{provider::Kind, store::Session};
+use vorkspace_model::pane_layout::{Edge, LayoutLeaf, PaneNode, Rect, SplitDir};
+use vorkspace_runtime::runtime::{Database, locked};
+use vorkspace_ui::{
+    pane_motion::{PaneSlide, ResizeSettle},
+    session_mark::{SessionMark, State as MarkState},
+    theme::*,
+};
+use vorkui::{
+    AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
+    FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels,
+    Point, Role, ScrollHandle, SharedString, StyleRefinement, Subscription, Window, actions, div,
+    prelude::*, px, rgba,
+};
+
+actions!(
+    workspace,
+    [
+        NewCodex,
+        NewClaude,
+        OpenProject,
+        CloseTab,
+        CloseAllTabs,
+        VisitBack,
+        VisitForward,
+        NextTab,
+        PreviousTab,
+        ToggleSidebar,
+        FocusSearch,
+        SearchFiles,
+        FocusNext,
+        FocusPrevious,
+        CloseOtherTabs,
+        PreviousSession,
+        NextSession,
+        PreviousSessionInTab,
+        NextSessionInTab,
+        PreviousProject,
+        NextProject,
+        SwitchModel,
+        ToggleRightPanel,
+        SplitRight,
+        SplitDown,
+        FocusPaneLeft,
+        FocusPaneRight,
+        FocusPaneUp,
+        FocusPaneDown,
+        OpenSettings,
+        GoToFile,
+        OpenCommandPalette,
+        OpenAppearance,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullScreen
+    ]
+);
+
+#[derive(Clone, Copy)]
+enum ChromeKind {
+    Sidebar,
+    ProjectRail,
+    Tabs,
+}
+struct Chrome {
+    owner: vorkui::WeakEntity<Shell>,
+    kind: ChromeKind,
+    renders: usize,
+}
+impl Render for Chrome {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let kind = self.kind;
+        self.owner
+            .update(cx, |shell, cx| match kind {
+                ChromeKind::Sidebar => shell.sidebar(cx),
+                ChromeKind::Tabs => shell.tabs(window, cx),
+                ChromeKind::ProjectRail => shell.classic_project_rail(window, cx),
+            })
+            .unwrap_or_else(|_| div().into_any())
+    }
+}
+
+vorkui::action_type!(workspace, ActivateTab);
+/// `Tab: Activate 1–8` with the slot, or `Tab: Activate Last` with -1.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ActivateTab(pub isize);
+
+/// The workspace's keys, after TitleBar/App's `tabCommand` and the settings
+/// keybinding table: tabs, history, sessions, projects and the sidebar.
+pub(crate) fn bind_keys(cx: &mut App) {
+    session_groups::bind(cx);
+    let modifier = "cmd";
+    // Scoped to the shell, so the focused composer, menus and pickers outrank
+    // these: VorkUI ranks an unscoped binding above every context.
+    let context = Some("Workspace");
+    let window_context = Some("Workspace || ProjectSettings");
+    cx.bind_keys([
+        KeyBinding::new(
+            &format!("{modifier}-="),
+            crate::image_lightbox::ZoomIn,
+            window_context,
+        ),
+        KeyBinding::new(
+            &format!("{modifier}-+"),
+            crate::image_lightbox::ZoomIn,
+            window_context,
+        ),
+        KeyBinding::new(
+            &format!("{modifier}--"),
+            crate::image_lightbox::ZoomOut,
+            window_context,
+        ),
+        KeyBinding::new(
+            &format!("{modifier}-0"),
+            crate::image_lightbox::ResetZoom,
+            window_context,
+        ),
+        KeyBinding::new(&format!("{modifier}-m"), MinimizeWindow, context),
+        KeyBinding::new(&format!("{modifier}-n"), NewCodex, context),
+        KeyBinding::new(&format!("{modifier}-t"), NewCodex, context),
+        KeyBinding::new(&format!("{modifier}-alt-n"), NewClaude, context),
+        KeyBinding::new(&format!("{modifier}-o"), OpenProject, context),
+        KeyBinding::new(&format!("{modifier}-p"), GoToFile, context),
+        KeyBinding::new(&format!("{modifier}-shift-p"), OpenCommandPalette, context),
+        KeyBinding::new(&format!("{modifier}-,"), OpenSettings, context),
+        KeyBinding::new(&format!("{modifier}-w"), CloseTab, context),
+        KeyBinding::new(&format!("{modifier}-alt-w"), CloseAllTabs, context),
+        KeyBinding::new(&format!("{modifier}-["), VisitBack, context),
+        KeyBinding::new(&format!("{modifier}-]"), VisitForward, context),
+        KeyBinding::new("escape", vorkspace_ui::actions::DismissMenu, window_context),
+        KeyBinding::new(&format!("{modifier}-b"), ToggleSidebar, context),
+        KeyBinding::new(&format!("{modifier}-k"), FocusSearch, context),
+        KeyBinding::new(&format!("{modifier}-shift-f"), SearchFiles, context),
+        KeyBinding::new(&format!("{modifier}-alt-t"), CloseOtherTabs, context),
+        KeyBinding::new(&format!("{modifier}-shift-]"), NextTab, context),
+        KeyBinding::new(&format!("{modifier}-}}"), NextTab, context),
+        KeyBinding::new(&format!("{modifier}-shift-["), PreviousTab, context),
+        KeyBinding::new(&format!("{modifier}-{{"), PreviousTab, context),
+        KeyBinding::new(&format!("{modifier}-1"), ActivateTab(0), context),
+        KeyBinding::new(&format!("{modifier}-2"), ActivateTab(1), context),
+        KeyBinding::new(&format!("{modifier}-3"), ActivateTab(2), context),
+        KeyBinding::new(&format!("{modifier}-4"), ActivateTab(3), context),
+        KeyBinding::new(&format!("{modifier}-5"), ActivateTab(4), context),
+        KeyBinding::new(&format!("{modifier}-6"), ActivateTab(5), context),
+        KeyBinding::new(&format!("{modifier}-7"), ActivateTab(6), context),
+        KeyBinding::new(&format!("{modifier}-8"), ActivateTab(7), context),
+        KeyBinding::new(&format!("{modifier}-9"), ActivateTab(-1), context),
+        KeyBinding::new(&format!("{modifier}-shift-up"), PreviousSession, context),
+        KeyBinding::new(&format!("{modifier}-shift-down"), NextSession, context),
+        KeyBinding::new(&format!("{modifier}-up"), PreviousSessionInTab, context),
+        KeyBinding::new(&format!("{modifier}-down"), NextSessionInTab, context),
+        KeyBinding::new(&format!("{modifier}-shift-left"), PreviousProject, context),
+        KeyBinding::new(&format!("{modifier}-shift-right"), NextProject, context),
+        KeyBinding::new(&format!("{modifier}-."), SwitchModel, context),
+        KeyBinding::new(&format!("{modifier}-shift-b"), ToggleRightPanel, context),
+        KeyBinding::new(&format!("{modifier}-d"), SplitRight, context),
+        KeyBinding::new(&format!("{modifier}-shift-d"), SplitDown, context),
+        KeyBinding::new(&format!("{modifier}-alt-left"), FocusPaneLeft, context),
+        KeyBinding::new(&format!("{modifier}-alt-right"), FocusPaneRight, context),
+        KeyBinding::new(&format!("{modifier}-alt-up"), FocusPaneUp, context),
+        KeyBinding::new(&format!("{modifier}-alt-down"), FocusPaneDown, context),
+        KeyBinding::new("ctrl-tab", NextTab, context),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
+        KeyBinding::new("tab", FocusNext, window_context),
+        KeyBinding::new("shift-tab", FocusPrevious, window_context),
+    ]);
+}
+
+/// The next or previous item, wrapping; from
+/// outside the list, the first or last.
+fn adjacent<T: PartialEq + Clone>(items: &[T], current: Option<&T>, step: isize) -> Option<T> {
+    if items.is_empty() {
+        return None;
+    }
+    let len = items.len() as isize;
+    match current.and_then(|c| items.iter().position(|item| item == c)) {
+        Some(ix) => Some(items[(ix as isize + step.signum()).rem_euclid(len) as usize].clone()),
+        None if step < 0 => items.last().cloned(),
+        None => items.first().cloned(),
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum MenuTarget {
+    Tab(i64),
+    Tabs(Vec<TabId>),
+    Session(i64),
+    /// The sidebar project header's menu.
+    Header,
+    SessionFilter,
+    Project(String),
+}
+pub(crate) struct ShellMenu {
+    pub(crate) target: MenuTarget,
+    anchor: Anchor,
+    menu: Entity<Menu>,
+    _events: Vec<Subscription>,
+}
+// The tab strip's padding; the trailing side also has the 2px gap before the
+// strip's drag area.
+const STRIP_LEAD: f32 = 6.;
+const STRIP_TRAIL: f32 = 6.;
+const STRIP_PAD: f32 = STRIP_LEAD + STRIP_TRAIL;
+/// The selected title tab shrinks with the others only down to this.
+const SELECTED_TAB_MIN_WIDTH: f32 = 112.;
+/// Narrower tabs drop their close button.
+const TAB_CLOSE_MIN_WIDTH: f32 = 72.;
+/// The new-tab button and its leading margin.
+const STRIP_NEW_TAB: f32 = TAB_PLATE_HEIGHT + 2.;
+// Title bar labels, with their shortcuts.
+const TOGGLE_SIDEBAR_LABEL: &str = "Toggle Rail (⌘B)";
+const TOGGLE_EXPLORER_LABEL: &str = "Toggle Sidebar (⇧⌘B)";
+const MOD: &str = "⌘";
+const REVEAL_LABEL: &str = "Reveal in Finder";
+
+struct TabDrag {
+    id: TabId,
+    from: usize,
+    to: usize,
+    origin: Pixels,
+    offset: Pixels,
+    active: bool,
+    bounds: Vec<Bounds<Pixels>>,
+    /// Pulled far enough below the strip to drop on a pane.
+    armed: bool,
+}
+
+/// What a pane drop carries: a split pane by its header, a title tab
+/// pulled down out of the strip, or a sidebar session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DragSource {
+    Pane(i64),
+    File(i64),
+    Tab(i64),
+    Session(i64),
+}
+impl DragSource {
+    fn session(self) -> i64 {
+        match self {
+            DragSource::Pane(id)
+            | DragSource::File(id)
+            | DragSource::Tab(id)
+            | DragSource::Session(id) => id,
+        }
+    }
+}
+/// A pane drag, and drops onto panes from the title bar or sidebar.
+struct PaneDrag {
+    source: DragSource,
+    start: Point<Pixels>,
+    position: Point<Pixels>,
+    active: bool,
+    over: Option<(i64, Edge)>,
+    /// A pane pulled onto the title strip becomes a tab at this index.
+    insert: Option<usize>,
+}
+struct SashDrag {
+    tab: i64,
+    path: Vec<usize>,
+    index: usize,
+    dir: SplitDir,
+    group: Rect,
+}
+/// Something the user resizes by dragging its edge.
+#[derive(Clone, PartialEq)]
+enum ResizeTarget {
+    Sidebar,
+    ProjectRail,
+    /// A pane sash, with its group's length in pixels.
+    Sash {
+        tab: i64,
+        path: Vec<usize>,
+        index: usize,
+        span: f32,
+    },
+}
+/// A pane split into the tree pushes in from its edge while its neighbours
+/// follow; a closed pane's neighbours grow back over its room.
+struct PaneMotion {
+    tab: i64,
+    from: HashMap<i64, Rect>,
+    entering: HashMap<i64, Edge>,
+    /// Closed panes riding their edge out: the old leaf, its edge and the
+    /// collapsed rect it ends at.
+    leaving: Vec<(LayoutLeaf, Edge, Rect)>,
+    /// The split header grows as a lone pane gains a neighbour, and shrinks
+    /// as the split closes back to one pane.
+    header: Option<bool>,
+    slide: PaneSlide,
+}
+struct TabCopy {
+    headline: String,
+    /// Every pane in layout order; the tab shows one line at a time.
+    panes: Vec<TabPane>,
+    /// The pane in `panes` that has focus.
+    focus: usize,
+}
+/// One line of a tab's headline: a chat, or the file beside it.
+struct TabPane {
+    /// The pane's leaf, and whether this is its file side.
+    key: (i64, bool),
+    title: String,
+    mark: PaneMark,
+}
+enum PaneMark {
+    /// The provider, with the session id when its mark is lit.
+    Session(String, Option<i64>),
+    /// A file's name, or `None` for changes and commits.
+    File(String),
+    /// A registered workspace app pane's icon.
+    App(&'static str),
+    /// The same appearance snapshot used by the Bot's sidebar avatar.
+    Bot(crate::avatar::BotLookConfig),
+}
+/// Below this a chat column stops being comfortable to read.
+const MIN_CHAT_WIDTH: f32 = 420.;
+const MAX_SESSION_STACK: usize = 3;
+const PANE_LIMIT_MESSAGE: &str = "Not enough room to tile here. Widen the window or use another tab; columns can contain up to three panes.";
+/// A sideways tab drag sags; only a deliberate pull below the strip
+/// targets a pane (TitleBar's PANE_DROP_PULL).
+const PANE_DROP_PULL: f32 = 32.;
+
+pub(crate) struct Shell {
+    bots: Option<Entity<crate::bots::Bots>>,
+    quick_open: Option<quick_open::Open>,
+    image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
+    /// On-demand running-work dialog.
+    resources: Entity<ResourceMonitor>,
+    sidebar_frame: Entity<Chrome>,
+    project_rail_frame: Entity<Chrome>,
+    sidebar_search: Entity<input::Input>,
+    tabs_frame: Entity<Chrome>,
+    store: Database,
+    sessions: HashMap<i64, Entity<Conversation>>,
+    /// Lightweight history index; only opened chats own VorkUI entities.
+    directory: Entity<SessionDirectory>,
+    visible_chats: HashSet<i64>,
+    history_recency: HashMap<i64, u64>,
+    history_clock: u64,
+    session_marks: HashMap<i64, Entity<SessionMark>>,
+    tab_marks: HashMap<i64, Entity<SessionMark>>,
+    busy_sessions: HashSet<i64>,
+    notification_state: notifications::State,
+    unseen_finished: HashSet<i64>,
+    sidebar: SidebarState,
+    archiving: HashSet<i64>,
+    deleting: HashSet<i64>,
+    session_removal_epoch: u64,
+    /// Canonical views for open Bot conversations.
+    bot_conversations: crate::bots::BotConversations,
+    pages: AppPages,
+    order: Vec<i64>,
+    pub(crate) workspace: Workspace,
+    deleting_project: Option<String>,
+    focus: FocusHandle,
+    project_rail_toggle_focus: FocusHandle,
+    sidebar_focus: FocusHandle,
+    pub(crate) window: WindowState,
+    pub(crate) menu: Option<ShellMenu>,
+    project_settings: Option<ProjectSettingsState>,
+    app_core: Option<Entity<app_core::AppCore>>,
+    rail: ProjectRailState,
+    backgrounds: HashMap<i64, Entity<crate::project_background::ProjectBackground>>,
+    history: VisitHistory,
+    /// User navigation invalidates pending requests that would otherwise
+    /// focus a new session in a tab or project the user has already left.
+    navigation_revision: u64,
+    pending_project_creations: HashMap<String, usize>,
+    tabs: TabStripState,
+    error: Option<String>,
+    explorer: Option<Entity<Explorer>>,
+    files: FilePanes,
+    pending_composer_focus: Option<i64>,
+    panes: PaneState,
+    /// A resize bouncing off the limit it was dragged into.
+    resize_settle: Option<(ResizeTarget, ResizeSettle)>,
+    /// The drag is pressing past its limit, so it has already bounced.
+    resize_pinned: bool,
+    observations: Vec<Subscription>,
+}
+impl Shell {
+    fn open_image(
+        &mut self,
+        open: &crate::image_lightbox::Open,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((old, _)) = &self.image_lightbox {
+            old.update(cx, |view, cx| view.reject_replacement(cx));
+            cx.stop_propagation();
+            return;
+        }
+        let owner = open.draft_session.and_then(|id| {
+            self.sessions.get(&id).cloned().or_else(|| {
+                self.bots
+                    .as_ref()
+                    .and_then(|bots| bots.read(cx).conversation_for_session(id, cx))
+            })
+        });
+        let owner = owner
+            .as_ref()
+            .map(crate::conversation::composer_features::annotation_owner);
+        let view = cx.new_entity(|cx| {
+            crate::image_lightbox::ImageLightbox::new(open.clone(), owner, window, cx)
+        });
+        let closed = cx.subscribe(&view, |this, _, _: &crate::image_lightbox::Closed, cx| {
+            this.image_lightbox = None;
+            cx.notify();
+        });
+        self.image_lightbox = Some((view, closed));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(
+        store: Database,
+        summaries: Vec<Session>,
+        cwd: String,
+        saved: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        vorkspace_ui::clock::use_test_clock(cx);
+        let workspace = Workspace::restore_sessions(saved.as_deref(), &summaries, &cwd).unwrap();
+        let metadata = locked(&store)
+            .map(|db| db.session_sidebar_metadata(&workspace.projects))
+            .unwrap_or_default();
+        Self::new_with_metadata(store, &summaries, workspace, &metadata, cx)
+    }
+    pub(crate) fn new_with_metadata(
+        store: Database,
+        summaries: &[Session],
+        workspace: Workspace,
+        sidebar_metadata: &vorkspace_core::store::SessionSidebarMetadata,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        vorkspace_ui::fluid::init(cx);
+        let app_core = app_core::AppCore::get(&store, cx);
+        crate::accounts::install(cx);
+        app_core.update(cx, |core, cx| {
+            core.initialize_preferences(&workspace, cx);
+        });
+        let owner = cx.weak_entity();
+        let sidebar_frame = cx.new_entity(|_| Chrome {
+            owner: owner.clone(),
+            kind: ChromeKind::Sidebar,
+            renders: 0,
+        });
+        let tabs_frame = cx.new_entity(|_| Chrome {
+            owner: owner.clone(),
+            kind: ChromeKind::Tabs,
+            renders: 0,
+        });
+        let project_rail_frame = cx.new_entity(|_| Chrome {
+            owner,
+            kind: ChromeKind::ProjectRail,
+            renders: 0,
+        });
+        let sidebar_search = cx.new_entity(input::Input::search);
+        sidebar_search.update(cx, |input, _| input.set_font_size(12.));
+        let sidebar_search_events =
+            cx.subscribe(&sidebar_search, |this, search, _: &input::Changed, cx| {
+                this.sidebar.query = search.read(cx).content.to_lowercase();
+                this.notify_sidebar(cx);
+                cx.notify();
+            });
+        let resources = cx.new_entity(ResourceMonitor::new);
+        let resource_observation = cx.observe(&resources, |_, _, cx| cx.notify());
+        let resource_stops = cx.subscribe(&resources, |this, _, request: &StopSession, cx| {
+            this.stop_resource_turn(request, cx);
+        });
+        let internal = app_core
+            .read(cx)
+            .bot_roster
+            .read(cx)
+            .internal_session_ids()
+            .collect();
+        let directory =
+            cx.new_entity(|_| SessionDirectory::new(summaries, sidebar_metadata, &internal));
+        let notification_state = notifications::State::new(&workspace, cx);
+        let owner = cx.weak_entity();
+        let live_agents = cx.new_entity(|_| live_agents::LiveAgents::new(owner));
+
+        // Keep context mutations and the clock sample in their original order.
+        let init_focus = cx.focus_handle();
+        let init_project_rail_toggle_focus = cx.focus_handle().tab_stop(true);
+        let init_sidebar_focus = cx.focus_handle();
+        let mut this = Self {
+            bots: None,
+            quick_open: None,
+            image_lightbox: None,
+            resources,
+            sidebar_frame,
+            project_rail_frame,
+            sidebar_search,
+            tabs_frame,
+            store,
+            sessions: HashMap::new(),
+            directory,
+            visible_chats: HashSet::new(),
+            history_recency: HashMap::new(),
+            history_clock: 0,
+            session_marks: HashMap::new(),
+            tab_marks: HashMap::new(),
+            busy_sessions: HashSet::new(),
+            notification_state,
+            unseen_finished: HashSet::new(),
+            sidebar: Self::initial_sidebar(&workspace, sidebar_metadata, live_agents),
+            archiving: HashSet::new(),
+            deleting: HashSet::new(),
+            session_removal_epoch: 0,
+            bot_conversations: Default::default(),
+            pages: AppPages::default(),
+            order: Vec::new(),
+            workspace,
+            deleting_project: None,
+            focus: init_focus,
+            project_rail_toggle_focus: init_project_rail_toggle_focus,
+            sidebar_focus: init_sidebar_focus,
+            window: WindowState {
+                fullscreen: false,
+                observed: false,
+                shortcuts: None,
+                active: false,
+                visible: true,
+                blur: None,
+                native_window: None,
+                viewport_width: 1200.,
+                viewport_height: 800.,
+                render_passes: 0,
+            },
+            menu: None,
+            project_settings: None,
+            app_core: None,
+            rail: ProjectRailState {
+                time_refresh: None,
+                drag: None,
+                sessions_expanded: false,
+                list: vorkui::ListState::new(0, vorkui::ListAlignment::Top, px(96.)),
+                list_ids: Default::default(),
+                search_open: false,
+            },
+            backgrounds: HashMap::new(),
+            history: VisitHistory::default(),
+            navigation_revision: 0,
+            pending_project_creations: HashMap::new(),
+            tabs: TabStripState {
+                hover: None,
+                file_focus: HashMap::new(),
+                pending_project_blanks: HashSet::new(),
+                new_tab_task: None,
+                drag: None,
+                skip_tab_click: false,
+                scroll: ScrollHandle::new(),
+                switcher_anchor: AnchorSlot::default(),
+            },
+            error: crate::conversation::turn_driver::startup_error(cx).map(str::to_owned),
+            explorer: None,
+            files: FilePanes {
+                mounted: HashMap::new(),
+                slide: None,
+                focused: false,
+                drag: false,
+            },
+            pending_composer_focus: None,
+            panes: PaneState {
+                preparing_panes: false,
+                split_bounds: HashMap::new(),
+                bounds: AnchorSlot::default(),
+                viewport: AnchorSlot::default(),
+                scroll: ScrollHandle::new(),
+                scroll_focus: None,
+                drag: None,
+                sash: None,
+                motion: None,
+            },
+            resize_settle: None,
+            resize_pinned: false,
+            observations: vec![resource_observation, resource_stops, sidebar_search_events],
+        };
+        this.adopt_app_core(app_core, cx);
+        let bots = this.initial_bot_views(cx);
+        this.bind_initial_bots(&bots, cx);
+        this.bots = Some(bots);
+        this.prune_deleted_bot_tabs(cx);
+        this.bind_notices(cx);
+        this.initial_session_order(summaries, cx);
+        this.reveal_active_tab(cx);
+        this.update_chat_visibility(cx);
+        this.apply_preferences(cx);
+        this.restore_initial_navigation(cx);
+
+        this
+    }
+
+    fn initial_bot_views(&mut self, cx: &mut Context<Self>) -> Entity<crate::bots::Bots> {
+        let this = self;
+        let bot_owner: std::rc::Rc<dyn crate::bots::host_api::BotsHost> =
+            std::rc::Rc::new(cx.weak_entity());
+        let bot_active =
+            this.workspace
+                .active
+                .and_then(|id| match this.workspace.app_panes.get(&id)? {
+                    crate::workspace::AppPane::Bot(bot) => Some(bot.clone()),
+                    _ => None,
+                });
+        let roster = this.app_core.as_ref().unwrap().read(cx).bot_roster.clone();
+        cx.new_entity(|cx| {
+            crate::bots::Bots::new(
+                roster,
+                bot_owner,
+                this.workspace.preferences.clone(),
+                bot_active,
+                this.notification_state.region.clone(),
+                cx,
+            )
+        })
+    }
+
+    fn bind_initial_bots(&mut self, bots: &Entity<crate::bots::Bots>, cx: &mut Context<Self>) {
+        let this = self;
+        // Only saved folder choices join the project rail. Drafts and canceled
+        // file pickers must leave it alone.
+        let roster = this.app_core.as_ref().unwrap().read(cx).bot_roster.clone();
+        this.include_bot_projects(roster.read(cx));
+        this.observations
+            .push(cx.observe(&roster, |this, roster, cx| {
+                if this.include_bot_projects(roster.read(cx)) {
+                    this.invalidate_chrome(cx);
+                    this.persist(cx);
+                    cx.notify();
+                }
+            }));
+        this.bot_conversations = bots.read(cx).conversation_views.clone();
+        this.observations
+            .push(cx.subscribe(bots, |this, _, _: &crate::bots::Changed, cx| {
+                if this.prune_deleted_bot_tabs(cx) {
+                    this.persist(cx);
+                }
+                this.sync_bot_search(cx);
+                this.keep_visible_idle_agents(cx);
+                this.refresh_bot_document_panes(cx);
+                this.invalidate_chrome(cx);
+                cx.notify();
+            }));
+        this.observations.push(cx.subscribe(
+            bots,
+            |this, _, opened: &crate::bots::TabOpened, cx| {
+                this.bot_opened(opened.0.clone(), cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            bots,
+            |this, _, request: &crate::bots::OpenWorkspacePane, cx| {
+                let request = request.clone();
+                this.navigation_revision += 1;
+                let revision = this.navigation_revision;
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.navigation_revision == revision {
+                            this.open_bot_workspace_pane(request, window, cx);
+                        }
+                    });
+                })
+                .detach();
+            },
+        ));
+        let mut bot_error = bots.read(cx).error.clone();
+        this.observations.push(cx.observe(bots, move |_, bots, cx| {
+            let error = &bots.read(cx).error;
+            if *error != bot_error {
+                bot_error = error.clone();
+                cx.notify();
+            }
+        }));
+    }
+
+    fn initial_session_order(&mut self, summaries: &[Session], cx: &mut Context<Self>) {
+        let this = self;
+        for summary in summaries {
+            if this
+                .bots
+                .as_ref()
+                .is_some_and(|m| m.read(cx).is_bot_session(summary.id))
+            {
+                continue;
+            }
+            this.order.push(summary.id);
+        }
+        if let Some(id) = this
+            .workspace
+            .active
+            .and_then(|id| this.workspace.session_for_pane(id))
+        {
+            this.ensure_session(id, cx);
+        }
+        for run in crate::conversation::turn_driver::active(cx) {
+            if run.bot.is_none()
+                && let Some(view) = this.ensure_session(run.session, cx)
+            {
+                view.update(cx, |view, cx| view.load(cx));
+            }
+        }
+        if let Some(id) = this.workspace.active {
+            this.history.record(id);
+        }
+    }
+
+    fn restore_initial_navigation(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.navigation_revision == 0 {
+                    let saved_app = this.workspace.active.filter(|id| {
+                        this.workspace
+                            .app_panes
+                            .get(id)
+                            .is_some_and(|pane| this.app_pane_available(pane, cx))
+                    });
+                    if let Some(id) = saved_app {
+                        this.open(id, window, cx);
+                    } else if !this.restore_scope_tab(true, window, cx) {
+                        this.ensure_project_session(window, cx);
+                    }
+                }
+                this.persist(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn initial_sidebar(
+        workspace: &Workspace,
+        sidebar_metadata: &vorkspace_core::store::SessionSidebarMetadata,
+        live_agents: Entity<live_agents::LiveAgents>,
+    ) -> SidebarState {
+        SidebarState {
+            slide: None,
+            fraction: if workspace.sidebar_visible { 1. } else { 0. },
+            content_width: workspace.right_panel_width,
+            live_agents,
+            groups: sidebar_metadata
+                .groups
+                .iter()
+                .map(|(project, groups)| {
+                    (
+                        project.clone(),
+                        Arc::new(session_groups::FolderIndex::new(groups.clone())),
+                    )
+                })
+                .collect(),
+            renaming: None,
+            group_writes: None,
+            selected_sessions: HashSet::new(),
+            selection_anchor: None,
+            context_selection: false,
+            target: None,
+            hovered_session: None,
+            filter_anchor: AnchorSlot::default(),
+            query: String::new(),
+            project_anchor: AnchorSlot::default(),
+            resize: None,
+            skip_session_click: false,
+        }
+    }
+
+    fn update_chat_visibility(&mut self, cx: &mut Context<Self>) {
+        if let Some(manager) = self.bots.clone() {
+            let context = self.workspace_bot_context();
+            manager.update(cx, |manager, cx| {
+                manager.set_workspace_context(context.as_deref(), cx);
+            });
+        }
+        self.refresh_pane_visibility(cx);
+    }
+
+    fn shown_panes(&self, cx: &App) -> HashSet<i64> {
+        self.workspace
+            .active_tab()
+            .filter(|_| self.pages.settings.is_none())
+            .map(|tab| {
+                self.workspace
+                    .layout(tab)
+                    .leaf_ids()
+                    .into_iter()
+                    .filter(|id| {
+                        self.workspace
+                            .app_panes
+                            .get(id)
+                            .is_none_or(|pane| self.app_pane_available(pane, cx))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Availability changes can affect what is drawn without taking over navigation.
+    fn refresh_pane_visibility(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_panes(cx);
+        // Hidden tabs keep their prepared image and any in-flight load. Only
+        // closing a tab/pane should discard its background.
+        if !self.backgrounds.is_empty() {
+            let open: HashSet<_> = self.workspace.open_sessions().into_iter().collect();
+            self.backgrounds.retain(|id, _| open.contains(id));
+        }
+        let mut visible_chats = HashSet::with_capacity(shown.len());
+        for &id in &shown {
+            if self.ensure_session(id, cx).is_some() {
+                visible_chats.insert(id);
+            }
+        }
+        let visible_entities = visible_chats
+            .iter()
+            .filter(|_| self.window.visible)
+            .map(|id| self.sessions[id].entity_id())
+            .collect();
+        let bot_chats = self.update_app_pane_visibility(&shown, visible_entities, cx);
+        for id in self.visible_chats.difference(&visible_chats) {
+            if let Some(view) = self.sessions.get(id)
+                && !bot_chats.contains(&view.entity_id())
+            {
+                view.read(cx)
+                    .transcript
+                    .clone()
+                    .update(cx, |t, cx| t.visible(false, cx));
+            }
+        }
+        // A minimized window keeps the same selected panes and history budget.
+        // Only the selected panes in a visible window paint live updates.
+        for &id in &visible_chats {
+            let view = &self.sessions[&id];
+            if !bot_chats.contains(&view.entity_id()) {
+                view.read(cx)
+                    .transcript
+                    .clone()
+                    .update(cx, |t, cx| t.visible(self.window.visible, cx));
+            }
+            if !self.visible_chats.contains(&id) {
+                self.history_clock += 1;
+                self.history_recency.insert(id, self.history_clock);
+                view.update(cx, |v, cx| v.load(cx));
+            }
+        }
+        self.visible_chats = visible_chats;
+        self.keep_visible_idle_agents(cx);
+        self.trim_session_histories(cx);
+    }
+    #[cfg(test)]
+    fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
+        self.workspace.restore_project(&summary.cwd);
+        self.add_loaded(summary, cx);
+    }
+
+    fn install_prepared(
+        &mut self,
+        summary: Session,
+        install: &crate::session_install::Install,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Conversation>> {
+        if self.sessions.contains_key(&summary.id) {
+            return None;
+        }
+        let project = summary.cwd.clone();
+        let view = self.add_loaded_with_install(summary, Some(install), cx)?;
+        self.workspace.restore_project(&project);
+        Some(view)
+    }
+
+    fn session_install_failed(&mut self, cx: &mut Context<Self>) {
+        self.error
+            .get_or_insert_with(|| "The new session could not be opened in this window.".into());
+        cx.notify();
+    }
+
+    fn publish_prepared(
+        &mut self,
+        view: &Entity<Conversation>,
+        install: Option<&mut crate::session_install::Install>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = view.read(cx);
+        let record = SessionRecord {
+            summary: view.summary.clone(),
+            draft: view.has_saved_draft(),
+        };
+        self.put_session_record(record, cx);
+        if let Some(install) = install {
+            install.expose();
+        }
+    }
+
+    /// Loading history must not turn every session directory into a rail project.
+    fn add_loaded(
+        &mut self,
+        summary: Session,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Conversation>> {
+        self.add_loaded_with_install(summary, None, cx)
+    }
+
+    fn add_loaded_with_install(
+        &mut self,
+        summary: Session,
+        install: Option<&crate::session_install::Install>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Conversation>> {
+        let id = summary.id;
+        if let Some(view) = self.sessions.get(&id) {
+            return Some(view.clone());
+        }
+        let record = self.session_record(id, cx);
+        let draft = record.is_some_and(|record| record.draft);
+        let known = record.is_some();
+        if !self.allow_project_entry(&summary.cwd, cx) {
+            return None;
+        }
+        if !self.can_open_session(id, install, cx) {
+            return None;
+        }
+        if install.is_none() && !known {
+            self.put_session_record(
+                SessionRecord {
+                    summary: summary.clone(),
+                    draft: false,
+                },
+                cx,
+            );
+        }
+        self.session_marks.insert(
+            id,
+            cx.new_entity(|_| SessionMark::new(summary.provider.clone())),
+        );
+        self.tab_marks.insert(
+            id,
+            cx.new_entity(|_| SessionMark::tab(summary.provider.clone())),
+        );
+        let existing = self
+            .bot_conversations
+            .borrow()
+            .get(&id)
+            .and_then(|view| view.upgrade());
+        let new_view = existing.is_none();
+        let view = existing.unwrap_or_else(|| {
+            cx.new_entity(|cx| Conversation::new(summary, self.store.clone(), cx))
+        });
+        view.update(cx, |view, cx| {
+            view.draft_hint = draft;
+            view.transcript.update(cx, |transcript, cx| {
+                transcript.apply_preferences(&self.workspace.preferences, cx);
+                if new_view {
+                    transcript.visible(false, cx);
+                }
+            });
+        });
+        self.observations.push(
+            cx.subscribe(&view, move |this, _, event: &SessionChanged, cx| {
+                this.session_changed(id, *event, cx);
+            }),
+        );
+        self.observations
+            .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
+                this.transfer_response(transfer.clone(), cx)
+            }));
+        self.sessions.insert(id, view.clone());
+        if !self.order.contains(&id) {
+            self.order.push(id);
+        }
+        Some(view)
+    }
+    fn refresh_session_mark(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(id) = self.workspace.session_for_pane(id) else {
+            return;
+        };
+        let Some(view) = self.sessions.get(&id) else {
+            return;
+        };
+        let session = view.read(cx);
+        let busy = session.responding();
+        let focused = !self.bot_active()
+            && self.pages.settings.is_none()
+            && self.pages.search.is_none()
+            && self.workspace.active == Some(id);
+        if busy {
+            self.busy_sessions.insert(id);
+            self.unseen_finished.remove(&id);
+        } else if session.is_stopping() || session.notification_was_cancelled() {
+            // Explicit cancellation is already idle in the UI. The worker is
+            // only finishing its save, so it must not announce a completed turn.
+            self.busy_sessions.remove(&id);
+            self.unseen_finished.remove(&id);
+        } else if self.busy_sessions.remove(&id) && !focused && !session.summary.archived {
+            self.unseen_finished.insert(id);
+        }
+        if focused || session.summary.archived {
+            self.unseen_finished.remove(&id);
+        }
+        let state = if busy {
+            MarkState::Working
+        } else if self.unseen_finished.contains(&id) {
+            MarkState::Done
+        } else {
+            MarkState::Idle
+        };
+        // A blocked turn is still busy, but the tab asks for attention first.
+        let attention = session.needs_approval();
+        let tab_state = if attention {
+            MarkState::Attention
+        } else {
+            state
+        };
+        let provider = session.summary.provider.clone();
+        let cwd = session.summary.cwd.clone();
+        // A working session's grid takes its project's colour.
+        let color = vorkspace_core::project_appearance::project_color(&cwd);
+        self.sidebar.live_agents.update(cx, |activity, _| {
+            activity.record(id, busy, self.unseen_finished.contains(&id));
+        });
+        self.session_marks[&id].update(cx, |mark, cx| {
+            mark.set_color(color, cx);
+            mark.set(&provider, state, cx)
+        });
+        self.tab_marks[&id].update(cx, |mark, cx| {
+            mark.set_color(color, cx);
+            mark.set(&provider, tab_state, cx)
+        });
+    }
+    fn toggle_archive(&mut self, id: i64, cx: &mut Context<Self>) {
+        if !self.session_available_here(id, cx) {
+            self.error =
+                Some("Open the conversation in its window to change its archive status.".into());
+            cx.notify();
+            return;
+        }
+        if !self.archiving.insert(id) {
+            return;
+        }
+        self.begin_session_metadata(&[id], cx);
+        let archived = !self.session_metadata(id, cx).summary.archived;
+        let store = self.store.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.set_archived(id, archived) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.archiving.remove(&id);
+                this.finish_session_metadata(&[id], cx);
+                match result {
+                    Ok(()) => {
+                        this.edit_session_record(id, cx, |row| row.summary.archived = archived);
+                        if let Some(view) = this.sessions.get(&id) {
+                            view.update(cx, |session, cx| {
+                                session.summary.archived = archived;
+                                if archived {
+                                    session.stop_if_busy(cx);
+                                }
+                            });
+                        }
+                        this.refresh_session_mark(id, cx);
+                        if archived && this.workspace.tab_of(id).is_some() {
+                            this.close_pane(id, window, cx);
+                        } else {
+                            this.invalidate_chrome(cx);
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("Could not update archive: {error}"));
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        self.invalidate_chrome(cx);
+    }
+    fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
+        use vorkspace_core::{
+            agent::{Handoff, Settings},
+            response,
+        };
+        let navigation_revision = self.navigation_revision;
+        let store = self.store.clone();
+        let mut install = self.session_install(cx);
+        let work = cx.background_executor().spawn(async move {
+            let settings = Settings {
+                revision: response::now_ms() * 1_000_000,
+                model: transfer.target.model.clone(),
+                effort: transfer.target.effort.clone(),
+                long_context: transfer.target.long_context,
+                access: transfer
+                    .access
+                    .for_provider(vorkspace_core::provider::Kind::require(
+                        &transfer.target.provider,
+                    )?),
+                handoff: Some(Handoff {
+                    from: transfer.from,
+                    brief: response::handoff(&transfer.history[..transfer.end]),
+                }),
+                ..Settings::default()
+            };
+            let db = locked(&store)?;
+            let summary = db.create_configured(
+                &transfer.target.provider,
+                &transfer.cwd,
+                Some(&transfer.title),
+                &settings,
+            )?;
+            install.track(summary.id);
+            Ok::<_, String>((summary, settings, install))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((summary, settings, mut install)) => {
+                    let id = summary.id;
+                    let Some(view) = this.install_prepared(summary, &install, cx) else {
+                        this.session_install_failed(cx);
+                        return;
+                    };
+                    view.update(cx, |view, cx| view.install_transfer(settings, cx));
+                    this.publish_prepared(&view, Some(&mut install), cx);
+                    this.order.retain(|s| *s != id);
+                    this.order.insert(0, id);
+                    if this.navigation_revision == navigation_revision {
+                        this.activate_session(id, window, cx);
+                    }
+                }
+                Err(error) => {
+                    this.error = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn notify_sidebar(&self, cx: &mut Context<Self>) {
+        self.sync_live_agents(cx);
+        self.redraw_sidebar(cx);
+    }
+    fn refresh_rail_times(&self, cx: &mut Context<Self>) {
+        if self.window.active
+            && self.classic_rail_width() > 0.
+            && !self.order.is_empty()
+            && self.pages.settings.is_none()
+        {
+            self.project_rail_frame.update(cx, |_, cx| cx.notify());
+        }
+    }
+    fn redraw_sidebar(&self, cx: &mut Context<Self>) {
+        self.sidebar_frame.update(cx, |_, cx| cx.notify());
+        self.project_rail_frame.update(cx, |_, cx| cx.notify());
+    }
+    fn invalidate_chrome(&self, cx: &mut Context<Self>) {
+        self.notify_sidebar(cx);
+        self.tabs_frame.update(cx, |_, cx| cx.notify());
+    }
+    fn reveal_active_tab(&self, cx: &App) {
+        if let Some(ix) = self
+            .visible_tabs(cx)
+            .iter()
+            .position(|tab| Some(tab) == self.workspace.active_tab().as_ref())
+        {
+            self.tabs.scroll.scroll_to_item(ix);
+        }
+    }
+    fn scale_interface(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let scale = if delta == 0 {
+            100
+        } else {
+            self.workspace
+                .preferences
+                .ui_scale
+                .saturating_add_signed(delta)
+                .clamp(
+                    vorkspace_ui::preferences::Preferences::MIN_UI_SCALE_PERCENT,
+                    vorkspace_ui::preferences::Preferences::MAX_UI_SCALE_PERCENT,
+                )
+        };
+        if self.workspace.preferences.ui_scale == scale {
+            return;
+        }
+        self.workspace.preferences.ui_scale = scale;
+        window.set_ui_scale(scale as f32 / 100., cx);
+        self.apply_preferences(cx);
+        self.sync_settings(cx);
+        self.invalidate_chrome(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    /// requestAddToChat(text, "plain"): appended to the tab's draft as its
+    /// own paragraph.
+    fn add_to_chat(&mut self, id: i64, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.deleting.contains(&id) {
+            return Err("The originating chat is being deleted.".into());
+        }
+        let view = self
+            .ensure_session(id, cx)
+            .ok_or("The originating chat is unavailable.")?;
+        view.update(cx, |chat, cx| chat.append_file_comment(text, cx))?;
+        self.chat_hidden_off(id, cx);
+        self.pending_composer_focus = Some(id);
+        cx.notify();
+        Ok(())
+    }
+    fn chat_hidden_off(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(file_pane) = self.files.mounted.get(&id) {
+            file_pane.update(cx, |r, cx| {
+                if r.state.chat_hidden {
+                    r.state.chat_hidden = false;
+                    cx.emit(crate::file_tools::file_pane::FilePaneEvent::Changed);
+                }
+            });
+        }
+    }
+    fn refresh_files(&self, cx: &mut Context<Self>) {
+        for pane in self.files.mounted.values() {
+            pane.update(cx, |pane, cx| pane.refresh(cx));
+        }
+        if let Some(explorer) = &self.explorer {
+            explorer.read(cx).refresh();
+        }
+    }
+    fn persist(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.workspace.active {
+            self.refresh_session_mark(id, cx);
+        }
+        self.update_chat_visibility(cx);
+        self.invalidate_chrome(cx);
+        if let Err(error) = self.save_window_state(None, cx) {
+            self.error = Some(format!("Could not save workspace: {error}"));
+            cx.notify();
+        }
+    }
+    pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(scope) = self.management_modal_focus(cx) {
+            if !scope.contains_focused(window, cx) {
+                window.focus(&scope, cx);
+            }
+            return;
+        }
+        self.keep_visible_idle_agents(cx);
+        if let Some(bots) = self.bots.clone()
+            && bots.update(cx, |bots, cx| bots.focus_creation(window, cx))
+        {
+            return;
+        }
+        if let Some(search) = &self.pages.search {
+            window.focus(&search.view.focus_handle(cx), cx);
+            return;
+        }
+        if let Some(crate::workspace::AppPane::Bot(id)) = self
+            .workspace
+            .active
+            .and_then(|id| self.workspace.app_panes.get(&id))
+        {
+            let id = id.clone();
+            if let Some(manager) = self.bots.clone() {
+                manager.update(cx, |m, cx| m.focus_bot_pane(&id, window, cx));
+            }
+            return;
+        }
+        if let Some(view) = self
+            .workspace
+            .active
+            .and_then(|id| self.pages.bot_document_tabs.get(&id))
+        {
+            window.focus(&view.focus_handle(cx), cx);
+            return;
+        }
+        if let Some(bots) = self.bots.clone().filter(|_| self.bot_active()) {
+            bots.update(cx, |m, cx| m.focus_active(window, cx));
+            return;
+        }
+        if let Some(file_pane) = self
+            .active_file_pane(cx)
+            .filter(|file_pane| file_pane.read(cx).state.chat_hidden)
+        {
+            file_pane.update(cx, |r, cx| r.focus_active(window, cx));
+            return;
+        }
+        if let Some(view) = self.workspace.active.and_then(|id| self.sessions.get(&id)) {
+            let focus = view.read(cx).input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+    }
+    pub(crate) fn menu_focus(&self) -> vorkui::FocusHandle {
+        self.focus.clone()
+    }
+    pub(crate) fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_title_tab_file_focus();
+        if let Some(owner) = self.workspace.session_for_pane(id) {
+            if self.deleting.contains(&owner) {
+                return;
+            }
+            let Some(view) = self.ensure_session(owner, cx) else {
+                return;
+            };
+            let project = view.read(cx).summary.cwd.clone();
+            if !self.route_project(&project, cx) {
+                return;
+            }
+        }
+        self.prepare_tab_views(id, window, cx);
+        if self.workspace.app_panes.contains_key(&id) {
+            self.open_app_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.file_owners.contains_key(&id) {
+            self.open_file_pane(id, window, cx);
+            return;
+        }
+        if !self.has_session(id, cx) || self.deleting.contains(&id) {
+            return;
+        }
+        self.navigation_revision += 1;
+        self.replace_blank_pane(id, cx);
+        self.activate_session(id, window, cx);
+    }
+    /// Opening a conversation that has no tab takes over a blank pane in the
+    /// active tab instead of adding a tab.
+    fn replace_blank_pane(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.workspace.tab_of(id).is_some()
+            || !self.session_metadata(id, cx).summary.has_messages
+        {
+            return;
+        }
+        let Some(tab) = self.workspace.active_tab() else {
+            return;
+        };
+        let cwd = &self.session_metadata(id, cx).summary.cwd;
+        let blank = |pane: i64| {
+            if self.workspace.file_owners.contains_key(&pane) || !self.has_session(pane, cx) {
+                return false;
+            }
+            let s = self.session_metadata(pane, cx);
+            &s.summary.cwd == cwd
+                && !s.summary.has_messages
+                && !s.busy
+                && !s.has_saved_draft()
+                && self
+                    .sessions
+                    .get(&pane)
+                    .is_none_or(|v| v.read(cx).input.read(cx).content.is_empty())
+        };
+        let focused = self.workspace.tab_focus(tab);
+        let Some(pane) = std::iter::once(focused)
+            .chain(self.workspace.layout(tab).leaf_ids())
+            .find(|pane| blank(*pane))
+        else {
+            return;
+        };
+        self.workspace.swap_session(pane, id);
+        if let Some(next) = self.workspace.tab_of(id) {
+            self.replace_title_tab_key(tab, next);
+        }
+    }
+    fn activate_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.file_owners.contains_key(&id) {
+            self.open_file_pane(id, window, cx);
+            return;
+        }
+        let Some(view) = self.ensure_session(id, cx) else {
+            return;
+        };
+        let project = view.read(cx).summary.cwd.clone();
+        if !self.route_project(&project, cx) {
+            return;
+        }
+        self.leave_app_search(cx);
+        self.history.record(id);
+        self.workspace.open(id);
+        self.workspace.project = project;
+        self.workspace
+            .project_focus
+            .insert(self.workspace.project.clone(), id);
+        if self.visible_chats.contains(&id) {
+            view.update(cx, |v, cx| v.load(cx));
+        }
+        self.remember_active_title_tab();
+        self.reveal_active_tab(cx);
+        self.files.focused = self
+            .workspace
+            .file_panes
+            .get(&id)
+            .is_some_and(|file_pane| file_pane.chat_hidden);
+        self.focus_active(window, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    pub(crate) fn close(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab_can_close(id, cx) {
+            return;
+        }
+        self.close_menu(cx);
+        self.close_containing_tab(id, window, cx);
+    }
+    fn close_containing_tab(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.workspace.tab_of(id) {
+            self.close_title_tabs(&[tab], None, window, cx);
+        }
+    }
+    fn visit(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.history.step(step) {
+            self.open(id, window, cx);
+        }
+    }
+    fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.visible_tabs(cx);
+        if tabs.is_empty() {
+            return;
+        }
+        let active = self.workspace.active_tab();
+        let current = tabs.iter().position(|tab| Some(tab) == active.as_ref());
+        let next = current.map_or(if step < 0 { tabs.len() - 1 } else { 0 }, |index| {
+            (index as isize + step).rem_euclid(tabs.len() as isize) as usize
+        });
+        self.open_title_tab(&tabs[next], window, cx);
+    }
+    fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(scope) = self.management_modal_focus(cx) {
+            if !scope.contains_focused(window, cx) {
+                window.focus(&scope, cx);
+            }
+            return;
+        }
+        if let Some(settings) = &self.pages.settings {
+            window.focus(&settings.focus_handle(cx), cx);
+            return;
+        }
+        window.focus(&self.focus, cx);
+        if self.files.focused
+            && let Some(file_pane) = self.active_file_pane(cx)
+        {
+            file_pane.update(cx, |r, cx| r.focus_active(window, cx));
+        } else {
+            self.focus_active(window, cx);
+        }
+    }
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
+            self.focus_workspace(window, cx);
+        }
+        self.set_sidebar_visible(!self.workspace.sidebar_visible);
+        self.persist(cx);
+        cx.notify();
+    }
+    fn set_sidebar_visible(&mut self, visible: bool) {
+        if visible == self.workspace.sidebar_visible {
+            return;
+        }
+        let to = if visible { 1. } else { 0. };
+        self.sidebar.slide = Some(match self.sidebar.slide.take() {
+            Some(slide) => slide.retarget(to, vorkspace_ui::clock::Instant::now()),
+            None => PaneSlide::new(1. - to, to, self.workspace.right_panel_width),
+        });
+        self.sidebar.resize = None;
+        self.workspace.sidebar_visible = visible;
+    }
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_app_search(window, cx);
+    }
+
+    pub(crate) fn select_project(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_project(path, false, window, cx)
+    }
+    /// A deliberate click on a project means "show me this project": it
+    /// always leaves a visible Bot and lands on a session, even when the
+    /// Bot belongs to that project or was the project's last focused tab.
+    pub(crate) fn open_project_from_user(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter_project(path, true, window, cx)
+    }
+    fn enter_project(
+        &mut self,
+        path: String,
+        explicit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.route_project(&path, cx) {
+            return;
+        }
+        // Programmatic reselection of the visible Bot's project keeps its
+        // live detail editor; a user's click on the project leaves the Bot.
+        if !explicit
+            && path == self.workspace.project
+            && self.pages.settings.is_none()
+            && let Some(bot) = self.workspace_bot_context()
+            && self
+                .bots
+                .as_ref()
+                .is_some_and(|manager| manager.read(cx).active.as_deref() == Some(bot.as_str()))
+            && let Some(tab) = self.workspace.active_tab()
+            && self.workspace.scope_focus.get(&self.tab_scope()) == Some(&tab)
+            && self.visible_tabs(cx).contains(&tab)
+        {
+            return;
+        }
+        self.sidebar.selected_sessions.clear();
+        self.sidebar.selection_anchor = None;
+        self.sidebar.target = None;
+        self.navigation_revision += 1;
+        self.quick_open = None;
+        self.leave_app_search(cx);
+        if let Some(bots) = self.bots.clone() {
+            bots.update(cx, |m, cx| m.close(cx));
+        }
+        self.workspace.project = path.clone();
+        self.workspace.active = None;
+        // Restore the last scoped tab before falling back to a session; an
+        // explicit project click never lands back on the Bot it just left.
+        if self.restore_scope_tab(!explicit, window, cx) {
+            return;
+        }
+        self.workspace.active = self
+            .workspace
+            .project_focus
+            .get(&path)
+            .copied()
+            .filter(|id| self.workspace.tab_of(*id).is_some() && self.pane_in_scope(*id, cx))
+            // The project's last focus may be the Bot being left.
+            .filter(|id| !explicit || !self.is_bot_pane(*id))
+            .or_else(|| {
+                self.visible_tabs(cx)
+                    .iter()
+                    .rev()
+                    .copied()
+                    .filter(|&tab| self.tab_matches_selection(tab, cx))
+                    .map(|tab| self.workspace.tab_focus(tab))
+                    .find(|&id| self.pane_project(id, cx).is_some())
+            });
+        if let Some(id) = self.workspace.active {
+            self.open(id, window, cx);
+        } else {
+            self.ensure_project_session(window, cx);
+        }
+        self.focus_active(window, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    fn ensure_project_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.project.is_empty() || self.workspace.active.is_some() || self.bot_active()
+        {
+            return;
+        }
+        if let Some(id) = self.order.iter().copied().find(|id| {
+            let s = self.session_metadata(*id, cx);
+            self.session_available_here(*id, cx)
+                && s.summary.cwd == self.workspace.project
+                && !s.summary.archived
+                && !s.summary.has_messages
+                && !s.busy
+                && !s.has_saved_draft()
+                && self
+                    .sessions
+                    .get(id)
+                    .is_none_or(|v| v.read(cx).input.read(cx).content.is_empty())
+                && self.workspace.tab_of(*id).is_none()
+                && self
+                    .workspace
+                    .file_panes
+                    .get(id)
+                    .is_none_or(|r| r.tabs.is_empty())
+        }) {
+            self.activate_session(id, window, cx);
+        } else {
+            // A project change may be part of opening a specific tab or split.
+            // Let that navigation finish before creating a durable blank.
+            let shell = cx.weak_entity();
+            let revision = self.navigation_revision;
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    if shell.navigation_revision == revision && shell.workspace.active.is_none() {
+                        shell.create_session(shell.default_kind(), true, cx);
+                    }
+                });
+            });
+        }
+    }
+    fn open_project(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open project".into()),
+        });
+        cx.spawn(async move |this, cx| match picker.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.first() {
+                    let path = path.to_string_lossy().into_owned();
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.allow_project_entry(&path, cx) {
+                            this.workspace.restore_project(&path);
+                            this.open_project_from_user(path, window, cx);
+                        }
+                    });
+                }
+            }
+            Ok(Ok(None)) => {}
+            error => {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(format!("Could not open folder: {error:?}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Access from history and search must not silently unarchive a folder.
+    fn route_project(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        if path.is_empty() {
+            return true;
+        }
+        if !self.allow_project_entry(path, cx) {
+            return false;
+        }
+        if !self.workspace.is_project_available(path) {
+            self.error = Some("Restore this project before opening its conversations.".into());
+            cx.notify();
+            return false;
+        }
+        self.workspace.add_project(path);
+        true
+    }
+
+    fn create(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.management_modal_focus(cx).is_some() {
+            return;
+        }
+        if self.workspace.project.is_empty() {
+            self.open_project(cx);
+        } else {
+            self.create_session(kind, false, cx);
+        }
+    }
+    fn new_chat_settings(&self, kind: Kind, cx: &App) -> vorkspace_core::agent::Settings {
+        let model = self
+            .workspace
+            .preferences
+            .default_models
+            .get(kind.id())
+            .cloned();
+        let access = crate::conversation::default_access(kind, cx);
+        let effort = crate::conversation::preferred_effort(kind.id(), cx);
+        vorkspace_core::agent::Settings {
+            model,
+            access,
+            effort,
+            ..Default::default()
+        }
+    }
+    fn create_session(&mut self, kind: Kind, only_if_empty: bool, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let cwd = self.workspace.project.clone();
+        if cwd.is_empty() {
+            return;
+        }
+        let blank_key = vorkspace_core::files::path_key(&cwd);
+        if only_if_empty && !self.tabs.pending_project_blanks.insert(blank_key.clone()) {
+            return;
+        }
+        let creation_key = blank_key.clone();
+        *self
+            .pending_project_creations
+            .entry(creation_key.clone())
+            .or_default() += 1;
+        let settings = self.new_chat_settings(kind, cx);
+        let navigation_revision = self.navigation_revision;
+        let mut install = self.session_install(cx);
+        let work = cx.background_executor().spawn({
+            let cwd = cwd.clone();
+            async move {
+                let store = locked(&store)?;
+                let summary = store.create_configured(kind.id(), &cwd, None, &settings)?;
+                install.track(summary.id);
+                Ok::<_, String>((summary, settings, install))
+            }
+        });
+        let previous = self.tabs.new_tab_task.take();
+        self.tabs.new_tab_task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_project_creation(&creation_key);
+                if only_if_empty {
+                    this.tabs.pending_project_blanks.remove(&blank_key);
+                }
+                match result {
+                    Ok((summary, settings, mut install)) => {
+                        let id = summary.id;
+                        let Some(view) = this.install_prepared(summary, &install, cx) else {
+                            this.session_install_failed(cx);
+                            return;
+                        };
+                        view.update(cx, |view, cx| view.seed_new_settings(settings, cx));
+                        this.publish_prepared(&view, Some(&mut install), cx);
+                        if this.workspace.project != cwd
+                            || if only_if_empty {
+                                this.workspace.active.is_some()
+                                    || this.bot_active()
+                                    || this.pages.settings.is_some()
+                            } else {
+                                this.navigation_revision != navigation_revision
+                            }
+                        {
+                            this.invalidate_chrome(cx);
+                            cx.notify();
+                            return;
+                        }
+                        this.order.retain(|s| *s != id);
+                        this.order.insert(0, id);
+                        this.activate_session(id, window, cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+}
+/// Highlight only the existing hairline; its parent keeps the wider, transparent
+/// grab area centered on that line. The wash brightens the underlying border.
+fn resize_border(vertical: bool, dragging: bool) -> vorkui::Div {
+    div()
+        .absolute()
+        .bg(content(0.12))
+        .opacity(if dragging { 1. } else { 0. })
+        .group_hover("resize-handle", |s| s.opacity(1.))
+        .map(|d| {
+            if vertical {
+                d.top_0()
+                    .h_full()
+                    .left(vorkui::relative(0.5))
+                    .ml(px(-0.5))
+                    .w(px(1.))
+            } else {
+                d.left_0()
+                    .w_full()
+                    .top(vorkui::relative(0.5))
+                    .mt(px(-0.5))
+                    .h(px(1.))
+            }
+        })
+}
+
+/// paneEnterFrom/collapsedRect: a pane on an outer edge slides in from it;
+/// one in the middle opens from its centre line.
+fn enter_from(leaf: &LayoutLeaf) -> (Edge, Rect) {
+    let r = leaf.rect;
+    let edge = 0.001;
+    if leaf.axis == SplitDir::Right {
+        if r.x + r.w >= 1. - edge {
+            return (
+                Edge::Right,
+                Rect {
+                    x: r.x + r.w,
+                    w: 0.,
+                    ..r
+                },
+            );
+        }
+        if r.x <= edge {
+            return (Edge::Left, Rect { w: 0., ..r });
+        }
+        (
+            Edge::Right,
+            Rect {
+                x: r.x + r.w / 2.,
+                w: 0.,
+                ..r
+            },
+        )
+    } else {
+        if r.y + r.h >= 1. - edge {
+            return (
+                Edge::Bottom,
+                Rect {
+                    y: r.y + r.h,
+                    h: 0.,
+                    ..r
+                },
+            );
+        }
+        if r.y <= edge {
+            return (Edge::Top, Rect { h: 0., ..r });
+        }
+        (
+            Edge::Bottom,
+            Rect {
+                y: r.y + r.h / 2.,
+                h: 0.,
+                ..r
+            },
+        )
+    }
+}
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_shell_frame(window, cx);
+        self.configure_shell_window(window, cx);
+        let sidebar_width = self.prepare_shell_sidebar(window, cx);
+        self.observe_shell_window(window, cx);
+        self.sync_shell_panels(window, cx);
+        let management_open = self.management_modal_focus(cx).is_some();
+        let covers_html = management_open
+            || self.menu.is_some()
+            || self.quick_open.is_some()
+            || self.resources.read(cx).is_open()
+            || self.notification_state.whats_new.is_some()
+            || self.image_lightbox.is_some();
+        for pane in self.files.mounted.values() {
+            pane.update(cx, |pane, cx| pane.cover_html(covers_html, cx));
+        }
+        for pane in self.pages.bot_document_tabs.values() {
+            pane.update(cx, |pane, cx| pane.cover_html(covers_html, cx));
+        }
+        let workspace = self.shell_workspace_root(management_open, cx);
+        let workspace = self.shell_file_and_page_actions(workspace, cx);
+        let workspace = self.shell_window_and_create_actions(workspace, cx);
+        let workspace = self.shell_tab_actions(workspace, cx);
+        let workspace = self.shell_session_actions(workspace, cx);
+        let workspace = self.shell_dismiss_action(workspace, cx);
+        let workspace = self.shell_panel_actions(workspace, cx);
+        let workspace = self.shell_pane_actions(workspace, cx);
+        let workspace = self.shell_drag_handlers(workspace, cx);
+        let workspace = self.shell_workspace_surfaces(workspace, sidebar_width, window, cx);
+        self.shell_management_surface(workspace, management_open, window, cx)
+    }
+}
+
+impl Shell {
+    fn prepare_shell_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let scale = self.workspace.preferences.interface_scale();
+        if window.ui_scale() != scale {
+            window.set_ui_scale(scale, cx);
+            self.invalidate_chrome(cx);
+        }
+        // Use the scale of this frame, which can differ from a zoom preference
+        // deferred by VorkUI until the next frame. This covers restored, menu,
+        // keyboard, Settings and shared-preference zoom changes alike.
+        vorkspace_ui::traffic_lights::pin(window);
+        self.tick_resize_settle(window);
+        if self.management_modal_focus(cx).is_none()
+            && let Some(id) = self.pending_composer_focus.take()
+            && self
+                .workspace
+                .active
+                .and_then(|pane| self.workspace.session_for_pane(pane))
+                == Some(id)
+            && let Some(view) = self.sessions.get(&id)
+        {
+            self.files.focused = false;
+            window.focus(&view.read(cx).input.focus_handle(cx), cx);
+        }
+        if let Some(m) = &self.bots {
+            m.update(cx, |m, _| m.bind_window(window));
+        }
+        self.window.render_passes += 1;
+    }
+
+    fn configure_shell_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Native fullscreen transitions resize the window, which redraws it.
+        self.window.fullscreen = window.is_fullscreen();
+        let p = &self.workspace.preferences;
+        if configure(p) {
+            cx.refresh_windows();
+        }
+        let blur = p.sidebar_blur.min(100);
+        if self.window.blur != Some(blur) {
+            self.window.blur = Some(blur);
+            vorkspace_macos::window_appearance::apply_blur(window, blur);
+        }
+        self.sync_settings(cx);
+    }
+
+    fn prepare_shell_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        self.sidebar.fraction = match &self.sidebar.slide {
+            Some(slide) => {
+                let (fraction, done) = slide.at(vorkspace_ui::clock::Instant::now());
+                if done {
+                    self.sidebar.slide = None;
+                } else {
+                    window.request_animation_frame();
+                }
+                fraction
+            }
+            None => {
+                if self.workspace.sidebar_visible {
+                    1.
+                } else {
+                    0.
+                }
+            }
+        };
+        if self.pages.settings.is_some() {
+            self.sidebar.fraction = 0.;
+        }
+        let room = (window.viewport_size().width.as_f32() - self.classic_rail_width()).max(0.);
+        let width = self
+            .workspace
+            .right_panel_width
+            .min((room - 252.).max(room * 0.31));
+        if self.sidebar.content_width != width {
+            self.sidebar.content_width = width;
+            self.invalidate_chrome(cx);
+        }
+        self.docked_sidebar_width()
+    }
+
+    fn observe_shell_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.window.observed {
+            self.window.observed = true;
+            self.resources
+                .update(cx, |monitor, cx| monitor.attach(window, cx));
+            self.window.native_window = window.window_handle().downcast();
+            self.window.shortcuts = Some(shortcuts::install(cx.weak_entity(), window, cx));
+            self.observations
+                .push(cx.on_focus_lost(window, |this, window, cx| {
+                    // Cached editors and previews can outlive their rendered pane.
+                    // Recover as soon as its focus node leaves the tree, including
+                    // close paths without a Window in their original event.
+                    let target = window
+                        .focus_lost_restore_target(cx)
+                        .unwrap_or_else(|| this.focus.clone());
+                    window.focus(&target, cx);
+                }));
+            self.window.active = window.is_window_active();
+            self.window.visible = window.is_visible();
+            if !self.window.visible {
+                self.refresh_pane_visibility(cx);
+            }
+            self.observations
+                .push(cx.observe_window_visibility(window, |this, window, cx| {
+                    this.window.visible = window.is_visible();
+                    this.refresh_pane_visibility(cx);
+                    this.sync_explorer(window, cx);
+                    cx.notify();
+                }));
+            self.observations
+                .push(cx.observe_window_activation(window, |this, window, cx| {
+                    cx.set_reduce_motion(vorkspace_macos::accessibility::reduce_motion());
+                    this.window.active = window.is_window_active();
+                    if this.window.active {
+                        this.refresh_files(cx);
+                        for id in &this.visible_chats {
+                            if let Some(view) = this.sessions.get(id) {
+                                view.update(cx, |v, cx| v.refresh_if_stale(cx));
+                            }
+                        }
+                        this.refresh_notification_permission(cx);
+                        if let Some(bots) = &this.bots {
+                            bots.update(cx, |bots, cx| bots.recheck_habits(cx));
+                        }
+                        this.refresh_rail_times(cx);
+                    } else {
+                        this.rail.time_refresh = None;
+                    }
+                    cx.notify();
+                }));
+            self.start_native_notifications(cx);
+            // Closing hides the surface. Quit owns shutdown.
+            window.on_window_should_close(cx, |window, _| {
+                vorkspace_ui::traffic_lights::hide(window);
+                false
+            });
+            self.observations
+                .push(cx.observe_window_bounds(window, |this, window, cx| {
+                    let size = window.viewport_size();
+                    if let Some(mut bounds) = this.panes.viewport.get() {
+                        bounds.size.width = px((bounds.size.width.as_f32() + size.width.as_f32()
+                            - this.window.viewport_width)
+                            .max(0.));
+                        bounds.size.height = px((bounds.size.height.as_f32()
+                            + size.height.as_f32()
+                            - this.window.viewport_height)
+                            .max(0.));
+                        this.panes.viewport.set(Some(bounds));
+                    }
+                    this.window.viewport_width = size.width.as_f32();
+                    this.window.viewport_height = size.height.as_f32();
+                    cx.notify();
+                }));
+        }
+    }
+
+    fn sync_shell_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window.viewport_width = window.viewport_size().width.as_f32();
+        self.window.viewport_height = window.viewport_size().height.as_f32();
+        self.sync_explorer(window, cx);
+        self.sync_notices(cx);
+    }
+
+    fn shell_workspace_root(&mut self, management_open: bool, cx: &Context<Self>) -> vorkui::Div {
+        div()
+            .id("vorkspace-workspace")
+            .role(Role::Application)
+            .aria_label("vorkspace Native")
+            .when(!management_open, |d| d.key_context("Workspace"))
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::open_image))
+            .on_action(
+                cx.listener(|this, open: &crate::diagrams::Open, window, cx| {
+                    this.open_image(
+                        &crate::image_lightbox::Open {
+                            source: crate::image_lightbox::Source::Diagram {
+                                kind: open.kind,
+                                source: open.source.clone(),
+                                natural: open.natural,
+                            },
+                            alt: open.alt.clone(),
+                            draft_session: None,
+                        },
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(shell_fill())
+            .text_color(content(1.))
+            .font_family(vorkspace_ui::fonts::UI)
+    }
+
+    fn shell_file_and_page_actions(
+        &mut self,
+        workspace: vorkui::Div,
+        cx: &Context<Self>,
+    ) -> vorkui::Div {
+        workspace
+            .on_action(
+                cx.listener(|this, event: &crate::file_link::OpenPath, window, cx| {
+                    this.open_file_link(event, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToFile, window, cx| {
+                    this.open_quick_open(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_quick_open(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenAppearance, window, cx| {
+                this.open_settings(crate::settings::Section::Appearance, window, cx)
+            }))
+    }
+
+    fn shell_window_and_create_actions(
+        &mut self,
+        workspace: vorkui::Div,
+        cx: &Context<Self>,
+    ) -> vorkui::Div {
+        workspace
+            .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
+            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(crate::settings::Section::General, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &session_groups::RenameSidebarItem, window, cx| {
+                    this.rename_sidebar_item(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &NewCodex, _, cx| this.create(this.default_kind(), cx)),
+            )
+            .on_action(cx.listener(|this, _: &NewClaude, _, cx| this.create(Kind::Claude, cx)))
+            .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
+    }
+
+    fn shell_tab_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
+        workspace
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if this.pages.settings.is_some() {
+                    this.close_settings(window, cx);
+                    return;
+                }
+                // A focused file pane closes its tab first, as a focused file pane does.
+                if this.files.focused
+                    && let Some(file_pane) = this.active_file_pane(cx)
+                {
+                    file_pane.update(cx, |r, cx| r.close_active(cx));
+                    return;
+                }
+                if let Some(id) = this.workspace.active {
+                    // Close Pane (⌘W) in a split; the whole tab otherwise.
+                    this.close_pane(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &VisitBack, window, cx| this.visit(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &VisitForward, window, cx| this.visit(1, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
+                // An empty strip can still have a new-tab request in flight.
+                this.navigation_revision += 1;
+                this.close_title_tabs(&this.visible_tabs(cx), None, window, cx);
+                if !this.bot_active() {
+                    this.ensure_project_session(window, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+                    this.close_other_tabs(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, action: &ActivateTab, window, cx| {
+                this.activate_tab(action.0, window, cx)
+            }))
+    }
+
+    fn shell_session_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
+        workspace
+            .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
+                this.step_session(-1, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextSession, window, cx| {
+                this.step_session(1, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousSessionInTab, window, cx| {
+                this.step_session(-1, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextSessionInTab, window, cx| {
+                this.step_session(1, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousProject, window, cx| {
+                this.step_project(-1, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextProject, window, cx| this.step_project(1, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SwitchModel, window, cx| {
+                if let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id)) {
+                    view.update(cx, |v, cx| v.toggle_recent_models(window, cx));
+                }
+            }))
+    }
+
+    fn shell_dismiss_action(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
+        workspace.on_action(cx.listener(
+            |this, _: &vorkspace_ui::actions::DismissMenu, window, cx| {
+                if this.quick_open.is_some() {
+                    this.close_quick_open(window, cx);
+                    return;
+                }
+                if this.pages.search.is_some() {
+                    this.close_app_search(window, cx);
+                    return;
+                }
+                if this.project_settings.is_some() {
+                    this.close_project_settings(window, cx);
+                    return;
+                }
+                if let Some(settings) = this.pages.settings.clone() {
+                    if !settings.update(cx, |s, cx| s.dismiss_transient(window, cx)) {
+                        this.close_settings(window, cx);
+                    }
+                    return;
+                }
+                if let Some(bots) = this.bots.clone()
+                    && bots.update(cx, |m, cx| m.dismiss_settings(window, cx))
+                {
+                    return;
+                }
+                if this.rail.search_open {
+                    this.close_rail_search(window, cx);
+                    return;
+                }
+                if this.menu.is_none()
+                    && this.workspace.sidebar_visible
+                    && !this.bot_active()
+                    && let Some(explorer) = &this.explorer
+                    && explorer.update(cx, |explorer, cx| explorer.close_search(window, cx))
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                // `Session: Stop` when no menu is open to close.
+                if this.menu.is_none()
+                    && let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id))
+                {
+                    view.update(cx, |v, cx| v.stop_if_busy(cx));
+                }
+                this.close_menu(cx);
+                this.tabs.drag = None;
+                this.cancel_pane_drag(cx);
+                this.panes.sash = None;
+                this.invalidate_chrome(cx);
+                cx.notify();
+            },
+        ))
+    }
+
+    fn shell_panel_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
+        workspace
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_project_rail(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleRightPanel, window, cx| {
+                    this.toggle_sidebar(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
+                if this.pages.settings.is_some() || this.bot_active() {
+                    return;
+                }
+                this.close_app_search(window, cx);
+                this.show_explorer(window, cx);
+                if let Some(explorer) = &this.explorer {
+                    explorer.update(cx, |explorer, cx| explorer.open_search(window, cx));
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
+            )
+    }
+
+    fn shell_pane_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
+        workspace
+            .on_action(
+                cx.listener(|this, _: &SplitRight, _, cx| this.split_session(SplitDir::Right, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SplitDown, _, cx| this.split_session(SplitDir::Down, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusPaneLeft, window, cx| {
+                this.focus_neighbor(Edge::Left, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneRight, window, cx| {
+                this.focus_neighbor(Edge::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneUp, window, cx| {
+                this.focus_neighbor(Edge::Top, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneDown, window, cx| {
+                this.focus_neighbor(Edge::Bottom, window, cx)
+            }))
+    }
+
+    fn shell_drag_handlers(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
+        workspace
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(bots) = &this.bots {
+                    bots.update(cx, |m, cx| m.move_rail_drag(event, cx));
+                }
+                this.move_tab_drag(event, cx);
+                this.move_pane_drag(event, cx);
+                this.drag_sash(event, cx);
+                this.resize_file_pane(event, cx);
+                if let Some((start, width)) = this.rail.drag {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let width = width + (event.position.x - start).as_f32();
+                        this.drag_resize(ResizeTarget::ProjectRail, width, cx);
+                        this.project_rail_frame.update(cx, |_, cx| cx.notify());
+                    } else {
+                        this.release_resizes(cx);
+                    }
+                }
+                if let Some((start, width)) = this.sidebar.resize {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let delta = (event.position.x - start).as_f32();
+                        let width = width + delta;
+                        this.drag_resize(ResizeTarget::Sidebar, width, cx);
+                    } else {
+                        this.release_resizes(cx);
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_tab_drag(window, cx);
+                    this.finish_pane_drag(window, cx);
+                    if let Some(m) = this.bots.clone() {
+                        m.update(cx, |m, cx| m.finish_reorder(cx));
+                    }
+                    this.release_resizes(cx);
+                    if std::mem::take(&mut this.files.drag)
+                        && let Some(file_pane) = this.active_file_pane(cx)
+                    {
+                        file_pane.update(cx, |_, cx| {
+                            cx.emit(crate::file_tools::file_pane::FilePaneEvent::Changed)
+                        });
+                    }
+                }),
+            )
+    }
+
+    fn shell_workspace_surfaces(
+        &mut self,
+        workspace: vorkui::Div,
+        sidebar_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> vorkui::Div {
+        workspace
+            .relative()
+            .child(self.layout_body(sidebar_width, window, cx))
+            .child(self.notices_overlay(cx))
+            .children(self.menu.as_ref().map(|open| {
+                let point = matches!(open.anchor, Anchor::Point(_));
+                let beside = matches!(open.target, MenuTarget::Project(_));
+                // Context menus open at the pointer, as ExplorerMenu
+                // does; TabGroupMenu hangs its top-left corner there.
+                menu_popover(&open.menu, open.anchor.clone(), cx)
+                    .when(point, |p| p.gap(0.))
+                    .when(beside, |p| p.side(Side::Right))
+            }))
+            .children(self.drag_ghost(cx))
+            .children(
+                self.bots
+                    .clone()
+                    .and_then(|bots| bots.read(cx).creation_surface()),
+            )
+            .children(self.resource_modal(window, cx))
+            .children(self.quick_open_modal(window, cx))
+            .children(self.notice_modals(window, cx))
+            .children(crate::accounts::get(cx))
+            .children(
+                self.image_lightbox
+                    .as_ref()
+                    .map(|(view, _)| crate::image_lightbox::overlay(view)),
+            )
+    }
+
+    fn shell_management_surface(
+        &mut self,
+        workspace: vorkui::Div,
+        management_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> vorkui::Div {
+        // Management is a sibling of the workspace so native menu actions
+        // and custom shortcuts cannot bubble into the obscured workspace.
+        div()
+            .relative()
+            .size_full()
+            .when(management_open, |d| {
+                d.key_context("ProjectSettings").on_action(cx.listener(
+                    |this, _: &vorkspace_ui::actions::DismissMenu, window, cx| {
+                        this.close_project_settings(window, cx);
+                    },
+                ))
+            })
+            .on_action(|_: &crate::Quit, _, cx| crate::quit(cx))
+            .on_action(|_: &crate::Restart, _, cx| crate::restart(cx))
+            .on_action(
+                cx.listener(|this, _: &crate::image_lightbox::ZoomIn, window, cx| {
+                    this.scale_interface(10, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::image_lightbox::ZoomOut, window, cx| {
+                    this.scale_interface(-10, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::image_lightbox::ResetZoom, window, cx| {
+                    this.scale_interface(0, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                if let Some(scope) = this.management_modal_focus(cx) {
+                    window.focus_tab_within(&scope, false, cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
+                if let Some(scope) = this.management_modal_focus(cx) {
+                    window.focus_tab_within(&scope, true, cx);
+                } else {
+                    window.focus_prev(cx);
+                }
+            }))
+            .child(workspace)
+            .children(self.project_settings_modal(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) fn workspace_target(cx: &App) -> Option<vorkui::AnyWindowHandle> {
+    cx.windows()
+        .into_iter()
+        .find(|handle| handle.downcast::<Shell>().is_some())
+}
+
+#[cfg(test)]
+mod app_menu_tests {
+    use crate::{app_menu::build, settings::Preferences};
+    use vorkui::MenuItem;
+    use vorkui::VisualTestContext;
+
+    #[test]
+    fn menus_restore_native_commands_and_share_live_workspace_owners() {
+        let cx = &mut vorkui::TestAppContext::new();
+        cx.update(crate::app_menu::init);
+        let (window, _, _) = crate::shell::tests::window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let menus = build(&Preferences::default());
+        assert_eq!(
+            menus
+                .iter()
+                .map(|menu| menu.name.as_str())
+                .collect::<Vec<_>>(),
+            ["vorkspace", "File", "Edit", "View", "Window"]
+        );
+        let action = |label: &str| {
+            menus
+                .iter()
+                .flat_map(|menu| &menu.items)
+                .find_map(|item| match item {
+                    MenuItem::Action { name, action, .. } if name == label => {
+                        Some(action.boxed_clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for label in ["Search", "Appearance…"] {
+            let command = action(label);
+            window
+                .update(visual, |_, native, cx| {
+                    let orphan = cx.focus_handle();
+                    native.focus(&orphan, cx);
+                })
+                .unwrap();
+            // Native menus enter through App, outside any borrowed window.
+            visual.cx.update(|cx| cx.dispatch_action(command.as_ref()));
+            visual.run_until_parked();
+            // The sidebar is the user's toggle; only Settings covers it.
+            assert_eq!(
+                visual.debug_bounds("sidebar-resize").is_none(),
+                label == "Appearance…",
+                "{label}"
+            );
+            let state = window
+                .read_with(visual, |shell, cx| {
+                    (
+                        shell
+                            .pages
+                            .settings
+                            .as_ref()
+                            .map(|view| view.read(cx).section),
+                        shell.pages.search.is_some(),
+                    )
+                })
+                .unwrap();
+            let header = visual.debug_bounds("settings-page-header");
+            let settings = visual.debug_bounds("settings-view");
+            let nav = visual.debug_bounds("settings-nav");
+            assert!(
+                if label == "Appearance…" {
+                    header.is_some()
+                } else {
+                    visual.debug_bounds("sidebar-content").is_some()
+                },
+                "{label}: state={state:?}, settings={settings:?}, nav={nav:?}, header={header:?}"
+            );
+        }
+        // Menu and keyboard scaling use the same persisted preference owner.
+        for label in ["Zoom In", "Zoom Out", "Reset Zoom"] {
+            let command = action(label);
+            // Native menus enter through App, outside any borrowed window.
+            visual.cx.update(|cx| cx.dispatch_action(command.as_ref()));
+            visual.run_until_parked();
+            window
+                .update(visual, |shell, native, _| {
+                    let expected = match label {
+                        "Zoom In" => 110,
+                        _ => 100,
+                    };
+                    assert_eq!(shell.workspace.preferences.ui_scale, expected);
+                    assert!((native.ui_scale() - expected as f32 / 100.).abs() < f32::EPSILON);
+                })
+                .unwrap();
+        }
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.preferences.ui_scale, 100)
+            })
+            .unwrap();
+    }
+    #[test]
+    fn workspace_menu_targets_one_live_workspace_while_another_window_is_active() {
+        let cx = &mut vorkui::TestAppContext::new();
+        use vorkui::AppContext;
+        cx.update(crate::app_menu::init);
+        let (workspace, _, _) = crate::shell::tests::window(cx);
+        let secondary = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new_entity(crate::input::Input::new)
+            })
+            .unwrap()
+        });
+        secondary
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| cx.dispatch_action(&super::FocusSearch));
+        cx.run_until_parked();
+        workspace
+            .update(cx, |shell, _, _| {
+                assert!(shell.pages.search.is_some());
+            })
+            .unwrap();
+        assert!(secondary.read_with(cx, |_, _| ()).is_ok());
+    }
+}

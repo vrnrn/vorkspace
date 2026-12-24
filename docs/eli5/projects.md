@@ -1,6 +1,8 @@
 # Projects and Bots
 
-Open a folder with **⌘O**. The project picker changes which files and Git changes you see. Your open tabs stay in place. Use a split to keep a chat and its files side by side.
+Open a folder with **⌘O**. The project picker chooses the files you see and where new project chats start. Your open tabs stay in place. Use a split to keep a chat and its files side by side.
+
+Pin a conversation to keep it handy. To group conversations, use the folder action on a conversation to create a folder or move it into an existing one. These folders organize chats in the app. Your project files stay where they are.
 
 ## Give a Bot two folders
 
@@ -12,4 +14,10 @@ You can now ask the same Bot to change an API in one project and update its clie
 
 Removing a folder from one Bot leaves it on your Mac and available to other Bots. Removing the primary makes the next folder primary. Archiving a project hides it from the list. To take it off a Bot’s list too, remove it in Bot settings.
 
-**⌘W** closes a tab. A Bot keeps its draft and running work. **⇧⌘W** hides the window. Click the Dock icon to bring it back. **⌘Q** quits the app.
+**⌘W** closes a tab. A Bot keeps its draft and running work. **⇧⌘W** hides the window. Click the Dock icon to bring it back. **⌘Q** quits the app. Accepted turns can keep running, and Vorkspace reconnects to them when you reopen it.
+
+## See what’s running
+
+Click the gauge beside **Settings**, or choose **View → Running Work**. In the collapsed sidebar the gauge sits above the gear. Expand a session to see the agent and its tools, with CPU, memory and process IDs. **Stop tool** targets that tool and its children. **Stop** ends the current turn and keeps the chat. Close the panel to stop sampling.
+
+[Technical guide](../projects.md)

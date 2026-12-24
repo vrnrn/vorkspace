@@ -15,21 +15,29 @@ fn row(role: &str, text: &str, first: bool) -> Row {
 }
 
 #[test]
-fn provider_title_prefixes_are_hidden_before_search_highlighting() {
+fn search_highlights_preserve_user_titles_and_utf8_boundaries() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let mut session = store.create("codex", "/project").unwrap();
-    session.title = "codex · Café repair".into();
-    let hits = titles(&[session.clone()], "café");
+    session.title = "codex · Résumé repair".into();
+    let hits = titles(&[session.clone()], "résumé");
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].title, "Café repair");
+    assert_eq!(hits[0].title, session.title);
     assert!(hits[0]
         .highlights
         .iter()
         .all(|range| hits[0].title.get(range.clone()).is_some()));
-    assert_eq!(hits[0].highlights[0].start, 0);
-    let hit = message_hit(&session, 0, "user", "needle", "needle", false).unwrap();
-    assert_eq!(hit.meta, "Café repair");
-    assert_eq!(session.title, "codex · Café repair");
+    assert_eq!(hits[0].highlights[0].start, "codex · ".len());
+    let hit = message_hit(
+        &session,
+        0,
+        "user",
+        "needle",
+        &literal("needle").unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(hit.meta, session.title);
+    assert_eq!(session.title, "codex · Résumé repair");
 }
 
 #[test]
@@ -122,12 +130,16 @@ fn live_search_finds_split_phrases_tools_and_skips_reasoning() {
             input: "{\"path\":\"café needle.rs\"}".into(),
             output: "tool output".into(),
             state: crate::tool::ToolState::Completed,
-            panel: None,
             display: None,
         })
         .unwrap(),
     );
-    let hits = messages(&s, &transcript.rows, "café needle", &AtomicBool::new(false));
+    let hits = messages(
+        &s,
+        &transcript.rows,
+        &literal("café needle").unwrap(),
+        &AtomicBool::new(false),
+    );
     assert_eq!(hits.len(), 2);
     assert!(hits[0].title.contains("café needle"));
     assert!(hits[1].title.contains("café needle.rs"));
@@ -140,8 +152,28 @@ fn grouping_matches_react_limits_order_and_live_deduplication() {
     s.title = "Search parity".into();
     let mut hits = titles(&[s.clone()], "search");
     for i in 0..30 {
-        hits.push(message_hit(&s, i, "assistant", "search here", "search", false).unwrap());
-        hits.push(message_hit(&s, i, "assistant", "search live", "search", true).unwrap());
+        hits.push(
+            message_hit(
+                &s,
+                i,
+                "assistant",
+                "search here",
+                &literal("search").unwrap(),
+                false,
+            )
+            .unwrap(),
+        );
+        hits.push(
+            message_hit(
+                &s,
+                i,
+                "assistant",
+                "search live",
+                &literal("search").unwrap(),
+                true,
+            )
+            .unwrap(),
+        );
     }
     let all = grouped(hits.clone(), Scope::All);
     assert_eq!(all.len(), 9);
@@ -170,9 +202,10 @@ fn fuzzy_tokens_filename_priority_and_utf8_ranges_match_react() {
         },
     ];
     assert_eq!(filenames(&files, "search", &[])[0].title, "search.rs");
+    let text = format!("{}café needle{}", "🙂 ".repeat(90), " end".repeat(90));
     let preview = snippet(
-        &format!("{}café needle{}", "🙂 ".repeat(90), " end".repeat(90)),
-        "CAFÉ needle",
+        &text,
+        literal("CAFÉ needle").unwrap().find(&text).unwrap().range(),
     );
     assert!(preview.starts_with('…') && preview.ends_with('…'));
     assert!(preview.contains("café needle"));
@@ -189,7 +222,7 @@ fn unopened_titles_are_searchable_and_the_reader_sees_new_writes() {
     store
         .write_rows(session.id, 0, &[row("user", "unrelated body", true)])
         .unwrap();
-    let reader = store.search_reader().unwrap().unwrap();
+    let reader = Store::read_vorkspace(store.database_path()).unwrap();
     let flag = Arc::new(AtomicBool::new(false));
     let hits = reader.search_sessions("needle", flag.clone()).unwrap().0;
     assert_eq!(hits.len(), 1);

@@ -1,61 +1,39 @@
 //! UI-independent services for the native desktop app.
 pub mod accounts;
 pub mod agent;
-pub mod automations;
 pub mod bot;
 pub(crate) mod bot_model;
 pub mod catalog;
-pub mod checkpoint;
 pub mod context;
-mod data_location;
-mod database_backup;
-pub mod diff;
-pub mod external_editor;
+mod database;
 pub mod files;
-pub mod follow_up;
-pub mod git;
 pub mod harness_updates;
-pub(crate) mod js_text;
 pub(crate) mod kind;
-pub(crate) mod limit;
+pub mod limit;
 pub(crate) mod model_cache;
-pub mod native_history;
-pub mod notes;
 mod private_file;
 pub mod process;
 pub mod project_appearance;
 pub mod provider;
 pub mod resources;
 pub mod response;
-pub mod scm;
 pub mod session;
 pub mod session_filters;
 pub mod session_groups;
-pub mod session_title;
 pub(crate) mod shell_env;
 pub use shell_env::home as user_home;
 pub mod store;
 pub mod time;
 pub mod tool;
 pub mod transcript;
-pub mod usage;
 pub mod visual;
 pub mod visual_bridge;
 
 pub mod composer;
-pub mod orchestration;
 pub mod skills;
 
 pub mod search;
 
 pub mod cli;
-pub mod mcp;
-
-pub mod worktree_management;
-pub mod worktree_setup;
-
-mod historical;
-
-mod local_http;
 
 pub mod release_notes;

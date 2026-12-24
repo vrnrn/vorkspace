@@ -143,7 +143,6 @@ pub(crate) fn list_skills_from(
     for (dir, source) in [
         (".claude/skills", "claude"),
         (".codex/skills", "codex"),
-        (".pi/skills", "pi"),
         (".omp/skills", "omp"),
     ] {
         add_root(project.join(dir), "project", source);
@@ -152,14 +151,7 @@ pub(crate) fn list_skills_from(
         }
     }
     if let Some(home) = home {
-        add_root(home.join(".pi/agent/skills"), "user", "pi");
         add_root(home.join(".omp/agent/skills"), "user", "omp");
-        // New-provider roots come after every pre-existing root so an
-        // identically named skill can never shadow an established provider.
-        let root = home.join(".gemini/antigravity/skills");
-        if root.is_dir() {
-            add_root(root, "user", "antigravity");
-        }
         for (root, scope, namespace) in claude_plugin_skill_roots(home, project) {
             add_namespaced_root(
                 &mut by_name,
@@ -309,8 +301,10 @@ fn plugin_setting(path: &Path, plugin_id: &str) -> Option<bool> {
 }
 
 fn managed_plugin_setting(plugin_id: &str) -> Option<bool> {
-    let root = managed_settings_root()?;
-    managed_plugin_setting_from_root(&root, plugin_id)
+    managed_plugin_setting_from_root(
+        Path::new("/Library/Application Support/ClaudeCode"),
+        plugin_id,
+    )
 }
 
 fn managed_plugin_setting_from_root(root: &Path, plugin_id: &str) -> Option<bool> {
@@ -337,12 +331,6 @@ fn managed_plugin_setting_from_root(root: &Path, plugin_id: &str) -> Option<bool
         }
     }
     value
-}
-
-fn managed_settings_root() -> Option<PathBuf> {
-    return Some(PathBuf::from("/Library/Application Support/ClaudeCode"));
-    #[allow(unreachable_code)]
-    None
 }
 
 fn path_is_within(path: &Path, root: &Path) -> bool {
@@ -516,7 +504,7 @@ fn unquote(value: &str) -> String {
     value.to_string()
 }
 
-pub fn is_valid_skill_name(name: &str) -> bool {
+fn is_valid_skill_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 64 {
         return false;
     }
@@ -535,7 +523,7 @@ pub fn is_valid_skill_name(name: &str) -> bool {
     !prev_dash
 }
 
-pub fn slug_name(raw: &str) -> String {
+fn slug_name(raw: &str) -> String {
     let mut out = String::new();
     let mut dash = false;
     for ch in raw.chars() {
@@ -557,47 +545,6 @@ pub fn slug_name(raw: &str) -> String {
         }
     }
     out
-}
-
-/// Create a starter SKILL.md. Existing skills are never overwritten.
-pub fn create_blank(cwd: &str, raw: &str, personal: bool) -> Result<PathBuf, String> {
-    let name = slug_name(raw)
-        .chars()
-        .take(64)
-        .collect::<String>()
-        .trim_end_matches('-')
-        .to_owned();
-    if !is_valid_skill_name(&name) {
-        return Err("Use a lowercase name with letters, numbers, and hyphens.".into());
-    }
-    let root = if personal || cwd.is_empty() || cwd == "~" {
-        PathBuf::from(dirs_home().ok_or("Home directory not found")?)
-    } else {
-        expand_home(cwd)
-    };
-    let folder = root.join(".agents/skills").join(&name);
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let path = folder.join("SKILL.md");
-    let title = name
-        .split('-')
-        .map(|s| {
-            let mut chars = s.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let body = format!("---\nname: {name}\ndescription: {title}. Use when the user asks to {}.\n---\n\n# {title}\n\n## Instructions\n\n",name.replace('-'," "));
-    use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|e| format!("Could not create skill: {e}"))?;
-    file.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(path)
 }
 
 #[cfg(test)]

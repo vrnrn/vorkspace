@@ -388,46 +388,50 @@ pub fn filenames(files: &[ProjectFile], query: &str, recent: &[String]) -> Vec<H
         )
         .collect()
 }
-pub fn literal_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+pub fn literal(query: &str) -> Option<regex::Regex> {
     if query.is_empty() {
-        return vec![];
+        return None;
     }
     regex::RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
         .build()
-        .map(|r| r.find_iter(text).map(|m| m.range()).collect())
+        .ok()
+}
+
+pub fn literal_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+    literal(query)
+        .map(|pattern| pattern.find_iter(text).map(|m| m.range()).collect())
         .unwrap_or_default()
 }
-pub(crate) fn snippet(text: &str, query: &str) -> String {
-    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let chars: Vec<_> = compact
+
+fn snippet(text: &str, found: Range<usize>) -> String {
+    let start = text[..found.start]
         .char_indices()
-        .map(|(i, _)| i)
-        .chain(std::iter::once(compact.len()))
-        .collect();
-    let found = literal_ranges(&compact, query).first().cloned();
-    let (start, end) = if let Some(found) = found {
-        let from = chars
-            .partition_point(|&i| i < found.start)
-            .saturating_sub(42);
-        let to = (chars.partition_point(|&i| i < found.end) + 42).min(chars.len() - 1);
-        (chars[from], chars[to])
-    } else {
-        (0, chars[(chars.len() - 1).min(84)])
-    };
+        .rev()
+        .nth(41)
+        .map_or(0, |(i, _)| i);
+    let end = text[found.end..]
+        .char_indices()
+        .nth(42)
+        .map_or(text.len(), |(i, _)| found.end + i);
+    let compact = text[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     format!(
         "{}{}{}",
         if start > 0 { "…" } else { "" },
-        compact[start..end].trim(),
-        if end < compact.len() { "…" } else { "" }
+        compact,
+        if end < text.len() { "…" } else { "" }
     )
 }
+
 pub fn message_hit(
     session: &Session,
     row: usize,
     role: &str,
     text: &str,
-    query: &str,
+    pattern: &regex::Regex,
     live: bool,
 ) -> Option<Hit> {
     if !matches!(
@@ -436,28 +440,29 @@ pub fn message_hit(
     ) {
         return None;
     }
-    let text = if role == "tool" {
+    let tool_text = if role == "tool" {
         serde_json::from_str::<crate::tool::ToolCall>(text)
             .ok()
             .map(|t| {
                 let (a, b) = t.summary();
                 format!("{a}\n{b}\n{}\n{}", t.input, t.output)
             })
-            .unwrap_or_else(|| text.to_owned())
     } else {
-        text.to_owned()
+        None
     };
-    if !text.to_lowercase().contains(&query.to_lowercase()) {
-        return None;
-    }
-    let title = snippet(&text, query);
+    let text = tool_text.as_deref().unwrap_or(text);
+    let title = snippet(text, pattern.find(text)?.range());
     Some(Hit {
         id: format!("message:{}:{row}", session.id),
         target: Target::Message {
             session: session.id,
             row,
         },
-        highlights: literal_ranges(&title, query).into_iter().take(1).collect(),
+        highlights: pattern
+            .find(&title)
+            .map(|m| m.range())
+            .into_iter()
+            .collect(),
         title,
         meta: crate::session::display_title(&session.title, &session.provider).into(),
         provider: session.provider.clone(),
@@ -465,7 +470,12 @@ pub fn message_hit(
         updated_at: session.updated_at,
     })
 }
-pub fn messages(session: &Session, rows: &[Row], query: &str, cancel: &AtomicBool) -> Vec<Hit> {
+pub fn messages(
+    session: &Session,
+    rows: &[Row],
+    pattern: &regex::Regex,
+    cancel: &AtomicBool,
+) -> Vec<Hit> {
     let mut hits = vec![];
     let mut start = 0;
     while start < rows.len() && !cancel.load(Ordering::Acquire) {
@@ -473,18 +483,24 @@ pub fn messages(session: &Session, rows: &[Row], query: &str, cancel: &AtomicBoo
         while end < rows.len() && !rows[end].first {
             end += 1;
         }
-        let text = rows[start..end]
-            .iter()
-            .map(|r| r.text.as_str())
-            .collect::<String>();
-        if let Some(hit) = message_hit(session, start, &rows[start].role, &text, query, true) {
+        let combined;
+        let text = if end == start + 1 {
+            rows[start].text.as_str()
+        } else {
+            combined = rows[start..end]
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<String>();
+            &combined
+        };
+        if let Some(hit) = message_hit(session, start, &rows[start].role, text, pattern, true) {
             hits.push(hit);
         }
         start = end;
     }
     hits
 }
-pub fn content(matches: Vec<project::SearchMatch>, query: &str) -> Vec<Hit> {
+pub fn content(matches: Vec<project::SearchMatch>) -> Vec<Hit> {
     matches
         .into_iter()
         .map(|m| Hit {
@@ -493,13 +509,10 @@ pub fn content(matches: Vec<project::SearchMatch>, query: &str) -> Vec<Hit> {
                 path: m.path,
                 location: Some((m.line, m.column)),
             },
-            title: m.preview.trim_end().to_owned(),
+            title: m.preview,
             meta: format!("{}:{}", m.relative, m.line),
             provider: String::new(),
-            highlights: literal_ranges(&m.preview, query)
-                .into_iter()
-                .take(1)
-                .collect(),
+            highlights: m.highlight.into_iter().collect(),
             score: 0,
             updated_at: 0,
         })

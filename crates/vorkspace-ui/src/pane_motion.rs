@@ -168,8 +168,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    #[gpui::test]
-    fn executor_clock_drives_first_paint_retargeting_and_completion(cx: &mut gpui::TestAppContext) {
+    #[test]
+    fn executor_clock_drives_first_paint_retargeting_and_completion() {
+        let cx = &mut vorkui::TestAppContext::new();
         crate::clock::use_test_clock(cx);
         let slide = PaneSlide::new(0., 360., 360.);
         // Construction is not first paint, even if loading takes a long time.

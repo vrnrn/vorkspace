@@ -1,0 +1,410 @@
+//! The original project rail is independent of the project's session/file pane.
+use super::*;
+use vorkspace_ui::radius;
+
+const COMPACT_WIDTH: f32 = 48.;
+const AFTER_SESSIONS: f32 = 8.;
+
+fn compact_navigation_button(
+    label: &'static str,
+    glyph: &'static str,
+    selected: bool,
+) -> vorkui::Div {
+    icon_button(label, label, glyph)
+        .debug_selector(move || format!("sidebar-navigation-{label}"))
+        .aria_label(label)
+        .aria_selected(selected)
+        .focusable()
+        .tab_stop(true)
+        .size(px(32.))
+        .relative()
+        .when(selected, |d| d.bg(content(0.1)))
+}
+
+impl Shell {
+    pub(super) fn classic_rail_width(&self) -> f32 {
+        if self.workspace.project_rail_open || self.pages.settings.is_some() {
+            self.workspace
+                .project_rail_width
+                .max(self.open_rail_floor())
+        } else if self.workspace.preferences.collapsed_project_rail == "hidden" {
+            0.
+        } else {
+            COMPACT_WIDTH
+        }
+    }
+
+    /// The open rail holds all of navigation. At low zoom the native traffic
+    /// lights take more logical width than the saved rail, and an overhang
+    /// would push the page below a second title row.
+    pub(super) fn open_rail_floor(&self) -> f32 {
+        let lights = traffic_light_inset(
+            self.workspace.preferences.interface_scale(),
+            self.window.fullscreen,
+        );
+        // Each button rounds to whole device pixels: at most half a pixel more
+        // at 1x (`navigation_button_size`).
+        (lights + 2. * 24.5 + 6.).ceil()
+    }
+
+    /// Navigation always overhangs the icon rail, under a rule across the pane
+    /// or a left sidebar. The divider turns into that rule rather than
+    /// meeting it at a right angle.
+    pub(super) fn rail_meets_title_rule(&self) -> bool {
+        !self.workspace.project_rail_open
+            && self.pages.settings.is_none()
+            && self.classic_rail_width() > 0.
+    }
+
+    pub(super) fn toggle_project_rail(&mut self, cx: &mut Context<Self>) {
+        self.workspace.project_rail_open = !self.workspace.project_rail_open;
+        self.rail.drag = None;
+        self.close_menu(cx);
+        self.invalidate_chrome(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    pub(super) fn classic_project_rail(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let width = self.classic_rail_width();
+        if width <= 0. || self.pages.settings.is_some() || !self.workspace.project_rail_open {
+            self.rail.time_refresh = None;
+        }
+        if width <= 0. || self.pages.settings.is_some() {
+            self.sidebar
+                .live_agents
+                .update(cx, |activity, _| activity.hide());
+        }
+        if width <= 0. {
+            return div()
+                .id("classic-project-rail")
+                .debug_selector(|| "classic-project-rail".into())
+                .w_0()
+                .into_any_element();
+        }
+        let mut rail = div()
+            .id("classic-project-rail")
+            .debug_selector(|| "classic-project-rail".into())
+            .role(Role::Navigation)
+            .aria_label("Projects")
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .child({
+                // Around its neighbour's rounded corners (the pane, or a left
+                // sidebar). Beside the icon rail, navigation overhangs the
+                // pane, so it turns into the title bar's rule instead.
+                let cap_top = if self.workspace.project_rail_open || self.pages.settings.is_some() {
+                    Some(0.)
+                } else {
+                    self.rail_meets_title_rule().then_some(TITLE_BAR_HEIGHT)
+                };
+                crate::panel_kit::rail_divider(cap_top)
+            })
+            .child(div().h(px(TITLE_BAR_HEIGHT)).flex_shrink_0());
+
+        if let Some(settings) = &self.pages.settings {
+            let section = settings.read(cx).section;
+            let select = cx.weak_entity();
+            let back = select.clone();
+            return rail
+                .child(crate::settings::nav(
+                    section,
+                    move |section, _, cx| {
+                        let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
+                    },
+                    move |window, cx| {
+                        let _ = back.update(cx, |this, cx| this.close_settings(window, cx));
+                    },
+                    self.resources.clone(),
+                ))
+                .into_any_element();
+        }
+
+        if !self.workspace.project_rail_open {
+            return self.compact_project_rail(rail, cx);
+        }
+        // Expanded, sessions hang under their projects instead of the Working card.
+        self.sidebar
+            .live_agents
+            .update(cx, |activity, _| activity.hide());
+
+        let bots = self
+            .bots
+            .clone()
+            .map(|bots| bots.update(cx, |bots, cx| div().child(bots.rail(cx)).into_any_element()));
+        let sessions = self.rail_sessions_section(cx);
+        rail = rail
+            .child(
+                div()
+                    .id("classic-project-rail-scroll")
+                    .debug_selector(|| "classic-project-rail-scroll".into())
+                    .flex_1()
+                    // Keep one full session row reachable even with an update notice.
+                    .min_h(px(self.rail_sessions_min_height() + AFTER_SESSIONS))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .pb(px(AFTER_SESSIONS))
+                    .child(
+                        div()
+                            .id("rail-navigation-scroll")
+                            .min_h_0()
+                            .flex_shrink_1()
+                            .overflow_y_scroll()
+                            .child(self.rail_search(cx))
+                            .children(bots),
+                    )
+                    .child(sessions),
+            )
+            .when(
+                self.notification_state.installed.read(cx).is_visible(),
+                |d| {
+                    d.child(
+                        div()
+                            .id("rail-update")
+                            .min_h_0()
+                            .mx_2()
+                            .mb_2()
+                            .overflow_y_scroll()
+                            .child(self.notification_state.installed.clone()),
+                    )
+                },
+            )
+            .child(self.classic_rail_footer(cx))
+            .child(
+                div()
+                    .id("classic-project-rail-resize")
+                    .debug_selector(|| "classic-project-rail-resize".into())
+                    .absolute()
+                    .right(px(-2.))
+                    .top(px(TITLE_BAR_HEIGHT))
+                    .bottom_0()
+                    .w(px(4.))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.rail.drag = Some((event.position.x, this.classic_rail_width()));
+                            cx.stop_propagation();
+                        }),
+                    ),
+            );
+        rail.into_any_element()
+    }
+
+    fn rail_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w_full()
+            .px_2()
+            .pt_1()
+            .pb_3()
+            .child(
+                div()
+                    .id("rail-search")
+                    .role(Role::Button)
+                    .aria_label("Search")
+                    .focusable()
+                    .tab_stop(true)
+                    .debug_selector(|| "sidebar-search-field".into())
+                    .group("rail-search")
+                    .w_full()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded(px(radius::CONTROL))
+                    .relative()
+                    .when(self.pages.search.is_some(), |d| d.bg(content(0.1)))
+                    .text_color(content(if self.pages.search.is_some() { 1. } else { 0.5 }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|s| {
+                        s.bg(vorkspace_ui::fluid::hover(0.08))
+                            .text_color(content(1.))
+                    })
+                    .focus(|s| s.bg(content(0.1)).text_color(content(1.)))
+                    .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(14.))
+                    .child(
+                        icon("search", 16.)
+                            .text_color(content(0.35))
+                            .group_hover("rail-search", |s| s.text_color(content(0.7))),
+                    )
+                    .child(div().flex_1().min_w_0().child("Search")),
+            )
+            .into_any()
+    }
+
+    fn classic_rail_footer(&self, cx: &mut Context<Self>) -> vorkui::Div {
+        div()
+            .flex_shrink_0()
+            .px_2()
+            .pb_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                crate::controls::button("classic-rail-settings", "Settings", true)
+                    .debug_selector(|| "classic-rail-settings".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded(px(radius::CONTROL))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(14.))
+                    .text_color(content(0.5))
+                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                    .child(icon("settings", 16.))
+                    .child(div().min_w_0().truncate().child("Settings"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(crate::settings::Section::General, window, cx)
+                    })),
+            )
+            .child(self.resources.clone())
+    }
+
+    fn compact_project_rail(&mut self, rail: vorkui::Div, cx: &mut Context<Self>) -> AnyElement {
+        // Match Bot order in the expanded rail.
+        let pinned_bots: Vec<_> = {
+            self.bots
+                .as_ref()
+                .filter(|_| self.workspace.preferences.bots)
+                .map(|manager| {
+                    let manager = manager.read(cx);
+                    manager
+                        .roster
+                        .bots
+                        .iter()
+                        .map(|bot| {
+                            let id = bot.id.clone();
+                            let selected = manager.active.as_ref() == Some(&id);
+                            let selector = format!("classic-compact-bot-{id}");
+                            let state = manager.activity(&id, cx);
+                            let manager = self.bots.clone().unwrap();
+                            div()
+                                .id(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector.clone())
+                                .role(Role::Button)
+                                .aria_label(format!("Bot {}, {state}", bot.label()))
+                                .aria_selected(selected)
+                                .focusable()
+                                .tab_stop(true)
+                                .size(px(32.))
+                                .rounded(px(radius::CONTROL))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(selected, |d| d.bg(content(0.1)))
+                                .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
+                                .child(crate::avatar::bot_avatar(bot, state, 18.))
+                                .on_click(move |_, window, cx| {
+                                    manager.update(cx, |manager, cx| manager.open(&id, window, cx));
+                                })
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // The Sessions button marks finished replies or work in progress
+        // across all projects.
+        let listed = self.sidebar_session_ids(cx);
+        let unread = listed.iter().any(|id| self.unseen_finished.contains(id));
+        let working = listed.iter().any(|id| {
+            let meta = self.session_metadata(*id, cx);
+            meta.responding() || meta.needs_approval()
+        });
+        rail.child(
+            div()
+                .id("classic-compact-actions")
+                .flex_1()
+                .min_h(px(44.))
+                .overflow_y_scroll()
+                .px_2()
+                .py_1p5()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    compact_navigation_button("Search", "search", self.pages.search.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
+                )
+                // Then Bots and Sessions, in the expanded
+                // rail's order. Sessions opens the rail itself.
+                .when(!pinned_bots.is_empty(), |d| {
+                    d.child(div().h_px().w(px(24.)).bg(content(0.08)))
+                        .child(div().flex().flex_col().gap_1p5().children(pinned_bots))
+                })
+                .child(div().h_px().w(px(24.)).bg(content(0.08)))
+                .child(
+                    icon_button("classic-compact-sessions", "Sessions", "message-multiple")
+                        .debug_selector(|| "classic-compact-sessions".into())
+                        .aria_label(if unread {
+                            "Sessions, new replies"
+                        } else if working {
+                            "Sessions, working"
+                        } else {
+                            "Sessions"
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .size(px(32.))
+                        .relative()
+                        .when(unread || working, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right(px(3.))
+                                    .top(px(3.))
+                                    .size(px(5.))
+                                    .rounded_full()
+                                    .bg(accent_color()),
+                            )
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.workspace.project_rail_open {
+                                this.toggle_project_rail(cx);
+                            }
+                        })),
+                ),
+        )
+        .children(self.live_agents_preview(cx))
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .py_2()
+                .child(self.resources.clone())
+                .child(
+                    crate::controls::rail_icon_button(
+                        "classic-rail-settings",
+                        "Settings",
+                        "settings",
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(crate::settings::Section::General, window, cx)
+                    })),
+                ),
+        )
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+#[path = "compact_footer_tests.rs"]
+mod compact_footer_tests;

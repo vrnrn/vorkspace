@@ -124,11 +124,6 @@
     label(x, y, value, o) {
       o = options(o, ["color"]); return {kind: "label", x, y, text: text(value), color: o.color ?? "ink"};
     },
-    object(geometry, o) {
-      o = options(o, ["position", "rotation", "scale", "color"]);
-      return {geometry, position: o.position ?? [0, 0, 0], rotation: o.rotation ?? [0, 0, 0],
-        scale: o.scale ?? [1, 1, 1], color: color(o)};
-    },
     svg(markup, o) {
       o = options(o, ["title"]);
       assert(typeof markup === "string", "SVG markup must be a string");
@@ -138,13 +133,6 @@
       o = options(o, ["title"]);
       assert(typeof source === "string", "Mermaid source must be a string");
       return {kind: "mermaid", source, title: o.title == null ? null : text(o.title)};
-    },
-    scene(objects, o) {
-      o = options(o, ["width", "height", "camera"]);
-      assert(Array.isArray(objects), "Scene objects must be an array");
-      const c = options(o.camera, ["eye", "target", "fov"]);
-      return {kind: "scene", objects, width: o.width ?? 640, height: o.height ?? 360,
-        camera: {eye: c.eye ?? [5, 4, 6], target: c.target ?? [0, 0, 0], fov: c.fov ?? 45}};
     },
   };
   Object.freeze(api);

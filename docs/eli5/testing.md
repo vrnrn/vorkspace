@@ -1,17 +1,11 @@
 # Checking changes
 
-Run `npm ci` and `npm run check` for the automated checks; the Rust tests need `cargo-nextest` installed once and run side by side to finish quickly. Run `npm run check:fast` for a quick local check. Rebuild the editor tools with `npm run assets`. Test launch, save, quit, and reopen using temporary development data.
+Install `cargo-nextest` and run `npm run check` from the repository root. For a shorter Rust test run, use `npm run check:fast`. These commands also check build tools and catch broken documentation links.
 
-Database tests, screenshots, and the benchmark create disposable data using the same database layout as the app. They can close and reopen it, including its settings file, without using your saved chats or personal settings. Checks of older saved formats also open temporary copies through the app's normal database entry points.
+Database tests and local stand-ins for provider programs use disposable data. They check submit, cancel, and recovery behavior, including keeping text you typed after a send. For a hands-on check, pick a fresh `VORKSPACE_DEV_DATA_DIR` and run `npm run dev -- --dev-data --chat-fixture`. Try opening a file from chat, finding and copying text, and editing the test file in another app to see the viewer refresh.
 
-Update tests use disposable copies of the published older app and saved data. They exercise its real installer, restart the new app, check preserved settings and drafts, and reject damaged downloads. Another native update checks Sparkle. These checks can run locally without publishing anything. Draft tests also cover typing during startup and keeping both versions when two windows edit the same unfinished message.
+To try the live process path with a signed-in provider, send a prompt and quit while it is replying. Type **r** then Enter in the shell running npm to reopen with the same practice data. Check that you can see the reply again. Try **Stop** on a separate active request. Provider sign-in and native CLI history are stored separately from the practice database.
 
-Microphones, signed updates, and provider sign-in need real end-to-end checks; passing unit tests does not prove those experiences.
+Screenshots use a Metal-capable Mac and an output folder you choose. `npm run benchmark:native` measures a large pretend conversation in an invisible window. It measures how much CPU work a frame takes. The separate Metal measurement also includes drawing and reading back the pixels.
 
-Even quick test builds use a fully optimized copy of the small JavaScript engine behind editor highlighting. Its time limits assume the speed of the shipped app, so a slower copy would fail those tests for the wrong reason.
-
-The checks use temporary agent processes to test Stop and recovery. A local server checks Copilot, while signing in still requires a real account.
-
-`npm run benchmark:native` times the real app drawing into an invisible window, using a big pretend history. It shows how long opening a long chat takes and how long the app spends working out each frame, so you can compare before and after a change. Most of the numbers stop before the graphics card; one, `metal_render_readback`, includes it. None of them run a live streaming reply.
-
-The checks also catch missing commands, broken links and guides that have lost their plain-English partner.
+Test installing updates with spare copies of the app and its data. A damaged update should be refused, and a good update should reopen with its saved settings and drafts.

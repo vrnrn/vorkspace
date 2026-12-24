@@ -32,8 +32,8 @@ struct HistoryWrite {
 
 #[derive(Default)]
 struct Recent {
-    sessions: HashMap<(String, String), VecDeque<HistoryWrite>>,
-    order: VecDeque<(String, String)>,
+    sessions: HashMap<(std::path::PathBuf, i64), VecDeque<HistoryWrite>>,
+    order: VecDeque<(std::path::PathBuf, i64)>,
 }
 
 fn recent() -> &'static Mutex<Recent> {
@@ -42,20 +42,13 @@ fn recent() -> &'static Mutex<Recent> {
 }
 
 impl Store {
-    fn diagnostics_key(&self, id: i64) -> Option<(String, String)> {
-        let session = self.persisted_session_id(id).ok()?;
-        Some((self.path.to_string_lossy().into_owned(), session))
-    }
-
     /// Record a history change for `id` at the caller's source location. Entry
     /// points carry `#[track_caller]`, so the site names the app code that
     /// asked for the write, such as a running turn or a chat view.
     #[track_caller]
     pub(super) fn note_history_write(&self, id: i64) {
         let site = Location::caller();
-        let Some(key) = self.diagnostics_key(id) else {
-            return;
-        };
+        let key = (self.path.clone(), id);
         let mut recent = recent().lock().unwrap_or_else(|e| e.into_inner());
         let Recent { sessions, order } = &mut *recent;
         if let Some(at) = order.iter().position(|k| *k == key) {
@@ -83,7 +76,7 @@ impl Store {
         id: i64,
         operation: &str,
         writer: &TurnHistory,
-        current_version: Option<(i64, i64)>,
+        current_version: i64,
         saved: &[Row],
     ) {
         let Some(root) = self.data_dir() else {
@@ -100,7 +93,7 @@ impl Store {
         id: i64,
         operation: &str,
         writer: &TurnHistory,
-        current_version: Option<(i64, i64)>,
+        current_version: i64,
         saved: &[Row],
     ) -> Value {
         let saved_prints: Vec<_> = TurnHistory::fingerprints(saved).collect();
@@ -119,9 +112,8 @@ impl Store {
                        "length": row.text.len()})
             })
         };
-        let key = self.diagnostics_key(id);
-        let writes: Vec<Value> = key
-            .and_then(|key| {
+        let key = (self.path.clone(), id);
+        let writes: Vec<Value> = {
                 let recent = recent().lock().unwrap_or_else(|e| e.into_inner());
                 recent.sessions.get(&key).map(|writes| {
                     writes
@@ -129,11 +121,11 @@ impl Store {
                         .map(|w| json!({"at": w.at, "site": format!("{}:{}", w.site.file(), w.site.line())}))
                         .collect()
                 })
-            })
+            }
             .unwrap_or_default();
         json!({
             "at": crate::time::now_ms(),
-            "session": self.persisted_session_id(id).ok(),
+            "session": id,
             "operation": operation,
             "writerVersion": writer.version,
             "currentVersion": current_version,
@@ -150,28 +142,22 @@ impl Store {
 }
 
 fn append(dir: &Path, entry: &Value) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-    }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(dir)?;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
     let path = dir.join(LOG_NAME);
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT) {
         std::fs::rename(&path, dir.join(PREVIOUS_LOG_NAME))?;
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
     let mut line = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
     line.push(b'\n');
-    options.open(path)?.write_all(&line)
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(&line)
 }

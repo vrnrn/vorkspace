@@ -1,28 +1,31 @@
 //! A session's provider mark, working spinner, circled done check and amber
 //! attention mark, for sidebar rows and title tabs.
 use crate::theme::*;
-use gpui::{AnyElement, Context, Hsla, Render, Role, Task, Window, div, prelude::*, px, rgb};
 use std::f32::consts::TAU;
-use std::time::Duration;
+use vorkui::{AnyElement, Context, Hsla, Render, Role, Window, div, prelude::*, px, rgb};
 
-/// The spinner repaints at about 30fps so its fades stay smooth.
-/// The spinner's frame step: the dot grid changes no faster than this.
-pub(crate) const TICK_MS: u64 = 33;
-/// One wave across the grid, as TerminalSpinner's `vorkspace-spinner-wave`.
+pub struct ProgressDots;
+vorkui::component!(ProgressDots);
+impl RenderOnce for ProgressDots {
+    fn render(self, window: &mut Window, cx: &mut vorkui::App) -> impl IntoElement {
+        spinner_dots(window.pulse(cx))
+    }
+}
+/// One wave across the grid.
 const CYCLE_SECS: f32 = 1.2;
 /// Slate, peach and pink, top row to bottom.
 const ROWS: [u32; 3] = [0x6f84a3, 0xe8b583, 0xe47fa6];
 
-/// TerminalSpinner's 12px 3×3 grid at `elapsed_ms` into its animation: a soft
+/// The 12px 3×3 grid at `elapsed_ms` into its animation: a soft
 /// wave washes from the top-left corner to the bottom-right, and dots off the
 /// center diagonal peak dimmer.
-pub fn spinner_dots(elapsed_ms: u64) -> gpui::Div {
+pub fn spinner_dots(elapsed_ms: u64) -> vorkui::Div {
     dots(None, Some(elapsed_ms))
 }
 
 /// The grid in `color`, or the spinner's rows; still and solid without
 /// `elapsed_ms`.
-fn dots(color: Option<u32>, elapsed_ms: Option<u64>) -> gpui::Div {
+fn dots(color: Option<u32>, elapsed_ms: Option<u64>) -> vorkui::Div {
     let phase = elapsed_ms.map(|ms| (ms % 1_200) as f32 / 1000. / CYCLE_SECS * TAU);
     div()
         .size(px(12.))
@@ -67,8 +70,6 @@ pub struct SessionMark {
     /// The session's project colour, for its working grid.
     color: Option<u32>,
     state: State,
-    frame: usize,
-    animation: Option<Task<()>>,
 }
 impl SessionMark {
     pub fn new(provider: String) -> Self {
@@ -77,8 +78,6 @@ impl SessionMark {
             provider,
             color: None,
             state: State::Idle,
-            frame: 0,
-            animation: None,
         }
     }
     /// A title tab's mark. Tabs paint inside their own cached frame, so they
@@ -105,38 +104,16 @@ impl SessionMark {
             return;
         }
         self.provider = provider.to_owned();
-        if self.state != state {
-            self.animation = None;
-            self.frame = 0;
-            if state == State::Working {
-                self.animation = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(TICK_MS))
-                            .await;
-                        if this
-                            .update(cx, |this, cx| {
-                                this.frame = this.frame.wrapping_add(1);
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                }));
-            }
-            self.state = state;
-        }
+        self.state = state;
         cx.notify();
     }
 }
 impl Render for SessionMark {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let side = self.side;
         let mark: AnyElement = match self.state {
             State::Idle => provider_icon(&self.provider, side).into_any_element(),
-            State::Working => dots(self.color, Some(self.frame as u64 * TICK_MS))
+            State::Working => dots(self.color, Some(window.pulse(cx)))
                 .id("session-working")
                 .role(Role::Image)
                 .aria_label("Working")
@@ -168,21 +145,22 @@ impl Render for SessionMark {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
-    #[gpui::test]
-    fn spinner_advances_each_tick_and_stops_after_completion(cx: &mut TestAppContext) {
-        let mark = cx.new(|_| SessionMark::new("codex".into()));
-        mark.update(cx, |mark, cx| mark.set("codex", State::Working, cx));
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_millis(TICK_MS));
-        cx.run_until_parked();
-        assert_eq!(mark.read_with(cx, |mark, _| mark.frame), 1);
-        mark.update(cx, |mark, cx| mark.set("codex", State::Done, cx));
-        cx.executor().advance_clock(Duration::from_millis(160));
-        cx.run_until_parked();
-        mark.read_with(cx, |mark, _| {
-            assert_eq!(mark.frame, 0);
-            assert!(mark.animation.is_none());
-        });
+
+    #[test]
+    fn visible_spinners_rearm_the_shared_tick_and_completion_stops_it() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let (mark, mut visual) = cx.add_window_view(|_, _| SessionMark::new("codex".into()));
+        let tick = std::time::Duration::from_millis(50);
+        let mut render = |state: State| {
+            mark.update(&mut visual, |mark, cx| mark.set("codex", state, cx));
+            visual.run_until_parked();
+            visual.advance_clock(tick);
+            visual.run_until_parked();
+            visual.update(|w, _| w.pulse_pending())
+        };
+        assert!(!render(State::Idle));
+        assert!(render(State::Working));
+        assert!(render(State::Working));
+        assert!(!render(State::Done));
     }
 }

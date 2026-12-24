@@ -1,20 +1,21 @@
 //! The window owns desktop blur; the renderer owns its saved color and opacity.
-use gpui::{Window, WindowBackgroundAppearance};
+use vorkui::{Window, WindowBackgroundAppearance};
 
-pub fn apply(window: &mut Window, glass: bool, radius: u32) {
-    if macos::set_blur(window, if glass { radius.min(100) } else { 0 }) {
-        // A native material would add another fixed blur over the user's radius.
-        window.set_background_appearance(if glass {
-            WindowBackgroundAppearance::Transparent
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
-        return;
+pub fn install_dark_appearance() {
+    use objc2_app_kit::{NSAppearance, NSAppearanceNameDarkAqua, NSApplication};
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua });
+        NSApplication::sharedApplication(main).setAppearance(dark.as_deref());
     }
-    window.set_background_appearance(if glass {
-        WindowBackgroundAppearance::Blurred
+}
+
+pub fn apply_blur(window: &mut Window, radius: u32) {
+    let applied = macos::set_blur(window, radius.min(100));
+    // An AppKit material supplies a fallback if the requested native blur is unavailable.
+    window.set_background_appearance(if applied || radius == 0 {
+        WindowBackgroundAppearance::Transparent
     } else {
-        WindowBackgroundAppearance::Opaque
+        WindowBackgroundAppearance::Blurred
     });
 }
 
@@ -63,7 +64,7 @@ mod macos {
         let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
             return false;
         };
-        // GPUI owns the live content view and invokes this on the UI thread.
+        // VorkUI owns the live content view and invokes this on the UI thread.
         let view = unsafe { &*handle.ns_view.as_ptr().cast::<NSView>() };
         let Some(native) = view.window() else {
             return false;

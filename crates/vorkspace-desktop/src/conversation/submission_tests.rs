@@ -1,0 +1,528 @@
+use super::*;
+use std::{path::PathBuf, sync::Mutex};
+use vorkspace_core::store::Store;
+use vorkui::{TestAppContext, WindowHandle};
+
+#[test]
+fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = conversation(cx);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let (controls, rx) = std::sync::mpsc::channel();
+            view.begin_turn(cx);
+            view.controls = Some(controls);
+            view.input_ready = true;
+            view.input
+                .update(cx, |field, cx| field.set_text(" /PLAN review".into(), cx));
+            view.send(cx);
+            assert!(rx.try_recv().is_err());
+            view.input
+                .update(cx, |field, cx| field.set_text("More context".into(), cx));
+            view.send(cx);
+            view.send(cx);
+            let Decision::Send(message) = rx.try_recv().unwrap().decision else {
+                panic!("Expected a message")
+            };
+            assert_eq!(message.text, "More context");
+            assert!(rx.try_recv().is_err());
+            view.apply_receipts(Some((message.id, Err("Turn is closing".into()))), cx);
+            view.status = "Streaming…".into();
+            assert_eq!(
+                view.composer_draft.refusal.as_deref(),
+                Some("Turn is closing")
+            );
+            assert_eq!(view.input.read(cx).content, "More context");
+            assert!(!view.composer_draft.submitting());
+            assert!(rx.try_recv().is_err());
+            view.input
+                .update(cx, |field, cx| field.set_text("Revised".into(), cx));
+            view.persist_composer(cx);
+            assert!(view.composer_draft.refusal.is_none());
+        })
+        .unwrap();
+}
+
+#[test]
+fn unknown_provider_keeps_the_draft_and_refuses_to_start() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = conversation(cx);
+    let provider = "invalid";
+    window
+        .update(cx, |view, _, cx| {
+            view.summary.provider = provider.into();
+            view.input
+                .update(cx, |input, cx| input.set_text("My unsent draft".into(), cx));
+            view.attachments = vec!["/missing/retained.png".into()];
+            let generation = view.submission_generation;
+            view.send(cx);
+            assert!(!view.responding());
+            assert!(view.status.contains("Unknown provider"));
+            assert_eq!(view.input.read(cx).content.as_str(), "My unsent draft");
+            assert_eq!(
+                view.attachments,
+                vec![std::path::PathBuf::from("/missing/retained.png")]
+            );
+            assert_eq!(view.submission_generation, generation);
+            assert!(view.transcript.read(cx).source_rows().is_empty());
+            assert!(
+                locked(&view.store)
+                    .unwrap()
+                    .local_submissions(view.summary.id)
+                    .unwrap()
+                    .is_empty()
+            );
+            view.input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            view.attachments.clear();
+            view.launch_prompt("Direct retry".into(), cx);
+            assert!(!view.responding());
+            assert!(view.transcript.read(cx).source_rows().is_empty());
+        })
+        .unwrap();
+}
+
+#[test]
+fn dropped_sender_releases_the_current_ui_without_replay() {
+    let cx = &mut vorkui::TestAppContext::new();
+    for stop_before_close in [false, true] {
+        let window = conversation(cx);
+        cx.run_until_parked();
+        let (tx, rx) = async_channel::bounded(1);
+        let (generation, owner, attempt, rows) = window
+            .update(cx, |view, _, cx| {
+                let attempt = format!("dropped-sender-{stop_before_close}");
+                let owner = {
+                    let store = locked(&view.store).unwrap();
+                    store
+                        .reserve_local_submission(
+                            view.summary.id,
+                            vorkspace_core::store::SubmissionInput {
+                                attempt_id: attempt.clone(),
+                                user_turn_id: "sent-turn".into(),
+                                payload_json: "{\"text\":\"Sent message\"}".into(),
+                                user_turn: Some(
+                                    serde_json::json!({"id":"sent-turn","role":"user","text":"Sent message","attachments":[]}),
+                                ),
+                            },
+                        )
+                        .unwrap();
+                    assert!(store.dispatch_local_submission(&attempt).unwrap().claimed);
+                    store.local_submission_owner()
+                };
+                view.begin_turn(cx);
+                let rows = vec![
+                    vorkspace_core::transcript::Row {
+                        role: "user".into(),
+                        text: "Sent message".into(),
+                        first: true,
+                        sent_at: Some(1),
+                    },
+                    vorkspace_core::transcript::Row {
+                        role: "assistant".into(),
+                        text: "Partial response".into(),
+                        first: true,
+                        sent_at: Some(2),
+                    },
+                ];
+                view.transcript
+                    .update(cx, |view, cx| view.patch(0, rows.clone(), cx));
+                view.input
+                    .update(cx, |input, cx| input.set_text("Unsent draft".into(), cx));
+                let (controls, _) = std::sync::mpsc::channel();
+                view.controls = Some(controls);
+                view.approvals.push_back(Approval {
+                    id: "approval".into(),
+                    title: "Approve".into(),
+                    detail: String::new(),
+                    can_remember: false,
+                });
+                let question = cx.new_entity(|cx| {
+                    crate::composer::questions::QuestionCard::new(
+                        vorkspace_core::agent::Question {
+                            id: "question".into(),
+                            title: "Question".into(),
+                            items: vec![],
+                            auto_resolve_at: None,
+                        },
+                        cx,
+                    )
+                });
+                view.questions.push_back((question, vec![]));
+                let generation = view.submission_generation;
+                view.receive_turn_updates(
+                    rx,
+                    turn_projection::TurnProjection::new(generation, view.summary.provider.clone(), view.summary.provider_id.clone(), None),
+                    cx,
+                );
+                if stop_before_close {
+                    view.stop(cx);
+                }
+                (generation, owner, attempt, rows)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // Match the worker RAII ordering: release acceptance ownership before
+        // the last sender disappears. Recovery must never infer non-delivery.
+        owner.release(&attempt);
+        drop(tx);
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert!(!view.turn_in_flight());
+                assert!(
+                    view.controls.is_none()
+                        && view.approvals.is_empty()
+                        && view.questions.is_empty()
+                );
+                assert_eq!(view.status, UNCONFIRMED_TURN);
+                assert_eq!(
+                    view.submission_generation, generation,
+                    "no automatic replay starts a new turn"
+                );
+                assert_eq!(view.input.read(cx).content.as_str(), "Unsent draft");
+                assert_eq!(view.transcript.read(cx).source_rows(), rows);
+                assert!(
+                    view.transcript.read(cx).turns[&1].completed_at.is_some(),
+                    "streaming was ended"
+                );
+                let receipt = view
+                    .unconfirmed_submission
+                    .as_ref()
+                    .expect("ordinary recovery refresh ran");
+                assert_eq!(receipt.attempt_id, attempt);
+                assert_eq!(receipt.phase, "uncertain");
+                assert!(receipt.outcome.is_none());
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn losing_the_final_update_reconciles_the_offered_draft_without_erasing_new_text() {
+    // An observer from a new window has no in-memory record of the follow-up.
+    for (rejoined, outcome, replacement, expected) in [
+        (false, "completed", "", ""),
+        (false, "completed", "Next question", "Next question"),
+        (true, "failed", "", "Follow up"),
+        (true, "failed", "New typing", "New typing"),
+        (true, "uncertain", "", ""),
+    ] {
+        let cx = &mut TestAppContext::new();
+        let window = conversation(cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.begin_turn(cx);
+                let live = if rejoined {
+                    let id = "previous-window";
+                    locked(&view.store).unwrap().save_composer_draft(view.summary.id, id, &serde_json::json!({
+                        "text":"Follow up", "cwd":view.summary.cwd, "selectionStart":9, "selectionEnd":9, "attachments":[]
+                    })).unwrap();
+                    id.to_string()
+                } else {
+                    view.input.update(cx, |i, cx| i.set_text("Follow up".into(), cx));
+                    view.prepare_composer_submission(cx).unwrap()
+                };
+                if !replacement.is_empty() {
+                    view.input
+                        .update(cx, |i, cx| i.set_text(replacement.into(), cx));
+                }
+                {
+                    let db = locked(&view.store).unwrap();
+                    for id in ["opening", live.as_str()] {
+                        db.reserve_local_submission(
+                            view.summary.id,
+                            vorkspace_core::store::SubmissionInput {
+                                attempt_id: id.into(),
+                                user_turn_id: id.into(),
+                                payload_json: serde_json::json!({"text":id}).to_string(),
+                                user_turn: None,
+                            },
+                        )
+                        .unwrap();
+                        db.dispatch_local_submission(id).unwrap();
+                        let result = if id == "opening" { "completed" } else { outcome };
+                        db.settle_local_submission(id, result, None).unwrap();
+                    }
+                }
+                view.turn_updates_closed(view.submission_generation, Some("opening"), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.turn_state, TurnState::Settled(TurnOutcome::Completed));
+                assert_eq!(view.input.read(cx).content.as_str(), expected);
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_lost_final_update_clears_the_missing_thread_before_another_send() {
+    use vorkspace_core::store::{ProviderSource, SubmissionInput};
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            view.begin_turn(cx);
+            let id = view.summary.id;
+            {
+                let store = locked(&view.store).unwrap();
+                store.save_agent_preferences(id, &view.settings).unwrap();
+                let mut source = ProviderSource::new(&view.summary, &view.settings);
+                assert!(
+                    store
+                        .record_provider_session(&source, "gone", false)
+                        .unwrap()
+                );
+                source.provider_id = Some("gone".into());
+                view.summary.provider_id = source.provider_id.clone();
+                store
+                    .reserve_local_submission(
+                        id,
+                        SubmissionInput {
+                            attempt_id: "lost".into(),
+                            user_turn_id: "lost".into(),
+                            payload_json: "{}".into(),
+                            user_turn: None,
+                        },
+                    )
+                    .unwrap();
+                store.dispatch_local_submission("lost").unwrap();
+                let mut writer = store.start_turn_history(id).unwrap();
+                assert!(
+                    store
+                        .end_missing_session(&source, &mut Vec::new(), &mut writer)
+                        .unwrap()
+                );
+                store
+                    .settle_local_submission("lost", "failed", Some("Session missing".to_owned()))
+                    .unwrap();
+            }
+            let generation = view.submission_generation;
+            view.turn_updates_closed(generation, Some("lost"), cx);
+            view.input.update(cx, |i, cx| i.set_text("Next".into(), cx));
+            assert!(view.turn_in_flight());
+            view.send(cx);
+            assert_eq!(view.submission_generation, generation);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.turn_state, TurnState::Settled(TurnOutcome::Failed));
+            assert!(view.summary.provider_id.is_none());
+            assert!(view.history_ready());
+            assert_eq!(view.input.read(cx).content.as_str(), "Next");
+            assert_eq!(
+                view.transcript.read(cx).source_rows()[0].role,
+                "session-boundary"
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_old_dropped_sender_cannot_release_a_successor_turn() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = conversation(cx);
+    cx.run_until_parked();
+    let (tx, rx) = async_channel::bounded(1);
+    let (generation, epoch) = window
+        .update(cx, |view, _, cx| {
+            view.begin_turn(cx);
+            view.receive_turn_updates(
+                rx,
+                turn_projection::TurnProjection::new(
+                    view.submission_generation,
+                    view.summary.provider.clone(),
+                    view.summary.provider_id.clone(),
+                    None,
+                ),
+                cx,
+            );
+            view.begin_turn(cx);
+            view.cancel = Arc::new(AtomicBool::new(false));
+            view.status = "Successor turn is working".into();
+            let (controls, _) = std::sync::mpsc::channel();
+            view.controls = Some(controls);
+            view.input_ready = true;
+            (view.submission_generation, view.submission_recovery_epoch)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    drop(tx);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.submission_generation, generation);
+            assert!(view.responding());
+            assert!(view.controls.is_some() && view.input_ready);
+            assert!(!view.cancel.load(Ordering::Relaxed));
+            assert_eq!(view.submission_recovery_epoch, epoch);
+            assert_eq!(view.status, "Successor turn is working");
+        })
+        .unwrap();
+}
+
+fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
+    let store = Store::test(Path::new(":memory:")).unwrap();
+    let summary = store
+        .create("codex", "/missing/optimistic-send-project")
+        .unwrap();
+    cx.update(|cx| {
+        input::bind(cx);
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new_entity(|cx| {
+                let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                view.loaded = true;
+                view
+            })
+        })
+        .unwrap()
+    })
+}
+
+#[test]
+fn failed_launch_keeps_the_draft_and_attachments_out_of_sent_history() {
+    let cx = &mut vorkui::TestAppContext::new();
+    for text in [
+        "First message".to_owned(),
+        "🙂 café\n".repeat(400),
+        String::new(),
+    ] {
+        let window = conversation(cx);
+        cx.run_until_parked();
+        let attachment = PathBuf::from("/missing/optimistic-attachment.png");
+        window
+            .update(cx, |view, _, cx| {
+                view.attachments.push(attachment.clone());
+                view.input
+                    .update(cx, |input, cx| input.set_text(text.clone(), cx));
+                view.send(cx);
+                assert!(view.responding());
+                assert_eq!(view.input.read(cx).content.as_str(), text.as_str());
+                assert_eq!(view.attachments, std::slice::from_ref(&attachment));
+                assert!(view.transcript.read(cx).source_rows().is_empty());
+                // Sending does not synchronously save or wait for a draft.
+                assert!(view.composer_draft.submitting());
+            })
+            .unwrap();
+        super::receive_tests::settle_turn(window, cx);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(!view.responding());
+                assert_ne!(view.status, UNCONFIRMED_TURN);
+                assert_eq!(view.input.read(cx).content.as_str(), text.as_str());
+                assert_eq!(view.attachments, std::slice::from_ref(&attachment));
+                assert!(view.transcript.read(cx).source_rows().is_empty());
+                assert!(view.summary.has_default_title());
+                assert!(!view.summary.has_messages);
+                assert_eq!(view.turn_state(), TurnState::Settled(TurnOutcome::Failed));
+                view.composer_draft.flush().unwrap();
+                let db = locked(&view.store).unwrap();
+                let draft = db.composer_draft(view.summary.id).unwrap().unwrap();
+                assert_eq!(draft.payload["text"], text);
+                assert_eq!(
+                    draft.payload["attachments"][0]["path"],
+                    attachment.to_str().unwrap()
+                );
+                assert!(db.load(view.summary.id).unwrap().rows.is_empty());
+                let receipts = db.local_submissions(view.summary.id).unwrap();
+                assert_eq!(receipts.len(), 1);
+                assert_eq!(receipts[0].outcome.as_deref(), Some("failed"));
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn edits_during_setup_do_not_auto_send_when_the_first_prompt_fails() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = conversation(cx);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            view.settings.plan = true;
+            view.input.update(cx, |input, cx| {
+                input.set_text("Start the review".into(), cx)
+            });
+            view.send(cx);
+            assert!(view.responding());
+            assert_eq!(view.status, "Connecting…");
+            assert!(
+                view.settings.plan,
+                "the offered draft keeps its intent until edited or accepted"
+            );
+            assert!(view.transcript.read(cx).source_rows().is_empty());
+            view.send(cx);
+            view.input
+                .update(cx, |input, cx| input.set_text("Follow up".into(), cx));
+            view.send(cx);
+            assert!(!view.settings.plan);
+            view.input
+                .update(cx, |input, cx| input.set_text("Unsent draft".into(), cx));
+        })
+        .unwrap();
+    super::receive_tests::settle_turn(window, cx);
+    window
+        .update(cx, |view, _, cx| {
+            assert!(!view.responding());
+            assert_eq!(view.input.read(cx).content, "Unsent draft");
+            // The provider can fail before the autosave debounce fires.
+            view.composer_draft.flush().unwrap();
+            let current = locked(&view.store)
+                .unwrap()
+                .composer_draft(view.summary.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.payload["text"], "Unsent draft");
+            assert!(view.transcript.read(cx).source_rows().is_empty());
+            let db = locked(&view.store).unwrap();
+            let receipts = db.local_submissions(view.summary.id).unwrap();
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(
+                receipts[0].user_turn.as_ref().unwrap()["text"],
+                "Start the review"
+            );
+            assert!(db.load(view.summary.id).unwrap().rows.is_empty());
+        })
+        .unwrap();
+}
+
+#[test]
+fn stop_before_dispatch_preserves_the_draft_without_admitting_a_turn() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = conversation(cx);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            view.input.update(cx, |input, cx| {
+                input.set_text("Keep this message".into(), cx)
+            });
+            view.send(cx);
+            assert!(view.responding());
+            view.stop(cx);
+            assert!(!view.responding());
+            assert_eq!(view.input.read(cx).content, "Keep this message");
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert!(!view.is_stopping());
+            assert_eq!(view.input.read(cx).content, "Keep this message");
+            view.composer_draft.flush().unwrap();
+            assert!(view.transcript.read(cx).source_rows().is_empty());
+            let store = locked(&view.store).unwrap();
+            assert!(store.load(view.summary.id).unwrap().rows.is_empty());
+            assert!(store.local_submissions(view.summary.id).unwrap().is_empty());
+            let saved = store.composer_draft(view.summary.id).unwrap().unwrap();
+            assert_eq!(saved.payload["text"], "Keep this message");
+        })
+        .unwrap();
+}

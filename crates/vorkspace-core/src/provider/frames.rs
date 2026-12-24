@@ -193,6 +193,7 @@ impl<T> Receiver<T> {
             .ok_or(mpsc::RecvTimeoutError::Disconnected)?
             .recv_timeout(timeout)
     }
+    #[cfg(test)]
     pub(crate) fn try_recv(&self) -> Result<T, mpsc::TryRecvError> {
         self.receiver
             .as_ref()

@@ -1,0 +1,403 @@
+use super::*;
+use vorkui::{TestAppContext, VisualTestContext, WindowHandle};
+
+fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
+    vorkspace_ui::clock::use_test_clock(cx);
+    super::super::tests::window(cx)
+}
+fn busy(window: WindowHandle<Shell>, id: i64, running: bool, cx: &mut TestAppContext) {
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&id].update(cx, |view, cx| {
+                view.set_running_for_test(running);
+                cx.emit(SessionChanged::Loaded);
+                cx.notify();
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+fn snapshot(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Vec<(i64, Status)> {
+    window
+        .update(cx, |shell, _, cx| {
+            shell
+                .sidebar
+                .live_agents
+                .read(cx)
+                .agents
+                .iter()
+                .map(|agent| (agent.id, agent.status))
+                .collect()
+        })
+        .unwrap()
+}
+fn bounds(visual: &mut VisualTestContext, selector: String) -> Option<Bounds<Pixels>> {
+    // The native test selector API requires a static name. This fixture
+    // creates only a small, bounded set of row selectors.
+    visual.debug_bounds(Box::leak(selector.into_boxed_str()))
+}
+
+#[test]
+fn rail_sessions_list_running_work_across_projects_without_hydrating_history() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1300.), px(900.)));
+    visual.run_until_parked();
+    busy(window, a, true, visual);
+    busy(window, b, true, visual);
+    let different = window
+        .update(visual, |shell, _, cx| {
+            shell.session_metadata(a, cx).summary.cwd != shell.session_metadata(b, cx).summary.cwd
+        })
+        .unwrap();
+    assert!(different, "the two sessions belong to different projects");
+    // The rail covers running sessions in both projects.
+    assert!(bounds(visual, format!("rail-session-{a}")).is_some());
+    assert!(bounds(visual, format!("rail-session-{b}")).is_some());
+    // A working session shimmers its title; an idle one draws it plainly.
+    assert!(bounds(visual, format!("rail-session-working-{a}")).is_some());
+    busy(window, b, false, visual);
+    assert!(bounds(visual, format!("rail-session-working-{b}")).is_none());
+    busy(window, b, true, visual);
+    // The Working card is only for the icon rail.
+    assert!(visual.debug_bounds("sidebar-activity-card").is_none());
+    // Listing another project's session never loads its saved transcript.
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(!shell.sessions[&a].read(cx).history_loaded())
+        })
+        .unwrap();
+    // Opening it selects exactly that session in its project.
+    let row = bounds(visual, format!("rail-session-{a}")).unwrap();
+    visual.simulate_click(row.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, cx| {
+            assert_eq!(shell.workspace.active, Some(a));
+            assert_eq!(
+                shell.workspace.project,
+                shell.session_metadata(a, cx).summary.cwd.clone()
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.workspace.project_rail_open = false;
+            shell.workspace.preferences.collapsed_project_rail = "compact".into();
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1300.), px(900.)));
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("compact-working").is_none());
+    busy(window, a, true, visual);
+    busy(window, b, true, visual);
+    assert!(visual.debug_bounds("compact-working").is_some());
+    assert!(bounds(visual, format!("live-agent-{a}")).is_none());
+    assert!(bounds(visual, format!("live-agent-{b}")).is_none());
+    let activity = window
+        .update(visual, |shell, _, _| shell.sidebar.live_agents.clone())
+        .unwrap();
+    assert_eq!(
+        activity.read_with(visual, |card, _| card.working_count()),
+        2
+    );
+    let frames = activity.read_with(visual, |card, _| card.frames);
+    visual.executor().advance_clock(FRAME_TICK * 3);
+    visual.run_until_parked();
+    assert!(activity.read_with(visual, |card, _| card.frames) > frames);
+    busy(window, a, false, visual);
+    assert_eq!(
+        activity.read_with(visual, |card, _| card.working_count()),
+        1
+    );
+    let control = visual.debug_bounds("compact-working").unwrap();
+    visual.simulate_click(control.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, _| {
+            assert!(shell.workspace.project_rail_open)
+        })
+        .unwrap();
+    // Expanded, the session is listed in the rail's Sessions instead.
+    assert!(bounds(visual, format!("rail-session-{b}")).is_some());
+    window
+        .update(visual, |shell, _, cx| shell.toggle_project_rail(cx))
+        .unwrap();
+    visual.run_until_parked();
+    busy(window, b, false, visual);
+    assert!(visual.debug_bounds("compact-working").is_none());
+    assert!(visual.debug_bounds("sidebar-activity-card").is_none());
+    assert!(activity.read_with(visual, |card, _| card.animation.is_none()));
+}
+
+#[test]
+fn fast_completion_archive_and_cancellation_follow_semantic_notifications() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            // Publish both changes before painting another frame.
+            shell.sessions[&a].update(cx, |view, cx| {
+                view.set_running_for_test(true);
+                cx.emit(SessionChanged::Loaded);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&a].update(cx, |view, cx| {
+                view.set_running_for_test(false);
+                cx.emit(SessionChanged::Loaded);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(snapshot(window, cx).contains(&(a, Status::Done)));
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&a].update(cx, |view, cx| {
+                view.summary.archived = true;
+                cx.emit(SessionChanged::Loaded);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(snapshot(window, cx).is_empty());
+    busy(window, b, true, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&b].update(cx, |view, cx| {
+                view.stop_if_busy(cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(snapshot(window, cx).is_empty());
+    window
+        .update(cx, |shell, _, _| {
+            assert!(!shell.unseen_finished.contains(&b))
+        })
+        .unwrap();
+}
+
+#[test]
+#[ignore = "Requires Metal and VOKKY_ACTIVITY_CAPTURE_DIR; separate offscreen fixture only"]
+fn native_activity_capture() {
+    use vorkspace_core::store::Store;
+    let output = std::path::PathBuf::from(std::env::var_os("VOKKY_ACTIVITY_CAPTURE_DIR").unwrap());
+    assert!(output.is_absolute() && output.is_dir());
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::test(&directory.path().join("native.sqlite")).unwrap();
+    let summaries: Vec<_> = (0..6)
+        .map(|i| {
+            let mut summary = store
+                .create(
+                    if i % 2 == 0 { "codex" } else { "claude" },
+                    if i % 2 == 0 {
+                        "/work/vorkspace"
+                    } else {
+                        "/work/another-project"
+                    },
+                )
+                .unwrap();
+            summary.title = [
+                "Restore sidebar activity",
+                "Review provider ownership",
+                "Verify app CLI launches",
+                "Update component tokens",
+                "Fix delegated session state",
+                "Inspect the native layout",
+            ][i]
+                .into();
+            summary.has_messages = true;
+            summary
+        })
+        .collect();
+    let store = Arc::new(Mutex::new(store));
+    let mut cx = vorkui::HeadlessAppContext::new(crate::assets::Assets);
+    cx.update(|cx| vorkspace_ui::clock::use_test_clock(cx));
+    for (name, compact, height, single) in [
+        ("expanded", false, 800., false),
+        ("compact", true, 800., false),
+        ("short", false, 520., false),
+        ("compact-short", true, 520., false),
+        ("single", false, 800., true),
+        ("plain", false, 800., true),
+        ("done", false, 800., true),
+        ("motion", false, 800., true),
+    ] {
+        // TestWindow::resize only changes its backing image size. Opening
+        // at the target viewport gives honest native short-window captures.
+        let window = cx
+            .open_window(vorkui::size(px(1280.), px(height)), |_, cx| {
+                cx.new_entity(|cx| {
+                    Shell::new(
+                        store.clone(),
+                        summaries.clone(),
+                        "/work/vorkspace".into(),
+                        None,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |shell, _, cx| {
+                for (ix, id) in shell.order.clone().into_iter().enumerate() {
+                    let view = shell.ensure_session(id, cx).unwrap();
+                    view.update(cx, |view, cx| {
+                        view.set_running_for_test(!single || ix == 2);
+                        cx.emit(SessionChanged::Loaded);
+                    });
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |shell, _, cx| {
+                if !single {
+                    let id = shell.order[0];
+                    shell.sessions[&id].update(cx, |view, cx| view.sidebar_test_approval(true, cx));
+                    let id = shell.order[1];
+                    shell.sessions[&id].update(cx, |view, cx| {
+                        view.set_running_for_test(false);
+                        cx.emit(SessionChanged::Loaded);
+                    });
+                }
+                if name == "done" {
+                    let id = shell.order[2];
+                    shell.sessions[&id].update(cx, |view, cx| {
+                        view.set_running_for_test(false);
+                        cx.emit(SessionChanged::Loaded);
+                    });
+                }
+                shell.workspace.project_rail_open = !compact;
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        if name == "motion" {
+            window
+                .update(&mut cx, |shell, _, cx| {
+                    for mark in shell.session_marks.values().chain(shell.tab_marks.values()) {
+                        mark.update(cx, |mark, cx| mark.set("codex", MarkState::Idle, cx));
+                    }
+                })
+                .unwrap();
+        }
+        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(output.join(format!("working-dark-{name}.png")))
+            .unwrap();
+        if name == "motion" {
+            let first = cx.capture_screenshot(window.into()).unwrap();
+            cx.advance_clock(Duration::from_millis(165));
+            cx.run_until_parked();
+            let second = cx.capture_screenshot(window.into()).unwrap();
+            second
+                .save(output.join("working-dark-motion-next.png"))
+                .unwrap();
+            assert!(
+                first.as_raw() != second.as_raw(),
+                "working grid must change painted pixels"
+            );
+        }
+        window.update(&mut cx, |_, w, _| w.remove_window()).unwrap();
+    }
+}
+
+#[test]
+fn tool_notifications_update_only_the_receipt_preserving_focus_draft_and_run_clock() {
+    let cx = &mut vorkui::TestAppContext::new();
+    use crate::conversation::receive_tests::sidebar_tool_update;
+    let (window, a, b) = fixture(cx);
+    let tx = window
+        .update(cx, |shell, w, cx| {
+            let input = shell.sessions[&b].read(cx).input.clone();
+            input.update(cx, |input, cx| {
+                input.set_text("Keep my unfinished thought".into(), cx)
+            });
+            w.focus(&input.focus_handle(cx), cx);
+            shell.sessions[&a].update(cx, |view, cx| view.sidebar_test_receiver(cx))
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    vorkspace_ui::clock::settle_animations(window, visual);
+    let focus = visual.update(|w, cx| w.focused(cx));
+    let (snapshots, started) = window
+        .update(visual, |shell, _, cx| {
+            let activity = shell.sidebar.live_agents.read(cx);
+            (activity.snapshots, activity.runs[&a].started)
+        })
+        .unwrap();
+    for _ in 0..4 {
+        tx.try_send(sidebar_tool_update()).unwrap();
+        visual.executor().advance_clock(Duration::from_millis(1));
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                let activity = shell.sidebar.live_agents.read(cx);
+                assert_eq!(
+                    activity.snapshots, snapshots,
+                    "tool and output receipts must not resnapshot the registry"
+                );
+                assert_eq!(activity.runs[&a].started, started);
+                assert_eq!(shell.workspace.active, Some(b));
+                assert_eq!(
+                    shell.sessions[&b].read(cx).input.read(cx).content,
+                    "Keep my unfinished thought"
+                );
+            })
+            .unwrap();
+        assert_eq!(visual.update(|w, cx| w.focused(cx)), focus);
+    }
+    // Replacing the run revokes the previous receiver's authority, even if it
+    // publishes a plausible label after a new run has started.
+    let successor = window
+        .update(visual, |shell, _, cx| {
+            shell.sessions[&a].update(cx, |view, cx| view.sidebar_test_receiver(cx))
+        })
+        .unwrap();
+    tx.try_send(sidebar_tool_update()).unwrap();
+    successor.try_send(sidebar_tool_update()).unwrap();
+    visual.executor().advance_clock(Duration::from_millis(1));
+    visual.run_until_parked();
+}
+
+#[test]
+fn changing_projects_keeps_both_running_sessions_visible() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1300.), px(900.)));
+    busy(window, a, true, visual);
+    busy(window, b, true, visual);
+    for target in [b, a] {
+        window
+            .update(visual, |shell, w, cx| {
+                let project = shell.session_metadata(target, cx).summary.cwd.clone();
+                shell.open_project_from_user(project.clone(), w, cx);
+                assert_eq!(shell.workspace.project, project);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        for id in [a, b] {
+            assert!(bounds(visual, format!("rail-session-{id}")).is_some());
+        }
+    }
+}

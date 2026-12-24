@@ -1,96 +1,21 @@
-# Architecture
+# How Vorkspace works
 
-The file parser can work on its own. It labels parts of the text as keywords, strings, comments and similar groups. The screen chooses the colors for those labels from your current theme.
+## Your workspace
 
-The screen can reuse text it has already measured. It checks the text, font, width and line limit before reusing wrapping, so a short preview and a full message keep their own correct shape.
+The main window holds your projects, Bots and chats. Tabs can contain several panes, and you can move a pane while keeping its conversation or file. The project picker changes the folder shown in Explorer and where new chats start. Existing chats keep their folder. A Bot keeps one chat even when you give it several folders. Closing the window hides it. Click the Dock icon to bring it back.
 
-The Edit menu remembers which file you were using when the window loses focus. Commands such as Format and Find still reach that editor. An open management dialog protects the file behind it from those commands.
+## Sending and saving
 
-Formatting loads the language tools that the file needs, including tools for code inside HTML or Markdown. Each formatting request gets a fresh, limited workspace. Find uses the editor library's own search rules. Rebuilding the formatter also checks its answers against the original library.
+The message box saves text and attachments as you type. Send offers that draft to the provider. If the provider is already working and can accept another message, it decides how to handle it. If it cannot, the message stays in the box. An earlier send cannot clear newer typing. Use Stop to request cancellation.
 
-The desktop app window is drawn by GPUI. Rust keeps track of conversations, files, Bots, and running agents in the same desktop process. The code is split into several crates, which are smaller building blocks with one job each, such as colors and animation timing or understanding code in the editor. Splitting them changes how the code is organized, not how the app runs: they are all still one app. Saved history lives in SQLite, with extra window settings beside it.
+You can switch tabs while work continues. A separate local process can keep an accepted turn running after you quit. Reopen Vorkspace to return to it or read the saved result. If delivery is uncertain, the app asks you to check before sending the message again.
 
-When you open the app, it restores one main window, your open tabs, splits and Bot list. It reads names and draft markers from the saved conversation list. The active chat loads first.
+Vorkspace saves the conversations you have in the app. Your provider keeps the sign-in and conversation context that let it resume. Bots can send messages through each other’s chats. The app starts scheduled Habits while it is open and saves reports in the Bot’s chat. [Where your work lives](data-storage.md) · [Bot access](agent-access.md)
 
-Opening or snoozing an old reminder leaves any newer reminder you scheduled in place. Quitting waits for recent reminder changes to save.
+## Reading and navigating
 
-Stopping an orchestration also stops its prepared workers from opening new conversations. Workers that already started keep the conversation and work they saved.
+Chats load recent messages first and fetch older ones as you scroll, search or use the prompt outline. Explorer follows changes in expanded folders while you are using it. Files open for reading and previewing.
 
-A Bot's face and name stay at the top of its chat as messages scroll. Its face shows whether it is idle, working or needs you, without following the mouse. The app draws a Bot's body picture once and then moves only its eyes, so blinking and looking around are cheap drawing rather than a fresh picture every frame. Idle faces now and then glance around or blink, all at the same moments, then hold still, so a quiet chat redraws the window only a few times every few seconds instead of thirty times a second. Each window’s sidebar faces and its settings preview follow the mouse when it moves; working and attention faces keep animating. Old body pictures stay in graphics memory while a window still uses them and are removed afterward. On Mac, messages fade gently around the face to reveal the chat's own background colors and picture. You can still select, click and scroll the chat there, and the fade stays above the typing box. Hidden or covered faces stop animating, and an empty chat shows help instead of a second face.
+Use Tab to reach common controls such as tabs and Send. VoiceOver can read the conversation and activate links. It can also announce when a turn finishes or needs your input. Vorkspace follows the Mac’s Reduce Motion setting.
 
-Pick a [project](projects.md) at the top of the sidebar to open one of its sessions. Your open tabs stay visible. The rail lists Bots and sessions across projects. In the narrow icon sidebar, the Working card appears above Subscriptions when a session is running, needs approval, or has finished while you were looking elsewhere. It covers sessions across projects; click one to open it. The list starts with four sessions; More opens a scrollable list and Show less returns to four. Each session shows its name, what tool it last used (when known), its project and elapsed time. The card disappears when nothing qualifies, and it still appears for just one session. In a short window, scroll the upper sidebar to reach navigation; the card and bottom controls stay available. You can turn off Working agents in General settings.
-
-Each new worktree can run a setup command you choose under **Settings → Worktrees**, before its first agent turn. The app keeps the command in its own data folder. If an older version was waiting to run setup, check that worktree before running the command yourself. Pressing Stop ends a running setup. If setup fails or gets interrupted, the app keeps the worktree and includes a warning in agent requests until one finishes. An agent can see the same warning again if a turn ends early or two sessions share the worktree. Settings shows which worktrees passed the removal checks and how much disk they use. If Git cannot verify a check, the app keeps the worktree during agent cleanup.
-
-Closing the window keeps the app running in the menu bar, and clicking its Dock icon brings the window back.
-
-A setting or model choice takes effect in the main window and is saved with your preferences.
-
-Open Bots in the main window. Closing the window hides it. Click the Dock icon to return, or use your Quick Composer shortcut to start a message. Use Quit to exit the app.
-
-Rust translates desktop Copilot requests. Small JavaScript helpers handle editor language tools. Their working time is limited, and time spent waiting for other apps does not count against it. The app draws Notes and Markdown previews directly. HTML previews run in a separate browser view and cannot send commands to the app.
-
-Notes, Automations and Search share [one compact design](native-pages.md). The same controls use the same sizes and colors. Narrow windows keep navigation usable without throwing away the selected item or unfinished text.
-
-The [repository map](repository.md) shows where each part lives. Embedded helper code has its own folder; the scripts folder contains developer tools.
-
-The app reads saved messages and details about their replies together. Switching back to a window refreshes the chats you can see. Hidden chats with drafts or running work keep the history they need. An oversized hidden chat can free its memory while smaller chats stay ready to reopen. Repeated terminal redraw requests are combined. Cleaning up one idle agent leaves the shared lock available to other agents.
-
-The app groups quick bursts of command output and keeps a readable tail. An idle agent can stay ready for the next message while the saved transcript stays in the conversation's storage.
-
-Queued messages keep the attachments and mode they had when you queued them. Continuing an earlier turn leaves the files you added to your next draft in the composer.
-
-The app keeps word-fade animation data while new text is arriving, then releases it. When you scroll a long chat, the prompt rail uses your position to find nearby prompts.
-
-The app prepares a few attachment thumbnails at a time. Opening a picture full screen has its own loading path.
-
-The Changes panel and title bar read from the same Git snapshot. One Git status check tells the app which files and branch changed. When everything matches the last check, it can reuse the line totals. On your Mac, the app listens for file changes in an active checkout and still does a periodic check. Folders the Mac cannot watch use periodic checks. Each checkout has its own commit graph. If you switch checkouts while writing a commit message, each checkout keeps its own draft while Changes is open. A confirmation belongs to the checkout and branch where you opened it. Review keeps your place while files refresh. It keeps the lines around an edit in memory and counts the unchanged lines further away. You can open a deleted file to see what was removed, tell staged and unstaged tabs apart, and confirm before discarding a change.
-
-When you open a file from a saved turn, Review shows that file as it was before and after that turn, even after another turn finishes. Undo and Keep apply to the turn shown on the card. If another turn has replaced it, the app refreshes the card for you.
-
-Open **View → Running Work** to see the app’s local agents. A Stop click is tied to the reply shown in the list, even after its chat view disappears. The worker keeps ownership until its final save. An old Stop or screen update cannot affect a newer reply.
-
-If the app cannot read process usage, it still lists the agents it knows about and lets you stop them. Missing CPU and memory readings are labeled unavailable.
-
-Each database has one app instance in charge of running automations. Another instance can queue a request. A new conversation, its settings and its run record save together before the prompt is sent. After a restart, setup that never saved can resume. Once a conversation is prepared, an interrupted run stays recorded with that conversation so you can inspect it. A setup error also keeps the prepared conversation available.
-
-When a Bot receives a message, the app sends that message's attachments and options with its own reply. Your composer and chat settings stay ready for your next message.
-
-Side questions keep their own replies and unfinished drafts. You can switch between them or close the sheet and return later. A side question can read the conversation it came from and runs separately from the main reply.
-
-Long indexed Bot chats opened from the Bot panel first show their newest messages. Scroll up or choose Load earlier messages to read older parts without losing your place. If the saved chat changes elsewhere, the app reloads it when you request another page; if loading fails temporarily, you can retry. Before a Bot runs or a message changes, the app loads the complete chat so older messages stay safe. Other kinds of history keep their existing loading behavior.
-
-Bots, sessions, terminals, notes, Search and Automations open in tabs. Each open note has its own tab. Reopening a note takes you back to its unfinished work.
-
-Click a project to return to its workspace.
-
-Files opened from Search or a Bot link stay with the working copy they came from. A new file pane opens beside the Bot when there is room, or in its own tab. Closing and reopening the file tab keeps unfinished edits while the app is open. Add to chat puts your comment in the original Bot's draft, even if you've moved the file or restarted. If the chat can't accept it, your comment stays available to copy or try again. GitHub activity appears in the Bot chat it belongs to.
-
-An open file tab checks its own working copy for Git changes. For local files, it checks whether the file changed before reading it again. Saving still checks the file's contents against the last version the editor read. Typing while a reload is in progress keeps those new edits.
-
-Drag a tab onto another pane’s edge to put them beside or above one another. Drag a pane’s small header to move it, or back to the tab bar to give it its own tab. You can resize the space between panes. The same limits apply throughout: each column needs 420 points of width, and up to three content panes can be stacked vertically. Existing file-pane exceptions stay the same. When you shrink the window, an older large layout scrolls instead of throwing away panes.
-
-When an agent mentions a file, clicking it opens that file. If the agent wrote a short path that does not exist in its own folder (a Bot works from its own home folder), the app looks in the Bot’s primary folder, its other folders, then your open projects. Click a document in a Bot’s floating island to open it beside the Bot. If there is not enough room, it opens in its own tab. The island stays inside that Bot’s pane. On narrow panes, click the Bot face or the small button at the top right to open it. The island’s Bot settings button opens settings, including Habits. Bot diffs are not shown. Closing a Bot tab keeps its conversation, unsent draft and running work. Your tab order, layouts and selected panes are remembered after restarting.
-
-Corners follow the same size-based pattern throughout the app: small controls have tighter curves, while cards, menus and floating panels have softer corners. Highlights and borders follow the shape of the item they belong to. Native Mac window corners, circular buttons and Bot faces keep their own shapes.
-
-Sidebar rows and top tabs have simple rounded highlights when hovered or selected. Those highlights stay separate from the curved pane edges. Explorer and Changes sit beside the rail on the left. The rail lists your sessions. When the rail is folded down to icons it keeps the same order: your vorkspace, the navigation icons, every Bot, and a Sessions button that unfolds the rail. The compact rail and top navigation use one continuous background.
-
-Hold Command and click the **+** in a project's tab bar to open a new terminal, starting in your selected project or worktree folder. A plain click, or ⌘T, starts a session instead. You can keep several independent shells in the same folder. The [Ghostty terminal engine](terminal.md) understands their output and keyboard input; Vorkspace draws the terminal inside the app. Click a terminal tab at the top to return to that exact shell. Switching tabs keeps its output and commands running; selecting a different folder never moves an existing shell. Closing its tab ends only that shell, with a warning if a command is running. After quitting and reopening the app, saved terminal tabs start new shells in their saved starting folders when selected. Running programs and old terminal output do not survive quitting. The smaller terminal dock and its shortcuts still work separately.
-
-As a reply arrives, only changed chat blocks are saved. The screen can show a small preview while the full tool result stays safely in the database. A stale window cannot overwrite newer saved history.
-
-Bot cards save in the background, one card at a time. Repeated updates combine, and an unchanged card needs no database work. Saving a card leaves the rest of the conversation untouched. The screen changes after the save succeeds, provided it still shows the same card and conversation. An old reply cannot replace a newer card. Saving a later reply also cannot put an older saved card back. Closing its view does not cancel a save. Quitting gives pending saves the app's usual short cleanup window, so busy storage cannot hold Restart open indefinitely. If the app exits before a card refresh saves, its previous saved value remains and can be refreshed next time.
-
-Every supported agent has an output size limit before it is buffered. A fast agent waits when the app is still handling earlier output. An individual response that is too large produces a clear error rather than silently losing part of its text. Stopping the connection also releases waiting readers.
-
-Interface zoom makes the whole workspace larger or smaller, from 60% to 160%. Clicking, typing, native previews, and screen-reader controls follow the same zoom level, including after moving the window to a different display.
-
-Panels reuse saved drawing work while nothing changes. When a sidebar starts opening or closing, the app checks that saved drawing positions still match the last frame and redraws any that are out of date. Your selection and unfinished work stay in place.
-
-The app works with VoiceOver and the keyboard. VoiceOver says when a session finishes or needs you, Tab reaches tabs and the main buttons, and spinners stop when Reduce Motion is on.
-
-Each Mac window remembers which mouse pointer it should show. It updates the pointer straight away and puts it back if macOS resets it. Web and video panes are drawn by macOS itself, so whenever one moves, hides, or appears, the window recalculates where its own pointer rules apply.
-
-
-VoiceOver can read and open a complete link even when it wraps across lines or sits beside inline code. The words around it stay in reading order.
+[Technical guide](../architecture.md)

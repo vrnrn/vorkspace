@@ -1,13 +1,14 @@
 //! Native provider transports with bounded process and network output.
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
-pub(crate) mod copilot;
-use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
+use crate::agent::{
+    AccessMode, Approval, ConfigurationPatch, Control, Decision, Settings, TurnMetrics,
+};
 use crate::tool::{ToolCall, ToolState};
 use crate::{process, transcript::snapshot_remainder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -16,7 +17,6 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-mod acp;
 mod commands;
 pub use commands::{
     compact, discover_commands, native_invocation, native_prompt, prepare_prompt, supports_compact,
@@ -26,37 +26,24 @@ mod attachments;
 mod claude;
 mod codex;
 mod compaction;
-mod follow_up;
 mod frames;
 mod lifecycle;
 mod limits;
+mod omp;
 mod output;
 mod parked;
-mod pi;
-pub fn configure_idle_agents(limit: usize) {
-    parked::configure(limit);
-}
-pub fn keep_idle_agents(ids: Vec<i64>) {
-    parked::keep(ids);
-}
-pub(crate) fn discard_worktree(path: &Path) {
-    parked::discard_worktree(path);
-}
-pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Path) {
-    parked::forget_session(kind, provider_id, account_id, cwd);
+mod send;
+mod transport;
+pub fn configure_idle_agents(limit: usize, visible: std::collections::HashSet<i64>) {
+    parked::configure(limit, visible);
 }
 mod questions;
-mod rewind;
 mod runner;
-mod tasks;
-pub use rewind::{prepare_rewind, supports_rewind, PreparedRewind, RewindError};
-pub(crate) use runner::catalog_for;
-pub use runner::{run, run_text, run_with_controls};
-use runner::{run_operation, Operation};
-#[cfg(test)]
-mod text_tests;
 pub use crate::cli::{resolve, resolve_auto};
 pub use crate::kind::Kind;
+pub(crate) use runner::catalog_for;
+pub use runner::{idle_agent_wait, run, run_session, run_with_controls, SessionStep};
+use runner::{run_operation, Operation};
 
 const TICK: Duration = Duration::from_millis(16);
 
@@ -75,10 +62,12 @@ pub struct Request {
 pub enum Event {
     Ready,
     Commands(Vec<NativeCommand>),
-    /// Synchronous admission before a follow-up can reach provider input.
-    FollowUpDispatch(crate::follow_up::Message),
-    FollowUp(crate::follow_up::Message),
-    FollowUpFailed {
+    InputAccepted(crate::agent::LiveInput),
+    /// The CLI accepted a new message but is still writing the previous reply.
+    InputDuringReply(crate::agent::LiveInput),
+    InputStarted,
+    InputFailed {
+        uncertain: bool,
         id: String,
         error: String,
     },
@@ -97,7 +86,7 @@ pub enum Event {
     BeginAssistant,
     Text(String),
     Reasoning(String),
-    Tool(ToolCall),
+    Tool(Box<ToolCall>),
     Status(String),
     UsageLimited(crate::limit::Limit),
     Interjection {
@@ -105,11 +94,31 @@ pub enum Event {
         custom_type: String,
         severity: Option<String>,
     },
-    ConfigChanged {
-        model: Option<String>,
-        model_settings: HashMap<String, String>,
-    },
+    ConfigChanged(ConfigurationPatch),
     Done,
+}
+
+impl Event {
+    pub fn is_receipt(&self) -> bool {
+        matches!(
+            self,
+            Self::InputAccepted(_)
+                | Self::InputDuringReply(_)
+                | Self::InputFailed { .. }
+                | Self::SessionId(_)
+                | Self::TurnId(_)
+        )
+    }
+}
+
+pub fn input_uuid(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    uuid::Uuid::parse_str(id)
+        .unwrap_or_else(|_| {
+            let hash = Sha256::digest(id.as_bytes());
+            uuid::Uuid::from_bytes(hash[..16].try_into().unwrap())
+        })
+        .to_string()
 }
 
 fn codex_error(error: &Value, fallback: &str) -> String {
@@ -121,12 +130,27 @@ fn codex_error(error: &Value, fallback: &str) -> String {
     }
 }
 
-fn write_json(out: &mut impl Write, value: Value) -> Result<(), String> {
-    let mut frame = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+fn encode_frame(value: &Value) -> Result<Vec<u8>, String> {
+    let mut frame = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     frame.push(b'\n');
+    Ok(frame)
+}
+fn write_json(out: &mut impl Write, value: Value) -> Result<(), String> {
+    let frame = encode_frame(&value)?;
+    drop(value);
     out.write_all(&frame)
         .and_then(|_| out.flush())
         .map_err(|e| e.to_string())
+}
+
+impl Request {
+    fn apply_environment(&self, command: &mut Command, interactive: bool) {
+        crate::shell_env::apply_gui_env(command);
+        let operator = interactive && self.settings.bot.is_some();
+        command.envs(self.settings.environment.iter().filter(|(key, _)| {
+            operator || !crate::shell_env::OPERATOR_ENV.contains(&key.as_str())
+        }));
+    }
 }
 
 enum DecodedFrame {
@@ -148,6 +172,8 @@ struct ApprovalDetails<'a> {
 /// State machine is deliberately testable without spawning a provider.
 struct Protocol {
     initialized: bool,
+    codex_thread_rpc: u64,
+    prompted: bool,
     compact: bool,
     command_probe: bool,
     compact_confirmed: bool,
@@ -158,8 +184,10 @@ struct Protocol {
     claude_result_seen: bool,
     claude_usage_limit: Option<crate::limit::Limit>,
     claude_resume_at: Option<Instant>,
-    follow_up_ready: bool,
-    steering: HashMap<String, (crate::follow_up::Message, Instant)>,
+    input_ready: bool,
+    opening_prompt: Option<Value>,
+    pending_input: Option<send::PendingInput>,
+    claude_inputs: claude::Inputs,
     request: Request,
     emitted: HashMap<String, String>,
     claude_message: usize,
@@ -168,15 +196,15 @@ struct Protocol {
     tools: HashMap<String, ToolCall>,
     tool_output: HashMap<String, output::OutputTail>,
     active_compaction: Option<String>,
-    activities: tasks::Activities,
+    claude_background: std::collections::HashSet<String>,
+    claude_pending: std::collections::HashSet<String>,
     /// Streaming tool id and its partial input JSON, by content block index.
     claude_tools: HashMap<u64, (String, String)>,
     text_key: Option<String>,
     approvals: HashMap<String, (Value, String, Value)>,
     metrics: TurnMetrics,
     usage_total: u64,
-    acp: acp::State,
-    pi: pi::State,
+    omp: omp::State,
     probe: bool,
     catalog_result: Option<Value>,
     questions: HashMap<String, (Value, String, Value, crate::agent::Question)>,
@@ -190,6 +218,8 @@ impl Protocol {
         Self {
             request,
             initialized: false,
+            codex_thread_rpc: 2,
+            prompted: false,
             compact: false,
             command_probe: false,
             compact_confirmed: false,
@@ -200,8 +230,10 @@ impl Protocol {
             claude_result_seen: false,
             claude_usage_limit: None,
             claude_resume_at: None,
-            follow_up_ready: false,
-            steering: HashMap::new(),
+            input_ready: false,
+            opening_prompt: None,
+            pending_input: None,
+            claude_inputs: Default::default(),
             emitted: HashMap::new(),
             claude_message: 0,
             begun: false,
@@ -209,14 +241,14 @@ impl Protocol {
             tools: HashMap::new(),
             tool_output: HashMap::new(),
             active_compaction: None,
-            activities: tasks::Activities::default(),
+            claude_background: Default::default(),
+            claude_pending: Default::default(),
             claude_tools: HashMap::new(),
             text_key: None,
             approvals: HashMap::new(),
             metrics: TurnMetrics::default(),
             usage_total: 0,
-            acp: Default::default(),
-            pi: Default::default(),
+            omp: Default::default(),
             probe: false,
             catalog_result: None,
             questions: HashMap::new(),
@@ -255,33 +287,32 @@ impl Protocol {
             if v["type"] == "control_cancel_request" {
                 return Ok(self.claude_cancel(&v).into());
             }
-            if v["type"] == "control_response"
-                || (v["type"] == "system"
-                    && matches!(v["subtype"].as_str(), Some("init" | "initialized")))
+            if v["type"] == "system"
+                && matches!(v["subtype"].as_str(), Some("init" | "initialized"))
             {
-                self.claude_prompt(stdin)?;
+                self.claude_prompt()?;
+            }
+            // Some Claude builds send assistant output before exposing
+            // command lifecycle events. Initialization alone accepts no input.
+            if self.prompted
+                && v["parent_tool_use_id"].is_null()
+                && matches!(
+                    v["type"].as_str(),
+                    Some("assistant" | "stream_event" | "control_request")
+                )
+            {
+                self.input_ready = true;
             }
             self.claude_message_start(&v);
         }
-        let mut activity_events = Vec::new();
-        if self.activity(&v, &mut activity_events) {
-            return Ok(activity_events.into());
-        }
-        if let Some(events) = self.steer_response(&v) {
+        if let Some(events) = self.input_response(&v) {
             return Ok(events.into());
         }
         let mut started_turn = None;
         if self.request.kind == Kind::Codex {
-            if v["id"] == 2 {
-                if let Some(id) = v["result"]["thread"]["id"].as_str() {
-                    if self.compact && self.request.provider_id.as_deref() != Some(id) {
-                        return Err("Codex resumed a different thread during compaction.".into());
-                    }
-                    self.request.provider_id = Some(id.into());
-                }
-            }
-            if v["method"] == "turn/started" || v["id"] == 3 {
-                let turn = if v["id"] == 3 {
+            let start_reply = v["id"] == self.codex_thread_rpc + 1 && v.get("method").is_none();
+            if v["method"] == "turn/started" || start_reply {
+                let turn = if start_reply {
                     &v["result"]["turn"]
                 } else {
                     &v["params"]["turn"]
@@ -294,12 +325,10 @@ impl Protocol {
                 }
             }
         }
-        if (self.request.kind == Kind::Claude && v["type"] == "system" && v["subtype"] == "init")
-            || (matches!(self.request.kind, Kind::Pi | Kind::Omp) && v["type"] == "agent_start")
-        {
-            self.follow_up_ready = true;
+        if self.request.kind == Kind::Omp && v["type"] == "agent_start" {
+            self.input_ready = true;
         }
-        let mut events = activity_events;
+        let mut events = Vec::new();
         if let Some(id) = started_turn {
             events.push(Event::TurnId(id));
         }
@@ -335,18 +364,23 @@ impl Protocol {
             Kind::Claude => {
                 return self.claude_frame(v, events, stdin);
             }
-            kind if kind.is_pi() => events.extend(self.pi_frame(v, stdin)?),
-            _ => events.extend(self.acp_frame(v, stdin)?),
+            Kind::Omp => events.extend(self.omp_frame(v, stdin)?),
+            Kind::Unsupported => return Err("Unknown provider".into()),
         }
         Ok(events.into())
     }
     #[cfg(test)]
     fn frame(&mut self, value: Value, stdin: &mut impl Write) -> Result<Vec<Event>, String> {
-        match self.decode_frame(value, stdin)? {
+        let decoded = self.decode_frame(value, stdin)?;
+        if let Some(prompt) = self.opening_prompt.take() {
+            self.prompted = true;
+            write_json(stdin, prompt)?;
+        }
+        match decoded {
             DecodedFrame::Events(events) => Ok(events),
             DecodedFrame::ToolOutput { id, .. } => Ok(self
                 .tool_snapshot(&id)
-                .map(Event::Tool)
+                .map(|call| Event::Tool(Box::new(call)))
                 .into_iter()
                 .collect()),
         }
@@ -407,13 +441,14 @@ impl Protocol {
         self.approvals
             .insert(id.clone(), (wire, kind.into(), request));
         if self.request.settings.plan || self.request.settings.access == AccessMode::ReadOnly {
-            return self.respond(
+            self.respond(
                 Control {
                     id,
                     decision: Decision::Deny,
                 },
                 stdin,
-            );
+            )?;
+            return Ok(());
         }
         let file_change = kind.contains("fileChange") || kind == "applyPatchApproval";
         let permissions = kind.contains("permissions");
@@ -428,13 +463,14 @@ impl Protocol {
                     AccessMode::Auto | AccessMode::AutoAcceptEdits
                 ))
         {
-            return self.respond(
+            self.respond(
                 Control {
                     id,
                     decision: Decision::Allow,
                 },
                 stdin,
-            );
+            )?;
+            return Ok(());
         }
         events.push(Event::Approval(Approval {
             id,
@@ -444,12 +480,21 @@ impl Protocol {
         }));
         Ok(())
     }
-    fn respond(&mut self, control: Control, stdin: &mut impl Write) -> Result<(), String> {
+    fn respond(
+        &mut self,
+        control: Control,
+        stdin: &mut impl Write,
+    ) -> Result<Option<Event>, String> {
+        // Publish the provider's current request state after processing the
+        // control. Reattachment cannot rely on what the old view hid locally.
         if matches!(control.decision, Decision::KeepOpen) {
-            if let Some((_, _, _, question)) = self.questions.get_mut(&control.id) {
-                question.auto_resolve_at = None;
-            }
-            return Ok(());
+            return Ok(self
+                .questions
+                .get_mut(&control.id)
+                .and_then(|(_, _, _, question)| {
+                    question.auto_resolve_at.take()?;
+                    Some(Event::Question(question.clone()))
+                }));
         }
         if let Some((wire, kind, request, mut question)) = self.questions.remove(&control.id) {
             if self.visible_question.as_deref() == Some(control.id.as_str()) {
@@ -468,7 +513,7 @@ impl Protocol {
                     if !text.is_empty() && request["turnId"].as_str() == self.active_turn.as_deref()
                     {
                         question.auto_resolve_at = None;
-                        let id = format!("native-answer-{}-{}", question.id, crate::time::now_ms());
+                        let id = format!("native-answer-{}", crate::session::new_id());
                         write_json(
                             stdin,
                             json!({"id":id,"method":"turn/steer","params":{"threadId":request["threadId"],"expectedTurnId":request["turnId"],"input":[{"type":"text","text":text}]}}),
@@ -477,31 +522,31 @@ impl Protocol {
                             .insert(id, (wire, kind, request, question));
                     }
                 }
-                return Ok(());
+            } else {
+                questions::respond(stdin, wire, &kind, &request, &question, control.decision)?;
             }
-            return questions::respond(stdin, wire, &kind, &request, &question, control.decision);
+            return Ok(Some(Event::QuestionResolved(control.id)));
         }
         let Some((wire, kind, request)) = self.approvals.remove(&control.id) else {
-            return Ok(());
+            return Ok(None);
         };
         let allow = matches!(control.decision, Decision::Allow | Decision::Session);
         let session = matches!(control.decision, Decision::Session);
-        if kind == "acp" {
-            return acp::respond(stdin, wire, &request, control.decision);
-        }
         if kind == "codex-mcp" {
-            return write_json(
+            write_json(
                 stdin,
                 json!({"id":wire,"result":{"action":if allow {"accept"} else {"decline"},"content":if allow {request["nativeContent"].clone()} else {Value::Null},"_meta":null}}),
-            );
-        }
-        if kind == "pi" {
-            return write_json(
+            )?;
+        } else if kind == "omp" {
+            write_json(
                 stdin,
-                json!({"type":"extension_ui_response","id":wire,"confirmed":allow,"cancelled":!allow}),
-            );
-        }
-        if kind == "claude" {
+                if request["method"] == "select" {
+                    json!({"type":"extension_ui_response","id":wire,"value":if allow {"Approve"} else {"Deny"}})
+                } else {
+                    json!({"type":"extension_ui_response","id":wire,"confirmed":allow,"cancelled":!allow})
+                },
+            )?;
+        } else if kind == "claude" {
             let mut response = if allow {
                 json!({"behavior":"allow","updatedInput":request["input"]})
             } else {
@@ -515,7 +560,7 @@ impl Protocol {
             write_json(
                 stdin,
                 json!({"type":"control_response","response":{"subtype":"success","request_id":wire,"response":response}}),
-            )
+            )?;
         } else {
             let result = if kind.contains("permissions") {
                 json!({"permissions": if allow { request["permissions"].clone() } else { json!({}) }, "scope":if self.request.settings.access == AccessMode::FullAccess { "session" } else { "turn" }})
@@ -524,8 +569,9 @@ impl Protocol {
             } else {
                 json!({"decision":if !allow { "decline" } else { "accept" }})
             };
-            write_json(stdin, json!({"id":wire,"result":result}))
+            write_json(stdin, json!({"id":wire,"result":result}))?;
         }
+        Ok(Some(Event::ApprovalResolved(control.id)))
     }
 }
 
@@ -599,6 +645,97 @@ mod process_tests {
         assert!(result.unwrap_err().contains("exited"));
         assert_eq!(text, "partial");
     }
+
+    #[test]
+    fn explicit_controls_publish_resolutions_during_provider_progress() {
+        let (_tmp, request) = fixture(
+            r#"#!/usr/bin/env python3
+import json, os, signal, sys, time
+signal.alarm(10)
+def send(value):
+    print(json.dumps(value), flush=True)
+def wait_for_observer(name):
+    while not os.path.exists(name):
+        time.sleep(0.005)
+for line in sys.stdin:
+    value = json.loads(line)
+    if value.get('id') == 1:
+        send({'id': 1, 'result': {}})
+    elif value.get('id') == 2:
+        send({'id': 2, 'result': {'thread': {'id': 'thread'}}})
+    elif value.get('id') == 3:
+        send({'method': 'turn/started', 'params': {'turn': {'id': 'turn'}}})
+        send({'id': 'approval', 'method': 'item/commandExecution/requestApproval',
+              'params': {'command': 'fixture command'}})
+    elif value.get('id') == 'approval':
+        assert value['result']['decision'] == 'accept'
+        wait_for_observer('approval-resolved')
+        send({'id': 'question', 'method': 'item/tool/requestUserInput',
+              'params': {'questions': [{'id': 'name', 'question': 'Name?'}]}})
+    elif value.get('id') == 'question':
+        assert value['result']['answers']['name']['answers'] == ['Native']
+        wait_for_observer('question-resolved')
+        send({'method': 'turn/completed', 'params': {'turn': {'id': 'turn', 'status': 'completed'}}})
+"#,
+        );
+        let directory = request.cwd.clone();
+        let (controls, rx) = mpsc::channel();
+        let mut observed = Vec::new();
+        run_with_controls(
+            request,
+            Arc::new(AtomicBool::new(false)),
+            Some(rx),
+            |events| {
+                for event in events {
+                    match event {
+                        Event::Approval(approval) => {
+                            observed.push("approval");
+                            controls
+                                .send(Control {
+                                    id: approval.id,
+                                    decision: Decision::Allow,
+                                })
+                                .unwrap();
+                        }
+                        Event::ApprovalResolved(id) => {
+                            assert_eq!(id, "\"approval\"");
+                            observed.push("approval resolved");
+                            std::fs::write(directory.join("approval-resolved"), b"").unwrap();
+                        }
+                        Event::Question(question) => {
+                            observed.push("question");
+                            controls
+                                .send(Control {
+                                    id: question.id,
+                                    decision: Decision::Answer(vec![vec!["Native".into()]]),
+                                })
+                                .unwrap();
+                        }
+                        Event::QuestionResolved(id) => {
+                            assert_eq!(id, "\"question\"");
+                            observed.push("question resolved");
+                            std::fs::write(directory.join("question-resolved"), b"").unwrap();
+                        }
+                        Event::Done => observed.push("done"),
+                        _ => {}
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            observed,
+            [
+                "approval",
+                "approval resolved",
+                "question",
+                "question resolved",
+                "done"
+            ]
+        );
+    }
+
     #[test]
     fn large_history_and_tool_frames_complete_the_turn() {
         let (_tmp, mut request) = fixture(

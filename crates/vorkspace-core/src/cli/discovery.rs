@@ -1,5 +1,4 @@
-//! Some unrelated programs also install `pi` or `omp`. As in the
-//! legacy binary resolver, verify their CLI contract before marking them installed.
+//! Other programs also install binaries named omp. Verify their CLI before offering them.
 use super::*;
 use crate::process;
 use std::sync::OnceLock;
@@ -14,7 +13,7 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
     if !kind.is_supported() {
         return false;
     }
-    if !matches!(kind, Kind::Pi | Kind::Omp) {
+    if kind != Kind::Omp {
         return true;
     }
     static CACHE: OnceLock<Mutex<IdentityCache>> = OnceLock::new();
@@ -44,30 +43,24 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
         let _ = tx.send(text);
     });
     let text = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
-    process::terminate(&mut child);
+    let _ = process::terminate(&mut child, &_registration);
     drop(rx);
     let _ = reader.join();
-    let valid = help_matches(kind, &text.to_lowercase());
+    let valid = help_matches(&text.to_lowercase());
     if valid {
         cache.lock().unwrap().insert(key, modified);
     }
     valid
 }
-fn help_matches(kind: Kind, text: &str) -> bool {
-    match kind {
-        Kind::Pi | Kind::Omp => text.contains("--mode") && text.contains("rpc"),
-        _ => true,
-    }
+fn help_matches(text: &str) -> bool {
+    text.contains("--mode") && text.contains("rpc")
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn rejects_unrelated_binaries_with_the_same_name() {
-        assert!(!help_matches(
-            Kind::Pi,
-            "pi: print digits of pi --precision"
-        ));
-        assert!(help_matches(Kind::Pi, "pi --mode rpc"));
+        assert!(!help_matches("omp: OpenMP runtime"));
+        assert!(help_matches("omp --mode rpc"));
     }
 }

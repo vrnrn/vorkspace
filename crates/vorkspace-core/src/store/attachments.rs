@@ -3,47 +3,49 @@ use super::{local_submissions::pid_alive, Store};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::io::Write;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock, Weak,
-    },
     time::{Duration, Instant, SystemTime},
 };
 const ATTACHMENT_DIRECTORY: &str = "composer-attachments";
 const ATTACHMENT_PUBLICATION_GRACE: Duration = Duration::from_secs(60 * 60);
 const ATTACHMENT_COLLECTION_BUDGET: Duration = Duration::from_millis(250);
-const SIDECAR_SCAN_BYTES: u64 = 8 * 1024 * 1024;
-fn activity_registry() -> &'static Mutex<BTreeMap<PathBuf, Weak<AtomicBool>>> {
-    static ACTIVITIES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<AtomicBool>>>> = OnceLock::new();
-    ACTIVITIES.get_or_init(Mutex::default)
-}
-fn activity_key(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
 impl Store {
-    /// Real UI startup admits its process before any view can retain cached paths.
-    /// Read-only validation and ordinary store reads never create leases or scan.
+    /// Admit the UI before it can hold a cached path. A second instance skips collection.
     pub fn start_attachment_cache(&self) -> Result<(), String> {
-        if self.path == Path::new(":memory:") {
+        let Some(root) = self.data_dir() else {
+            return Ok(());
+        };
+        let instance = uuid::Uuid::new_v4().to_string();
+        let register = |conn| {
+            register_attachment_process(conn, &instance, std::process::id(), pid_alive)
+                .map_err(|e| e.to_string())
+        };
+        if !root.join(ATTACHMENT_DIRECTORY).is_dir() {
+            register(&self.conn)?;
             return Ok(());
         }
-        let instance = admit_attachment_cache(&self.conn).map_err(|e| e.to_string())?;
-        initialize_attachment_cache(&self.conn, &self.path, instance).map_err(|e| e.to_string())
-    }
-    pub(super) fn mark_attachment_activity(&self) {
-        if let Some(activity) = activity_registry()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&activity_key(&self.path))
-            .and_then(Weak::upgrade)
-        {
-            activity.store(true, Ordering::SeqCst);
+
+        // Sample on the collector's own connection before foreground writes can
+        // move a file from a saved draft into an in-flight submission. Any commit
+        // by another connection, including another startup, cancels collection.
+        let conn = crate::database::open(&self.path, crate::database::Access::Existing)?;
+        let baseline = data_version(&conn).map_err(|e| e.to_string())?;
+        if !register(&conn)? {
+            return Ok(());
         }
+        let root = root.to_path_buf();
+        let cutoff = SystemTime::now();
+        let _ = std::thread::Builder::new()
+            .name("composer-attachment-gc".into())
+            .spawn(move || {
+                if let Err(error) = collect_cached_attachments(&conn, &root, cutoff, baseline) {
+                    eprintln!("Composer attachment cleanup deferred: {error}");
+                }
+            });
+        Ok(())
     }
     pub fn cache_attachment(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-        self.mark_attachment_activity();
         let root = self.data_dir().ok_or("Attachment storage is unavailable")?;
         cache_attachment(root, name, bytes)
     }
@@ -100,60 +102,9 @@ fn cache_attachment(root: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, St
     }
     Ok(path)
 }
-pub(crate) fn admit_attachment_cache(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS composer_attachment_processes (owner_instance TEXT PRIMARY KEY, owner_pid INTEGER NOT NULL);")?;
-    let instance = uuid::Uuid::new_v4().to_string();
-    if !register_attachment_process(conn, &instance, std::process::id(), pid_alive)? {
-        return Ok(None);
-    }
-    Ok(Some(instance))
-}
 
-pub(crate) fn initialize_attachment_cache(
-    conn: &Connection,
-    database: &Path,
-    instance: Option<String>,
-) -> rusqlite::Result<()> {
-    let Some(instance) = instance else {
-        return Ok(());
-    };
-    let activity = Arc::new(AtomicBool::new(false));
-    let changed = Arc::clone(&activity);
-    {
-        let mut registry = activity_registry()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        registry.retain(|_, value| value.strong_count() > 0);
-        registry.insert(activity_key(database), Arc::downgrade(&activity));
-    }
-
-    conn.update_hook(Some(
-        move |_: rusqlite::hooks::Action, _: &str, _: &str, _: i64| {
-            changed.store(true, Ordering::SeqCst);
-        },
-    ))?;
-    let database = database.to_path_buf();
-    let cutoff = SystemTime::now();
-    // Never scan transcripts on the first-paint path. Any foreground write
-    // before the worker's transaction cancels this cold-start attempt instead
-    // of deleting a path handed from a cleared draft to an uncheckpointed send.
-    let _ = std::thread::Builder::new()
-        .name("composer-attachment-gc".into())
-        .spawn(move || {
-            let result = (|| {
-                let conn = Connection::open(&database)?;
-                if let Some(root) = database.parent() {
-                    collect_cached_attachments(
-                        &conn, root, cutoff, &instance, &activity, pid_alive,
-                    )?;
-                }
-                Ok::<_, rusqlite::Error>(())
-            })();
-            if let Err(error) = result {
-                eprintln!("Composer attachment cleanup deferred: {error}");
-            }
-        });
-    Ok(())
+fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA data_version", [], |row| row.get(0))
 }
 
 fn register_attachment_process(
@@ -182,8 +133,7 @@ fn register_attachment_process(
         }
     }
     tx.execute(
-        "INSERT INTO composer_attachment_processes(owner_instance, owner_pid) VALUES (?1, ?2)
-         ON CONFLICT(owner_instance) DO UPDATE SET owner_pid = excluded.owner_pid",
+        "INSERT INTO composer_attachment_processes(owner_instance, owner_pid) VALUES (?1, ?2)",
         params![instance, pid],
     )?;
     tx.commit()?;
@@ -194,24 +144,12 @@ fn collect_cached_attachments(
     conn: &Connection,
     root: &Path,
     cutoff: SystemTime,
-    instance: &str,
-    activity: &AtomicBool,
-    alive: impl Fn(u32) -> bool,
+    baseline: i64,
 ) -> rusqlite::Result<usize> {
-    if activity.load(Ordering::SeqCst) {
+    if data_version(conn)? != baseline {
         return Ok(0);
     }
-    let before: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
-    // A WAL read snapshot does not reserve the writer during history scanning.
     let read = Transaction::new_unchecked(conn, TransactionBehavior::Deferred)?;
-    let other_owners = read
-        .prepare("SELECT owner_pid FROM composer_attachment_processes WHERE owner_instance != ?1")?
-        .query_map([instance], |row| row.get::<_, u32>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if activity.load(Ordering::SeqCst) || other_owners.into_iter().any(&alive) {
-        read.commit()?;
-        return Ok(0);
-    }
     let collection =
         match scan_attachment_collection(&read, root, cutoff, ATTACHMENT_COLLECTION_BUDGET) {
             Ok(collection) => collection,
@@ -224,25 +162,15 @@ fn collect_cached_attachments(
     let Some(collection) = collection else {
         return Ok(0);
     };
-    if activity.load(Ordering::SeqCst) || Instant::now() >= collection.deadline {
+    if Instant::now() >= collection.deadline {
         return Ok(0);
     }
-    // Only the final recheck/unlink phase reserves the writer. Startup lease
-    // admission precedes every other startup transaction, so concurrent opens
-    // either finish before this gate or are detected here before recovery runs.
+    // Hold the writer only for the final version check and unlink.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let after: i64 = tx.query_row("PRAGMA data_version", [], |row| row.get(0))?;
-    let other_owners = tx
-        .prepare("SELECT owner_pid FROM composer_attachment_processes WHERE owner_instance != ?1")?
-        .query_map([instance], |row| row.get::<_, u32>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let removed = if before != after
-        || activity.load(Ordering::SeqCst)
-        || other_owners.into_iter().any(alive)
-    {
-        0
+    let removed = if data_version(&tx)? == baseline {
+        collection.remove_unreferenced()
     } else {
-        collection.remove_unreferenced(activity)
+        0
     };
     tx.commit()?;
     Ok(removed)
@@ -262,7 +190,7 @@ struct AttachmentCollection {
 }
 
 impl AttachmentCollection {
-    fn remove_unreferenced(self, activity: &AtomicBool) -> usize {
+    fn remove_unreferenced(self) -> usize {
         let Ok(metadata) = std::fs::symlink_metadata(&self.directory) else {
             return 0;
         };
@@ -271,7 +199,7 @@ impl AttachmentCollection {
         }
         let mut removed = 0;
         for candidate in self.candidates {
-            if activity.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
+            if Instant::now() >= self.deadline {
                 break;
             }
             match std::fs::remove_file(&candidate.path) {
@@ -360,78 +288,24 @@ fn scan_attachment_collection(
         .collect::<HashSet<_>>();
     let mut referenced = HashSet::new();
     // One streaming pass, independent of candidate count. All durable text
-    // owners participate, including ordinary/queued/saved turns, Bot blocks,
-    // receipts, snapshots, notes/artifacts and automation/orchestration state.
+    // owners participate, including saved turns, Bot blocks,
+    // receipts and Bot artifacts.
     // Scanning raw strings also retains references in malformed recovery rows.
-    // New durable tables/columns are covered without a fragile ownership list.
-    let tables = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'composer_attachment_processes'")
-        .map_err(|error| error.to_string())?
-        .query_map([], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?
-        .collect::<rusqlite::Result<Vec<_>>>().map_err(|error| error.to_string())?;
-    for table in tables {
+    let mut statement = conn
+        .prepare("SELECT payload FROM attachment_sources")
+        .map_err(|e| e.to_string())?;
+    let mut rows = statement.query([]).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         check_collection_budget(deadline)?;
-        let columns = conn
-            .prepare(&format!("PRAGMA table_info({})", quote_identifier(&table)))
-            .map_err(|error| error.to_string())?
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?))
-            })
-            .map_err(|error| error.to_string())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .filter(|(_, kind)| {
-                let kind = kind.to_ascii_uppercase();
-                kind.contains("TEXT") || kind.contains("CHAR") || kind.is_empty()
-            })
-            .map(|(name, _)| quote_identifier(&name))
-            .collect::<Vec<_>>();
-        if columns.is_empty() {
-            continue;
+        let raw = row
+            .get_ref(0)
+            .map_err(|e| e.to_string())?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        collect_attachment_references(raw, &ids, &mut referenced, deadline)?;
+        if referenced.len() == ids.len() {
+            return Ok(None);
         }
-        let mut statement = conn
-            .prepare(&format!(
-                "SELECT {} FROM {}",
-                columns.join(","),
-                quote_identifier(&table)
-            ))
-            .map_err(|error| error.to_string())?;
-        let mut rows = statement.query([]).map_err(|error| error.to_string())?;
-        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
-            check_collection_budget(deadline)?;
-            for index in 0..columns.len() {
-                match row.get_ref(index).map_err(|error| error.to_string())? {
-                    rusqlite::types::ValueRef::Text(bytes) => {
-                        let raw = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-                        collect_attachment_references(raw, &ids, &mut referenced, deadline)?;
-                    }
-                    rusqlite::types::ValueRef::Blob(_) => {
-                        return Err("Invalid blob in durable text column".into())
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    let sidecar = root.join(format!(
-        "{}.gpui.json",
-        conn.path()
-            .and_then(|p| Path::new(p).file_name())
-            .unwrap_or_default()
-            .to_string_lossy()
-    ));
-    match std::fs::metadata(&sidecar) {
-        Ok(metadata) => {
-            if metadata.len() > SIDECAR_SCAN_BYTES {
-                return Err(
-                    "Attachment cleanup sidecar scan budget exceeded; all files preserved".into(),
-                );
-            }
-            let raw = std::fs::read_to_string(&sidecar).map_err(|e| e.to_string())?;
-            collect_attachment_references(&raw, &ids, &mut referenced, deadline)?;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.to_string()),
     }
     // No files are removed until every reference source has been inspected.
     check_collection_budget(deadline)?;
@@ -441,10 +315,6 @@ fn scan_attachment_collection(
         candidates,
         deadline,
     }))
-}
-
-fn quote_identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn collect_attachment_references(

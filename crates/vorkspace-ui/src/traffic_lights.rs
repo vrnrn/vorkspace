@@ -1,17 +1,17 @@
 //! Native traffic lights: 14 pt buttons, 6 pt apart, 12 pt
-//! from the left edge. GPUI's `traffic_light_position` only moves the row and
+//! from the left edge. VorkUI's `traffic_light_y` only moves the row and
 //! keeps AppKit's own spacing, which on recent macOS crowds the sidebar
-//! toggle. Auto Layout pins the buttons, so GPUI's frame updates on resize,
+//! toggle. Auto Layout pins the buttons, so VorkUI's frame updates on resize,
 //! focus and fullscreen don't move them back.
 
 use crate::theme::{
     TITLE_BAR_HEIGHT, TRAFFIC_LIGHT_MARGIN, TRAFFIC_LIGHT_SIZE, TRAFFIC_LIGHT_SPACING,
 };
-use gpui::Window;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSView, NSWindow, NSWindowButton};
 use objc2_foundation::ns_string;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use vorkui::Window;
 
 /// Reuse native constraints, updating their vertical offset for this frame's
 /// UI zoom. AppKit may recreate the buttons during fullscreen transitions.
@@ -24,13 +24,10 @@ pub fn pin(window: &Window) {
     };
     let height = TITLE_BAR_HEIGHT * window.ui_scale();
     if pin_buttons(&ns_window, height as f64) {
-        // GPUI owns the native titlebar container's frame as well as its
+        // VorkUI owns the native titlebar container's frame as well as its
         // position on resize/focus. Keep its stored AppKit-point offset current;
         // constraints alone cannot center buttons in a stale-height container.
-        window.set_traffic_light_position(gpui::point(
-            gpui::px(TRAFFIC_LIGHT_MARGIN),
-            gpui::px((height - TRAFFIC_LIGHT_SIZE) / 2.),
-        ));
+        window.set_traffic_light_y(vorkui::px((height - TRAFFIC_LIGHT_SIZE) / 2.));
     }
 }
 
@@ -69,7 +66,7 @@ fn pin_buttons(ns_window: &NSWindow, title_bar_height_points: f64) -> bool {
         let x = TRAFFIC_LIGHT_MARGIN as f64 + i as f64 * (size + TRAFFIC_LIGHT_SPACING as f64);
         changed = true;
         button.setTranslatesAutoresizingMaskIntoConstraints(false);
-        // GPUI also positions buttons from the container's bottom, in AppKit points.
+        // VorkUI also positions buttons from the container's bottom, in AppKit points.
         let vertical = button
             .bottomAnchor()
             .constraintEqualToAnchor_constant(&titlebar.bottomAnchor(), -bottom);
@@ -93,19 +90,12 @@ fn ns_window(window: &Window) -> Option<objc2::rc::Retained<NSWindow>> {
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
         return None;
     };
-    // SAFETY: GPUI's AppKit handle points at its live content view.
+    // SAFETY: VorkUI's AppKit handle points at its live content view.
     let view = unsafe { &*appkit.ns_view.as_ptr().cast::<NSView>() };
     view.window()
 }
-pub fn show(window: &Window) {
-    if let Some(window) = ns_window(window) {
-        if window.isMiniaturized() {
-            window.deminiaturize(None);
-        }
-        window.makeKeyAndOrderFront(None);
-    }
-}
-/// Return keyboard input to GPUI after interacting with an embedded native view.
+
+/// Return keyboard input to VorkUI after interacting with an embedded native view.
 pub fn focus_content(window: &Window) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;

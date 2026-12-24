@@ -24,7 +24,7 @@ fn native_peer_pages_bound_rows_text_and_skip_private_payloads() {
         });
     }
     store.write_rows(id, 0, &rows).unwrap();
-    let saved = store.shared_blocks(id).unwrap();
+    let saved = store.read_blocks(id).unwrap();
     let page = store.peer_history(id, None, 10, 100).unwrap();
     assert_eq!(page["before"], 290);
     assert_eq!(page["hasMore"], true);
@@ -39,100 +39,56 @@ fn native_peer_pages_bound_rows_text_and_skip_private_payloads() {
         .unwrap();
     assert_eq!(next["before"], 280);
     assert!(!next["messages"].to_string().contains("290:"));
-    assert_eq!(store.shared_blocks(id).unwrap(), saved);
+    assert_eq!(store.read_blocks(id).unwrap(), saved);
 }
 
 #[test]
 fn peer_pages_read_only_the_selected_blocks_and_preserve_their_owner() {
-    for indexed in [false, true] {
-        let store = Store::test(Path::new(":memory:")).unwrap();
-        let id = store.create("codex", "/project").unwrap().id;
-        let source = store.persisted_session_id(id).unwrap();
-        let blocks = vec![
-            json!({"id":"private","role":"user","internal":true,"text":"Hidden peer envelope"}),
-            json!({"id":"user","role":"user","text":"Hello"}),
-            json!({"id":"tool","role":"tool","text":"Ignore", "tool":{"output":"Large private output"}}),
-            json!({"id":"answer","role":"assistant","text":"Hello 🦀"}),
-        ];
-        if indexed {
-            store
-                .conn
-                .execute_batch(include_str!("../../../tests/fixtures/ordinary-schema.sql"))
-                .unwrap();
-            store
-                .conn
-                .execute("INSERT INTO ordinary_transcripts VALUES(?1,0,1)", [&source])
-                .unwrap();
-            for (position, block) in blocks.iter().enumerate() {
-                store
-                    .conn
-                    .execute(
-                        "INSERT INTO ordinary_blocks VALUES(?1,?2,?3,?4,0,0)",
-                        params![
-                            source,
-                            block["id"].as_str(),
-                            position as i64,
-                            block.to_string()
-                        ],
-                    )
-                    .unwrap();
-            }
-            // An unrelated old block must never be projected or parsed.
-            store
-                .conn
-                .execute(
-                    "UPDATE ordinary_blocks SET block_json='broken JSON' WHERE block_id='private'",
-                    [],
-                )
-                .unwrap();
-        } else {
-            store
-                .conn
-                .execute(
-                    "UPDATE sessions SET blocks_json=?1 WHERE id=?2",
-                    params![serde_json::to_string(&blocks).unwrap(), source],
-                )
-                .unwrap();
-        }
-        let page = store.peer_history(id, None, 2, 100).unwrap();
-        assert_eq!(page["before"], 2);
-        assert_eq!(
-            page["messages"],
-            json!([{"role":"assistant","text":"Hello 🦀","truncated":false}])
-        );
-        if !indexed {
-            let earlier = store
-                .peer_history(id, page["before"].as_u64(), 2, 100)
-                .unwrap();
-            assert_eq!(
-                earlier["messages"],
-                json!([{"role":"user","text":"Hello","truncated":false}])
-            );
-            assert_eq!(earlier["hasMore"], false);
-        }
-    }
-}
-
-#[test]
-fn peer_excerpt_preserves_public_plan_and_fallback_prose_projection() {
     let store = Store::test(Path::new(":memory:")).unwrap();
     let id = store.create("codex", "/project").unwrap().id;
-    let source = store.persisted_session_id(id).unwrap();
-    let blocks = json!([
-        {"id":"plan","role":"plan","text":"A public plan"},
-        {"id":"fallback","role":"tasks","text":"Public fallback prose"},
-        {"id":"tasks","role":"tasks","taskList":{"items":[]},"text":"Task UI"},
-        {"id":"summary","role":"assistant","text":"Public summary","botCard":{"type":"document"}},
-        {"id":"card","role":"assistant","text":"","botCard":{"type":"document"}},
-        {"id":"notice","role":"assistant","text":"Interjection","interjection":{"customType":"notice"}}
-    ]);
+    let blocks = [
+        json!({"id":"private","role":"assistant","internal":true,"text":"Hidden peer envelope"}),
+        json!({"id":"user","role":"user","text":"Hello"}),
+        json!({"id":"tool","role":"tool","text":serde_json::to_string(&crate::tool::ToolCall::new("read","Read")).unwrap()}),
+        json!({"id":"answer","role":"assistant","text":"Hello 🦀"}),
+    ];
+    store.seed_blocks(id, &blocks).unwrap();
+    let earlier = store.peer_history(id, Some(2), 2, 100).unwrap();
+    assert_eq!(
+        earlier["messages"],
+        json!([{"role":"user","text":"Hello","truncated":false}])
+    );
+    assert_eq!(earlier["hasMore"], false);
+
+    // An older block outside the page must never be parsed.
+    let source = id;
     store
         .conn
         .execute(
-            "UPDATE sessions SET blocks_json=?1 WHERE id=?2",
-            params![blocks.to_string(), source],
+            "UPDATE session_blocks SET block_json='broken JSON' WHERE session_id=?1 AND block_id='private'",
+            [source],
         )
         .unwrap();
+    let page = store.peer_history(id, None, 2, 100).unwrap();
+    assert_eq!(page["before"], 2);
+    assert_eq!(
+        page["messages"],
+        json!([{"role":"assistant","text":"Hello 🦀","truncated":false}])
+    );
+}
+
+#[test]
+fn peer_excerpt_preserves_prose_without_disclosing_cards_or_interjections() {
+    let store = Store::test(Path::new(":memory:")).unwrap();
+    let id = store.create("codex", "/project").unwrap().id;
+    let blocks = json!([
+        {"id":"prompt","role":"user","text":"A user request"},
+        {"id":"answer","role":"assistant","text":"Public prose"},
+        {"id":"summary","role":"assistant","text":"Public summary","botCard":{"type":"document"}},
+        {"id":"card","role":"assistant","text":"","botCard":{"type":"document"}},
+        {"id":"notice","role":"interjection","text":"Interjection"}
+    ]);
+    store.seed_blocks(id, blocks.as_array().unwrap()).unwrap();
     let page = store.peer_history(id, None, 40, 24_000).unwrap();
     let expected = store
         .load(id)
@@ -146,41 +102,18 @@ fn peer_excerpt_preserves_public_plan_and_fallback_prose_projection() {
 }
 
 #[test]
-fn oversized_legacy_history_fails_without_loading_or_rewriting_it() {
+fn oversized_source_block_fails_without_rewriting_it() {
     let store = Store::test(Path::new(":memory:")).unwrap();
     let id = store.create("codex", "/project").unwrap().id;
-    let source = store.persisted_session_id(id).unwrap();
-    store
-        .conn
-        .execute(
-            "UPDATE sessions SET blocks_json=?1 WHERE id=?2",
-            params!["x".repeat(UNINDEXED_BYTES as usize + 1), source],
-        )
-        .unwrap();
-    assert!(store
-        .peer_history(id, None, 40, 24_000)
-        .unwrap_err()
-        .contains("unindexed"));
-    let length: i64 = store
-        .conn
-        .query_row(
-            "SELECT length(blocks_json) FROM sessions WHERE id=?1",
-            [source],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(length, UNINDEXED_BYTES + 1);
-    let large =
-        json!([{"role":"assistant","text":"🦀".repeat(BLOCK_BYTES as usize / 4 + 1)}]).to_string();
-    store
-        .conn
-        .execute(
-            "UPDATE sessions SET blocks_json=?1 WHERE id=?2",
-            params![large, store.persisted_session_id(id).unwrap()],
-        )
-        .unwrap();
+    let large = json!({
+        "id":"large",
+        "role":"assistant",
+        "text":"🦀".repeat(BLOCK_BYTES as usize / 4 + 1)
+    });
+    store.seed_blocks(id, std::slice::from_ref(&large)).unwrap();
     assert!(store
         .peer_history(id, None, 40, 24_000)
         .unwrap_err()
         .contains("source block"));
+    assert_eq!(store.read_blocks(id).unwrap(), vec![large]);
 }

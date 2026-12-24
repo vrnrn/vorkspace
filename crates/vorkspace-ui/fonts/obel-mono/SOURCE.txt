@@ -1,0 +1,14 @@
+Obel Mono 1.001, unmodified static OTFs (unmasked family).
+Source: https://typographic.systems/download/ObelMono-1.001.zip
+Designer: Cody Collier / Typographic Systems
+License: SIL Open Font License 1.1; see OFL.txt and AUTHORS.txt.
+
+The desktop embeds the static faces listed below.
+
+SHA-256 of the bundled files:
+36afce39eb61c8bcf524a097f4b467a1ec64dbf245afe5e228df36d1d77a4adf  ObelMono-Bold.otf
+141f3c7821c83486c9df579e6b66fc54b0a302f5bd4a24815d52a01be1ece88e  ObelMono-BoldItalic.otf
+bbc998315a005e2d55f1b9252744a54a9dace906663b3b43fdda053b4c304403  ObelMono-Italic.otf
+5ae7ba1ee2cdfbd8c059cd4b76aaf83b2fcb146842cea10403b8e231775c9954  ObelMono-Medium.otf
+a5e300ac110f988eb3e58b567d3b726acc0b15d97ad79f0004c3b56421070712  ObelMono-Regular.otf
+64858d876582f0e98bb8cca90cf7714cf1ef217b5eb738bc47a46ef2aafd26d6  ObelMono-SemiBold.otf

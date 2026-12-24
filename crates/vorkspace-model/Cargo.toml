@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
 pulldown-cmark = "0.13"
-vorkspace-core = { path = "../vorkspace-core" }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,5 +1,5 @@
 //! Tab labels: leave short labels clear and fade the last 40px only on overflow.
-use gpui::{ContentMask, SharedString, TextAlign, TextRun, canvas, prelude::*, px};
+use vorkui::{ContentMask, SharedString, TextAlign, TextRun, canvas, prelude::*, px};
 
 pub fn tab_label(text: impl Into<SharedString>) -> impl IntoElement {
     let text = text.into();
@@ -26,21 +26,16 @@ pub fn tab_label(text: impl Into<SharedString>) -> impl IntoElement {
         },
         |bounds, (line, overflow), window, cx| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                let marker = |begin, window: &mut gpui::Window| {
+                let marker = |begin, window: &mut vorkui::Window| {
                     if overflow {
                         window.paint_layer(bounds, |window| {
-                            window.paint_quad(gpui::fill(bounds, gpui::black()).border_color(
-                                gpui_apple::metal_renderer::horizontal_fade_marker(
-                                    begin,
-                                    40. * window.scale_factor(),
-                                ),
+                            window.paint_quad(vorkui::fill(bounds, vorkui::black()).effect(
+                                vorkui::render::horizontal_fade(begin, 40. * window.scale_factor()),
                             ));
                         });
                     }
                 };
                 marker(true, window);
-                // Keep both marker quads on separate layers from the glyphs:
-                // GPUI otherwise batches a layer's quads before its text.
                 window.paint_layer(bounds, |window| {
                     let _ = line.paint(
                         bounds.origin,
@@ -61,8 +56,8 @@ pub fn tab_label(text: impl Into<SharedString>) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{App, Context, Render, TestAppContext, Window, div};
-    use gpui_apple::metal_renderer::horizontal_fade_marker;
+    use vorkui::render::horizontal_fade;
+    use vorkui::{App, Context, Render, TestAppContext, Window, div};
 
     struct Label {
         width: f32,
@@ -77,11 +72,12 @@ mod tests {
                 .child(tab_label(self.text))
         }
     }
-    #[gpui::test]
-    fn short_labels_stay_clear_and_overflow_is_remeasured_after_resize(cx: &mut TestAppContext) {
+    #[test]
+    fn short_labels_stay_clear_and_overflow_is_remeasured_after_resize() {
+        let cx = &mut vorkui::TestAppContext::new();
         let window = cx.update(|cx: &mut App| {
             cx.open_window(Default::default(), |_, cx| {
-                cx.new(|_| Label {
+                cx.new_entity(|_| Label {
                     width: 100.,
                     text: "Short",
                 })
@@ -93,22 +89,17 @@ mod tests {
             window
                 .update(cx, |_, window, _| {
                     let quads = window.painted_quads();
-                    let begin = quads.iter().find(|quad| {
-                        quad.border_color
-                            == horizontal_fade_marker(true, 40. * window.scale_factor())
+                    let begin = quads.iter().position(|quad| {
+                        quad.effect == horizontal_fade(true, 40. * window.scale_factor())
                     });
                     if let Some(begin) = begin {
                         let end = quads
                             .iter()
-                            .find(|quad| {
-                                quad.border_color
-                                    == horizontal_fade_marker(false, 40. * window.scale_factor())
+                            .position(|quad| {
+                                quad.effect == horizontal_fade(false, 40. * window.scale_factor())
                             })
                             .unwrap();
-                        assert!(
-                            begin.order < end.order,
-                            "the mask must bracket the glyph layer"
-                        );
+                        assert!(begin < end, "the mask must bracket the glyph layer");
                     }
                     usize::from(begin.is_some())
                 })

@@ -166,12 +166,6 @@ pub enum Node {
         height: f32,
         shapes: Vec<Shape>,
     },
-    Scene {
-        width: f32,
-        height: f32,
-        objects: Vec<SceneObject>,
-        camera: Camera,
-    },
     /// Static SVG markup, drawn natively.
     Svg {
         markup: String,
@@ -241,52 +235,6 @@ pub enum Shape {
         text: String,
         color: ThemeColor,
     },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SceneObject {
-    pub geometry: Geometry,
-    pub position: [f32; 3],
-    pub rotation: [f32; 3],
-    pub scale: [f32; 3],
-    pub color: ThemeColor,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Geometry {
-    Box,
-    Sphere,
-    Cylinder,
-    Cone,
-    Plane,
-    Mesh {
-        vertices: Vec<[f32; 3]>,
-        indices: Vec<[usize; 3]>,
-    },
-    Line {
-        points: Vec<[f32; 3]>,
-        width: f32,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Camera {
-    pub eye: [f32; 3],
-    pub target: [f32; 3],
-    pub fov: f32,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Self {
-            eye: [5., 4., 6.],
-            target: [0.; 3],
-            fov: 45.,
-        }
-    }
 }
 
 impl Node {
@@ -457,36 +405,6 @@ impl Node {
                     shape.validate(budget)?;
                 }
             }
-            Self::Scene {
-                width,
-                height,
-                objects,
-                camera,
-            } => {
-                dimensions(*width, *height)?;
-                budget.primitives += objects.len();
-                if budget.primitives > 4096 || objects.len() > 96 {
-                    return Err("Scene object budget exceeded".into());
-                }
-                vector(camera.eye)?;
-                vector(camera.target)?;
-                bounded(camera.fov as f64, 10., 120., "camera fov")?;
-                let delta = [
-                    camera.eye[0] - camera.target[0],
-                    camera.eye[1] - camera.target[1],
-                    camera.eye[2] - camera.target[2],
-                ];
-                if delta.iter().map(|v| v * v).sum::<f32>() < 0.0001 {
-                    return Err("Camera eye and target must differ".into());
-                }
-                // The renderer uses world-up [0, 1, 0]; reject a singular view basis.
-                if delta[0] * delta[0] + delta[2] * delta[2] < 0.0001 {
-                    return Err("Camera must not point exactly along the vertical axis".into());
-                }
-                for object in objects {
-                    object.validate(budget)?;
-                }
-            }
             Self::Svg { markup, title } => {
                 validate_svg(markup)?;
                 if let Some(title) = title {
@@ -514,7 +432,6 @@ struct Budget {
     text_bytes: usize,
     primitives: usize,
     vertices: usize,
-    triangles: usize,
 }
 impl Budget {
     fn text(&mut self, text: &str, max: usize) -> Result<(), String> {
@@ -586,57 +503,6 @@ impl Shape {
     }
 }
 
-impl SceneObject {
-    fn validate(&self, budget: &mut Budget) -> Result<(), String> {
-        vector(self.position)?;
-        vector(self.rotation)?;
-        for scale in self.scale {
-            bounded(scale as f64, 0.0001, 1000., "object scale")?;
-        }
-        match &self.geometry {
-            Geometry::Mesh { vertices, indices } => {
-                if vertices.len() < 3
-                    || vertices.len() > 2048
-                    || indices.is_empty()
-                    || indices.len() > 4096
-                {
-                    return Err("Meshes need 3–2048 vertices and 1–4096 triangles".into());
-                }
-                budget.vertices += vertices.len();
-                budget.triangles += indices.len();
-                for vertex in vertices {
-                    vector(*vertex)?;
-                }
-                if indices
-                    .iter()
-                    .flatten()
-                    .any(|index| *index >= vertices.len())
-                {
-                    return Err("Mesh triangle references a missing vertex".into());
-                }
-            }
-            Geometry::Line { points, width } => {
-                if points.len() < 2 || points.len() > 1024 {
-                    return Err("Scene line needs 2–1024 points".into());
-                }
-                budget.vertices += points.len();
-                for point in points {
-                    vector(*point)?;
-                }
-                bounded(*width as f64, 0.1, 12., "scene line width")?;
-            }
-            _ => {
-                budget.vertices += 512;
-                budget.triangles += 1024;
-            }
-        }
-        if budget.vertices > 32_768 || budget.triangles > 24_000 {
-            return Err("Visual geometry budget exceeded".into());
-        }
-        Ok(())
-    }
-}
-
 fn validate_handler(handler: &str) -> Result<(), String> {
     if handler.is_empty()
         || handler.len() > 64
@@ -652,9 +518,6 @@ fn dimensions(width: f32, height: f32) -> Result<(), String> {
 }
 fn coordinate(value: f32) -> Result<(), String> {
     bounded(value as f64, -10_000., 10_000., "coordinate")
-}
-fn vector(value: [f32; 3]) -> Result<(), String> {
-    value.into_iter().try_for_each(coordinate)
 }
 fn bounded(value: f64, min: f64, max: f64, name: &str) -> Result<(), String> {
     if value.is_finite() && value >= min && value <= max {

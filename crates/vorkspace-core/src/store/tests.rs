@@ -1,3 +1,29 @@
+use super::*;
+
+#[test]
+fn failure_on_the_second_delete_preserves_the_entire_confirmed_set() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let first = store.create("codex", "/project").unwrap().id;
+    let second = store.create("codex", "/project").unwrap().id;
+    store
+        .save_setting(&format!("bot-context:{first}"), "kept")
+        .unwrap();
+    store.conn.execute_batch(&format!("CREATE TRIGGER fail_delete BEFORE DELETE ON sessions WHEN OLD.id={second} BEGIN SELECT RAISE(ABORT,'second refused'); END;")).unwrap();
+    store.save_ui_state("before").unwrap();
+    let error = store
+        .delete_project("/project", &[first, second], "after")
+        .unwrap_err();
+    assert_eq!(store.ui_state().unwrap().as_deref(), Some("before"));
+    assert!(error.contains("second refused"), "{error}");
+    assert_eq!(store.sessions().unwrap().len(), 2);
+    assert_eq!(
+        store
+            .setting(&format!("bot-context:{first}"))
+            .unwrap()
+            .as_deref(),
+        Some("kept")
+    );
+}
 #[test]
 fn project_deletion_admission_releases_after_completion() {
     let mut store = Store::test(std::path::Path::new(":memory:")).unwrap();
@@ -10,99 +36,18 @@ fn project_deletion_admission_releases_after_completion() {
 }
 
 #[test]
-fn related_settings_publish_atomically_on_sidecar_failure() {
-    use super::Store;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("shared.db");
-    let db = Store::open_vorkspace(&path).unwrap();
+fn related_settings_roll_back_together_if_one_write_fails() {
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
     db.save_settings(&[("history", "old"), ("draft", "keep")])
         .unwrap();
-    let sidecar = dir.path().join("shared.db.gpui.json");
-    let backup = dir.path().join("saved.json");
-    std::fs::rename(&sidecar, &backup).unwrap();
-    std::fs::create_dir(&sidecar).unwrap();
+    db.fail_setting_for_test(Some(("draft", "injected")));
     assert!(db
-        .save_settings(&[("history", "new"), ("draft", "")])
+        .save_settings(&[("history", "new"), ("draft", "lost")])
         .is_err());
-    assert!(db.setting("history").is_err());
-    assert!(db.setting("draft").is_err());
-    drop(db);
-    std::fs::remove_dir(&sidecar).unwrap();
-    std::fs::rename(&backup, &sidecar).unwrap();
-    let db = Store::open_vorkspace(&path).unwrap();
     assert_eq!(db.setting("history").unwrap().as_deref(), Some("old"));
     assert_eq!(db.setting("draft").unwrap().as_deref(), Some("keep"));
 }
-#[test]
-fn removed_worktree_keeps_history_and_requires_reattachment() {
-    let mut store = super::Store::test(std::path::Path::new(":memory:")).unwrap();
-    let session = store.create("codex", "/project-worktrees/feature").unwrap();
-    let settings = crate::agent::Settings {
-        worktree_cwd: Some("/project-worktrees/feature".into()),
-        ..Default::default()
-    };
-    store.save_agent_settings(session.id, &settings).unwrap();
-    store
-        .provider_id(session.id, "old-provider-thread")
-        .unwrap();
-    store
-        .write_rows(
-            session.id,
-            0,
-            &[crate::transcript::Row {
-                role: "user".into(),
-                text: "Keep my conversation".into(),
-                first: true,
-                sent_at: None,
-            }],
-        )
-        .unwrap();
-    let detached = store
-        .detach_worktree("/project-worktrees/feature", "/project")
-        .unwrap();
-    assert_eq!(detached.len(), 1);
-    assert_eq!(detached[0].0.cwd, "/project");
-    assert!(detached[0].0.provider_id.is_none());
-    assert!(detached[0].1.worktree_removed);
-    assert_eq!(
-        store.load(session.id).unwrap().rows[0].text,
-        "Keep my conversation"
-    );
-    assert!(
-        store
-            .agent_settings(session.id)
-            .unwrap()
-            .unwrap()
-            .worktree_removed
-    );
-}
 
-#[test]
-fn workspace_membership_reads_main_and_worktree_sessions_without_loading_history() {
-    let store = super::Store::test(std::path::Path::new(":memory:")).unwrap();
-    let main = store.create("codex", "/project").unwrap();
-    let feature = store.create("claude", "/project").unwrap();
-    let corrupt = store.create("codex", "/project").unwrap();
-    store
-        .save_agent_settings(
-            feature.id,
-            &crate::agent::Settings {
-                worktree_cwd: Some("/project-feature".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    store
-        .save_setting(&format!("agent:{}", corrupt.id), "invalid json")
-        .unwrap();
-    let scopes = store.session_worktrees().unwrap();
-    assert_eq!(scopes.len(), 3);
-    assert_eq!(scopes[&main.id], None);
-    assert_eq!(scopes[&feature.id].as_deref(), Some("/project-feature"));
-    assert_eq!(scopes[&corrupt.id], None);
-}
-
-use super::*;
 #[test]
 fn archive_and_activity_time_survive_restart_without_changing_history() {
     let tmp = tempfile::tempdir().unwrap();
@@ -112,10 +57,7 @@ fn archive_and_activity_time_survive_restart_without_changing_history() {
     assert!(session.updated_at > 0);
     store
         .conn
-        .execute(
-            "UPDATE sessions SET updated_at=1 WHERE id=?1",
-            [store.persisted_session_id(session.id).unwrap()],
-        )
+        .execute("UPDATE sessions SET updated_at=1 WHERE id=?1", [session.id])
         .unwrap();
     let rows = vec![Row {
         role: "user".into(),
@@ -142,36 +84,7 @@ fn archive_and_activity_time_survive_restart_without_changing_history() {
     assert!(!store.sessions().unwrap()[0].archived);
 }
 #[test]
-fn started_links_and_orchestration_summaries_survive_restart_and_delete() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.sqlite3");
-    let store = Store::test(&path).unwrap();
-    let lead = store.create("codex", "/p").unwrap().id;
-    let child = store.create("codex", "/p").unwrap().id;
-    store.save_started_link(child, lead).unwrap();
-    let summary = crate::orchestration::Summary {
-        tasks: vec![crate::orchestration::SummaryTask {
-            session: Some(child),
-            title: "Tests".into(),
-            provider: "codex".into(),
-            model: None,
-            status: "running".into(),
-        }],
-        live: true,
-    };
-    store.save_orchestration_summary(lead, &summary).unwrap();
-    drop(store);
-    let mut store = Store::test(&path).unwrap();
-    assert_eq!(store.started_links().unwrap()[&child], lead);
-    assert_eq!(store.orchestration_summaries().unwrap()[&lead], summary);
-    assert_eq!(summary.tasks[0].label(&summary, false), "Working");
-    store.delete(child).unwrap();
-    store.delete(lead).unwrap();
-    assert!(store.started_links().unwrap().is_empty());
-    assert!(store.orchestration_summaries().unwrap().is_empty());
-}
-#[test]
-fn pins_links_groups_and_reminders_survive_restart_and_delete_clears_them() {
+fn pins_and_groups_survive_restart_and_delete_clears_membership() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("native.db");
     let store = Store::test(&path).unwrap();
@@ -181,12 +94,9 @@ fn pins_links_groups_and_reminders_survive_restart_and_delete_clears_them() {
     store
         .edit_groups("/project", |groups| {
             groups.create_folder(&[keep.id, gone.id], "f".into());
-            groups.pinned_collapsed = true;
             Ok(())
         })
         .unwrap();
-    store.set_reminders(&[keep.id, gone.id], 100).unwrap();
-    store.set_reminders(&[keep.id], 200).unwrap();
     drop(store);
     let mut store = Store::test(&path).unwrap();
     let saved = store
@@ -197,40 +107,23 @@ fn pins_links_groups_and_reminders_survive_restart_and_delete_clears_them() {
         .unwrap();
     assert!(saved.pinned);
     let groups = store.groups("/project").unwrap();
-    assert!(groups.pinned_collapsed);
     assert_eq!(groups.folders.len(), 1);
     assert_eq!(groups.folders[0].id, "f");
     assert_eq!(groups.folders[0].session_ids, [keep.id, gone.id]);
     assert_eq!(store.groups("/other").unwrap(), Default::default());
-    let snapshot = store.reminders().unwrap();
-    let due = store.claim_due_reminders(&snapshot, 150).unwrap();
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0].session_id, gone.id);
-    assert!(
-        store
-            .claim_due_reminders(&snapshot, 150)
-            .unwrap()
-            .is_empty(),
-        "delivered once"
-    );
-    store.clear_reminders(&[keep.id], Some(100)).unwrap();
-    assert_eq!(
-        store.reminders().unwrap().len(),
-        2,
-        "a stale time clears nothing"
-    );
     store.delete(gone.id).unwrap();
-    assert_eq!(store.reminders().unwrap().len(), 1);
+    assert_eq!(
+        store.groups("/project").unwrap().folders[0].session_ids,
+        [keep.id]
+    );
     assert!(store.sessions().unwrap().iter().all(|s| s.id != gone.id));
     assert!(store.load(gone.id).is_err());
-    store.clear_reminders(&[keep.id], None).unwrap();
-    assert!(store.reminders().unwrap().is_empty());
     store.set_pinned(&[keep.id], false).unwrap();
     let saved = &store.sessions().unwrap()[0];
     assert!(!saved.pinned);
 }
 #[test]
-fn send_times_survive_streaming_restart_and_queued_delivery() {
+fn send_times_survive_streaming_restart_and_live_input() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("native.db");
     let mut store = Store::test(&path).unwrap();
@@ -250,41 +143,11 @@ fn send_times_survive_streaming_restart_and_queued_delivery() {
     store
         .write_rows(session.id, answer, &transcript.rows[answer..])
         .unwrap();
-    let mut roster = crate::bot::Roster::default();
-    let bot = roster
-        .create(crate::bot::Bot {
-            name: "Test bot".into(),
-            ..roster.draft(Vec::new())
-        })
-        .unwrap()
-        .id
-        .clone();
-    roster
-        .get_mut(&bot)
-        .unwrap()
-        .outbox
-        .push(crate::bot::Message {
-            prepared_prompt: None,
-            peer: None,
-            id: "queued".into(),
-            text: "Tomorrow".into(),
-            sent_at,
-            internal: false,
-            error: None,
-            attachments: Vec::new(),
-        });
-    roster.save(&store).unwrap();
     drop(store);
     let store = Store::test(&path).unwrap();
     let saved = store.load(session.id).unwrap();
     assert_eq!(saved.rows, transcript.rows);
     assert_eq!(saved.rows[answer].sent_at, answer_time);
-    assert_eq!(
-        crate::bot::Roster::load(&store).unwrap().bots[0].outbox[0].sent_at,
-        sent_at
-    );
-    let legacy: Row = serde_json::from_str(r#"{"role":"user","text":"Old","first":true}"#).unwrap();
-    assert_eq!(legacy.sent_at, None);
 }
 #[test]
 fn delayed_configuration_cannot_restore_an_old_model_or_provider() {
@@ -302,11 +165,16 @@ fn delayed_configuration_cannot_restore_an_old_model_or_provider() {
         ..Default::default()
     };
     store
-        .configure_agent(session.id, "claude", &current)
+        .select_local_provider(
+            session.id,
+            "codex",
+            crate::kind::Kind::Claude,
+            current.clone(),
+        )
         .unwrap();
     store.provider_id(session.id, "new-thread").unwrap();
     store.configure_agent(session.id, "codex", &old).unwrap();
-    let saved = store.agent_settings(session.id).unwrap().unwrap();
+    let saved = store.agent_preferences(session.id).unwrap().unwrap();
     assert_eq!(saved.model, current.model);
     assert_eq!(saved.effort, current.effort);
     let session = store.sessions().unwrap().remove(0);
@@ -345,8 +213,10 @@ fn history_recovery_reads_only_the_exact_local_agent_and_keeps_its_binding_snaps
     let open = { Store::test };
     let mut store = open(&path).unwrap();
     let session = store.create("codex", "/project").unwrap();
-    let mut settings = crate::agent::Settings::default();
-    settings.account.id = "fixture-account".into();
+    let settings = crate::agent::Settings {
+        model: Some("fixture-model".into()),
+        ..Default::default()
+    };
     store.save_agent_preferences(session.id, &settings).unwrap();
     store.provider_id(session.id, "original-thread").unwrap();
     let mut history = crate::transcript::Transcript::default();
@@ -359,7 +229,7 @@ fn history_recovery_reads_only_the_exact_local_agent_and_keeps_its_binding_snaps
         .conn
         .execute(
             &format!("UPDATE {table} SET title=x'FF' WHERE id=?1"),
-            [store.persisted_session_id(unrelated.id).unwrap()],
+            [unrelated.id],
         )
         .unwrap();
     assert!(
@@ -370,12 +240,13 @@ fn history_recovery_reads_only_the_exact_local_agent_and_keeps_its_binding_snaps
     let loaded = store.load_local_history(session.id).unwrap();
     assert_eq!(loaded.transcript.rows, history.rows);
     assert_eq!(
-        loaded.settings.unwrap().unwrap().account.id,
-        "fixture-account"
+        loaded.settings.unwrap().unwrap().model.as_deref(),
+        Some("fixture-model")
     );
     assert_eq!(
         loaded.binding,
         Some(LocalAgentBinding {
+            project: "/project".into(),
             provider: "codex".into(),
             provider_id: Some("original-thread".into()),
         })
@@ -396,30 +267,4 @@ fn history_recovery_reads_only_the_exact_local_agent_and_keeps_its_binding_snaps
             .as_deref(),
         Some("successor-thread")
     );
-}
-
-#[test]
-fn a_worktree_is_only_removable_once_its_sessions_are_archived() {
-    let dir = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| crate::git::git(dir.path(), args).unwrap();
-    git(&["init", "-b", "main"]);
-    git(&["config", "user.email", "fixture@example.invalid"]);
-    git(&["config", "user.name", "Fixture"]);
-    git(&["commit", "--allow-empty", "-m", "Initial"]);
-    let tree = crate::git::create_named_worktree(dir.path(), "shared").unwrap();
-    let store = Store::open_vorkspace(&dir.path().join("sessions.db")).unwrap();
-    let session = store.create("codex", &tree.path).unwrap();
-    let store = std::sync::Mutex::new(store);
-    let rows = super::describe_worktrees(dir.path(), &store).unwrap();
-    assert_eq!(rows[1]["removable"], false);
-    assert_eq!(rows[1]["sessions"][0], session.id);
-    store
-        .lock()
-        .unwrap()
-        .set_archived(session.id, true)
-        .unwrap();
-    let rows = super::describe_worktrees(dir.path(), &store).unwrap();
-    assert_eq!(rows[1]["removable"], true);
-    crate::worktree_management::remove(dir.path(), std::path::Path::new(&tree.path)).unwrap();
-    let _ = std::fs::remove_dir_all(crate::worktree_management::default_root(dir.path()));
 }

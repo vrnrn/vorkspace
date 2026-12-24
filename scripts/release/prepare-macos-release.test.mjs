@@ -39,11 +39,6 @@ const release = (version, extra = {}) => ({
 const plan = (releases = [], context = env, version = "1.0.8") =>
   planMacRelease(version, releases, context);
 
-test("native release preparation retains the 1.x floor above older desktop versions", () => {
-  assert.equal(planMacRelease("1.0.0", [release("0.13.13")], env).version, "1.0.0");
-  assert.throws(() => planMacRelease("0.99.0", [], env), /1.0.0 or newer/);
-});
-
 test("release mutations revalidate draft ownership after a build", () => {
   const prepared = plan();
   const draft = release(prepared.version, { draft: true, body: prepared.notes });
@@ -180,24 +175,6 @@ test("generates notes for the exact source since the newest earlier published st
       generateMacReleaseNotes(result, [], env.GITHUB_SHA, () => ({ body })),
     );
   }
-});
-
-test("1.0.0 has milestone notes with shipped changes and separate future plans", () => {
-  const milestone = plan([release("0.13.13")], env, "1.0.0");
-  const notes = generateMacReleaseNotes(milestone, [], env.GITHUB_SHA, () => {
-    assert.fail("The 1.0 milestone uses its curated release notes");
-  });
-  assert(notes.startsWith("# Vorkspace 1.0\n"));
-  const shipped = notes.split("## Up next\n")[0];
-  assert(shipped.includes("## In this release\n"));
-  for (const text of ["Rust", "GPUI", "Vox", "Copilot", "draft", "Incremental", "Signed updates"])
-    assert(shipped.includes(text), text);
-  const future = notes.split("## Up next\n")[1].split("## Longer term\n")[0];
-  for (const text of ["session management", "diff viewing", "Mermaid, SVG", "Bots and Vox", "performance"])
-    assert(future.includes(text), text);
-  assert(notes.includes("## Longer term\n\nModularization and plugins"));
-  assert(notes.includes("future plans, not features included in 1.0.0"));
-  assert(notes.endsWith(milestone.notes));
 });
 
 test("stamps all manifests and native build metadata without changing updater identity", () => {

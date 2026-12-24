@@ -14,16 +14,15 @@ impl Discovery {
         store: &Store,
         session: i64,
         kind: Kind,
-        account: &str,
         provider_id: Option<&str>,
         executable: &Path,
     ) -> Result<Option<Self>, String> {
-        let fallback = matches!(kind, Kind::Pi | Kind::Omp);
+        let fallback = kind == Kind::Omp;
         if !fallback {
             return Ok(None);
         }
         let discovery = Self {
-            key: format!("visual-discovery:{session}:{}:{account}", kind.id()),
+            key: format!("visual-discovery:{session}:{}", kind.id()),
             executable: executable.to_string_lossy().into_owned(),
         };
         if let Some(provider_id) = provider_id {
@@ -90,100 +89,83 @@ mod tests {
     #[test]
     fn existing_fallback_contexts_get_discovery_and_only_success_suppresses_retries() {
         let (_fixture, store) = fixture();
-        let executable = Path::new("/Applications/vorkspace.app/Contents/MacOS/vorkspace-gpui");
-        for kind in [Kind::Pi, Kind::Omp] {
-            let discovery =
-                Discovery::prepare(&store, 7, kind, "default", Some("existing"), executable)
-                    .unwrap()
-                    .expect("Existing contexts still need an initial introduction");
-            // An unsuccessful turn never calls remember; an unbound provider
-            // also cannot establish a discovery receipt.
-            discovery.remember(&store, None).unwrap();
-            assert!(
-                Discovery::prepare(&store, 7, kind, "default", Some("existing"), executable)
-                    .unwrap()
-                    .is_some()
-            );
-            discovery.remember(&store, Some("existing")).unwrap();
-            assert!(
-                Discovery::prepare(&store, 7, kind, "default", Some("existing"), executable)
-                    .unwrap()
-                    .is_none()
-            );
-        }
+        let executable = Path::new("/Applications/vorkspace.app/Contents/MacOS/vorkspace-desktop");
+        let kind = Kind::Omp;
+        let discovery = Discovery::prepare(&store, 7, kind, Some("existing"), executable)
+            .unwrap()
+            .expect("Existing contexts still need an initial introduction");
+        // An unsuccessful turn never calls remember; an unbound provider
+        // also cannot establish a discovery receipt.
+        discovery.remember(&store, None).unwrap();
+        assert!(
+            Discovery::prepare(&store, 7, kind, Some("existing"), executable)
+                .unwrap()
+                .is_some()
+        );
+        discovery.remember(&store, Some("existing")).unwrap();
+        assert!(
+            Discovery::prepare(&store, 7, kind, Some("existing"), executable)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
-    fn new_contexts_accounts_executables_and_versions_receive_discovery() {
+    fn new_contexts_executables_and_versions_receive_discovery() {
         let (_fixture, store) = fixture();
-        let executable = Path::new("/old/vorkspace-gpui");
-        for kind in [Kind::Pi, Kind::Omp] {
-            let discovery =
-                Discovery::prepare(&store, 8, kind, "default", Some("old-context"), executable)
-                    .unwrap()
-                    .unwrap();
-            discovery.remember(&store, Some("old-context")).unwrap();
-            assert!(
-                Discovery::prepare(&store, 8, kind, "default", None, executable)
-                    .unwrap()
-                    .is_some()
-            );
-            assert!(
-                Discovery::prepare(&store, 8, kind, "default", Some("new-context"), executable)
-                    .unwrap()
-                    .is_some()
-            );
-            assert!(
-                Discovery::prepare(
-                    &store,
-                    8,
-                    kind,
-                    "other-account",
-                    Some("old-context"),
-                    executable
-                )
+        let executable = Path::new("/old/vorkspace-desktop");
+        let kind = Kind::Omp;
+        let discovery = Discovery::prepare(&store, 8, kind, Some("old-context"), executable)
+            .unwrap()
+            .unwrap();
+        discovery.remember(&store, Some("old-context")).unwrap();
+        assert!(
+            Discovery::prepare(&store, 8, kind, None, executable)
                 .unwrap()
                 .is_some()
-            );
-            assert!(
-                Discovery::prepare(
-                    &store,
-                    8,
-                    kind,
-                    "default",
-                    Some("old-context"),
-                    Path::new("/new/vorkspace-gpui")
-                )
+        );
+        assert!(
+            Discovery::prepare(&store, 8, kind, Some("new-context"), executable)
                 .unwrap()
                 .is_some()
-            );
-            assert!(
-                Discovery::prepare(&store, 9, kind, "default", Some("old-context"), executable)
-                    .unwrap()
-                    .is_some()
-            );
-            let mut previous: serde_json::Value =
-                serde_json::from_str(&discovery.receipt("old-context")).unwrap();
-            previous["version"] = 0.into();
-            store
-                .save_setting(&discovery.key, &previous.to_string())
-                .unwrap();
-            assert!(
-                Discovery::prepare(&store, 8, kind, "default", Some("old-context"), executable)
-                    .unwrap()
-                    .is_some()
-            );
-        }
+        );
+        assert!(
+            Discovery::prepare(
+                &store,
+                8,
+                kind,
+                Some("old-context"),
+                Path::new("/new/vorkspace-desktop")
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            Discovery::prepare(&store, 9, kind, Some("old-context"), executable)
+                .unwrap()
+                .is_some()
+        );
+        let mut previous: serde_json::Value =
+            serde_json::from_str(&discovery.receipt("old-context")).unwrap();
+        previous["version"] = 0.into();
+        store
+            .save_setting(&discovery.key, &previous.to_string())
+            .unwrap();
+        assert!(
+            Discovery::prepare(&store, 8, kind, Some("old-context"), executable)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
     fn actual_mcp_paths_never_receive_a_cli_hint() {
         let (_fixture, store) = fixture();
-        let executable = Path::new("/app/vorkspace-gpui");
-        for kind in [Kind::Codex, Kind::Claude, Kind::Antigravity] {
+        let executable = Path::new("/app/vorkspace-desktop");
+        for kind in [Kind::Codex, Kind::Claude] {
             for provider_id in [None, Some("existing")] {
                 assert!(
-                    Discovery::prepare(&store, 10, kind, "default", provider_id, executable)
+                    Discovery::prepare(&store, 10, kind, provider_id, executable)
                         .unwrap()
                         .is_none()
                 );

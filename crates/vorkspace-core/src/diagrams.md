@@ -1,7 +1,6 @@
 Diagrams
 Draw a diagram only when it explains structure or flow better than a table or
-a paragraph. The app renders three forms natively, in replies, Notes and Bot
-documents:
+a paragraph. The app renders three forms natively in replies and Bot documents.
 - A fenced ```mermaid block, rendered by Pele (Mermaid 12 syntax: flowchart,
   sequence, state, class, ER, gantt, pie, xychart and the rest).
 - A fenced ```svg block holding one <svg> element.

@@ -1,17 +1,15 @@
-# Building vorkspace
+# Building Vorkspace
 
-The root Cargo workspace owns the desktop app and the shared crates. See the [repository map](repository.md) for what each crate owns.
+The root Cargo workspace builds the desktop app and its shared crates. See the [repository map](repository.md) for their responsibilities.
 
 ## Requirements
 
-- macOS 26 or newer. The native deployment target and the app bundle require 26.0.
-- Rust through `rustup`. `rust-toolchain.toml` pins the compiler and installs Rustfmt, Clippy, and LLVM tools. LLVM tools includes the matching library needed by `rust-objcopy` on macOS.
-- Zig 0.17.x to compile the bundled libghostty-vt terminal engine. Cargo builds and links it statically; the installed app does not require Zig.
-- Node.js 24 or newer.
-- Xcode with the macOS 26 or newer platform components and Metal toolchain.
-- [`cargo-nextest`](https://nexte.st) to run Rust tests: `cargo install --locked cargo-nextest`.
+- macOS 26 or newer, with Xcode, the macOS 26 or newer SDK, and the Metal Toolchain.
+- Rust through `rustup`. The checkout pins the compiler, Rustfmt, Clippy, and LLVM tools in `rust-toolchain.toml`.
+- Node.js 24 or newer and Python 3 for the build and packaging scripts.
+- [cargo-nextest](https://nexte.st) for the Rust checks. Install it with `cargo install --locked cargo-nextest`.
 
-The root npm scripts use Node built-ins. Only regenerating editor assets requires JavaScript packages.
+Check the Metal compiler with `xcrun --sdk macosx metal --version`. If it is missing, run `xcodebuild -downloadComponent MetalToolchain` and then `xcrun --kill-cache`.
 
 ## Development
 
@@ -19,66 +17,39 @@ The root npm scripts use Node built-ins. Only regenerating editor assets require
 npm run dev -- --cwd /path/to/project
 ```
 
-This builds the app in the `native-dev` Cargo profile, packages `target/native-dev/vorkspace.app`, opens it with normal desktop data, and leaves `/Applications` alone. Type `r` then Enter in its terminal to rebuild and restart. A failed build leaves the running app open. The runner opts into stdin-driven normal shutdown in either profile.
+The development runner builds with the `native-dev` Cargo profile and opens `target/native-dev/vorkspace.app` using your normal desktop data. Type **r** then Enter in the shell running npm to rebuild and reopen the app. A failed build leaves the current app running. Ctrl+C stops the development runner and requests normal app shutdown.
 
 | Option | Effect |
 | --- | --- |
-| `--release` | Use the release profile. Normal desktop launches install to `/Applications/vorkspace.app` when permitted. Isolated data, read-only checks, and `VORKSPACE_NO_INSTALL=1` launch from the build directory. |
-| `--profile NAME` | Use another Cargo profile, such as `dev` or `perf`. |
-| `--dev-data` | Use isolated development data. `VORKSPACE_NATIVE_DATA_DIR` chooses its directory. |
-| `--vorkspace-data` | Use normal desktop data, which is the default. |
-| `--vorkspace-db PATH` | Use a specific database. See [data selection](data-storage.md). |
-| `--cwd PATH` | Open this project. |
-| `--check-data` | Check the selected database read-only and exit. |
-| `--fixture`, `--chat-fixture`, `--visual-fixture` | Seed sample conversations. These need `--dev-data`. |
+| `--release` | Build with the release profile. Normal desktop launches install in Applications when permitted. Isolated launches and read-only checks use the bundle in the output directory. |
+| `--profile NAME` | Select a Cargo profile. Use `native-dev` for day-to-day development. |
+| `--dev-data` | Use isolated development data. Set `VORKSPACE_DEV_DATA_DIR` to choose its directory. |
+| `--vorkspace-data` | Use the default desktop database. |
+| `--vorkspace-db PATH` | Select an explicit database. See [data selection](data-storage.md). |
+| `--cwd PATH` | Open the specified project. |
+| `--check-data` | Validate and list the selected database read-only, then exit. |
+| `--fixture`, `--chat-fixture`, `--visual-fixture` | Seed sample conversations in `--dev-data` mode. |
 
-The profile and data selection are independent. Everything after `--` goes to the app unchanged.
-
-## Release builds
+## Local and published builds
 
 ```sh
-npm run build
+VORKSPACE_NO_INSTALL=1 npm run build
 ```
 
-This compiles the app with the release profile, packages `target/release/vorkspace.app`, and installs it to `/Applications/vorkspace.app` when permitted. The installer stages a complete bundle and atomically swaps it into the installed path. `VORKSPACE_NO_INSTALL=1` builds the bundle without installing. To package a build by hand, use the commands in [verification](testing.md).
+This creates `target/release/vorkspace.app`. Run `npm run build` to also install the bundle at `/Applications/vorkspace.app` when permitted. The installer stages the full bundle before publishing it. `CARGO_BUILD_TARGET` adds a target-triple directory, and `CARGO_BUILD_JOBS` controls concurrency. The build command packages the app. Launch it from Finder when it is ready.
 
-The app provides **Restart vorkspace** in its application menu and Command Palette (`⌘⌥R`). When developing from inside the installed app, run `npm run build`, confirm installation succeeded, then use Restart to load it. Restart relaunches the bundle that is running, so a `native-dev` build stays on `target/native-dev/vorkspace.app` even when an older copy is installed. Restart prompts about unsaved file edits and uses the normal shutdown hooks for drafts, workspace state, and provider processes. Its relaunch helper waits for the old process to exit before opening the successor. Restart does not compile code; use the runner's `r` to rebuild a development bundle. `cargo build` alone does not update the installed app bundle.
+Choose **Restart vorkspace** in the app menu or Command Palette to relaunch the same bundle after rebuilding. The default shortcut is ⌘⌥R. Restart runs the normal shutdown hooks and waits for the old app process to exit. Use the development runner’s **r** command to build and reopen in one step.
 
-`CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET` override output placement. `CARGO_BUILD_JOBS` controls build concurrency. `npm run build` packages and installs locally but does not launch the app or publish a release.
+Packaging verifies each executable slice targets macOS 26.0 before signing. The manually triggered **Mac release** workflow selects the version and prepares release notes, runs checks, builds the app, and verifies its signed update files and disk image before publishing. See [signed update packaging](updates.md) for release configuration.
 
-Cargo, the terminal library, and the application bundle target macOS 26.0. Packaging checks the deployment command of every Mach-O slice before signing. Prebuilt frameworks may support earlier systems.
+## Generated assets and checks
 
-The manual **Mac release** workflow runs from `main`. It selects an unused stable version at or above the checked-in version, stamps package and Cargo manifests in the runner only, and assigns the native build number from the workflow run and attempt. Draft retries retain their own reserved version; published releases are immutable. The workflow generates versioned notes before compilation, runs checks, prepares signed update formats and a disk image, verifies metadata, and then publishes. Starting this workflow is an explicit release action; ordinary pushes and pull requests do not trigger it.
+`npm run assets` uses pinned dependencies from `embedded/editor` to regenerate the fallback language and Find bundles in `crates/vorkspace-editor/assets/`. Cargo embeds the committed files. Use this command after changing their sources. The root npm check scripts use Node’s built-ins.
 
-Release preparation writes ignored `build/release-notes.md` and `build/native-release.json` artifacts. `VORKSPACE_RELEASE_BUILD=1` requires notes matching the Cargo package version; normal local builds include matching generated notes when available. The app reads these bundled notes offline and records version observations so an installed update notice appears once per version change. Opening What's new for an unbundled version loads its matching published GitHub notes in the background, with a 10-second timeout and 256 KiB response limit. See [update signing](updates.md) for release secrets.
+`npm run check` runs tooling, formatting, Clippy, and the workspace tests. `npm run check:fast` uses the same tooling and lint checks with just the core Rust tests. The `verify` profile keeps debug assertions and optimizes shared dependencies, including QuickJS. Native CI regenerates assets, runs the checks, and verifies packaging and signing with the `verify` build. See [verification](testing.md).
 
-## Generated assets and tests
+## Build output
 
-```sh
-npm ci
-npm run assets
-npm run check
-```
+Use the checkout’s shared Cargo output. `native-dev` uses incremental compilation and disables local link-time optimization. `verify` disables incremental compilation. `npm run dev`, `npm run test:rust`, and `npm run check:fast` prune older binaries and incremental caches after successful work. After running Cargo directly, run `npm run target:prune`.
 
-The editor and formatter sources live in `embedded/editor`. Run `npm run assets` to install their pinned dependencies and regenerate `crates/vorkspace-editor/assets/`. Cargo embeds the committed bundles. The native UI reads its code palettes directly from `crates/vorkspace-ui/assets/editor-palettes.json`.
-
-The GPUI fork and a patched `block` crate live in `vendor/` and are edited directly. `vorkspace_ui::fluid` uses the fork's `gpui::dither` and `gpui::vertical_dither` APIs, which draw a 4×4 Bayer pattern in the Metal quad shader. `cargo clippy` with `-D warnings` doesn't cover these vendored crates, so check that a rebuild stays free of warnings after changing one. `npm run test:rust` runs the `block` tests separately because that crate sits outside the workspace.
-
-## Build output and disk
-
-Cargo keeps every build's output and never deletes superseded files, so a busy checkout grows by gigabytes a day unless something prunes it. The repository bounds it in four ways:
-
-- **Light debug info.** The `dev` profile, used by plain `cargo build`, `cargo test` and editor tooling, keeps file-and-line tables for workspace crates and no debug info for dependencies. `native-dev` handles the interactive development app with incremental compilation enabled; `verify` disables incremental compilation so check and test runs do not leave duplicate incremental caches behind. Both carry no debug info.
-- **Pruning after builds.** `scripts/desktop/prune-target.mjs` keeps the two newest linked binaries and incremental caches per crate in each profile (including target-triple and sub-target directories) and removes the rest along with stale `.rcgu.o` debug objects; libraries stay. `npm run dev` runs it after each successful build, `npm run check:fast` and `npm run test:rust` after their checks, and `npm run target:prune` on demand.
-- **One output directory per checkout.** Do not point a task at its own `CARGO_TARGET_DIR`; that duplicates every dependency.
-- **Warm worktrees.** Seed new worktrees as described below rather than building them cold.
-
-Two optional machine-level tools complement these. A capped [sccache](https://github.com/mozilla/sccache) (`build.rustc-wrapper` in `~/.cargo/config.toml`, size in its own config) lets any checkout rebuild dependencies from cache. A weekly `cargo sweep --recursive --time 7` plus `--maxsize 20GB` over your projects folder removes output unused for a week. Neither is required to build.
-
-In a new linked worktree, run `npm run worktree:seed` before the first build. To have Vorkspace do this for its own worktrees, set the project's setup command to `npm run worktree:seed` under **Settings → Worktrees**. It clones the main checkout's Cargo target directory, honoring `CARGO_TARGET_DIR`, with APFS copy-on-write, so the clone is instant and takes no extra disk, and only workspace and vendored crates rebuild.
-
-`npm run check` runs tooling, formatting, Clippy, and workspace tests. `npm run check:fast` skips the GPUI suite. Both use the `verify` Cargo profile: application code is unoptimized, dependencies retain basic optimization, and QuickJS retains its release-level optimization so interpreter deadlines remain meaningful. Debug assertions stay enabled. The interactive `native-dev` and shipped `release` profiles are separate. `npm run test:rust` runs every Rust test in parallel, one process per test.
-
-Native CI and Mac release use the pinned compiler components and checksum-verified Zig 0.17.0. They share a dependency cache keyed by Rust, manifests, compiler flags, and the macOS SDK. Application source still builds and every check still runs on a cache hit. CI packages the `verify` build to verify bundle metadata and signing; release packaging uses `release`. A compiler, SDK, or dependency change can require a cold build.
-
-See [verification](testing.md), [data selection](data-storage.md), and [signed update packaging](updates.md).
+If you use a new linked worktree, run `npm run worktree:seed` before its first build. It copies existing Cargo output from the main checkout using APFS copy-on-write. Native CI and Mac release cache compatible compiled dependencies and still rebuild application source and run the checks.

@@ -1,11 +1,11 @@
-# Installing vorkspace
+# Installing Vorkspace
 
-Existing users update with their usual update button once a release is published. Their saved data stays in place.
+Use a Mac running macOS 26 or newer. On Apple Silicon, open the published disk image, drag Vorkspace to Applications, and open it from Finder. If you are building your own copy, follow the [build guide](building.md) and run `npm run build`.
 
-To build your own copy, run `npm run build`. On macOS, this packages the release build and updates `/Applications/vorkspace.app` directly.
+Vorkspace puts its desktop data in **Vorkspace Local** under your Library’s Application Support folder. See [storage](data-storage.md) if you want separate practice data.
 
-The app opens your saved desktop data by default, keeping your sessions and projects persistent. If you ever need a separate sandbox database, pass `--dev-data`. [Data storage](data-storage.md) explains those locations.
+To send a message, install and sign in to Codex, Claude Code, or omp. The [provider guide](providers.md) explains where to set that up. Check **Settings → Providers** to see what the app found.
 
-Pick a [project](projects.md) at the top of the sidebar to see its files and changes. Your Bots and sessions stay together on the left. Drag the sidebar’s right edge to resize it. Click a Bot’s face to find its documents and recent work. Change colors, transparency and text size in **Settings → Appearance**.
+Choose a [project](projects.md), then use Explorer or ⌘P to find a file. Pick a conversation or Bot to start chatting. A Bot’s **Documents** panel shows its material. Its settings let you choose its folders and scheduled Habits.
 
-Building does not publish the app. [Updates](updates.md) explains how to include the open-source updater and prepare signed downloads; paid Apple services are optional.
+[Technical guide](../install.md)

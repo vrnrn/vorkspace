@@ -74,13 +74,15 @@ pub struct BlockTree {
 pub struct MarkdownParser {
     source: String,
     tree: BlockTree,
+    // Source bytes and top-level blocks retained on the next append.
+    settled: Option<(usize, usize)>,
 }
 impl MarkdownParser {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn set_text(&mut self, text: &str) {
-        if self.source != text {
+        if self.settled.take().is_some() || self.source != text {
             self.source = text.into();
             self.tree = parse_full(text);
         }
@@ -88,9 +90,61 @@ impl MarkdownParser {
     pub fn tree(&self) -> &BlockTree {
         &self.tree
     }
-    pub fn display_tree(&self) -> BlockTree {
-        parse_full(&mend_stream(&self.source))
+    /// Retain independent paragraphs. The final answer always goes through
+    /// set_text, without display-only Markdown repairs.
+    pub fn set_stream(&mut self, text: &str) -> usize {
+        self.set_stream_tail(0, text)
     }
+
+    /// The caller owns the unchanged prefix before `offset`. Replacing the
+    /// last storage row can still edit already settled text within that row.
+    pub fn set_stream_tail(&mut self, offset: usize, text: &str) -> usize {
+        let (bytes, blocks) = self
+            .settled
+            .filter(|&(bytes, _)| bytes <= offset || text.starts_with(&self.source[offset..bytes]))
+            .unwrap_or_default();
+        let keep = bytes.max(offset);
+        self.source.truncate(keep);
+        self.source.push_str(&text[keep - offset..]);
+        self.tree.blocks.truncate(blocks);
+        let tail = &self.source[bytes..];
+        let split = independent_prefix(tail);
+        if split > 0 {
+            self.tree
+                .blocks
+                .extend(parse_full(&mend_stream(&tail[..split])).blocks);
+        }
+        self.settled = Some((bytes + split, self.tree.blocks.len()));
+        if split < tail.len() {
+            self.tree
+                .blocks
+                .extend(parse_full(&mend_stream(&tail[split..])).blocks);
+        }
+        blocks
+    }
+
+    pub fn settled_blocks(&self) -> usize {
+        self.settled.map_or(0, |(_, count)| count)
+    }
+}
+
+// A blank line closes plain prose and ATX headings. Stop before indentation,
+// list markers, fences, HTML, math and reference links. A later definition
+// can change an earlier reference anywhere in the document.
+fn independent_prefix(text: &str) -> usize {
+    let mut end = 0;
+    let mut split = 0;
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        if line == "\n" || line == "\r\n" {
+            split = end;
+        } else if !line.starts_with(|c: char| c.is_alphabetic() || c == '#')
+            || line.contains(['[', '<', '$'])
+        {
+            break;
+        }
+    }
+    split
 }
 
 // Repair unfinished prose blocks while streaming, leaving literal
@@ -275,15 +329,6 @@ fn mend_prose(source: &str) -> String {
 }
 type Events<'a> = Peekable<std::vec::IntoIter<Event<'a>>>;
 pub fn parse_full(text: &str) -> BlockTree {
-    parse_with_breaks(text, false)
-}
-
-/// Notes preserve prose line breaks, matching AgentMarkdown's hardBreaks flag.
-pub fn parse_full_hard_breaks(text: &str) -> BlockTree {
-    parse_with_breaks(text, true)
-}
-
-fn parse_with_breaks(text: &str, hard_breaks: bool) -> BlockTree {
     // Whether each code block, in document order, is complete. Nesting
     // mirrors `blocks`, which skips blocks 32 containers deep.
     let mut complete = Vec::new();
@@ -306,11 +351,7 @@ fn parse_with_breaks(text: &str, hard_breaks: bool) -> BlockTree {
             }),
             _ => {}
         }
-        if hard_breaks && matches!(event, Event::SoftBreak) {
-            Event::HardBreak
-        } else {
-            event
-        }
+        event
     })
     .collect::<Vec<_>>()
     .into_iter()
@@ -579,30 +620,42 @@ fn append_run(out: &mut Vec<InlineRun>, event: Event<'_>, mut style: InlineStyle
 }
 
 #[cfg(test)]
-mod note_break_tests {
+mod repair_tests {
     use super::*;
 
     #[test]
-    fn notes_preserve_prose_breaks_without_changing_chat_or_code() {
-        fn prose(tree: &BlockTree) -> String {
-            let Block::Paragraph { runs } = &tree.blocks[0].block else {
-                panic!("expected paragraph")
-            };
-            runs.iter().map(|run| run.text.as_str()).collect()
+    fn incremental_prose_matches_whole_stream_across_character_boundaries_and_replacements() {
+        let mut parser = MarkdownParser::new();
+        let mut reused = 0;
+        for input in [
+            "Hello **world**.\n\n# Plots\n\nTrees 🌲\n\nThree stems\n\n",
+            "Hello **world**.\n\n# Plots\n\n* West\n\n* East\n\n~~~rs\nfn f() {}\n~~~",
+            "Heading\n===\n\n> quoted\n\n- [x] Ready\n\n$$x^2$$",
+            "Words [reference].\n\nMore.\n\n[reference]: https://example.org",
+            "Line\r\n\r\nText\r\n\r\nA|B\n-| -\n1|2\n\nLast **bold",
+        ] {
+            for end in input.char_indices().map(|(at, _)| at).chain([input.len()]) {
+                let text = &input[..end];
+                reused += parser.set_stream(text);
+                let reference = parse_full(&mend_stream(text));
+                assert!(
+                    parser
+                        .tree()
+                        .blocks
+                        .iter()
+                        .map(|b| &b.block)
+                        .eq(reference.blocks.iter().map(|b| &b.block)),
+                    "{text:?}"
+                );
+            }
         }
-        assert_eq!(prose(&parse_full("one\ntwo")), "one two");
-        assert_eq!(prose(&parse_full_hard_breaks("one\ntwo")), "one\ntwo");
-        let tree = parse_full_hard_breaks("```text\none\ntwo\n```");
-        let Block::CodeBlock { code, .. } = &tree.blocks[0].block else {
-            panic!("expected code")
-        };
-        assert_eq!(code, "one\ntwo\n");
+        assert!(reused > 0);
+        parser.set_text("Last **bold");
+        assert_eq!(
+            parser.tree().blocks[0].block,
+            parse_full("Last **bold").blocks[0].block
+        );
     }
-}
-
-#[cfg(test)]
-mod repair_tests {
-    use super::*;
 
     #[test]
     fn line_context_survives_escaped_newlines_code_links_and_unicode_whitespace() {

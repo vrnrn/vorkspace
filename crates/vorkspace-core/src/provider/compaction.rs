@@ -41,6 +41,6 @@ impl Protocol {
             ToolState::Cancelled => "Context compaction was cancelled.",
         }
         .into();
-        events.push(Event::Tool(tool.clone()));
+        events.push(Event::Tool(Box::new(tool.clone())));
     }
 }

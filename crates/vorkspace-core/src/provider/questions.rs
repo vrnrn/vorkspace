@@ -43,7 +43,7 @@ impl Protocol {
                 .or_else(|| request.get("question"))
                 .unwrap_or(&request)
         };
-        let rows: Vec<Value> = if kind == "pi" {
+        let rows: Vec<Value> = if kind == "omp" {
             vec![
                 json!({"id":request["id"],"question":request["title"],"options":request["options"],"allowCustom":request["method"] != "select"}),
             ]
@@ -55,7 +55,7 @@ impl Protocol {
         if kind == "codex" && rows.is_empty() {
             return Err("Codex sent an unsupported user-input request.".into());
         }
-        for (ix, row) in rows.iter().enumerate() {
+        for row in &rows {
             if row["isSecret"] == true {
                 return Err("The provider requested secret input, which cannot be collected in the conversation.".into());
             }
@@ -86,13 +86,7 @@ impl Protocol {
             else {
                 continue;
             };
-            let id = row["id"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                if kind == "codex" {
-                    format!("q{}", ix + 1)
-                } else {
-                    prompt.to_owned()
-                }
-            });
+            let id = row["id"].as_str().unwrap_or(prompt).to_owned();
             if !seen.insert(id.clone()) {
                 return Err("Provider sent duplicate question IDs".into());
             }
@@ -129,7 +123,7 @@ impl Protocol {
                 row["custom"]
                     .as_bool()
                     .or_else(|| row["allowCustom"].as_bool())
-                    .unwrap_or(kind != "pi")
+                    .unwrap_or(kind != "omp")
                     || options.is_empty()
             };
             items.push(QuestionItem {
@@ -295,7 +289,7 @@ pub(super) fn respond(
                 json!({"type":"control_response","response":{"subtype":"success","request_id":wire,"response":if answered {json!({"behavior":"allow","updatedInput":input})} else {json!({"behavior":"deny","message":"User skipped the question"})}}}),
             );
         }
-        "pi" => {
+        "omp" => {
             return write_json(
                 stdin,
                 if let Some(value) = answers.first().and_then(|a| a.first()) {
@@ -329,15 +323,88 @@ mod tests {
             panic!("expected question")
         };
         let mut out = Vec::new();
-        p.respond(
-            Control {
-                id: question.id.clone(),
-                decision: Decision::Answer(answers),
-            },
-            &mut out,
-        )
-        .unwrap();
+        let resolved = p
+            .respond(
+                Control {
+                    id: question.id.clone(),
+                    decision: Decision::Answer(answers),
+                },
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(resolved, Some(Event::QuestionResolved(question.id.clone())));
         serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn codex_async_question_publishes_keep_open_and_reopens_only_on_rejection() {
+        let mut p = protocol(Kind::Codex);
+        p.request.provider_id = Some("thread".into());
+        p.active_turn = Some("turn".into());
+        let mut out = Vec::new();
+        let events = p
+            .frame(
+                json!({"method":"item/completed","params":{"item":{"id":"item","type":"agentMessage","delivery":"async","questions":[{"title":"Name?"}]}}}),
+                &mut out,
+            )
+            .unwrap();
+        let question = events
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Question(question) => Some(question),
+                _ => None,
+            })
+            .unwrap();
+        assert!(question.auto_resolve_at.is_some());
+        let keep_open = || Control {
+            id: question.id.clone(),
+            decision: Decision::KeepOpen,
+        };
+        let mut open = question.clone();
+        open.auto_resolve_at = None;
+        assert_eq!(
+            p.respond(keep_open(), &mut out).unwrap(),
+            Some(Event::Question(open.clone()))
+        );
+        assert_eq!(p.respond(keep_open(), &mut out).unwrap(), None);
+        assert!(out.is_empty());
+
+        let reply = answer(
+            &mut p,
+            &Event::Question(open.clone()),
+            vec![vec!["A".into()]],
+        );
+        assert_eq!(reply["method"], "turn/steer");
+        assert_eq!(reply["params"]["threadId"], "thread");
+        assert_eq!(reply["params"]["expectedTurnId"], "turn");
+        assert!(p.questions.is_empty());
+        let reopened = p
+            .frame(
+                json!({"id":reply["id"],"error":{"message":"Rejected"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(
+            reopened,
+            vec![
+                Event::Status("Rejected".into()),
+                Event::Question(open.clone())
+            ]
+        );
+
+        let resubmitted = answer(&mut p, &Event::Question(open), vec![vec!["B".into()]]);
+        assert_ne!(reply["id"], resubmitted["id"]);
+        assert!(p
+            .frame(json!({"id":reply["id"],"result":{}}), &mut out)
+            .unwrap()
+            .is_empty());
+        assert_eq!(p.async_answers.len(), 1);
+        assert!(p
+            .frame(json!({"id":resubmitted["id"],"result":{}}), &mut out)
+            .unwrap()
+            .is_empty());
+        assert!(p.async_answers.is_empty());
+        assert!(p.questions.is_empty());
     }
     #[test]
     fn codex_questions_wait_for_answers_and_reply_by_question_id() {

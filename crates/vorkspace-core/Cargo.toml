@@ -18,14 +18,11 @@ url = "2"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 sha2 = "0.10"
-subtle = "2"
 rand = "0.9"
 regex = "1"
+ignore = "0.4.35"
 zstd = "0.13"
-toml = "0.8"
 ureq = "2.12"
-similar = "2"
-unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 rquickjs = "0.14.0"

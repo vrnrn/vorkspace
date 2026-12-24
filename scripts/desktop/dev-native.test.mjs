@@ -53,7 +53,7 @@ async function fixture(t, env = {}, options = {}) {
     const root = process.cwd();
     const event = (name) => appendFileSync(join(root, "events"), name + "\\n");
     if (process.argv[2] === "metadata") {
-      console.log(JSON.stringify({ target_directory: join(root, "custom-target"), packages: [{name: "vorkspace-gpui", version: "0.15.0"}] }));
+      console.log(JSON.stringify({ target_directory: join(root, "custom-target"), packages: [{name: "vorkspace-desktop", version: "0.15.0"}] }));
     } else if (process.argv[2] === "build") {
       event("build");
       await new Promise((resolve) => setTimeout(resolve, Number(process.env.TEST_BUILD_DELAY || 30)));
@@ -125,7 +125,7 @@ test("file saves never rebuild, including edits during a requested build", { tim
 test("manual restart keeps the app on a failed build and shuts it down after a successful retry", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);
   await f.until((events) => f.starts(events) === 1);
-  assert.deepEqual(f.calls.find((call) => call.args[0] === "build").args, ["build", "--manifest-path", "Cargo.toml", "--locked", "-p", "vorkspace-gpui", "--bin", "vorkspace-gpui", "--release"]);
+  assert.deepEqual(f.calls.find((call) => call.args[0] === "build").args, ["build", "--manifest-path", "Cargo.toml", "--locked", "-p", "vorkspace-desktop", "--bin", "vorkspace-desktop", "--release"]);
   const launch = f.calls.find((call) => !["cargo", "bash"].includes(call.command));
   assert.ok(launch.command.startsWith(join(f.root, "custom-target")));
   assert.equal(launch.options.env.VORKSPACE_DEV_RELOAD, "1");
@@ -175,7 +175,7 @@ test("macOS bundles automatically and preserves the selected data mode for Finde
       const packaged = f.calls.find((call) => call.command === "bash");
       assert.deepEqual(packaged.args, ["scripts/desktop/bundle-native-macos.sh", "release", join(f.root, "custom-target"), "0.15.0", mode]);
       const app = f.calls.find((call) => !["cargo", "bash"].includes(call.command));
-      assert.equal(app.command, join(f.root, "custom-target/release/vorkspace.app/Contents/MacOS/vorkspace-gpui"));
+      assert.equal(app.command, join(f.root, "custom-target/release/vorkspace.app/Contents/MacOS/vorkspace-desktop"));
       assert.deepEqual(app.args, args);
       const events = await f.events();
       assert.ok(events.indexOf("built") < events.indexOf("package"));
@@ -206,7 +206,7 @@ test("macOS launches the fresh bundle when installation fails and the installed 
       const bundle = join(f.root, "custom-target/release/vorkspace.app");
       assert.deepEqual(installs, [bundle]);
       const app = f.calls.find((call) => !["cargo", "bash"].includes(call.command));
-      assert.equal(app.command, join(installed ? "/Applications/vorkspace.app" : bundle, "Contents/MacOS/vorkspace-gpui"));
+      assert.equal(app.command, join(installed ? "/Applications/vorkspace.app" : bundle, "Contents/MacOS/vorkspace-desktop"));
       f.dev.requestBuild();
       await f.until((events) => f.starts(events) === 2);
       assert.equal(installs.length, 2);
@@ -228,7 +228,7 @@ test("CI, isolated data, inspection, explicit no-install, and native-dev launch 
       await f.until((events) => f.starts(events) === 1);
       assert.deepEqual(f.installs, []);
       const app = f.calls.find((call) => !["cargo", "bash"].includes(call.command));
-      assert.equal(app.command, join(f.root, "custom-target", profile, "vorkspace.app/Contents/MacOS/vorkspace-gpui"));
+      assert.equal(app.command, join(f.root, "custom-target", profile, "vorkspace.app/Contents/MacOS/vorkspace-desktop"));
     });
   }
 });
@@ -241,7 +241,7 @@ test("the dev profile packages and launches Cargo's debug artifacts", async (t) 
   const build = f.calls.find((call) => call.command === "cargo" && call.args[0] === "build");
   assert.deepEqual(build.args.slice(-2), ["--profile", "dev"]);
   const target = join(f.root, "custom-target");
-  const executable = "vorkspace.app/Contents/MacOS/vorkspace-gpui";
+  const executable = "vorkspace.app/Contents/MacOS/vorkspace-desktop";
   const launches = () => f.calls.filter((call) => !["cargo", "bash"].includes(call.command));
   assert.equal(launches()[0].command, join(target, "debug", executable));
   assert.deepEqual(f.calls.find((call) => call.command === "bash").args,
@@ -269,7 +269,7 @@ test("prunes superseded build outputs after a successful build", async (t) => {
   const incremental = join(f.root, "custom-target", "native-dev", "incremental");
   await mkdir(incremental, { recursive: true });
   for (const hash of ["0lf6r14n965nd", "2x07w7tarx0df", "0h32cv21lt6eb"]) {
-    await mkdir(join(incremental, `vorkspace_gpui-${hash}`), { recursive: true });
+    await mkdir(join(incremental, `vorkspace_desktop-${hash}`), { recursive: true });
   }
   f.dev.requestBuild();
   await f.until((events) => f.starts(events) === 2);

@@ -1,4 +1,4 @@
-//! Project appearance and the image treatments for project backgrounds.
+//! Bot identity colors and treatments for the global chat wallpaper.
 use image::{imageops, ImageReader, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -7,83 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod bot_body;
-
-pub use bot_body::render_bot_body;
-
 pub const COLORS: [u32; 9] = [
     0x8b949c, 0x459cf7, 0xea603e, 0xf4bf25, 0x39c363, 0xe45a9f, 0xb168d4, 0x37beb4, 0xef8c39,
-];
-pub const MASCOTS: [&str; 10] = [
-    "invader", "ghost", "robot", "cat", "skull", "crab", "mushroom", "rocket", "dino", "frog",
 ];
 pub const BADGE_SHAPES: [&str; 8] = [
     "squircle", "circle", "rounded", "pill", "hex", "octagon", "ghost", "tv",
 ];
-/// Eye styles. Expressions (a wink, happy carets, crossed eyes) are moods the
-/// face can wear for a moment, not styles to choose.
-pub const BOT_FACES: [&str; 6] = ["pills", "dots", "visor", "square", "slits", "rings"];
-/// A Bot's body pattern. "rings" is the legacy concentric texture projects and
-/// channels keep; Bots choose among the printed patterns, and an unknown or
-/// legacy value reads as "dither".
-pub const BOT_PATTERNS: [&str; 5] = ["dither", "halftone", "grain", "stripes", "solid"];
-
-pub(crate) fn normalize_bot_print(print: &str) -> &'static str {
-    match print {
-        "cap" => "cap",
-        "full" => "full",
-        _ => "ground",
-    }
-}
-
-pub(crate) fn normalize_bot_pattern(pattern: &str) -> &'static str {
-    match pattern {
-        "halftone" => "halftone",
-        "grain" => "grain",
-        "stripes" => "stripes",
-        "solid" => "solid",
-        "rings" => "rings",
-        _ => "dither",
-    }
-}
-
-/// Curated background + foreground palette pairs for concentric texture rendering.
-pub const TEXTURE_PALETTES: [(&str, u32, u32); 8] = [
-    ("Cobalt", 0x3b82f6, 0x0b1528),
-    ("Emerald", 0x22c55e, 0x052e16),
-    ("Plum", 0xa855f7, 0x230738),
-    ("Rose", 0xec4899, 0x38061e),
-    ("Amber", 0xf59e0b, 0x271703),
-    ("Teal", 0x14b8a6, 0x042f2e),
-    ("Obsidian", 0x1c1c21, 0xededf2),
-    ("Charcoal", 0x2c2c34, 0xa1a1aa),
-];
-
-/// Derive a dark companion foreground color from a background hex color.
-pub fn default_foreground_color(bg: u32) -> u32 {
-    for &(_, p_bg, p_fg) in &TEXTURE_PALETTES {
-        if p_bg == bg {
-            return p_fg;
-        }
-    }
-    let r = ((bg >> 16) & 0xff) as f32;
-    let g = ((bg >> 8) & 0xff) as f32;
-    let b = (bg & 0xff) as f32;
-    let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-    if lum < 0.18 {
-        let nr = (r + (255.0 - r) * 0.72).round().clamp(0.0, 255.0) as u32;
-        let ng = (g + (255.0 - g) * 0.72).round().clamp(0.0, 255.0) as u32;
-        let nb = (b + (255.0 - b) * 0.72).round().clamp(0.0, 255.0) as u32;
-        (nr << 16) | (ng << 8) | nb
-    } else {
-        let nr = (r * 0.18).round().clamp(0.0, 255.0) as u32;
-        let ng = (g * 0.18).round().clamp(0.0, 255.0) as u32;
-        let nb = (b * 0.22).round().clamp(0.0, 255.0) as u32;
-        (nr << 16) | (ng << 8) | nb
-    }
-}
-
-/// Derive a contrasting face color when texture is disabled (single-color mode).
+/// Derive a contrasting color for the Bot's eyes.
 pub fn auto_contrast_color(bg: u32) -> u32 {
     let r = ((bg >> 16) & 0xff) as f32;
     let g = ((bg >> 8) & 0xff) as f32;
@@ -93,27 +23,6 @@ pub fn auto_contrast_color(bg: u32) -> u32 {
         0x0d1117
     } else {
         0xf4f4f7
-    }
-}
-
-/// Deterministic 5-digit seed derived from a stable string key (10000..=99999).
-pub fn default_seed_for(key: &str) -> u32 {
-    let hash = key.encode_utf16().fold(2166136261u32, |h, c| {
-        (h ^ u32::from(c)).wrapping_mul(16777619)
-    });
-    10000 + (hash % 90000)
-}
-
-/// Resolve current face styles and saved mascot names.
-pub fn normalize_bot_face(face_or_mascot: &str) -> &'static str {
-    match face_or_mascot {
-        "pills" | "invader" | "skull" => "pills",
-        "dots" | "ghost" | "mushroom" => "dots",
-        "visor" | "robot" | "rocket" => "visor",
-        "square" => "square",
-        "slits" | "carets" | "cat" | "crab" => "slits",
-        "rings" | "wink" | "dino" | "frog" => "rings",
-        _ => "pills",
     }
 }
 
@@ -160,6 +69,17 @@ impl Effect {
         Self::Scanlines,
         Self::GradientBlur,
     ];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Dither => "dither",
+            Self::Ascii => "ascii",
+            Self::Halftone => "halftone",
+            Self::Scanlines => "scanlines",
+            Self::GradientBlur => "gradient-blur",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "None",
@@ -209,15 +129,6 @@ impl Default for Background {
     }
 }
 impl Background {
-    pub fn normalize(&mut self) {
-        for value in [&mut self.empty_opacity, &mut self.session_opacity] {
-            *value = if value.is_finite() {
-                value.clamp(0.05, 0.65)
-            } else {
-                0.24
-            };
-        }
-    }
     pub fn opacity(&self, empty: bool) -> f32 {
         if !empty && self.scope == Scope::Empty {
             0.
@@ -270,46 +181,6 @@ pub fn import_image(source: &Path, directory: &Path, project: &str) -> Result<St
             .map_err(|e| format!("Cannot save image: {e}"))?;
     }
     Ok(path.to_string_lossy().into_owned())
-}
-
-pub fn background_fade(y: f32, empty: bool, haze: bool) -> f32 {
-    let stops: &[(f32, f32)] = match (empty, haze) {
-        (true, true) => &[
-            (0., 1.),
-            (0.19, 1.),
-            (0.30, 0.94),
-            (0.42, 0.72),
-            (0.54, 0.42),
-            (0.66, 0.16),
-            (0.78, 0.04),
-            (0.90, 0.),
-        ],
-        (false, true) => &[(0., 1.), (0.18, 1.), (0.76, 0.)],
-        (true, false) => &[
-            (0., 1.),
-            (0.19, 1.),
-            (0.30, 0.79),
-            (0.42, 0.50),
-            (0.54, 0.20),
-            (0.64, 0.05),
-            (0.72, 0.),
-        ],
-        (false, false) => &[
-            (0., 1.),
-            (0.18, 1.),
-            (0.32, 0.61),
-            (0.47, 0.32),
-            (0.62, 0.11),
-            (0.72, 0.),
-        ],
-    };
-    for pair in stops.windows(2) {
-        if y <= pair[1].0 {
-            let t = ((y - pair[0].0) / (pair[1].0 - pair[0].0)).clamp(0., 1.);
-            return pair[0].1 + (pair[1].1 - pair[0].1) * t;
-        }
-    }
-    0.
 }
 
 /// View-independent artwork. Crop, fade and Haze

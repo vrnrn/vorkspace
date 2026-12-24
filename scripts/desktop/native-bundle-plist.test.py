@@ -26,7 +26,7 @@ class BundleTests(unittest.TestCase):
             env = dict(VORKSPACE_UPDATE_FEED="https://example.com/native.xml", VORKSPACE_UPDATE_PUBLIC_KEY=base64.b64encode(bytes(32)).decode(), VORKSPACE_SPARKLE_FRAMEWORK=framework, VORKSPACE_BUILD_NUMBER="42.1")
             result = module.configure(self.plist, env)
             self.assertEqual(result["CFBundleVersion"], "42.1")
-            self.assertTrue(result["SUEnableAutomaticChecks"])
+            self.assertFalse(result["SUEnableAutomaticChecks"])
             self.assertTrue(result["SUVerifyUpdateBeforeExtraction"])
             invalid = dict(env); del invalid["VORKSPACE_SPARKLE_FRAMEWORK"]
             with self.assertRaises(ValueError): module.configure(self.plist, invalid)

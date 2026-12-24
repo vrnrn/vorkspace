@@ -1,63 +1,54 @@
 //! Project content search.
-use crate::files::list_project_files_sync_cancellable;
-use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
     os::unix::fs::OpenOptionsExt,
-    path::{Component, Path},
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 const MAX_MATCHES: usize = 500;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
-const MAX_GIT_GREP_BYTES: usize = 4 * 1024 * 1024;
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct SearchOptions {
-    pub cwd: String,
     pub query: String,
-    #[serde(default)]
     pub case_sensitive: bool,
-    #[serde(default)]
     pub whole_word: bool,
-    #[serde(default)]
     pub regex: bool,
     pub include: Option<String>,
     pub exclude: Option<String>,
-    #[serde(default)]
-    pub search_id: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct SearchMatch {
     pub path: String,
     pub relative: String,
     pub line: u32,
     pub column: u32,
     pub preview: String,
+    pub highlight: Option<std::ops::Range<usize>>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct SearchResult {
     pub matches: Vec<SearchMatch>,
     pub truncated: bool,
 }
 
-/// Byte ranges for the first highlighted match in each project-search preview.
-/// Compile once for the complete result set, away from the UI's paint path.
-pub fn preview_ranges(
-    matches: &[SearchMatch],
-    options: &SearchOptions,
-) -> Vec<Option<std::ops::Range<usize>>> {
-    let matcher = matcher(options, options.query.trim()).ok();
-    matches
-        .iter()
-        .map(|m| {
-            first_match(m.preview.trim_end(), matcher.as_ref()?, options.whole_word)
-                .map(|found| found.range())
-        })
-        .collect()
+// A single match can span an entire minified file. Keep the display slice
+// bounded even for a greedy regex, and preserve the original column for the editor.
+fn preview(line: &str, found: regex::Match<'_>) -> (String, Option<std::ops::Range<usize>>) {
+    let start = line.ceil_char_boundary(found.start().saturating_sub(36));
+    let end = line.floor_char_boundary((start + 256).min(line.len()));
+    let mut text = String::with_capacity(end - start + 6);
+    if start > 0 {
+        text.push('…');
+    }
+    let left = text.len() + found.start() - start;
+    let right = text.len() + found.end().min(end) - start;
+    text.push_str(&line[start..end]);
+    if end < line.len() {
+        text.push('…');
+    }
+    (text, (left < right).then_some(left..right))
 }
 
 pub fn search_project(
@@ -68,209 +59,53 @@ pub fn search_project(
     let expanded = crate::shell_env::expand_home(root);
     let root = expanded.as_path();
     let query = options.query.trim();
-    if query.is_empty() || cancel.load(Ordering::Acquire) || !crate::files::is_indexable_root(root)
-    {
+    if query.is_empty() || cancel.load(Ordering::Acquire) {
         return Ok(SearchResult {
             matches: Vec::new(),
             truncated: false,
         });
     }
 
-    if let Some(result) = git_grep(root, options, query, cancel) {
-        return Ok(result);
-    }
-
-    scan_files(root, options, query, cancel)
-}
-
-fn git_grep(
-    root: &Path,
-    options: &SearchOptions,
-    query: &str,
-    cancel: &AtomicBool,
-) -> Option<SearchResult> {
-    git_grep_capped(root, options, query, MAX_GIT_GREP_BYTES, cancel)
-}
-
-fn git_grep_capped(
-    root: &Path,
-    options: &SearchOptions,
-    query: &str,
-    max_bytes: usize,
-    cancel: &AtomicBool,
-) -> Option<SearchResult> {
-    let mut args = vec![
-        "grep",
-        "-I",
-        "-z",
-        "-n",
-        "--column",
-        "--no-color",
-        "--no-full-name",
-        "--no-textconv",
-        "--untracked",
-    ];
-    if !options.case_sensitive {
-        args.push("-i");
-    }
-    if options.whole_word {
-        args.push("-w");
-    }
-    args.push(if options.regex { "-E" } else { "-F" });
-    args.extend(["-e", query]);
-
-    // Terminate option parsing so an include glob starting with `-` is treated
-    // as a pathspec instead of a git grep flag.
-    args.push("--");
-    let pathspecs = pathspecs(options.include.as_deref(), options.exclude.as_deref());
-    args.extend(pathspecs.iter().map(String::as_str));
-
-    let (raw, mut truncated) =
-        match crate::scm::git_output_capped(root, &args, max_bytes, Some(cancel)) {
-            Some(output) => output,
-            None if cancel.load(Ordering::Acquire) => {
-                return Some(SearchResult {
-                    matches: Vec::new(),
-                    truncated: false,
-                });
-            }
-            None => return None,
-        };
-    let mut matches = Vec::new();
-    let mut records = raw.as_slice();
-    while !records.is_empty() {
-        if cancel.load(Ordering::Acquire) {
-            return Some(SearchResult {
-                matches: Vec::new(),
-                truncated: false,
-            });
-        }
-        let Some((path_bytes, next)) = take_until(records, 0) else {
-            break;
-        };
-        let Some((line_bytes, next)) = take_until(next, 0) else {
-            break;
-        };
-        let Some((column_bytes, next)) = take_until(next, 0) else {
-            break;
-        };
-        let (preview, rest) = match take_until(next, b'\n') {
-            Some(complete) => complete,
-            None if !truncated => (next, &[][..]),
-            None => break,
-        };
-        records = rest;
-        let (Ok(relative), Some(line), Some(column)) = (
-            std::str::from_utf8(path_bytes),
-            std::str::from_utf8(line_bytes)
-                .ok()
-                .and_then(|n| n.parse::<u32>().ok()),
-            std::str::from_utf8(column_bytes)
-                .ok()
-                .and_then(|n| n.parse::<usize>().ok()),
-        ) else {
-            continue;
-        };
-        if relative.is_empty()
-            || !Path::new(relative)
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-        {
-            continue;
-        }
-        if matches.len() == MAX_MATCHES {
-            truncated = true;
-            break;
-        }
-        // Git returns a one-based byte column. The file editor navigates by
-        // Unicode scalars, including when a preview is decoded lossily.
-        let prefix = &preview[..column.saturating_sub(1).min(preview.len())];
-        matches.push(SearchMatch {
-            path: crate::shell_env::path_to_js(&root.join(relative)),
-            relative: relative.to_owned(),
-            line,
-            column: String::from_utf8_lossy(prefix).chars().count() as u32 + 1,
-            preview: String::from_utf8_lossy(preview).into_owned(),
-        });
-    }
-
-    Some(SearchResult { matches, truncated })
-}
-
-fn take_until(bytes: &[u8], delimiter: u8) -> Option<(&[u8], &[u8])> {
-    let end = bytes.iter().position(|byte| *byte == delimiter)?;
-    Some((&bytes[..end], &bytes[end + 1..]))
-}
-
-fn scan_files(
-    root: &Path,
-    options: &SearchOptions,
-    query: &str,
-    cancel: &AtomicBool,
-) -> Result<SearchResult, String> {
-    if cancel.load(Ordering::Acquire) {
-        return Ok(SearchResult {
-            matches: Vec::new(),
-            truncated: false,
-        });
-    }
-
-    let files = list_project_files_sync_cancellable(&root.to_string_lossy(), Some(cancel))?;
-    if cancel.load(Ordering::Acquire) {
-        return Ok(SearchResult {
-            matches: Vec::new(),
-            truncated: false,
-        });
-    }
     let include = path_filter(options.include.as_deref())?;
     let exclude = path_filter(options.exclude.as_deref())?;
     let matcher = matcher(options, query).map_err(|error| error.to_string())?;
     let mut matches = Vec::new();
-    let mut truncated = false;
-
-    'files: for file in files {
-        if cancel.load(Ordering::Acquire) {
-            return Ok(SearchResult {
-                matches: Vec::new(),
-                truncated: false,
-            });
-        }
-        if include
-            .as_ref()
-            .is_some_and(|set| !set.is_match(&file.relative))
-            || exclude
-                .as_ref()
-                .is_some_and(|set| set.is_match(&file.relative))
+    let truncated = crate::files::visit_project_files(root, cancel, |path, relative| {
+        if include.as_ref().is_some_and(|set| !set.is_match(relative))
+            || exclude.as_ref().is_some_and(|set| set.is_match(relative))
         {
-            continue;
+            return true;
         }
-        let Some(content) = read_text(Path::new(&file.path)) else {
-            continue;
+        let Some(content) = read_text(path) else {
+            return true;
         };
-
         for (index, line) in content.lines().enumerate() {
-            if cancel.load(Ordering::Acquire) {
-                return Ok(SearchResult {
-                    matches: vec![],
-                    truncated: false,
-                });
+            if cancel.load(Ordering::Relaxed) {
+                return false;
             }
             if let Some(found) = first_match(line, &matcher, options.whole_word) {
                 if matches.len() == MAX_MATCHES {
-                    truncated = true;
-                    break 'files;
+                    return false;
                 }
+                let (preview, highlight) = preview(line, found);
                 matches.push(SearchMatch {
-                    path: file.path.clone(),
-                    relative: file.relative.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                    relative: relative.into(),
                     line: (index + 1) as u32,
                     column: line[..found.start()].chars().count() as u32 + 1,
-                    preview: line.to_string(),
+                    preview,
+                    highlight,
                 });
             }
         }
+        true
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(SearchResult {
+            matches: Vec::new(),
+            truncated: false,
+        });
     }
-
     Ok(SearchResult { matches, truncated })
 }
 
@@ -347,39 +182,17 @@ fn path_filter(value: Option<&str>) -> Result<Option<regex::RegexSet>, String> {
         .map_err(|error| error.to_string())
 }
 
-fn pathspecs(include: Option<&str>, exclude: Option<&str>) -> Vec<String> {
-    glob_tokens(include)
-        .map(str::to_owned)
-        .chain(glob_tokens(exclude).map(|glob| format!(":(exclude){glob}")))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     fn options(query: &str) -> SearchOptions {
         SearchOptions {
-            cwd: String::new(),
             query: query.into(),
-            case_sensitive: false,
-            whole_word: false,
-            regex: false,
-            include: None,
-            exclude: None,
-            search_id: String::new(),
+            ..Default::default()
         }
     }
-    fn git(root: &Path, args: &[&str]) {
-        assert!(std::process::Command::new("git")
-            .current_dir(root)
-            .args(args)
-            .output()
-            .unwrap()
-            .status
-            .success());
-    }
     #[test]
-    fn fallback_finds_literal_content_and_unicode_columns_and_skips_binary() {
+    fn finds_literal_content_and_unicode_columns_and_skips_binary() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("notes.txt"), "first\né🙂 Needle.*\n").unwrap();
         std::fs::write(dir.path().join("binary"), b"\0Needle.*").unwrap();
@@ -402,26 +215,16 @@ mod tests {
         );
     }
     #[test]
-    fn git_search_honors_filters_and_never_parses_partial_records_at_cap() {
+    fn search_honors_filters_and_caps_results() {
         let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "--quiet"]);
         std::fs::write(dir.path().join("many.txt"), "needle\n".repeat(2000)).unwrap();
         std::fs::write(dir.path().join("other.rs"), "needle\n").unwrap();
-        git(dir.path(), &["add", "."]);
         let cancel = AtomicBool::new(false);
         let mut opts = options("needle");
         opts.include = Some("*.rs".into());
         let found = search_project(dir.path(), &opts, &cancel).unwrap();
         assert_eq!(found.matches.len(), 1);
         assert_eq!(found.matches[0].relative, "other.rs");
-        let capped =
-            git_grep_capped(dir.path(), &options("needle"), "needle", 256, &cancel).unwrap();
-        assert!(capped.truncated);
-        assert!(!capped.matches.is_empty());
-        assert!(capped
-            .matches
-            .iter()
-            .all(|m| m.preview == "needle" && m.line > 0));
         let limited = search_project(dir.path(), &options("needle"), &cancel).unwrap();
         assert_eq!(limited.matches.len(), 500);
         assert!(limited.truncated);
@@ -432,9 +235,8 @@ mod tests {
     }
 
     #[test]
-    fn git_search_preserves_literal_names_and_uses_the_regex_match_column() {
+    fn search_preserves_literal_names_and_uses_the_regex_match_column() {
         let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "--quiet"]);
         let relative = "a\\b\nnotes.txt";
         let path = dir.path().join(relative);
         std::fs::write(&path, "é🙂 target42\n").unwrap();
@@ -467,6 +269,22 @@ mod tests {
         );
         opts.query = "[".into();
         assert!(search_project(dir.path(), &opts, &AtomicBool::new(false)).is_err());
+    }
+
+    #[test]
+    fn long_line_has_bounded_utf8_preview_and_original_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("{}β42{}", "𝄞.".repeat(40_000), "🙂".repeat(40_000));
+        std::fs::write(dir.path().join("file"), text).unwrap();
+        let mut opts = options("β.*$");
+        opts.regex = true;
+        let result = search_project(dir.path(), &opts, &AtomicBool::new(false)).unwrap();
+        let hit = &result.matches[0];
+        assert_eq!(hit.column, 80_001);
+        assert!(hit.preview.len() <= 262);
+        assert!(hit.preview.starts_with('…') && hit.preview.ends_with('…'));
+        let marked = &hit.preview[hit.highlight.clone().unwrap()];
+        assert!(marked.starts_with("β42🙂") && marked.ends_with('🙂'));
     }
 
     #[test]

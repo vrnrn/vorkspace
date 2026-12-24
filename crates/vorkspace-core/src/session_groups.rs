@@ -1,5 +1,4 @@
-//! Session folders and sidebar reminders, independent of storage.
-use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime};
+//! Session folders, independent of storage.
 use serde::{Deserialize, Serialize};
 
 /// A session folder in a project's groups.
@@ -18,15 +17,11 @@ pub struct Folder {
     pub custom_color: Option<String>,
 }
 
-/// A project's folders, and whether its Pinned and Reminders groups are folded.
+/// A project's session folders.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Groups {
     #[serde(default)]
     pub folders: Vec<Folder>,
-    #[serde(default)]
-    pub pinned_collapsed: bool,
-    #[serde(default)]
-    pub reminders_collapsed: bool,
 }
 
 pub enum FolderDestination {
@@ -162,81 +157,9 @@ impl Groups {
     }
 }
 
-pub(crate) const REMINDER_PRESETS: [&str; 5] = [
-    "reminder:1h",
-    "reminder:3h",
-    "reminder:evening",
-    "reminder:tomorrow",
-    "reminder:next-week",
-];
-
-/// reminderTime in local wall-clock time; None for a time already past.
-pub fn reminder_at(preset: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
-    let nine = NaiveTime::from_hms_opt(9, 0, 0)?;
-    let at = match preset {
-        "reminder:1h" => return Some(now + Duration::hours(1)),
-        "reminder:3h" => return Some(now + Duration::hours(3)),
-        "reminder:evening" => now.date().and_time(NaiveTime::from_hms_opt(18, 0, 0)?),
-        "reminder:tomorrow" => (now.date() + Duration::days(1)).and_time(nine),
-        "reminder:next-week" => {
-            // The next Monday, a week out when today is Monday.
-            let weekday = now.weekday().num_days_from_sunday() as i64;
-            let ahead = match (8 - weekday) % 7 {
-                0 => 7,
-                days => days,
-            };
-            (now.date() + Duration::days(ahead)).and_time(nine)
-        }
-        _ => return None,
-    };
-    (at > now).then_some(at)
-}
-
-/// sessionReminderPresets: id, label and whether it can still be chosen.
-pub fn reminder_presets(now: NaiveDateTime) -> Vec<(&'static str, String, bool)> {
-    let clock = |hours| {
-        reminder_at(hours, now)
-            .map(|at| at.format("%-H:%M").to_string())
-            .unwrap_or_default()
-    };
-    vec![
-        (
-            REMINDER_PRESETS[0],
-            format!("In 1 hour ({})", clock(REMINDER_PRESETS[0])),
-            true,
-        ),
-        (
-            REMINDER_PRESETS[1],
-            format!("In 3 hours ({})", clock(REMINDER_PRESETS[1])),
-            true,
-        ),
-        (
-            REMINDER_PRESETS[2],
-            "This evening (18:00)".into(),
-            reminder_at(REMINDER_PRESETS[2], now).is_some(),
-        ),
-        (REMINDER_PRESETS[3], "Tomorrow (9:00)".into(), true),
-        (REMINDER_PRESETS[4], "Next week (Mon 9:00)".into(), true),
-    ]
-}
-
-/// formatReminderTime: "Mon, Oct 19, 15:00".
-pub fn format_reminder(at: NaiveDateTime) -> String {
-    at.format("%a, %b %-d, %-H:%M").to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
-
-    fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(y, m, d)
-            .unwrap()
-            .and_hms_opt(h, min, 0)
-            .unwrap()
-    }
-
     #[test]
     fn folders_move_sessions_and_drop_when_emptied() {
         let mut groups = Groups::default();
@@ -260,35 +183,17 @@ mod tests {
     }
 
     #[test]
-    fn reminder_presets_follow_the_local_clock() {
-        let monday_noon = at(2026, 10, 19, 12, 5);
-        assert_eq!(
-            reminder_at("reminder:1h", monday_noon),
-            Some(at(2026, 10, 19, 13, 5))
-        );
-        assert_eq!(
-            reminder_at("reminder:evening", monday_noon),
-            Some(at(2026, 10, 19, 18, 0))
-        );
-        assert_eq!(
-            reminder_at("reminder:evening", at(2026, 10, 19, 18, 0)),
-            None
-        );
-        assert_eq!(
-            reminder_at("reminder:tomorrow", monday_noon),
-            Some(at(2026, 10, 20, 9, 0))
-        );
-        assert_eq!(
-            reminder_at("reminder:next-week", monday_noon),
-            Some(at(2026, 10, 26, 9, 0))
-        );
-        assert_eq!(
-            reminder_at("reminder:next-week", at(2026, 10, 25, 22, 0)),
-            Some(at(2026, 10, 26, 9, 0))
-        );
-        let presets = reminder_presets(at(2026, 10, 19, 19, 0));
-        assert_eq!(presets[0].1, "In 1 hour (20:00)");
-        assert!(!presets[2].2, "this evening has passed");
-        assert_eq!(format_reminder(monday_noon), "Mon, Oct 19, 12:05");
+    fn legacy_group_collapse_fields_are_ignored_on_read_and_omitted_on_write() {
+        let value = serde_json::json!({
+            "pinned_collapsed": true,
+            "reminders_collapsed": true,
+            "folders": [{"id": "saved", "name": "Work", "session_ids": [1], "collapsed": true}]
+        });
+        let groups: Groups = serde_json::from_value(value).unwrap();
+        let saved = serde_json::to_value(groups).unwrap();
+        assert_eq!(saved["folders"][0]["id"], "saved");
+        assert_eq!(saved["folders"][0]["collapsed"], true);
+        assert!(saved.get("pinned_collapsed").is_none());
+        assert!(saved.get("reminders_collapsed").is_none());
     }
 }

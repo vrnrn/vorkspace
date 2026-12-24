@@ -1,9 +1,20 @@
-//! GUI-launch environment for git and gh.
+//! CLI discovery and provider process environment.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::{process::Stdio, sync::mpsc, time::Duration};
+use std::{
+    io::{self, Read},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+pub(crate) const OPERATOR_ENV: [&str; 3] = [
+    "VORKSPACE_APP_ENDPOINT",
+    "VORKSPACE_APP_TOKEN",
+    "VORKSPACE_APP_SESSION",
+];
 
 pub fn home() -> Option<PathBuf> {
     ["HOME", "USERPROFILE"]
@@ -93,18 +104,8 @@ pub(crate) fn resolve_gui_binary(name: &str) -> Option<PathBuf> {
     which_in_path(&gui_search_path(), name)
 }
 
-pub(crate) fn gui_search_path() -> String {
+pub fn gui_search_path() -> String {
     gui_search_path_from(login_shell_path(), dirs_home(), std::env::var("PATH").ok())
-}
-
-/// `gui_search_path` without ever starting the login shell: its PATH is used
-/// only when something already read it.
-pub(crate) fn cached_gui_search_path() -> String {
-    gui_search_path_from(
-        peek_login_shell_path(&LOGIN_SHELL_ENV),
-        dirs_home(),
-        std::env::var("PATH").ok(),
-    )
 }
 
 fn gui_search_path_from(
@@ -164,10 +165,10 @@ const CLAUDE_ENV: &[&str] = &[
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 ];
-fn apply_selected_env(cmd: &mut Command, names: &[&str]) {
+pub(crate) fn apply_claude_env(cmd: &mut Command) {
     let _ = gui_search_path();
     if let Ok(cache) = LOGIN_SHELL_ENV.lock() {
-        for name in names {
+        for name in CLAUDE_ENV {
             if std::env::var_os(name).is_none() {
                 if let Some(value) = cache.as_ref().and_then(|v| v.get(*name)) {
                     cmd.env(name, value);
@@ -176,15 +177,12 @@ fn apply_selected_env(cmd: &mut Command, names: &[&str]) {
         }
     }
 }
-pub(crate) fn apply_claude_env(cmd: &mut Command) {
-    apply_selected_env(cmd, CLAUDE_ENV);
-}
-pub(crate) fn apply_copilot_env(cmd: &mut Command) {
-    apply_selected_env(cmd, &["COPILOT_GITHUB_TOKEN"]);
-}
-
 /// Login-shell PATH, HOME/USER/SHELL from passwd, and a UTF-8 locale.
 pub(crate) fn apply_gui_env(cmd: &mut Command) {
+    // Launching Vorkspace from a Bot shell must never pass its authority on.
+    for key in OPERATOR_ENV {
+        cmd.env_remove(key);
+    }
     cmd.env("PATH", gui_search_path());
     if let Some(id) = passwd_identity() {
         if std::env::var_os("HOME").is_none() {
@@ -244,16 +242,6 @@ fn login_shell_path() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// `try_lock`, not `lock`: the read holds the lock while the shell runs.
-fn peek_login_shell_path(cache: &Mutex<Option<HashMap<String, String>>>) -> Option<String> {
-    let cache = cache.try_lock().ok()?;
-    cache
-        .as_ref()?
-        .get("PATH")
-        .cloned()
-        .filter(|value| !value.is_empty())
-}
-
 fn load_login_shell_env() -> HashMap<String, String> {
     load_unix_login_shell_env()
 }
@@ -262,37 +250,45 @@ fn load_login_shell_env() -> HashMap<String, String> {
 /// version managers initialize from there.
 fn load_unix_login_shell_env() -> HashMap<String, String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut cmd = Command::new(&shell);
-    cmd.args(["-lic", "printenv"])
-        .stdin(Stdio::null())
+    let mut cmd = Command::new(shell);
+    cmd.args(["-lic", "printenv"]);
+    read_login_shell_env(cmd)
+}
+
+fn read_login_shell_env(mut cmd: Command) -> HashMap<String, String> {
+    let Ok((closed, shutdown)) = io::pipe() else {
+        return HashMap::new();
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     crate::process::isolate(&mut cmd);
-    let Ok(child) = cmd.spawn() else {
+    let Ok(mut child) = cmd.spawn() else {
         return HashMap::new();
     };
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
+    let registration = crate::process::register(child.id());
+    let stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        crate::process::Output::new(stdout, Arc::new(closed))
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
     });
-    let output = match rx.recv_timeout(LOGIN_SHELL_TIMEOUT) {
-        Ok(Ok(output)) => output,
-        _ => {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-            return HashMap::new();
-        }
+    let exited = crate::process::wait_for_exit(&child, LOGIN_SHELL_TIMEOUT);
+    drop(shutdown);
+    let status = crate::process::terminate(&mut child, &registration);
+    let Ok(Ok(output)) = reader.join() else {
+        return HashMap::new();
     };
+    if !exited || status.is_err() {
+        return HashMap::new();
+    }
     let mut map = HashMap::new();
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
+    for line in String::from_utf8_lossy(&output).lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if (matches!(key, "PATH" | "COPILOT_GITHUB_TOKEN") || CLAUDE_ENV.contains(&key))
-            && !value.is_empty()
-        {
+        if (key == "PATH" || CLAUDE_ENV.contains(&key)) && !value.is_empty() {
             map.insert(key.to_string(), value.to_string());
         }
     }
@@ -302,6 +298,20 @@ fn load_unix_login_shell_env() -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_shell_exit_returns_output_even_with_an_inherited_pipe() {
+        let fixture = tempfile::tempdir().unwrap();
+        let script = fixture.path().join("shell.sh");
+        std::fs::write(&script, "/bin/sleep 15 &\nprintf 'PATH=/fixture/bin\\n'\n").unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.arg(script);
+        let environment = read_login_shell_env(command);
+        assert_eq!(
+            environment.get("PATH").map(String::as_str),
+            Some("/fixture/bin")
+        );
+    }
 
     #[test]
     fn gui_search_path_puts_login_path_ahead_of_fallbacks() {

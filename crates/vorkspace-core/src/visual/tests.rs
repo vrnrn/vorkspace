@@ -160,7 +160,6 @@ fn app_owns_styles_and_rejects_arbitrary_colors() {
         "return () => visual.column([],{background:'red'});",
         "return () => visual.text('Bad',{fontSize:42});",
         "return () => ({kind:'text',text:'Bad',size:'body',color:'ink',css:'position:fixed'});",
-        "return () => visual.scene([visual.object({kind:'box'},{color:'#ff0000'})]);",
     ] {
         assert!(check(source).is_err(), "accepted {source}");
     }
@@ -285,9 +284,6 @@ fn invalid_numeric_data_is_never_painted() {
         "return () => visual.canvas([visual.circle(0,0,Infinity)]);",
         "return () => visual.canvas([visual.rect(0,0,-1,10)]);",
         "return () => visual.slider('Bad',0,0,0,()=>{});",
-        "return () => visual.scene([],{camera:{eye:[0,0,0],target:[0,0,0]}});",
-        "return () => visual.scene([visual.object({kind:'sphere'},{scale:[-1,1,1]})]);",
-        "return () => visual.scene([],{width:1e20});",
     ] {
         assert!(check(source).is_err(), "accepted {source}");
     }
@@ -302,8 +298,6 @@ fn structural_and_resource_limits_reject_unbounded_views() {
         "return () => visual.canvas(Array.from({length:513},()=>visual.circle(0,0,1)));",
         "return () => visual.table(['a','b'],[['one']]);",
         "return () => visual.chart('line',[{label:'a',values:[1]},{label:'b',values:[1,2]}]);",
-        "return () => visual.scene([visual.object({kind:'mesh',vertices:[[0,0,0],[1,0,0],[0,1,0]],indices:[[0,1,3]]})]);",
-        "return () => visual.scene(Array.from({length:24},()=>visual.object({kind:'sphere'})));",
         "return () => visual.input('Too long','x'.repeat(4097),()=>{});",
     ] { assert!(check(source).is_err(), "accepted {source}"); }
     assert!(VisualRuntime::new(&" ".repeat(MAX_SOURCE_BYTES + 1)).is_err());
@@ -324,7 +318,7 @@ fn cycles_async_and_invalid_return_values_are_rejected() {
 }
 
 #[test]
-fn document_metadata_and_primitive_mesh_are_validated() {
+fn document_metadata_and_canvas_are_validated() {
     let mut doc = VisualDocument {
         id: "chart-1".into(),
         title: "Chart".into(),
@@ -336,7 +330,6 @@ fn document_metadata_and_primitive_mesh_are_validated() {
     doc.id = "okay".into();
     doc.title = " ".into();
     assert!(doc.validate().is_err());
-    assert!(check("return () => visual.scene([visual.object({kind:'mesh',vertices:[[0,0,0],[1,0,0],[0,1,0]],indices:[[0,1,2]]})]);").is_ok());
     assert!(check("return () => visual.canvas([visual.rect(0,0,10,10),visual.circle(20,20,3),visual.line(0,0,20,20),visual.polyline([[0,0],[2,2]]),visual.label(2,3,'hello')]);").is_ok());
 }
 
@@ -354,5 +347,16 @@ fn diagrams_are_validated_static_markup() {
         "visual.mermaid('')",
     ] {
         assert!(check(&format!("return () => {bad};")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn native_visuals_reject_retired_3d_scene_calls_and_nodes() {
+    for source in [
+        "return () => visual.scene([]);",
+        "return () => visual.object({kind:'box'});",
+        "return () => ({kind:'scene',width:640,height:360,objects:[],camera:{}});",
+    ] {
+        assert!(check(source).is_err(), "accepted {source}");
     }
 }

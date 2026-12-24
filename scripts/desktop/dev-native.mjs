@@ -91,8 +91,8 @@ export async function startDev({
           continue;
         }
         const metadata = JSON.parse(metadataResult.stdout);
-        const pkg = metadata.packages.find((pkg) => pkg.name === "vorkspace-gpui");
-        if (!pkg) throw new Error("The vorkspace-gpui package was not found.");
+        const pkg = metadata.packages.find((pkg) => pkg.name === "vorkspace-desktop");
+        if (!pkg) throw new Error("The vorkspace-desktop package was not found.");
         const target = buildEnv.CARGO_BUILD_TARGET
           ? join(metadata.target_directory, buildEnv.CARGO_BUILD_TARGET)
           : metadata.target_directory;
@@ -119,11 +119,11 @@ export async function startDev({
           continue;
         }
         const bundledApp = join(target, profileDirectory, "vorkspace.app");
-        let executable = join(bundledApp, "Contents", "MacOS", "vorkspace-gpui");
+        let executable = join(bundledApp, "Contents", "MacOS", "vorkspace-desktop");
         if (profile === "release" && opensDesktop && dataMode === "vorkspace-data"
           && !buildEnv.CI && buildEnv.VORKSPACE_NO_INSTALL !== "1"
           && installBundle(bundledApp)) {
-          executable = "/Applications/vorkspace.app/Contents/MacOS/vorkspace-gpui";
+          executable = "/Applications/vorkspace.app/Contents/MacOS/vorkspace-desktop";
         }
         if (builtRevision !== revision) continue;
         await stopApp();

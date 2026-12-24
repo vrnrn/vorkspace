@@ -7,7 +7,7 @@ fn input() -> Value {
 #[test]
 fn scoped_publication_acknowledges_after_save_and_deduplicates() {
     let server = Server::start(42).unwrap();
-    let environment = server.environment(std::path::Path::new("/test/vorkspace-gpui"));
+    let environment = server.environment(std::path::Path::new("/test/vorkspace-desktop"));
     let child_environment = environment.clone();
     let worker = std::thread::spawn(move || publish_with_environment(input(), &child_environment));
     let publication = server
@@ -71,7 +71,6 @@ fn local_validation_and_mcp_notifications_need_no_capability() {
     .unwrap();
     assert_eq!(response["result"]["isError"], true);
     assert_eq!(tool_definitions().len(), 3);
-    assert_eq!(acp_servers(&environment), json!([]));
 }
 
 #[test]
@@ -103,7 +102,7 @@ fn visual_reference_is_loaded_on_demand_without_global_instructions() {
     assert!(reference["documentation"]
         .as_str()
         .unwrap()
-        .contains("visual.scene"));
+        .contains("visual.canvas"));
     assert!(reference["documentation"]
         .as_str()
         .unwrap()
@@ -147,8 +146,5 @@ fn provider_configuration_forwards_capability_without_token_in_arguments() {
     assert!(arguments.contains("visual-mcp"));
     assert!(arguments.contains(ENV_TOKEN));
     assert!(!arguments.contains(&environment[ENV_TOKEN]));
-    let acp = acp_servers(&environment);
-    assert_eq!(acp[0]["name"], "vorkspace_visual");
-    assert_eq!(acp[0]["env"].as_array().unwrap().len(), 4);
     assert_eq!(mcp_server(&environment).unwrap()["command"], "/test/app");
 }

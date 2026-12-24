@@ -5,11 +5,8 @@
 //! The chat's follow offset shares this prepaint scope, moving each row's
 //! clipping and hitboxes together with its content.
 use crate::clock::Instant;
-use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Window, point, px,
-};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
+use vorkui::{AnyElement, App, Bounds, Element, IntoElement, LayoutId, Pixels, Window, point, px};
 
 type Key = (usize, usize);
 /// Exponential time constant: steps arriving every frame blend into a glide
@@ -85,40 +82,18 @@ struct Glide {
     /// Shift the complete row, including disclosure clipping and hitboxes.
     follow: f32,
 }
-impl IntoElement for Glide {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl Element for Glide {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
+    type Layout = ();
+    type Geometry = ();
+    fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         (self.child.request_layout(window, cx), ())
     }
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let reflow = self.motion.offset(self.key, bounds, Instant::now());
+    fn prepaint(&mut self, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let reflow = if cx.reduce_motion() {
+            0.
+        } else {
+            self.motion.offset(self.key, bounds, Instant::now())
+        };
         if reflow != 0. {
             // Notifies the transcript, so its cached view keeps painting.
             window.request_animation_frame();
@@ -126,14 +101,11 @@ impl Element for Glide {
         // Whole device pixels keep glyphs from shimmering while they move.
         let scale = window.scale_factor();
         let offset = ((reflow + self.follow) * scale).round() / scale;
-        window.with_element_offset(point(px(0.), px(offset)), |window| {
-            self.child.prepaint(window, cx);
-        });
+        self.child
+            .prepaint_at(bounds.origin + point(px(0.), px(offset)), window, cx);
     }
     fn paint(
         &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
         _: &mut (),
@@ -147,7 +119,7 @@ impl Element for Glide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use vorkui::size;
 
     fn at(top: f32, width: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(top)), size(px(width), px(48.)))

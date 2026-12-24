@@ -208,13 +208,13 @@ pub(crate) fn fit(text: &str, keep: Option<&str>, day: &str) -> (String, Vec<Str
 }
 pub fn read(root: &Path, id: &str, topic_name: Option<&str>) -> Result<files::AgentFile, String> {
     if topic_name == Some("archive") {
-        return files::read(root, id, None, "memory/archive.md");
+        return files::read(root, id, "memory/archive.md");
     }
     let path = topic_name
         .map(|t| topic(t).map(|t| format!("memory/{t}.md")))
         .transpose()?
         .unwrap_or_else(|| "MEMORY.md".into());
-    files::read(root, id, None, &path)
+    files::read(root, id, &path)
 }
 pub fn edit(
     root: &Path,
@@ -227,7 +227,7 @@ pub fn edit(
         .transpose()?
         .unwrap_or_else(|| "MEMORY.md".into());
     for _ in 0..5 {
-        let file = files::read(root, id, None, &path)?;
+        let file = files::read(root, id, &path)?;
         let changed = change(file.text.as_deref().unwrap_or_default())?;
         let (text, moved) = if topic_name.is_none() {
             fit(&changed, changed.lines().last(), &date())
@@ -235,7 +235,7 @@ pub fn edit(
             (changed, Vec::new())
         };
         if !moved.is_empty() {
-            let archive = files::read(root, id, None, "memory/archive.md")?;
+            let archive = files::read(root, id, "memory/archive.md")?;
             let mut rows = lines(archive.text.as_deref().unwrap_or("# Archive\n"));
             for line in moved {
                 let line = format!("{line} · moved {}", date());
@@ -246,13 +246,12 @@ pub fn edit(
             files::save(
                 root,
                 id,
-                None,
                 "memory/archive.md",
                 &join(&rows),
                 Some(&archive.hash),
             )?;
         }
-        match files::save(root, id, None, &path, &text, Some(&file.hash)) {
+        match files::save(root, id, &path, &text, Some(&file.hash)) {
             Ok(hash) => return Ok(hash),
             Err(e) if e == files::CONFLICT => continue,
             Err(e) => return Err(e),
@@ -301,12 +300,12 @@ pub fn search(root: &Path, id: &str, query: &str, since: Option<&str>) -> Result
             }
         })
         .transpose()?;
-    let loaded = files::load(root, id, None)?;
+    let loaded = files::load(root, id)?;
     let mut paths = vec!["MEMORY.md".into(), "memory/archive.md".into()];
     paths.extend(loaded.topics.iter().map(|t| format!("memory/{t}.md")));
     let mut hits = Vec::new();
     for file in paths {
-        let text = files::read(root, id, None, &file)?.text.unwrap_or_default();
+        let text = files::read(root, id, &file)?.text.unwrap_or_default();
         for line in text.lines() {
             let lower = line.to_lowercase();
             if line.contains("~~") || !words.iter().all(|w| lower.contains(w)) {

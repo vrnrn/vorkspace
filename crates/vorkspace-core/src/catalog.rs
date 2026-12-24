@@ -1,10 +1,6 @@
 //! Discover the models a local provider offers without starting an inference turn.
 mod claude;
-use crate::{
-    kind::Kind,
-    process,
-    provider::{self},
-};
+use crate::{kind::Kind, process, provider};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -16,72 +12,44 @@ use std::{
 
 pub(crate) use crate::model_cache::model;
 pub use crate::model_cache::{
-    cached_models_for, cached_name, generation, invalidate, Model, ModelControl, ModelRows,
+    cached_models_for, cached_name, generation, invalidate, Model, ModelRows,
 };
 
 const CATALOG_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn models(kind: Kind) -> Result<ModelRows, String> {
-    models_for(kind, &crate::accounts::Profile::default())
-}
-pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<ModelRows, String> {
     if !kind.is_supported() {
-        return Err("This provider is no longer supported".into());
+        return Err("Unknown provider".into());
     }
-    crate::model_cache::discover(kind, account, || read_models(kind, account))
+    crate::model_cache::discover(kind, || read_models(kind))
 }
 
-fn read_models(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<Model>, String> {
-    let value = if kind.is_acp() || kind.is_pi() {
-        provider::catalog_for(kind, account.clone())?
+fn read_models(kind: Kind) -> Result<Vec<Model>, String> {
+    let value = if kind == Kind::Omp {
+        provider::catalog_for(kind)?
     } else {
-        query_provider(kind, "model/list", json!({"limit":100}), account)?
+        query_models(kind)?
     };
-    let rows = if kind == Kind::Codex {
-        &value["result"]["data"]
-    } else {
-        &value["response"]["response"]["models"]
-    };
-    let models: Vec<_> = if kind.is_acp() {
-        acp_models(&value)
-    } else if kind.is_pi() {
-        pi_models(kind, &value)
+    let models: Vec<_> = if kind == Kind::Omp {
+        omp_models(&value)
     } else if kind == Kind::Claude {
-        {
-            let mut models = claude::models(rows);
-            if let Ok(rows) = provider::copilot::models() {
-                models.extend(rows);
-            }
-            models
-        }
+        claude::models(&value["response"]["response"]["models"])
     } else {
-        rows.as_array()
+        value["result"]["data"]
+            .as_array()
             .into_iter()
             .flatten()
             .filter_map(|row| {
                 if row["hidden"] == true {
                     return None;
                 }
-                let id = if kind == Kind::Codex {
-                    row["model"].as_str().or(row["id"].as_str())
-                } else {
-                    row["value"].as_str().or(row["id"].as_str())
-                }?;
-                let efforts: Vec<String> = if kind == Kind::Codex {
-                    row["supportedReasoningEfforts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
-                        .collect()
-                } else {
-                    row["supportedEffortLevels"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|e| e.as_str().map(str::to_owned))
-                        .collect()
-                };
+                let id = row["model"].as_str().or(row["id"].as_str())?;
+                let efforts: Vec<String> = row["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
+                    .collect();
                 let tiers = row["serviceTiers"]
                     .as_array()
                     .filter(|v| !v.is_empty())
@@ -116,7 +84,7 @@ fn read_models(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<Mod
                     thinking,
                     default: row["isDefault"] == true,
                     tiers,
-                    controls: Vec::new(),
+                    long_context: false,
                 })
             })
             .collect()
@@ -127,240 +95,7 @@ fn read_models(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<Mod
     Ok(models)
 }
 
-fn leaves<'a>(values: &'a Value, out: &mut Vec<&'a Value>) {
-    for value in values.as_array().into_iter().flatten() {
-        if value["options"].is_array() {
-            leaves(&value["options"], out);
-        } else {
-            out.push(value);
-        }
-    }
-}
-fn acp_models(value: &Value) -> Vec<Model> {
-    let configs: Vec<_> = value["configOptions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .collect();
-    let option = configs.iter().find(|o| o["id"] == "model").or_else(|| {
-        configs
-            .iter()
-            .find(|o| o["category"] == "model" && o["id"] != "provider")
-    });
-    let mut rows = Vec::new();
-    if let Some(option) = option {
-        leaves(&option["options"], &mut rows);
-    }
-    if rows.is_empty() {
-        leaves(&value["models"]["availableModels"], &mut rows);
-    }
-    if rows.is_empty() {
-        leaves(&value["models"], &mut rows);
-    }
-    if rows.is_empty() {
-        leaves(&value["availableModels"], &mut rows);
-    }
-    let effort = configs.iter().find(|o| {
-        o["id"] != "thinking"
-            && o["type"] != "boolean"
-            && (o["category"] == "thought_level"
-                || matches!(
-                    o["id"].as_str(),
-                    Some(
-                        "thought_level"
-                            | "effort"
-                            | "reasoning"
-                            | "reasoning_effort"
-                            | "thinking_level"
-                    )
-                ))
-    });
-    let mut choices = Vec::new();
-    if let Some(effort) = effort {
-        leaves(&effort["options"], &mut choices);
-    }
-    let efforts: Vec<String> = choices
-        .iter()
-        .filter_map(|o| o.as_str().or_else(|| o["value"].as_str()))
-        .map(str::to_owned)
-        .collect();
-    let current = option
-        .and_then(|o| o["currentValue"].as_str())
-        .or_else(|| value["models"]["currentModelId"].as_str());
-    let mut seen = std::collections::HashSet::new();
-    rows.into_iter()
-        .filter_map(|row| {
-            let id = row
-                .as_str()
-                .or_else(|| row["value"].as_str())
-                .or_else(|| row["modelId"].as_str())
-                .or_else(|| row["id"].as_str())?;
-            if !seen.insert(id.to_owned()) || row["hidden"] == true {
-                return None;
-            }
-            let mut model = model(
-                id,
-                row["name"]
-                    .as_str()
-                    .or_else(|| row["label"].as_str())
-                    .unwrap_or(id),
-            );
-            let row_config: Vec<_> = row["configOptions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .collect();
-            let row_effort = row_config.iter().find(|o| {
-                o["id"] != "thinking"
-                    && o["type"] != "boolean"
-                    && (o["category"] == "thought_level"
-                        || matches!(
-                            o["id"].as_str(),
-                            Some("reasoning" | "effort" | "reasoning_effort")
-                        ))
-            });
-            let mut row_choices = Vec::new();
-            if let Some(option) = row_effort {
-                leaves(&option["options"], &mut row_choices);
-            }
-            model.efforts = if row_choices.is_empty() {
-                efforts.clone()
-            } else {
-                row_choices
-                    .iter()
-                    .filter_map(|o| o.as_str().or_else(|| o["value"].as_str()))
-                    .map(str::to_owned)
-                    .collect()
-            };
-            model.default_effort = effort
-                .and_then(|o| o["currentValue"].as_str())
-                .map(str::to_owned);
-            model.default_effort = row_effort
-                .and_then(|o| o["currentValue"].as_str())
-                .map(str::to_owned)
-                .or(model.default_effort);
-            model.fast = configs
-                .iter()
-                .chain(row_config.iter())
-                .any(|o| o["id"] == "fast" || o["category"] == "fast");
-            let options = if row_config.is_empty() {
-                &configs
-            } else {
-                &row_config
-            };
-            model.controls = options
-                .iter()
-                .filter_map(|option| {
-                    let id = option["id"].as_str()?;
-                    if matches!(
-                        id,
-                        "model"
-                            | "provider"
-                            | "mode"
-                            | "fast"
-                            | "effort"
-                            | "reasoning"
-                            | "reasoning_effort"
-                            | "thought_level"
-                            | "thinking_level"
-                    ) || matches!(option["category"].as_str(), Some("model" | "mode"))
-                        || (option["category"] == "thought_level" && id != "thinking")
-                    {
-                        return None;
-                    }
-                    let mut choices = Vec::new();
-                    leaves(&option["options"], &mut choices);
-                    let choices: Vec<_> = if option["type"] == "boolean" {
-                        vec![("false".into(), "Off".into()), ("true".into(), "On".into())]
-                    } else {
-                        choices
-                            .into_iter()
-                            .filter_map(|choice| {
-                                let value = choice.as_str().or_else(|| choice["value"].as_str())?;
-                                Some((
-                                    value.into(),
-                                    choice["name"]
-                                        .as_str()
-                                        .or_else(|| choice["label"].as_str())
-                                        .unwrap_or(value)
-                                        .into(),
-                                ))
-                            })
-                            .collect()
-                    };
-                    if choices.is_empty() {
-                        return None;
-                    }
-                    Some(ModelControl {
-                        id: id.into(),
-                        name: option["name"]
-                            .as_str()
-                            .or_else(|| option["label"].as_str())
-                            .unwrap_or(id)
-                            .into(),
-                        current: option["currentValue"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| option["currentValue"].to_string()),
-                        choices,
-                    })
-                })
-                .collect();
-            model.default = current == Some(id);
-            Some(model)
-        })
-        .collect()
-}
-pub(crate) fn cli_json_for(
-    kind: Kind,
-    args: &[&str],
-    profile: &crate::accounts::Profile,
-) -> Result<Value, String> {
-    let binary =
-        crate::cli::resolve(kind).ok_or_else(|| format!("{} CLI not installed", kind.label()))?;
-    let mut command = Command::new(binary);
-    crate::shell_env::apply_gui_env(&mut command);
-    if kind == Kind::Claude {
-        crate::shell_env::apply_claude_env(&mut command);
-    }
-    profile.apply(kind, &mut command)?;
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    process::isolate(&mut command);
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let _registration = process::register(child.id());
-    let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take((CATALOG_BYTES + 1) as u64)
-            .read_to_end(&mut bytes);
-        let _ = tx.send(result.map(|_| bytes));
-    });
-    let result = (|| {
-        let bytes = rx
-            .recv_timeout(Duration::from_secs(20))
-            .map_err(|_| "Model discovery timed out".to_string())?
-            .map_err(|e| e.to_string())?;
-        if bytes.len() > CATALOG_BYTES {
-            return Err("Model catalog exceeded 2 MiB".into());
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let start = text
-            .find(['{', '['])
-            .ok_or("Provider returned no JSON model catalog")?;
-        serde_json::from_str(&text[start..]).map_err(|e| format!("Invalid model catalog: {e}"))
-    })();
-    process::terminate(&mut child);
-    drop(rx);
-    let _ = reader.join();
-    result
-}
-fn pi_models(kind: Kind, value: &Value) -> Vec<Model> {
+fn omp_models(value: &Value) -> Vec<Model> {
     let mut seen = std::collections::HashSet::new();
     let mut models: Vec<_> = value
         .get("models")
@@ -382,7 +117,7 @@ fn pi_models(kind: Kind, value: &Value) -> Vec<Model> {
                     .to_vec();
                 model.default_effort = Some("medium".into());
             }
-            model.fast = kind == Kind::Omp;
+            model.fast = true;
             Some(model)
         })
         .collect();
@@ -395,25 +130,11 @@ fn send(out: &mut impl Write, v: Value) -> Result<(), String> {
         .and_then(|_| out.flush())
         .map_err(|e| e.to_string())
 }
-/// Read-only account probes use the same bounded, supervised app-server transport.
-pub(crate) fn codex_request(
-    account: &crate::accounts::Profile,
-    method: &str,
-    params: Value,
-) -> Result<Value, String> {
-    query_provider(Kind::Codex, method, params, account).map(|value| value["result"].clone())
-}
-fn query_provider(
-    kind: Kind,
-    method: &str,
-    params: Value,
-    account: &crate::accounts::Profile,
-) -> Result<Value, String> {
+fn query_models(kind: Kind) -> Result<Value, String> {
     let binary =
         crate::cli::resolve(kind).ok_or_else(|| format!("{} CLI not installed", kind.label()))?;
     let mut command = Command::new(binary);
     crate::shell_env::apply_gui_env(&mut command);
-    account.apply(kind, &mut command)?;
     if kind == Kind::Codex {
         command.arg("app-server");
     } else {
@@ -439,7 +160,6 @@ fn query_provider(
     process::isolate(&mut command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     let _registration = process::register(child.id());
-    let _account_process = crate::accounts::track(child.id(), kind, account);
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let (tx, rx) = mpsc::sync_channel(8);
@@ -471,26 +191,20 @@ fn query_provider(
                 json!({"type":"control_request","request_id":"init-models","request":{"subtype":"initialize"}}),
             )?;
         }
-        let deadline =
-            Instant::now() + Duration::from_secs(if method == "model/list" { 15 } else { 20 });
+        let deadline = Instant::now() + Duration::from_secs(15);
         let mut request_deadline = Instant::now() + Duration::from_secs(12);
-        let operation = if method == "model/list" {
-            "model discovery"
-        } else {
-            "usage request"
-        };
         let mut catalog_rows = Vec::new();
         let mut cursors = std::collections::HashSet::new();
         let mut claude_asked = false;
         loop {
-            let receive_deadline = if kind == Kind::Codex && method == "model/list" {
+            let receive_deadline = if kind == Kind::Codex {
                 deadline.min(request_deadline)
             } else {
                 deadline
             };
             let line = rx
                 .recv_timeout(receive_deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| format!("{} {operation} timed out or exited", kind.label()))?;
+                .map_err(|_| format!("{} model discovery timed out or exited", kind.label()))?;
             let Ok(mut v) = serde_json::from_slice::<Value>(&line) else {
                 continue;
             };
@@ -517,35 +231,37 @@ fn query_provider(
                             .to_owned());
                     }
                     send(&mut stdin, json!({"method":"initialized"}))?;
-                    send(&mut stdin, json!({"id":2,"method":method,"params":params}))?;
+                    send(
+                        &mut stdin,
+                        json!({"id":2,"method":"model/list","params":{"limit":100}}),
+                    )?;
                     request_deadline = Instant::now() + Duration::from_secs(12);
                 }
                 if v["id"] == 2 {
                     if v.get("error").is_some_and(|error| !error.is_null()) {
                         return Err(v["error"].to_string());
                     }
-                    if method == "model/list" {
-                        catalog_rows.extend(
-                            v["result"]["data"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .cloned(),
-                        );
-                        if let Some(cursor) =
-                            v["result"]["nextCursor"].as_str().filter(|s| !s.is_empty())
-                        {
-                            if !cursors.insert(cursor.to_owned()) {
-                                return Err("Codex model catalog repeated a page cursor".into());
-                            }
-                            let mut next = params.clone();
-                            next["cursor"] = cursor.into();
-                            send(&mut stdin, json!({"id":2,"method":method,"params":next}))?;
-                            request_deadline = Instant::now() + Duration::from_secs(12);
-                            continue;
+                    catalog_rows.extend(
+                        v["result"]["data"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .cloned(),
+                    );
+                    if let Some(cursor) =
+                        v["result"]["nextCursor"].as_str().filter(|s| !s.is_empty())
+                    {
+                        if !cursors.insert(cursor.to_owned()) {
+                            return Err("Codex model catalog repeated a page cursor".into());
                         }
-                        v["result"]["data"] = catalog_rows.into();
+                        send(
+                            &mut stdin,
+                            json!({"id":2,"method":"model/list","params":{"limit":100,"cursor":cursor}}),
+                        )?;
+                        request_deadline = Instant::now() + Duration::from_secs(12);
+                        continue;
                     }
+                    v["result"]["data"] = catalog_rows.into();
                     return Ok(v);
                 }
             } else {
@@ -572,7 +288,7 @@ fn query_provider(
             }
         }
     })();
-    process::terminate(&mut child);
+    let _ = process::terminate(&mut child, &_registration);
     drop(rx);
     let _ = reader.join();
     result
@@ -583,25 +299,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn acp_catalogs_accept_grouped_options_and_legacy_models() {
-        let rows = acp_models(&json!({"configOptions":[
-            {"id":"model","category":"model","currentValue":"a","options":[{"group":"Anthropic","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},
-            {"id":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}
-        ]}));
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].name, "A");
-        assert!(rows[0].default);
-        assert_eq!(rows[0].efforts, vec!["low", "high"]);
-        let rows = acp_models(
-            &json!({"models":{"currentModelId":"x","availableModels":[{"modelId":"x","name":"X"},{"modelId":"x","name":"Duplicate"}]}}),
-        );
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].default);
-    }
-    #[test]
-    fn pi_catalog_keeps_the_upstream_provider_in_model_ids() {
-        let rows = pi_models(
-            Kind::Omp,
+    fn omp_catalog_keeps_the_upstream_provider_in_model_ids() {
+        let rows = omp_models(
             &json!({"models":[{"provider":"openai","id":"same","name":"A","reasoning":true},{"provider":"anthropic","id":"same","name":"B"}]}),
         );
         assert_eq!(rows[0].id, "openai/same");
@@ -609,18 +308,5 @@ mod tests {
         assert!(rows[0].efforts.contains(&"xhigh".into()));
         assert!(rows[1].efforts.is_empty());
         assert!(rows.iter().all(|m| m.fast));
-    }
-    #[test]
-    fn parameterized_acp_catalog_keeps_thinking_and_context_controls() {
-        let rows = acp_models(
-            &json!({"models":[{"value":"opus","name":"Opus","configOptions":[
-                {"id":"thinking","category":"thought_level","name":"Thinking","currentValue":"false","options":[{"value":"false","name":"Off"},{"value":"true","name":"On"}]},
-                {"id":"context","name":"Context window","currentValue":"300k","options":[{"value":"300k","name":"300K"},{"value":"1m","name":"1M"}]}
-            ]}]}),
-        );
-        assert!(rows[0].efforts.is_empty());
-        assert_eq!(rows[0].controls.len(), 2);
-        assert_eq!(rows[0].controls[0].current, "false");
-        assert_eq!(rows[0].controls[1].choices[1], ("1m".into(), "1M".into()));
     }
 }

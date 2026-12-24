@@ -1,0 +1,371 @@
+use super::*;
+use crate::shell::tests::window;
+
+#[test]
+fn command_w_closes_search_and_restores_conversation() {
+    let cx = &mut vorkui::TestAppContext::new();
+    cx.update(|cx| {
+        bind_keys(cx);
+        crate::input::bind(cx);
+        vorkspace_ui::clock::use_test_clock(cx);
+    });
+    let (window, _, session) = window(cx);
+    let chat = window
+        .update(cx, |shell, w, cx| {
+            shell.open(session, w, cx);
+            let chat = shell.sessions[&session].clone();
+            chat.update(cx, |chat, cx| {
+                chat.set_running_for_test(true);
+                chat.input.update(cx, |input, cx| {
+                    input.set_text("unsent conversation draft".into(), cx)
+                });
+            });
+            shell.focus_active(w, cx);
+            chat
+        })
+        .unwrap();
+    let strip = window
+        .update(cx, |shell, w, cx| {
+            let strip = shell.workspace.tabs.clone();
+            shell.open_app_search(w, cx);
+            if let Some(search) = &shell.pages.search {
+                search
+                    .view
+                    .read(cx)
+                    .input
+                    .clone()
+                    .update(cx, |input, cx| input.set_text("saved search".into(), cx));
+            }
+            strip
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            let opened = shell.workspace.active_tab().unwrap();
+            assert_ne!(opened, session);
+            assert!(shell.workspace.tabs.contains(&opened));
+            assert!(shell.visible_tabs(cx).contains(&opened));
+        })
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "cmd-w");
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, w, cx| {
+            assert_eq!(shell.workspace.active_tab(), Some(session));
+            assert_eq!(shell.workspace.tabs, strip);
+            assert_eq!(shell.sessions[&session], chat);
+            let chat = chat.read(cx);
+            assert!(chat.responding(), "page close must not cancel parked work");
+            assert_eq!(chat.input.read(cx).content, "unsent conversation draft");
+            assert!(chat.input.focus_handle(cx).is_focused(w));
+            assert_eq!(shell.pages.saved_search.as_ref().unwrap().0, "saved search");
+        })
+        .unwrap();
+}
+
+#[test]
+fn command_w_parks_bot_work_and_draft_and_restores_conversation() {
+    let cx = &mut vorkui::TestAppContext::new();
+    cx.update(|cx| {
+        bind_keys(cx);
+        crate::input::bind(cx);
+        vorkspace_ui::clock::use_test_clock(cx);
+    });
+    let (window, other, session) = window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.bot_manager().update(cx, |bots, cx| {
+                bots.create_named(vec!["/work/vorkspace".into()], w, cx)
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (bot_tab, chat) = window
+        .update(cx, |shell, _, cx| {
+            let manager = shell.bot_manager();
+            let bots = manager.read(cx);
+            let bot_tab = shell.workspace.active_tab().unwrap();
+            let chat = bots.chat().unwrap();
+            assert_eq!(shell.visible_tabs(cx), [other, session, bot_tab]);
+            chat.update(cx, |chat, cx| {
+                chat.set_running_for_test(true);
+                chat.input.update(cx, |input, cx| {
+                    input.set_text("unsent bot draft".into(), cx)
+                });
+            });
+            (bot_tab, chat)
+        })
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "cmd-w");
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, w, cx| {
+            assert!(!shell.bot_active());
+            assert!(!shell.workspace.tabs.contains(&bot_tab));
+            assert_eq!(shell.workspace.active_tab(), Some(session));
+            assert!(
+                shell.sessions[&session]
+                    .read(cx)
+                    .input
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+            assert!(chat.read(cx).responding());
+            assert_eq!(chat.read(cx).input.read(cx).content, "unsent bot draft");
+            shell.open_title_tab(&bot_tab, w, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(shell.bot_manager().read(cx).chat(), Some(chat.clone()));
+            assert_eq!(shell.workspace.active_tab(), Some(bot_tab));
+            assert_eq!(
+                shell.visible_tabs(cx).len(),
+                3,
+                "reopening creates one Bot tab"
+            );
+            assert!(chat.read(cx).responding());
+            assert_eq!(chat.read(cx).input.read(cx).content, "unsent bot draft");
+        })
+        .unwrap();
+}
+
+#[test]
+fn one_bot_tab_keeps_its_chat_and_order_across_projects_and_restart() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, other, session) = window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.bot_manager().update(cx, |m, cx| {
+                m.create_named(vec!["/work/vorkspace".into()], w, cx);
+                m.dismiss_settings(w, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let bot = window
+        .update(cx, |shell, _, cx| {
+            let bot = shell.workspace.active_tab().unwrap();
+            shell.reorder_title_tab(&bot, 0, cx);
+            shell.persist(cx);
+            bot
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (store, summaries, saved) = window
+        .update(cx, |shell, _, _| {
+            let db = locked(&shell.store).unwrap();
+            (
+                shell.store.clone(),
+                db.sessions().unwrap(),
+                db.ui_state().unwrap(),
+            )
+        })
+        .unwrap();
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let reopened = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new_entity(|cx| Shell::new(store, summaries, "/work/vorkspace".into(), saved, cx))
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+    reopened
+        .update(cx, |shell, w, cx| {
+            assert_eq!(shell.visible_tabs(cx), [bot, other, session]);
+            assert_eq!(shell.workspace.active_tab(), Some(bot));
+            let chat = shell.bot_manager().read(cx).chat().unwrap();
+            assert!(chat.read(cx).input.focus_handle(cx).is_focused(w));
+            shell.open(session, w, cx);
+            shell.select_project("/work/another-project".into(), w, cx);
+            assert_eq!(shell.workspace.project, "/work/another-project");
+            assert!(shell.visible_tabs(cx).contains(&bot));
+            assert!(shell.visible_tabs(cx).contains(&session));
+            shell.open_title_tab(&bot, w, cx);
+            assert_eq!(shell.workspace.project, "/work/another-project");
+            assert_eq!(shell.bot_manager().read(cx).chat(), Some(chat));
+            shell.select_project("/work/vorkspace".into(), w, cx);
+            assert_eq!(shell.visible_tabs(cx), [bot, other, session]);
+            shell.open_title_tab(&bot, w, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    reopened
+        .update(cx, |shell, _, cx| {
+            assert_eq!(shell.workspace.active_tab(), Some(bot));
+            let tabs = shell.visible_tabs(cx);
+            assert_eq!(tabs[0], bot);
+            assert_eq!(tabs[1], other);
+            assert_eq!(tabs[2], session);
+            assert_eq!(tabs.iter().filter(|tab| **tab == bot).count(), 1);
+        })
+        .unwrap();
+}
+
+#[test]
+fn rapid_new_tabs_follow_request_order() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, other, first) = window(cx);
+    let providers = [Kind::Claude, Kind::Codex, Kind::Claude, Kind::Codex];
+    window
+        .update(cx, |shell, _, cx| {
+            for provider in providers {
+                shell.create(provider, cx);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            let tabs = shell.visible_tabs(cx);
+            assert_eq!(tabs.len(), 6);
+            assert_eq!(tabs[..2], [other, first]);
+            for (tab, provider) in tabs[2..].iter().zip(providers) {
+                assert_eq!(shell.sessions[tab].read(cx).summary.provider, provider.id());
+            }
+            assert_eq!(shell.workspace.active_tab().as_ref(), tabs.last());
+        })
+        .unwrap();
+}
+
+#[test]
+fn project_round_trip_restores_the_selected_bot() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, _, _) = window(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.bot_manager().update(cx, |bots, cx| {
+                bots.create_named(vec!["/work/vorkspace".into()], window, cx);
+                bots.dismiss_settings(window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let selected = window
+        .update(cx, |shell, window, cx| {
+            let selected = shell.workspace.active_tab().unwrap();
+            assert!(matches!(
+                shell.workspace.app_panes[&selected],
+                crate::workspace::AppPane::Bot(_)
+            ));
+            shell.select_project("/work/another-project".into(), window, cx);
+            selected
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, window, cx| {
+            shell.select_project("/work/vorkspace".into(), window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, _cx| {
+            assert_eq!(shell.workspace.active_tab(), Some(selected));
+            assert_eq!(
+                shell.workspace.scope_focus.get(&shell.tab_scope()),
+                Some(&selected)
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn deleting_a_bot_prunes_its_saved_tabs() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, _, _) = window(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.bot_manager().update(cx, |bots, cx| {
+                bots.create_named(vec!["/work/vorkspace".into()], window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let selected = window
+        .update(cx, |shell, _, _cx| {
+            let selected = shell.workspace.active_tab().unwrap();
+            assert!(matches!(
+                shell.workspace.app_panes[&selected],
+                crate::workspace::AppPane::Bot(_)
+            ));
+            selected
+        })
+        .unwrap();
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    let delete = visual.debug_bounds("bot-delete").unwrap();
+    visual.simulate_click(delete.center(), Default::default());
+    visual.run_until_parked();
+    visual.simulate_prompt_answer("Delete");
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(!shell.visible_tabs(cx).contains(&selected));
+            assert!(!shell.workspace.tabs.contains(&selected));
+            assert!(
+                !shell
+                    .workspace
+                    .scope_focus
+                    .values()
+                    .any(|tab| tab == &selected)
+            );
+            let raw = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
+            let saved: Workspace = serde_json::from_str(&raw).unwrap();
+            assert!(!saved.tabs.contains(&selected));
+            assert!(!saved.scope_focus.values().any(|tab| tab == &selected));
+        })
+        .unwrap();
+}
+
+#[test]
+fn bot_tab_reconciliation_preserves_hidden_and_unavailable_rosters() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, _, _) = window(cx);
+    window
+        .update(cx, |shell, window, cx| {
+            shell.bot_manager().update(cx, |bots, cx| {
+                bots.create_named(vec!["/work/vorkspace".into()], window, cx);
+                bots.dismiss_settings(window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            let selected = shell.workspace.active_tab().unwrap();
+            shell.workspace.preferences.bots = false;
+            assert!(!shell.prune_deleted_bot_tabs(cx));
+            assert!(shell.workspace.tabs.contains(&selected));
+            let pane = shell
+                .workspace
+                .app_pane(crate::workspace::AppPane::Bot("deleted-bot".into()))
+                .unwrap();
+            shell.workspace.open(pane);
+            let stale = pane;
+            shell.remember_active_title_tab();
+            shell
+                .bot_manager()
+                .update(cx, |bots, _| bots.roster_loaded = false);
+            assert!(!shell.prune_deleted_bot_tabs(cx));
+            assert!(shell.workspace.tabs.contains(&stale));
+            shell
+                .bot_manager()
+                .update(cx, |bots, _| bots.roster_loaded = true);
+            assert!(shell.prune_deleted_bot_tabs(cx));
+            assert!(shell.workspace.tabs.contains(&selected));
+            assert!(!shell.workspace.tabs.contains(&stale));
+            assert!(
+                !shell
+                    .workspace
+                    .scope_focus
+                    .values()
+                    .any(|tab| tab == &stale)
+            );
+        })
+        .unwrap();
+}

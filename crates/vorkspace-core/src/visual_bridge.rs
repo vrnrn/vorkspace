@@ -48,21 +48,15 @@ visual.canvas(shapes,{width?,height?})
 Canvas shapes: visual.rect(x,y,w,h,{color?}), circle(x,y,r,{color?}),
 line(x1,y1,x2,y2,{color?,width?}), polyline([[x,y],...],{color?,width?}),
 label(x,y,text,{color?}).
-visual.scene(objects,{width?,height?,camera?})
-Scene objects: visual.object({kind:'box'|'sphere'|'cylinder'|'cone'|'plane'},
-{position:[x,y,z],rotation:[x,y,z],scale:[x,y,z],color:'accent'}).
-Custom geometry: {kind:'mesh',vertices:[[x,y,z],...],indices:[[a,b,c],...]}
-or {kind:'line',points:[[x,y,z],...],width:1}. Rotations are radians.
 visual.mermaid(source,{title?}) draws Mermaid syntax; visual.svg(markup,{title?})
 draws one static <svg> element. Both render natively; see Diagrams below.
-Camera: {eye:[5,4,6],target:[0,0,0],fov:45}. Use controls and state to change
-geometry or camera; every handler rerenders. State is local to this visual.
+State is local to this visual.
 
 Style is inherited from the app. Use semantic colors only: ink, muted, faint,
 accent, positive, negative, warning, series1 through series6. Text sizes are
 caption, small, body, subtitle, title, hero. Choose clear labels and restrained
 headings, use row/column/grid layouts, and allow the host width to determine
-layout. Use gaps around 8–16 and chart/canvas/scene heights around 220–360.
+layout. Use gaps around 8–16 and chart/canvas heights around 220–360.
 Do not draw custom buttons, simulate a whole webpage, add a page background, or
 hardcode font families or CSS. Native controls and the app theme own those styles.
 Include units, chart legends, readable labels, and useful empty states. Keep
@@ -532,12 +526,12 @@ pub fn client(args: &[String]) -> Result<Value, String> {
         .filter(|a| !matches!(a.as_str(), "help" | "--help" | "-h"))
     else {
         return Ok(
-            json!({"help":format!("Usage: vorkspace-gpui visual docs\n       vorkspace-gpui visual check|show --input FILE [--title TITLE] [--id ID]\nFILE is JavaScript source, or JSON with source/title/id/requestId. Use - for stdin.\n{DOCUMENTATION}\n{DIAGRAMS}")}),
+            json!({"help":format!("Usage: vorkspace-desktop visual docs\n       vorkspace-desktop visual check|show --input FILE [--title TITLE] [--id ID]\nFILE is JavaScript source, or JSON with source/title/id/requestId. Use - for stdin.\n{DOCUMENTATION}\n{DIAGRAMS}")}),
         );
     };
     if action == "docs" {
         if args.len() != 1 {
-            return Err("Usage: vorkspace-gpui visual docs".into());
+            return Err("Usage: vorkspace-desktop visual docs".into());
         }
         return Ok(documentation());
     }
@@ -615,8 +609,8 @@ fn documentation() -> Value {
     json!({
         "documentation": format!("{DOCUMENTATION}\n{DIAGRAMS}"),
         "cli": {
-            "check": "vorkspace-gpui visual check --input FILE",
-            "show": "vorkspace-gpui visual show --input FILE --title TITLE"
+            "check": "vorkspace-desktop visual check --input FILE",
+            "show": "vorkspace-desktop visual show --input FILE --title TITLE"
         }
     })
 }
@@ -627,6 +621,10 @@ pub(crate) fn configured(environment: &HashMap<String, String>) -> bool {
         .all(|key| environment.contains_key(*key))
 }
 
+pub(crate) fn reusable_environment(environment: &HashMap<String, String>) -> bool {
+    environment.is_empty() || (environment.len() == 4 && configured(environment))
+}
+
 /// Provider-specific adapters use this ephemeral stdio server definition.
 pub(crate) fn mcp_server(environment: &HashMap<String, String>) -> Option<Value> {
     configured(environment).then(|| {
@@ -634,21 +632,6 @@ pub(crate) fn mcp_server(environment: &HashMap<String, String>) -> Option<Value>
             "type":"stdio", "command":environment[ENV_EXECUTABLE], "args":["visual-mcp"]
         })
     })
-}
-
-pub(crate) fn acp_servers(environment: &HashMap<String, String>) -> Value {
-    let Some(mut server) = mcp_server(environment) else {
-        return json!([]);
-    };
-    // ACP's stdio server shape omits the transport discriminator.
-    server.as_object_mut().unwrap().remove("type");
-    server["name"] = "vorkspace_visual".into();
-    server["env"] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE]
-        .into_iter()
-        .map(|key| json!({"name":key,"value":environment[key]}))
-        .collect::<Vec<_>>()
-        .into();
-    json!([server])
 }
 
 pub(crate) fn configure_codex(

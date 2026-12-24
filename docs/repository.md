@@ -1,51 +1,35 @@
 # Repository map
 
-Rust crates share a single desktop executable. The provider CLIs run as child processes.
+One executable serves both the desktop and the on-demand turn runner. A new Send starts the same executable with the internal `--vorkspace-runner` flag if needed. The runner owns the provider CLI processes for Codex, Claude Code, and omp. The desktop can reconnect to running work when it reopens.
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/vorkspace-core/` | Provider processes, durable sessions, files/Git, Bots, and Copilot gateway |
-| `crates/vorkspace-gpui/` | The application: window shell, conversations, transcript, Bots, settings, Notes, and native input |
-| `crates/vorkspace-ui/` | UI foundation: preferences, theme and palettes, the animation clock, motion, and small shared marks |
-| `crates/vorkspace-runtime/` | Session execution and persistence coalescing |
-| `crates/vorkspace-editor/` | Editor analysis (bounded QuickJS) and native syntax (tree-sitter grammars) |
-| `crates/vorkspace-terminal/` | Safe Rust owner and public C adapter for the statically linked libghostty-vt terminal engine |
-| `crates/vorkspace-model/` | Plain data models: pane layout, Markdown elements, Git graph and checkout cache |
-| `crates/vorkspace-macos/` | AppKit integrations, hotkeys, updater, relaunch, and hang diagnostics |
-| `embedded/editor/` | Editor parsing, diagnostics, completion, search, formatting, and syntax palettes for bounded QuickJS workers |
-| `scripts/desktop/` | Development runner, build, bundle, signing, and bundle configuration |
-| `scripts/release/` | Version stamping and signed update archive tools |
-| `scripts/checks/` | Repository, dependency and documentation validation |
-| `scripts/benchmarks/` | Reproducible synthetic measurements with isolated data |
-| `scripts/assets/` | Icon generation tools, run by hand when an upstream icon set changes |
-| `crates/vorkspace-gpui/fixtures/` | Visual SDK sample programs embedded as development fixtures |
-| `vendor/` | The project's own GPUI fork for macOS: framework, Metal renderer, and platform layer. Also a patched `block` crate, which that layer's dependencies need to keep compiling. It no longer tracks upstream, so fix GPUI problems here directly |
-| `vendor/libghostty-vt/` | Checksummed Ghostty VT source and offline Zig packages, pinned provenance and bundled license notices |
-| `licenses/` | Third-party license texts included in the app bundle |
-| `docs/` and `docs/eli5/` | Technical guides and matching plain-English companions |
+| `crates/vorkspace-desktop/` | App startup, window shell, conversations, Bots, file views, settings, and native input |
+| `crates/vorkspace-core/` | Provider protocols, database, project file lookup, Bot state, and app action validation |
+| `crates/vorkspace-runtime/` | Turn runner, provider event processing, submission receipts, and durable output |
+| `crates/vorkspace-ui/` | Shared preferences, dark theme, layout components, and animation clock |
+| `crates/vorkspace-editor/` | File viewer syntax highlighting, folding, and Find |
+| `crates/vorkspace-model/` | Shared pane layout and Markdown models |
+| `crates/vorkspace-macos/` | AppKit integration, filesystem events, updater, restart, and stall diagnostics |
+| `crates/vorkui/` | Native windowing, input, layout, text, accessibility, and Metal rendering |
+| `embedded/editor/` | Fallback language grammars and Find bundles for QuickJS |
+| `crates/vorkspace-desktop/fixtures/` | Visual examples for isolated development |
+| `scripts/desktop/` | Build, package, sign, and run development bundles |
+| `scripts/release/` | Version preparation and signed update packaging |
+| `scripts/checks/`, `scripts/benchmarks/`, `scripts/assets/` | Tooling checks, synthetic benchmarks, and icon generation |
+| `licenses/` | Third-party notices |
+| `docs/`, `docs/eli5/` | Technical guides and plain-English companions |
 
-## Runtime modules
+## Startup, turns, and views
 
-In the core, `store` owns SQLite and sidecar persistence; `provider` owns CLI transports and process lifetime; `transcript` projects bounded display data. `bot` owns Bot state. Keep durable writes at those boundaries.
+In the desktop, `launch.rs` selects the data source and loads saved state before opening the window. `workspace.rs` and `workspace/` own tab identities and split trees. The `shell` modules route navigation and layout changes. `conversation/` and `composer/` connect chat and input to the runtime. `transcript/history.rs` loads recent turns and expands older history on demand. `file_tools/` owns Explorer, Quick Open, and the [read-only file viewer](file-viewer.md).
 
-`vorkspace-runtime` runs without GPUI. It owns admission and persistence for Bot card refreshes. The desktop starts one writer on demand and drains its accepted saves when the app quits.
+In the core, `database.rs` validates and opens SQLite, `store/` owns persisted conversations and Bot state, and `provider/` handles provider transports. `shell_env.rs` controls the environment passed to child processes. `bot/bridge.rs` and `bot/api.rs` authenticate and validate app actions. The desktop checks the current project and active turn before applying an action.
 
-Turn updates carry an explicit outcome for completion, cancellation, or failure. Display text can change independently of follow-up scheduling. Store preference reads and writes can operate without projecting or rewriting the historical turn receipts.
+In the runtime, `runtime/runner/` connects the app to the separate runner, `runtime/running_turn/` applies provider events, and `runtime/submissions.rs` ties a send to its exact input revision. The runner can complete and save a reply after the window closes. Bot habit configuration lives in the core’s `bot/habits.rs`, with settings and scheduling in the desktop’s `bots/`.
 
-In GPUI, `conversation` connects the session runtime to input and transcript views. `shell` owns window navigation and workspace surfaces, with its topics in `shell/`. `git_tools/` holds source control surfaces, `file_tools/` the explorer and editor pane, and `composer/` prompt entry. `terminal`, `settings`, and `bots` contain their native views. Rendering consumes core state; it does not create a second persistence authority.
+## Generated files and tests
 
-`launch` resolves the invocation, selects the data source, and prepares persisted state before GPUI creates its first window. The entry point owns the shared quit and restart sequence, including the Bot and reminder write barriers.
+Run `npm run assets` after changing `embedded/editor/`. Cargo reads the committed bundles from `crates/vorkspace-editor/assets/`. The root `build/` and `target/` directories hold disposable output.
 
-`shell/app_core/` owns the session directory, scheduled work, reminders and the settings writer. A single pending layout serves the main window. Ordinary navigation replaces a pending save with its newest snapshot. Durable project changes and background saves use the same database lock. `notes/` separates editing and revision-checked saves from library and document rendering.
-
-Conversation changes carry their cause to the shell. Catalog and draft edits update the relevant summaries. Run transitions also update scheduled work and visibility. Checkout changes, settled runs, and requests that pause the active agent for input can refresh project files. The turn protocol distinguishes incremental rows, authoritative history replacements, and a Bot's admitted history. Status-only updates skip transcript projection.
-
-Each working directory has one Git observation per app store. The checkout catalog owns polling, version checks, the diff index and derived file statuses. The title bar and Changes panel read the same checkout snapshot. A mutation invalidates the checkout before its next scan publishes, and warm checkout observations share an app-wide memory budget.
-
-## Sources, generated files, and tests
-
-Edit editor tools in `embedded/editor/`, then run `npm run assets`. Their committed outputs belong to the consuming crate's `assets/` directory and allow Cargo builds without npm. `build/` and `target/` contain disposable local outputs. Do not put application sources or user data there.
-
-Rust tests live in a `tests.rs` beside their module, or inline when short. Test helpers that cross a crate boundary sit behind that crate's `test-support` feature. Audio tests sit next to their JavaScript owners. Tool tests live beside scripts or under `scripts/checks/`. [Testing](testing.md) lists checks and the real-device boundaries they do not cover.
-
-Plans, measurements, QA reports, and other point-in-time work records stay outside the repository. Documentation describes supported behavior and current commands, with an ELI5 companion for every technical page.
+Rust tests live beside the modules they exercise. Helpers shared across crates use the `test-support` feature. Tool tests sit beside scripts or under `scripts/checks/`. See [verification](testing.md) for the checks and hardware requirements.

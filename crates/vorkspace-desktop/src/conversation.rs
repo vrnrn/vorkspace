@@ -1,0 +1,630 @@
+use vorkspace_ui::radius;
+mod approvals;
+mod attachment_drop;
+mod bot;
+pub(crate) mod bot_settings;
+mod commands;
+mod composer_draft;
+pub(crate) mod composer_features;
+mod notices;
+
+mod composer_view;
+mod history;
+mod local_submissions;
+mod model_menu;
+mod notifications;
+#[cfg(test)]
+pub(crate) mod receive_tests;
+mod response_menu;
+mod response_transfer;
+mod responsive_toolbar;
+mod session_load;
+#[cfg(test)]
+mod submission_tests;
+mod title;
+pub(crate) mod turn_driver;
+mod turn_flow;
+mod turn_projection;
+use crate::{
+    input,
+    pickers::{
+        ModelList, ModelPicked, cached_model_name, model_display_name, model_name, remember_model,
+    },
+    popover::{
+        Align, Anchor, AnchorSlot, Flyout, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
+        menu_popover, popover,
+    },
+    response_actions::{Request as ResponseRequest, Transfer},
+    transcript::TranscriptView,
+};
+#[cfg(test)]
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use vorkspace_core::{
+    agent::{AccessMode, Approval, Control, Decision, Settings},
+    catalog::{self, Model, ModelRows},
+};
+use vorkspace_core::{provider::Kind, store::Session};
+use vorkspace_runtime::runtime::{Database, TurnOutcome, locked};
+use vorkspace_ui::clock::Instant;
+use vorkspace_ui::{composer_motion::ComposerMotion, theme::*};
+use vorkui::{
+    AnyElement, Context, CursorStyle, Entity, EventEmitter, Focusable, MouseButton, Role,
+    SharedString, StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
+};
+// Keep empty and docked composers aligned with the transcript column. Below
+// this width the empty session drops its title.
+const COMPOSER_COLUMN: f32 = COLUMN;
+/// Below this height an empty page keeps only its question and composer.
+const SHORT_EMPTY_HEIGHT: f32 = 520.;
+const UNCONFIRMED_TURN: &str =
+    "Provider connection ended before completion was confirmed. This turn was not replayed.";
+// Each access mode's id, label, hint and icon; Full access is amber.
+const ACCESS_MODES: &[(&str, &str, &str, &str)] = &[
+    (
+        "supervised",
+        "Supervised",
+        "Ask before commands and file changes.",
+        "square-lock",
+    ),
+    (
+        "auto-accept-edits",
+        "Auto-accept edits",
+        "Auto-approve edits, ask before other actions.",
+        "pencil-edit",
+    ),
+    (
+        "auto",
+        "Auto",
+        "An AI reviewer can approve or deny actions.",
+        "sparkles",
+    ),
+    (
+        "full-access",
+        "Full access",
+        "Allow commands, edits, and supported MCP confirmations in non-plan turns without prompts.",
+        "shield-alert",
+    ),
+];
+// Tailwind v4 accents the composer menus tint their icons with.
+const YELLOW_300: u32 = 0xffdf20;
+fn tint(color: u32, alpha: f32) -> vorkui::Hsla {
+    let mut c: vorkui::Hsla = vorkui::rgb(color).into();
+    c.a = alpha;
+    c
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComposerMenu {
+    Add,
+    Model,
+    /// ModelPicker's recent models, on right-click or `App: Switch Model`.
+    Recent,
+    Access,
+    CompactSettings,
+    Effort,
+    ContextSize,
+}
+struct OpenMenu {
+    kind: ComposerMenu,
+    menu: Entity<Menu>,
+    _events: Vec<Subscription>,
+}
+use response_menu::ResponseMenu;
+#[derive(Clone, Copy)]
+pub(crate) enum SessionChanged {
+    Catalog,
+    Draft,
+    Configuration,
+    History,
+    Turn,
+    Settled,
+    Attention,
+    Loaded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnState {
+    Idle,
+    Running,
+    Reconnecting,
+    /// Stop was requested. Keep the control channel until the runner responds.
+    Stopping,
+    /// The observer closed. Read its saved thread binding before accepting another turn.
+    CheckingOutcome,
+    Settled(TurnOutcome),
+    Unconfirmed,
+}
+
+impl SessionChanged {
+    pub(crate) fn affects_attention(self) -> bool {
+        matches!(
+            self,
+            Self::Attention | Self::Turn | Self::Settled | Self::Loaded
+        )
+    }
+}
+pub(crate) type BotConversations = std::rc::Rc<
+    std::cell::RefCell<std::collections::HashMap<i64, vorkui::WeakEntity<Conversation>>>,
+>;
+
+pub(crate) struct Conversation {
+    pub(crate) summary: Session,
+    store: Database,
+    pub(crate) transcript: Entity<TranscriptView>,
+    pub(crate) input: Entity<input::Input>,
+    completion: Option<Entity<crate::composer::composer_completion::Completion>>,
+    _completion_event: Subscription,
+    _command_removal: Subscription,
+    _draft_observation: Subscription,
+    composer_draft: composer_draft::State,
+    _draft_quit: Subscription,
+    _input_focus: Option<[Subscription; 2]>,
+    draft_has_value: bool,
+    input_ready: bool,
+    turn_access: Option<AccessMode>,
+    attachments: Vec<std::path::PathBuf>,
+    pending_attachments: Vec<std::path::PathBuf>,
+    attaching: bool,
+    file_drag: bool,
+    attachment_error: Option<String>,
+    unconfirmed_submission: Option<vorkspace_core::store::SubmissionReceipt>,
+    reviewing_submission: bool,
+    submission_recovery_epoch: u64,
+    status: String,
+    sign_in: Option<Kind>,
+    loaded: bool,
+    history_unloaded: bool,
+    history_partial: bool,
+    pub(crate) allow_storage_paging: bool,
+    complete_history_requested: bool,
+    _history_events: Subscription,
+    loaded_history_revision: Option<i64>,
+    pending_search: Option<(usize, String)>,
+    history_read: history::ReadState,
+    turn_state: TurnState,
+    notification_cancelled: bool,
+    /// The store's saved-draft flag, until the conversation loads its own.
+    pub(crate) draft_hint: bool,
+    /// The provider model for the next turn; `None` uses its configured default.
+    model: Option<String>,
+    resolved_model: Option<String>,
+    pub(crate) settings: Settings,
+    pub(crate) submission_generation: u64,
+    bot_ui: bot::ChatState,
+    classic_layout: bool,
+    catalog: ModelRows,
+    catalog_epoch: u64,
+    approvals: std::collections::VecDeque<Approval>,
+    approval_ui: approvals::State,
+    questions: std::collections::VecDeque<(
+        Entity<crate::composer::questions::QuestionCard>,
+        Vec<Subscription>,
+    )>,
+    controls: Option<std::sync::mpsc::Sender<Control>>,
+    context: Option<vorkspace_core::context::Usage>,
+    context_hovered: bool,
+    menu: Option<OpenMenu>,
+    add_anchor: AnchorSlot,
+    model_anchor: AnchorSlot,
+    access_anchor: AnchorSlot,
+    context_anchor: AnchorSlot,
+    compact_anchor: AnchorSlot,
+    compact_focus: vorkui::FocusHandle,
+    composer_anchor: AnchorSlot,
+    composer_motion: ComposerMotion,
+    narrow: bool,
+    /// The empty page is too short for its decorative field and starters.
+    short: bool,
+    // A split or review pane sits beside this chat; only then does a narrow
+    // pane rest the composer where it docks.
+    beside_pane: bool,
+    cancel: Arc<AtomicBool>,
+    /// Failed fresh app installations must not leave detached settings writes.
+    settings_write: Option<async_channel::Receiver<Result<(), String>>>,
+    _submission: Subscription,
+    response_events: Option<Subscription>,
+    response_menu: Option<ResponseMenu>,
+    response_request: Option<(usize, Instant)>,
+}
+impl Conversation {
+    pub(crate) fn settings_models(&self) -> Vec<(String, String)> {
+        self.catalog
+            .iter()
+            .map(|model| {
+                (
+                    model.id.clone(),
+                    model_display_name(
+                        Kind::from_id(&self.summary.provider),
+                        &model.id,
+                        &model.name,
+                    )
+                    .to_string(),
+                )
+            })
+            .collect()
+    }
+    pub(crate) fn set_classic_layout(&mut self, cx: &mut Context<Self>) {
+        if !self.classic_layout {
+            self.classic_layout = true;
+            cx.notify();
+        }
+    }
+    pub(crate) fn set_beside_pane(&mut self, beside: bool, cx: &mut Context<Self>) {
+        if self.beside_pane != beside {
+            self.beside_pane = beside;
+            cx.notify();
+        }
+    }
+    pub(crate) fn has_saved_draft(&self) -> bool {
+        self.draft_hint
+    }
+    fn can_answer(&self) -> bool {
+        !matches!(
+            self.turn_state,
+            TurnState::Stopping | TurnState::Reconnecting
+        )
+    }
+    pub(crate) fn needs_approval(&self) -> bool {
+        !self.is_stopping() && (!self.approvals.is_empty() || !self.questions.is_empty())
+    }
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.turn_state == TurnState::Stopping
+    }
+    pub(crate) fn responding(&self) -> bool {
+        matches!(
+            self.turn_state,
+            TurnState::Running | TurnState::Reconnecting
+        )
+    }
+    pub(crate) fn turn_in_flight(&self) -> bool {
+        self.responding() || self.is_stopping() || self.turn_state == TurnState::CheckingOutcome
+    }
+    pub(crate) fn turn_state(&self) -> TurnState {
+        self.turn_state
+    }
+    #[cfg(test)]
+    pub(crate) fn set_running_for_test(&mut self, running: bool) {
+        self.turn_access = running.then_some(if self.settings.plan {
+            AccessMode::ReadOnly
+        } else {
+            self.settings.access
+        });
+        self.turn_state = if running {
+            TurnState::Running
+        } else {
+            TurnState::Idle
+        };
+    }
+    pub(crate) fn new(summary: Session, store: Database, cx: &mut Context<Self>) -> Self {
+        #[cfg(test)]
+        vorkspace_ui::clock::use_test_clock(cx);
+        let input = cx.new_entity(input::Input::composer);
+        let completion = cx.new_entity(|cx| {
+            crate::composer::composer_completion::Completion::new(
+                input.clone(),
+                summary.cwd.clone(),
+                cx,
+            )
+        });
+        completion.update(cx, |completion, cx| {
+            completion.set_provider(&summary.provider, cx)
+        });
+        let completion_event = cx.subscribe(
+            &completion,
+            |this, _, _: &crate::composer::composer_completion::PlanPicked, cx| {
+                this.enable_plan(cx);
+            },
+        );
+        let command_removal = cx.subscribe(&input, |this, _, _: &input::CommandRemoved, cx| {
+            this.clear_plan(cx)
+        });
+        let draft_observation = cx.observe(&input, |this, input, cx| {
+            let has_value = input.read(cx).has_message_text();
+            if this.draft_has_value != has_value {
+                this.draft_has_value = has_value;
+                cx.notify();
+            }
+            this.persist_composer(cx);
+        });
+        let submission = cx.subscribe(&input, |this, _, _: &input::Submitted, cx| this.send(cx));
+        let transcript = cx.new_entity(|_| {
+            let mut view = TranscriptView::new();
+            view.identity(&summary.provider, Kind::display_label(&summary.provider));
+            view.file_source = Some(crate::file_link::Source::new(
+                crate::file_link::Owner::Session(summary.id),
+                summary.cwd.clone(),
+            ));
+            view
+        });
+        let history_events = cx.subscribe(
+            &transcript,
+            |this, transcript, _: &crate::transcript::StorageHistoryStale, cx| {
+                this.pending_search = transcript.update(cx, |view, _| view.take_storage_search());
+                if this.turn_in_flight() {
+                    this.complete_history_requested = true;
+                } else {
+                    this.history_unloaded = true;
+                    this.reload_history(cx);
+                }
+            },
+        );
+        let draft_state = composer_draft::State::new(store.clone(), summary.id);
+        cx.on_release(|this, cx| {
+            let writer = this.composer_draft.writer.clone();
+            if writer.pending() {
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = composer_draft::flush(&writer);
+                    })
+                    .detach();
+            }
+        })
+        .detach();
+        let draft_quit = cx.on_app_quit(|this, cx| {
+            this.capture_composer(cx);
+            let writer = this.composer_draft.writer.clone();
+            cx.background_executor().spawn(async move {
+                let _ = composer_draft::flush(&writer);
+            })
+        });
+        let mut conversation = Self {
+            store,
+            submission_generation: 0,
+            settings_write: None,
+            bot_ui: bot::ChatState::default(),
+            transcript,
+            input,
+            completion: Some(completion),
+            _completion_event: completion_event,
+            _command_removal: command_removal,
+            _draft_observation: draft_observation,
+            composer_draft: draft_state,
+            _draft_quit: draft_quit,
+            _input_focus: None,
+            draft_has_value: false,
+            input_ready: false,
+            turn_access: None,
+            attachments: Vec::new(),
+            pending_attachments: Vec::new(),
+            attaching: false,
+            file_drag: false,
+            attachment_error: None,
+            unconfirmed_submission: None,
+            reviewing_submission: false,
+            submission_recovery_epoch: 0,
+            status: "Loading conversation…".into(),
+            sign_in: None,
+            loaded: false,
+            history_unloaded: false,
+            history_partial: false,
+            allow_storage_paging: false,
+            complete_history_requested: false,
+            _history_events: history_events,
+            loaded_history_revision: None,
+            pending_search: None,
+            history_read: Default::default(),
+            turn_state: TurnState::Idle,
+            notification_cancelled: false,
+            draft_hint: false,
+            model: std::env::var(format!(
+                "VORKSPACE_{}_MODEL",
+                summary.provider.to_uppercase()
+            ))
+            .ok(),
+            resolved_model: None,
+            settings: Settings {
+                access: default_access(Kind::from_id(&summary.provider), cx),
+                effort: preferred_effort(&summary.provider, cx),
+                ..Default::default()
+            },
+            classic_layout: false,
+            catalog: Default::default(),
+            catalog_epoch: 0,
+            approvals: Default::default(),
+            approval_ui: Default::default(),
+            questions: Default::default(),
+            controls: None,
+            context: None,
+            context_hovered: false,
+            menu: None,
+            add_anchor: AnchorSlot::default(),
+            model_anchor: AnchorSlot::default(),
+            access_anchor: AnchorSlot::default(),
+            context_anchor: AnchorSlot::default(),
+            compact_anchor: AnchorSlot::default(),
+            compact_focus: cx.focus_handle(),
+            composer_anchor: AnchorSlot::default(),
+            composer_motion: ComposerMotion::default(),
+            narrow: false,
+            short: false,
+            beside_pane: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            _submission: submission,
+            response_events: None,
+            response_menu: None,
+            response_request: None,
+            summary,
+        };
+        conversation.load_composer(cx);
+        conversation
+    }
+    pub(crate) fn reveal_search(&mut self, row: usize, query: String, cx: &mut Context<Self>) {
+        if !self.loaded || self.history_unloaded {
+            self.pending_search = Some((row, query));
+            self.load(cx);
+            return;
+        }
+        self.transcript.update(cx, |view, cx| {
+            if self.history_partial {
+                view.reveal_storage_search(row, &query, cx);
+            } else {
+                view.reveal_search(row, &query, cx);
+            }
+        });
+    }
+}
+
+impl EventEmitter<SessionChanged> for Conversation {}
+impl EventEmitter<Transfer> for Conversation {}
+
+/// The access mode the last composer pick left as the default for new chats.
+pub(crate) fn default_access(provider: Kind, cx: &vorkui::App) -> AccessMode {
+    cx.try_global::<vorkspace_ui::preferences::Preferences>()
+        .and_then(|prefs| prefs.default_access.as_deref())
+        .map(AccessMode::from_id)
+        .unwrap_or_default()
+        .for_provider(provider)
+}
+pub(crate) fn remember_access(mode: AccessMode, cx: &mut vorkui::App) {
+    crate::preference_writes::remember(cx, |prefs| {
+        prefs.default_access = Some(mode.id().into());
+    });
+}
+pub(crate) fn preferred_effort(provider: &str, cx: &vorkui::App) -> Option<String> {
+    cx.try_global::<vorkspace_ui::preferences::Preferences>()
+        .and_then(|prefs| prefs.provider_efforts.get(provider).cloned())
+}
+pub(crate) fn effort_name(value: &str) -> String {
+    match value {
+        "default" => "Default",
+        "none" => "None",
+        "off" => "Off",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra high",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "ultracode" => "Ultracode",
+        "ultrathink" => "Ultrathink",
+        other => other,
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod composer_motion_tests;
+impl Render for Conversation {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self._input_focus.is_none() {
+            let focus = self.input.focus_handle(cx);
+            self._input_focus = Some([
+                cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+                cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
+            ]);
+        }
+        if self.response_events.is_none() {
+            self.response_events = Some(cx.subscribe_in(
+                &self.transcript,
+                window,
+                |this, _, request: &ResponseRequest, window, cx| {
+                    this.response_request(request, window, cx)
+                },
+            ));
+        }
+        if self.settings.bot.is_some() {
+            return self.render_bot(window, cx);
+        }
+        if !self.summary.has_messages {
+            return self.empty(window, cx);
+        }
+        self.attachment_drop_target("session-chat", cx)
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .when_some(self.response_menu.as_ref(), |d, menu| {
+                let panel =
+                    menu_popover(&menu.menu, Anchor::Slot(menu.anchor.clone()), cx).side(Side::Top);
+                d.child(
+                    menu.regions
+                        .iter()
+                        .fold(panel, |panel, region| panel.ignore(region.clone())),
+                )
+            })
+            .child(
+                div().flex_1().min_h_0().child(
+                    self.transcript
+                        .clone()
+                        .cached(StyleRefinement::default().size_full()),
+                ),
+            )
+            .child(
+                // A column, as in a Bot chat, so the shared column's auto
+                // margins centre it.
+                div().flex_shrink_0().w_full().flex().flex_col().child(
+                    composer_column()
+                        .when_some(
+                            self.questions.front().filter(|_| self.can_answer()),
+                            |d, (card, _)| d.child(card.clone()),
+                        )
+                        .child(self.composer_motion.clone().wrap(self.composer(window, cx))),
+                ),
+            )
+            .into_any()
+    }
+}
+
+// The composer's `h-6.5` toolbar pills share `bg-selection` and its hover.
+fn tool_pill(id: &'static str, label: &'static str) -> vorkui::Div {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .group(id)
+        .cursor(CursorStyle::Arrow)
+        .relative()
+        .flex_shrink_0()
+        .h(px(26.))
+        .px(px(6.))
+        .rounded(px(radius::CONTROL))
+        .flex()
+        .items_center()
+        .gap_1()
+        .bg(content(0.1))
+        .text_color(content(1.))
+        .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.15)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+/// The column a composer sits in, shared by sessions and Bots.
+pub(super) fn composer_column() -> vorkui::Div {
+    div()
+        .w_full()
+        .max_w(px(COMPOSER_COLUMN))
+        .mx_auto()
+        .px(px(10.))
+        .pb(px(6.))
+        .flex()
+        .flex_col()
+}
+/// BotComposer's quiet control under the box: plain until hovered or open.
+pub(super) fn quiet_control(id: impl Into<vorkui::ElementId>, open: bool) -> vorkui::Div {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .cursor(CursorStyle::Arrow)
+        .flex_shrink_0()
+        .h(px(26.))
+        .min_w_0()
+        .px_1p5()
+        .gap_1p5()
+        .rounded(px(radius::CONTROL))
+        .flex()
+        .items_center()
+        .text_size(px(12.))
+        .text_color(content(if open { 1. } else { 0.55 }))
+        .when(open, |d| d.bg(content(0.08)))
+        .hover(|s| {
+            s.bg(vorkspace_ui::fluid::hover(0.08))
+                .text_color(content(1.))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+#[cfg(test)]
+mod menu_tests;

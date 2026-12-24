@@ -40,7 +40,6 @@ body:
       options:
         - Claude Code
         - Codex
-        - Pi
         - omp
         - Multiple / not sure
     validations:

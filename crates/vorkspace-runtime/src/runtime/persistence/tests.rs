@@ -1,5 +1,4 @@
 use super::*;
-use vorkspace_core::follow_up::{Message, State};
 
 #[test]
 fn an_ordinary_context_flush_preserves_an_independently_replaced_thread() {
@@ -20,7 +19,7 @@ fn an_ordinary_context_flush_preserves_an_independently_replaced_thread() {
             let database = Arc::new(Mutex::new(owner));
             let now = Instant::now();
             let mut pending = PendingSave::new(now);
-            pending.own_context("codex", vorkspace_core::accounts::DEFAULT, source_thread);
+            let mut source = locked(&database).unwrap().test_source(id).unwrap();
             let current = vorkspace_core::context::Usage {
                 used: 8000,
                 window: Some(10000),
@@ -33,49 +32,59 @@ fn an_ordinary_context_flush_preserves_an_independently_replaced_thread() {
             peer.save_context_usage(id, &current).unwrap();
             pending.context_changed();
             pending
-                .flush(&database, id, &Transcript::default(), &stale, now)
+                .flush(&database, &source, &Transcript::default(), &stale, now)
                 .unwrap();
             assert_eq!(peer.context_usage(id).unwrap(), Some(current));
 
-            pending.own_context_thread(Some("superseded-observation"));
+            source.provider_id = Some("superseded-observation".into());
             pending.context_changed();
             pending
-                .flush(&database, id, &Transcript::default(), &stale, now)
+                .flush(&database, &source, &Transcript::default(), &stale, now)
                 .unwrap();
             assert_eq!(peer.context_usage(id).unwrap(), Some(current));
 
             peer.provider_id(id, "current-observation").unwrap();
-            pending.own_context_thread(Some("current-observation"));
+            source.provider_id = Some("current-observation".into());
             pending.context_changed();
             pending
-                .flush(&database, id, &Transcript::default(), &stale, now)
+                .flush(&database, &source, &Transcript::default(), &stale, now)
                 .unwrap();
             assert_eq!(peer.context_usage(id).unwrap(), Some(stale));
         }
     }
 }
 
-fn conversation() -> (Database, i64, Transcript) {
-    let mut store = Store::test(std::path::Path::new(":memory:")).unwrap();
+fn conversation() -> (
+    Database,
+    i64,
+    Transcript,
+    vorkspace_core::store::TurnHistory,
+) {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let session = store.create("codex", "/project").unwrap();
     let mut transcript = Transcript::default();
     transcript.begin("user");
     transcript.append("Prompt");
     transcript.begin("assistant");
-    store.write_rows(session.id, 0, &transcript.rows).unwrap();
-    (Arc::new(Mutex::new(store)), session.id, transcript)
+    let mut writer = store.start_turn_history(session.id).unwrap();
+    store
+        .write_turn_rows(session.id, 0, &transcript.rows, None, &mut writer)
+        .unwrap();
+    (Arc::new(Mutex::new(store)), session.id, transcript, writer)
 }
 
 #[test]
 fn token_batches_coalesce_but_final_stop_flush_preserves_all_pending_rows() {
-    let (store, id, mut transcript) = conversation();
+    let (store, id, mut transcript, writer) = conversation();
     let now = Instant::now();
     let mut pending = PendingSave::new(now);
+    pending.writer = Some(writer);
+    let source = locked(&store).unwrap().test_source(id).unwrap();
     for text in ["One ", "two ", "three"] {
         pending.changed(transcript.append(text));
     }
     assert!(!pending.due(false, now + Duration::from_millis(200)));
-    assert!(pending.due(false, now + SHARED_SAVE_INTERVAL));
+    assert!(pending.due(false, now + SAVE_INTERVAL));
     assert!(
         locked(&store).unwrap().load(id).unwrap().rows[1]
             .text
@@ -85,7 +94,7 @@ fn token_batches_coalesce_but_final_stop_flush_preserves_all_pending_rows() {
     transcript.append("Stopped");
     pending.changed(stopped);
     pending
-        .flush(&store, id, &transcript, &Default::default(), now)
+        .flush(&store, &source, &transcript, &Default::default(), now)
         .unwrap();
     assert_eq!(
         locked(&store).unwrap().load(id).unwrap().rows,
@@ -95,56 +104,55 @@ fn token_batches_coalesce_but_final_stop_flush_preserves_all_pending_rows() {
 }
 
 #[test]
-fn accepted_queue_message_flushes_prior_tokens_and_its_receipt_atomically() {
-    let (store, id, mut transcript) = conversation();
-    locked(&store)
-        .unwrap()
-        .save_follow_ups(
-            id,
-            &State {
-                revision: 1,
-                messages: vec![Message {
-                    id: "queued".into(),
-                    text: "Next".into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-        )
-        .unwrap();
+fn accepted_live_message_flushes_prior_tokens_and_its_receipt_atomically() {
+    let (store, id, mut transcript, writer) = conversation();
     let now = Instant::now();
     let mut pending = PendingSave::new(now);
+    pending.writer = Some(writer);
     pending.changed(transcript.append("Still streaming"));
     let from = transcript.begin("user");
     transcript.append("Next");
+    let input = locked(&store).unwrap().test_live_input(id, "live");
     pending
-        .accept(&store, id, from, &transcript, "queued", now)
+        .accept(
+            &store,
+            id,
+            from,
+            &transcript,
+            vorkspace_core::store::Prompt::LiveInput {
+                input: &input,
+                receipt: None,
+            },
+            now,
+        )
         .unwrap();
     let store = locked(&store).unwrap();
     assert_eq!(store.load(id).unwrap().rows, transcript.rows);
-    assert!(store.follow_ups(id).unwrap().messages.is_empty());
-    assert_eq!(
-        store
-            .setting(&format!("bot-delivered:{id}:queued"))
-            .unwrap(),
-        Some("1".into())
-    );
+    let (delivery, _) = store
+        .local_submission_by_message(id, "live")
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivery.outcome.as_deref(), Some("completed"));
 }
 
 #[test]
 fn settled_turn_receipt_persists_without_a_view_and_keeps_newer_picker_settings() {
-    let (store, id, transcript) = conversation();
-    let mut settings = locked(&store).unwrap().agent_settings(id).unwrap().unwrap();
+    let (store, id, transcript, _) = conversation();
+    let mut settings = locked(&store)
+        .unwrap()
+        .agent_preferences(id)
+        .unwrap()
+        .unwrap();
     settings.revision = 42;
     settings.model = Some("next-turn-model".into());
     locked(&store)
         .unwrap()
-        .save_agent_settings(id, &settings)
+        .save_agent_preferences(id, &settings)
         .unwrap();
     let started_at = transcript.rows[0].sent_at.unwrap();
     locked(&store)
         .unwrap()
-        .save_turn_info(
+        .seed_turn(
             id,
             1,
             vorkspace_core::agent::TurnInfo {
@@ -153,38 +161,38 @@ fn settled_turn_receipt_persists_without_a_view_and_keeps_newer_picker_settings(
                 model_id: Some("turn-model".into()),
                 provider_turn_id: Some("turn-id".into()),
                 started_at: Some(started_at),
-                duration_ms: 9000,
-                duration_known: true,
+                duration_ms: Some(9000),
                 completed_at: Some(started_at + 9000),
                 metrics: Some(vorkspace_core::agent::TurnMetrics {
                     output_tokens: 5,
                     ..Default::default()
                 }),
             },
-            None,
         )
         .unwrap();
     let store = locked(&store).unwrap();
-    let saved = store.agent_settings(id).unwrap().unwrap();
+    let turns = store.turn_receipts(id).unwrap();
+    let saved = store.agent_preferences(id).unwrap().unwrap();
     assert_eq!(saved.revision, 42);
     assert_eq!(saved.model.as_deref(), Some("next-turn-model"));
-    assert_eq!(saved.turns[&1].model, "Turn Model");
-    assert_eq!(saved.turns[&1].duration_ms, 9000);
-    assert_eq!(saved.turns[&1].provider_turn_id.as_deref(), Some("turn-id"));
+    assert_eq!(turns[&1].model, "Turn Model");
+    assert_eq!(turns[&1].duration_ms, Some(9000));
+    assert_eq!(turns[&1].provider_turn_id.as_deref(), Some("turn-id"));
     assert_eq!(store.load(id).unwrap().rows, transcript.rows);
 }
 
 #[test]
-fn cancelled_initial_delivery_replays_accepted_rows_in_the_final_update() {
-    let (store, id, history) = conversation();
+fn stop_before_dispatch_preserves_the_input_and_earlier_transcript() {
+    let (store, id, history, _) = conversation();
     let summary = locked(&store).unwrap().sessions().unwrap().pop().unwrap();
     let (tx, rx) = async_channel::bounded(8);
     let (_control, controls) = std::sync::mpsc::channel();
     run_turn_using(
         TurnInput {
-            composer_origin: None,
+            compact: false,
+            message_id: "next".into(),
             summary,
-            prompt: "Accepted before stopping".into(),
+            prompt: "Still pending".into(),
             settings: Settings::default(),
         },
         controls,
@@ -196,298 +204,15 @@ fn cancelled_initial_delivery_replays_accepted_rows_in_the_final_update() {
     let result = rx.try_recv().unwrap();
     assert!(result.finished());
     assert_eq!(result.status, "Ready");
-    let TranscriptPatch::Tail { start, rows } = result.transcript else {
-        panic!("the final update must replay the accepted tail");
-    };
-    assert_eq!(start, history.rows.len());
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].text, "Accepted before stopping");
-    assert_eq!(rows[1].role, "assistant");
-    let mut visible = history.rows;
-    visible.extend(rows);
-    assert_eq!(visible, locked(&store).unwrap().load(id).unwrap().rows);
+    assert!(matches!(result.transcript, TranscriptPatch::Unchanged));
+    let owner = locked(&store).unwrap();
+    assert_eq!(history.rows, owner.load(id).unwrap().rows);
+    assert!(owner.local_submissions(id).unwrap().is_empty());
     assert!(rx.try_recv().is_err());
 }
 
 #[test]
-fn rejected_preflight_preserves_existing_history_without_a_provider_launch() {
-    let (store, id, transcript) = conversation();
-    let summary = locked(&store).unwrap().sessions().unwrap().pop().unwrap();
-    let (tx, rx) = async_channel::bounded(2);
-    let (_control, controls) = std::sync::mpsc::channel();
-    run_turn(
-        TurnInput {
-            summary,
-            prompt: "Unsent".into(),
-            settings: Settings {
-                worktree_removed: true,
-                bot_message_id: Some("not-accepted".into()),
-                ..Default::default()
-            },
-            composer_origin: None,
-        },
-        controls,
-        store.clone(),
-        Arc::new(AtomicBool::new(false)),
-        tx,
-    );
-    let result = rx.try_recv().unwrap();
-    assert!(result.finished());
-    assert!(result.status.contains("worktree"));
-    assert!(matches!(result.transcript, TranscriptPatch::Unchanged));
-    assert!(
-        result.delivered.is_none(),
-        "Rejected messages must stay queued"
-    );
-    assert_eq!(
-        locked(&store).unwrap().load(id).unwrap().rows,
-        transcript.rows
-    );
-}
-
-#[test]
-fn worktree_creation_follows_message_acceptance_and_reports_the_checkout_in_the_final_update() {
-    let root = std::env::temp_dir().join(format!(
-        "vorkspace-optimistic-worktree-{}",
-        vorkspace_core::bot::new_id()
-    ));
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    for args in [
-        vec!["init", "-q"],
-        vec![
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "Initial",
-        ],
-    ] {
-        let result = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-    }
-    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
-    let summary = store.create("codex", repo.to_str().unwrap()).unwrap();
-    let id = summary.id;
-    let store = Arc::new(Mutex::new(store));
-    let (tx, rx) = async_channel::bounded(8);
-    let (_control, controls) = std::sync::mpsc::channel();
-    run_turn_using(
-        TurnInput {
-            composer_origin: None,
-            summary,
-            prompt: "Create the checkout".into(),
-            settings: Settings {
-                new_worktree: true,
-                ..Default::default()
-            },
-        },
-        controls,
-        store.clone(),
-        Arc::new(AtomicBool::new(false)),
-        tx,
-        |_| None, // No real CLI lookup or launch, even if cancellation regresses.
-    );
-    let first = rx.try_recv().unwrap();
-    assert!(!first.finished());
-    assert_eq!(first.status, "Creating worktree…");
-    assert_eq!(first.transcript.rows()[0].text, "Create the checkout");
-    assert!(first.worktree_cwd.is_none());
-    let created = rx.try_recv().unwrap();
-    let cwd = created.worktree_cwd.unwrap();
-    assert!(std::path::Path::new(&cwd).is_dir());
-    let finished = rx.try_recv().unwrap();
-    assert!(finished.finished());
-    assert_eq!(finished.worktree_cwd.as_deref(), Some(cwd.as_str()));
-    let store = locked(&store).unwrap();
-    let settings = store.agent_settings(id).unwrap().unwrap();
-    assert!(!settings.new_worktree);
-    assert_eq!(settings.worktree_cwd.as_deref(), Some(cwd.as_str()));
-    let rows = store.load(id).unwrap().rows;
-    assert_eq!(
-        rows.iter()
-            .filter(|row| row.first && row.is_prompt())
-            .count(),
-        1
-    );
-    assert_eq!(rows[0].text, "Create the checkout");
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-/// Setup commands are process-wide, so plain `cargo test` threads take turns here.
-static SETUP_COMMANDS: Mutex<()> = Mutex::new(());
-
-/// One turn in a new worktree, with no provider CLI to reach.
-fn first_turn_with_setup(command: &str) -> (String, Vec<Update>, std::path::PathBuf) {
-    let _commands = SETUP_COMMANDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let root = std::env::temp_dir().join(format!(
-        "vorkspace-worktree-setup-{}",
-        vorkspace_core::bot::new_id()
-    ));
-    let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    for args in [
-        vec!["init", "-q"],
-        vec![
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "--allow-empty",
-            "-qm",
-            "Initial",
-        ],
-    ] {
-        let result = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(result.status.success());
-    }
-    let repo = repo.canonicalize().unwrap();
-    vorkspace_core::worktree_setup::configure(
-        Some(&root),
-        &std::collections::HashMap::from([(
-            repo.to_string_lossy().into_owned(),
-            command.to_owned(),
-        )]),
-    );
-    let store = Store::test(&root.join("fixture.db")).unwrap();
-    let summary = store.create("codex", repo.to_str().unwrap()).unwrap();
-    let store = Arc::new(Mutex::new(store));
-    let (tx, rx) = async_channel::bounded(8);
-    let (_control, controls) = std::sync::mpsc::channel();
-    run_turn_using(
-        TurnInput {
-            composer_origin: None,
-            summary,
-            prompt: "Create the checkout".into(),
-            settings: Settings {
-                new_worktree: true,
-                ..Default::default()
-            },
-        },
-        controls,
-        store,
-        Arc::new(AtomicBool::new(false)),
-        tx,
-        |_| None,
-    );
-    let mut updates = Vec::new();
-    while let Ok(update) = rx.try_recv() {
-        updates.push(update);
-    }
-    let cwd = updates.iter().find_map(|u| u.worktree_cwd.clone()).unwrap();
-    (cwd, updates, repo)
-}
-fn tidy(repo: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(vorkspace_core::worktree_management::default_root(repo));
-    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
-}
-
-#[test]
-fn the_first_turn_in_a_new_worktree_runs_its_setup() {
-    let (cwd, updates, repo) = first_turn_with_setup("touch prepared");
-    assert!(updates.iter().any(|u| u.status == "Preparing worktree…"));
-    assert!(std::path::Path::new(&cwd).join("prepared").exists());
-    assert!(!vorkspace_core::worktree_setup::is_due(
-        repo.parent().unwrap(),
-        std::path::Path::new(&cwd)
-    ));
-    tidy(&repo);
-}
-
-#[test]
-fn a_setup_failure_outlives_a_turn_that_never_reached_the_agent() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let (cwd, _, repo) = first_turn_with_setup("echo no network >&2; exit 3");
-    let cwd = std::path::Path::new(&cwd);
-    assert!(vorkspace_core::worktree_setup::is_due(
-        repo.parent().unwrap(),
-        cwd
-    ));
-
-    let binary = repo.join("mock-provider");
-    std::fs::write(&binary, r#"#!/usr/bin/env python3
-import json, sys
-for line in sys.stdin:
-    value = json.loads(line)
-    if value.get('id') == 1:
-        print(json.dumps({'id': 1, 'result': {}}), flush=True)
-    elif value.get('id') == 2:
-        print(json.dumps({'id': 2, 'result': {'thread': {'id': 'setup-notice-test'}}}), flush=True)
-    elif value.get('id') == 3:
-        assert value['method'] == 'turn/start'
-        assert 'Worktree setup failed: no network' in value['params']['input'][0]['text']
-        print(json.dumps({'method': 'turn/completed', 'params': {'turn': {'status': 'completed'}}}), flush=True)
-        break
-"#).unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let turn = |attachments| {
-        let store = Store::test(&repo.parent().unwrap().join("fixture.db")).unwrap();
-        let summary = store.create("codex", repo.to_str().unwrap()).unwrap();
-        let (tx, rx) = async_channel::unbounded();
-        let (_control, controls) = std::sync::mpsc::channel();
-        run_turn_using(
-            TurnInput {
-                composer_origin: None,
-                summary,
-                prompt: "Continue in this worktree".into(),
-                settings: Settings {
-                    worktree_cwd: Some(cwd.to_str().unwrap().into()),
-                    text_only: true,
-                    attachments,
-                    ..Default::default()
-                },
-            },
-            controls,
-            Arc::new(Mutex::new(store)),
-            Arc::new(AtomicBool::new(false)),
-            tx,
-            |_| Some(binary.clone()),
-        );
-        loop {
-            let update = rx.try_recv().unwrap();
-            if update.finished() {
-                break update.status;
-            }
-        }
-    };
-
-    let status = turn(vec![repo.join("removed-attachment.txt")]);
-    assert!(status.contains("removed-attachment.txt"), "{status}");
-    assert!(vorkspace_core::worktree_setup::is_due(
-        repo.parent().unwrap(),
-        cwd
-    ));
-
-    assert_eq!(turn(vec![]), "Ready");
-    assert!(!vorkspace_core::worktree_setup::is_due(
-        repo.parent().unwrap(),
-        cwd
-    ));
-    tidy(&repo);
-}
-
-#[test]
-fn streaming_overlap_publishes_a_durable_recovery_instead_of_stale_offsets() {
+fn streaming_overlap_preserves_both_writes_the_draft_and_provider_session() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
@@ -504,7 +229,7 @@ fn streaming_overlap_publishes_a_durable_recovery_instead_of_stale_offsets() {
     let store = Arc::new(Mutex::new(store));
     let binary = dir.path().join("provider");
     std::fs::write(&binary, r#"#!/usr/bin/env python3
-import json, sys
+import json, sys, pathlib, time
 def send(value):
     print(json.dumps(value), flush=True)
 for line in sys.stdin:
@@ -514,67 +239,79 @@ for line in sys.stdin:
     elif value.get('id') == 2:
         send({'id': 2, 'result': {'thread': {'id': 'fixture-thread'}}})
     elif value.get('id') == 3:
+        send({'id': 3, 'result': {'turn': {'id': 'active-turn'}}})
+        for _ in range(500):
+            if pathlib.Path("release").exists(): break
+            time.sleep(.01)
+        else: raise TimeoutError("competing write did not finish")
         send({'method': 'item/agentMessage/delta', 'params': {'itemId': 'answer', 'delta': 'Competing model output'}})
         send({'method': 'turn/completed', 'params': {'turn': {'status': 'completed'}}})
 "#).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let draft = serde_json::json!({"cwd":"/project","text":"Unsent successor","attachments":[],"mcpTags":[],"selectionStart":0,"selectionEnd":0});
+    let draft = serde_json::json!({"cwd":"/project","text":"Unsent successor","attachments":[],"selectionStart":0,"selectionEnd":0});
     let (tx, rx) = async_channel::unbounded();
     let (_control, controls) = std::sync::mpsc::channel();
-    run_turn_using(
-        TurnInput {
-            composer_origin: None,
-            summary,
-            prompt: "The competing prompt".into(),
-            settings: Settings::default(),
-        },
-        controls,
-        store.clone(),
-        Arc::new(AtomicBool::new(false)),
-        tx,
-        |_| {
-            // Binary resolution runs after admission and before provider I/O.
-            let mut other = Store::open_vorkspace(&path).unwrap();
-            let mut winner = other.load(id).unwrap();
-            let from = winner.append("Durable other version");
-            other.write_rows(id, from, &winner.rows[from..]).unwrap();
-            other.save_composer_draft(id, 0, &draft).unwrap();
-            // A view can observe the winner without renewing the stale worker.
-            assert_eq!(locked(&store).unwrap().load(id).unwrap().rows, winner.rows);
-            Some(binary)
-        },
-    );
+    std::thread::scope(|scope| {
+        let worker_store = store.clone();
+        scope.spawn(move || {
+            run_turn_using(
+                TurnInput {
+                    compact: false,
+                    message_id: vorkspace_core::session::new_id(),
+                    summary,
+                    prompt: "The competing prompt".into(),
+                    settings: Settings::default(),
+                },
+                controls,
+                worker_store,
+                Arc::new(AtomicBool::new(false)),
+                tx,
+                |_| Some(binary),
+            )
+        });
+        let admitted = rx.recv_blocking().unwrap();
+        assert_eq!(admitted.transcript.rows()[0].text, "The competing prompt");
+        let mut other = Store::open_vorkspace(&path).unwrap();
+        let mut winner = other.load(id).unwrap();
+        let from = winner.append("Durable other version");
+        other.write_rows(id, from, &winner.rows[from..]).unwrap();
+        other.save_composer_draft(id, "other", &draft).unwrap();
+        // A view can observe the winner without renewing the stale worker.
+        assert_eq!(locked(&store).unwrap().load(id).unwrap().rows, winner.rows);
+        std::fs::write(dir.path().join("release"), "").unwrap();
+    });
     let finished = std::iter::from_fn(|| rx.try_recv().ok())
         .find(|update| update.finished())
         .unwrap();
+    let settlement = finished.settlement().unwrap();
+    assert!(settlement.refresh_history);
     assert_eq!(
-        finished.settlement().unwrap().history_recovery,
-        Some(HistoryRecovery::Saved),
+        settlement.outcome,
+        TurnOutcome::Completed,
         "{}",
         finished.status
     );
-    assert!(matches!(finished.transcript, TranscriptPatch::Unchanged));
     let reopened = Store::read_vorkspace(&path).unwrap();
     let saved = reopened.load(id).unwrap();
-    assert!(
-        saved
-            .rows
-            .iter()
-            .any(|row| row.text == "Durable other version")
-    );
-    assert!(
-        !saved
-            .rows
-            .iter()
-            .any(|row| row.text == "Competing model output")
-    );
-    let recovery = reopened.recovered_turns(id).unwrap();
-    assert_eq!(recovery.len(), 1);
-    let rows = reopened
-        .read_recovered_turn(id, &recovery[0].id)
-        .unwrap()
-        .unwrap();
-    assert!(rows.iter().any(|row| row.text == "The competing prompt"));
-    assert!(rows.iter().any(|row| row.text == "Competing model output"));
+    for text in [
+        "The competing prompt",
+        "Durable other version",
+        "Competing model output",
+    ] {
+        assert_eq!(
+            saved.rows.iter().filter(|row| row.text == text).count(),
+            1,
+            "{text}"
+        );
+    }
     assert_eq!(reopened.composer_draft(id).unwrap().unwrap().payload, draft);
+    assert_eq!(
+        reopened
+            .session(id)
+            .unwrap()
+            .unwrap()
+            .provider_id
+            .as_deref(),
+        Some("fixture-thread")
+    );
 }

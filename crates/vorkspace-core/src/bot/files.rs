@@ -4,17 +4,12 @@
 //!
 //! ```text
 //! <app data>/bots/
-//! ├── index.json            from when each project had its own Bot:
-//! │                         folder id → the project keys it answered for
 //! └── <bot id>/
 //!     ├── SOUL.md           who it is; edited by the user or at their request
 //!     ├── MEMORY.md         what it has learned; checked before every turn
 //!     ├── habits.json       what it does on its own, on a schedule
 //!     └── memory/           topic notes read on demand, and archive.md
 //! ```
-//!
-//! A Bot is not tied to a project, so its folder is named by its own id. One
-//! that was a project's Bot can still use its indexed project owner in place.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,8 +17,6 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Original project-to-owner identities remain authoritative in place.
-const INDEX_FILE: &str = "index.json";
 const SOUL_FILE: &str = "SOUL.md";
 const MEMORY_FILE: &str = "MEMORY.md";
 const MEMORY_DIR: &str = "memory";
@@ -34,19 +27,6 @@ const FILE_MAX: usize = 256 * 1024;
 pub(crate) const CONFLICT: &str = "conflict";
 
 static FILES_LOCK: Mutex<()> = Mutex::new(());
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct AgentIndex {
-    #[serde(default)]
-    agents: Vec<AgentEntry>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct AgentEntry {
-    id: String,
-    /// Project keys (normalized paths) its project's Bot answered for.
-    projects: Vec<String>,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,12 +42,11 @@ pub struct AgentFile {
 pub struct AgentFiles {
     pub id: String,
     pub dir: String,
-    /// Absent until the app seeds it; the seed needs the user's old settings.
+    /// Absent until the Bot's setup seeds it.
     pub soul: Option<String>,
     pub soul_hash: String,
     pub memory: String,
     pub memory_hash: String,
-    pub memory_path: String,
     /// Topic notes under memory/, by name without `.md`; not the archive.
     pub topics: Vec<String>,
 }
@@ -137,58 +116,23 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn read_index(root: &Path) -> Result<AgentIndex, String> {
-    match std::fs::read_to_string(root.join(INDEX_FILE)) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| format!("Cannot read existing Bot owner index: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentIndex::default()),
-        Err(e) => Err(format!("Cannot read existing Bot owner index: {e}")),
-    }
-}
-
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-/// An owner directory with any file below it, so an empty folder does not
-/// replace a project-indexed owner.
-fn has_owner_records(path: &Path, depth: u8) -> bool {
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
-        return false;
-    }
-    std::fs::read_dir(path).ok().is_some_and(|entries| {
-        entries.flatten().any(|entry| {
-            entry.file_type().map_or(true, |kind| {
-                !kind.is_dir() || depth == 0 || has_owner_records(&entry.path(), depth - 1)
-            })
-        })
-    })
-}
-
-/// The Bot's folder, created with an empty memory on first use. A Bot that
-/// was a project's own keeps that project's indexed folder as its owner.
-fn agent_dir(root: &Path, bot: &str, legacy_project: Option<&str>) -> Result<PathBuf, String> {
+/// The Bot's ID is its file owner, independent of its projects.
+fn agent_dir(root: &Path, bot: &str) -> Result<PathBuf, String> {
     if !valid_id(bot) {
         return Err("Not a Bot id".into());
     }
-    let mut dir = root.join(bot);
-    if !has_owner_records(&dir, 4) {
-        if let Some(project) = legacy_project.filter(|project| !project.trim().is_empty()) {
-            if let Some(owner) = read_index(root)?.agents.iter().find(|entry| {
-                valid_id(&entry.id) && entry.projects.iter().any(|key| key == project)
-            }) {
-                let indexed = root.join(&owner.id);
-                if std::fs::symlink_metadata(&indexed)
-                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-                {
-                    dir = indexed;
-                }
-            }
-        }
-    }
+    Ok(root.join(bot))
+}
+
+fn prepare_dir(root: &Path, bot: &str) -> Result<PathBuf, String> {
+    let dir = agent_dir(root, bot)?;
     std::fs::create_dir_all(dir.join(MEMORY_DIR)).map_err(|e| format!("{}: {e}", dir.display()))?;
     let memory = dir.join(MEMORY_FILE);
     if !memory.exists() {
@@ -197,32 +141,25 @@ fn agent_dir(root: &Path, bot: &str, legacy_project: Option<&str>) -> Result<Pat
     Ok(dir)
 }
 
-pub fn load(root: &Path, bot: &str, legacy_project: Option<&str>) -> Result<AgentFiles, String> {
+pub fn load(root: &Path, bot: &str) -> Result<AgentFiles, String> {
     let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
-    let dir = agent_dir(root, bot, legacy_project)?;
+    let dir = prepare_dir(root, bot)?;
     let soul = read_optional(&dir.join(SOUL_FILE))?;
-    let memory_path = dir.join(MEMORY_FILE);
-    let memory = read_optional(&memory_path)?.unwrap_or_default();
+    let memory = read_optional(&dir.join(MEMORY_FILE))?.unwrap_or_default();
     Ok(AgentFiles {
         id: bot.to_string(),
         soul_hash: content_hash(soul.as_deref().unwrap_or("")),
         soul,
         memory_hash: content_hash(&memory),
         memory,
-        memory_path: memory_path.to_string_lossy().into_owned(),
         topics: topics(&dir),
         dir: dir.to_string_lossy().into_owned(),
     })
 }
 
-pub fn read(
-    root: &Path,
-    bot: &str,
-    legacy_project: Option<&str>,
-    relative: &str,
-) -> Result<AgentFile, String> {
+pub fn read(root: &Path, bot: &str, relative: &str) -> Result<AgentFile, String> {
     let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
-    let dir = agent_dir(root, bot, legacy_project)?;
+    let dir = agent_dir(root, bot)?;
     let text = read_optional(&resolve_file(&dir, relative)?)?;
     Ok(AgentFile {
         hash: content_hash(text.as_deref().unwrap_or("")),
@@ -235,7 +172,6 @@ pub fn read(
 pub fn save(
     root: &Path,
     bot: &str,
-    legacy_project: Option<&str>,
     relative: &str,
     text: &str,
     expected_hash: Option<&str>,
@@ -244,7 +180,7 @@ pub fn save(
         return Err(format!("{relative} is too large"));
     }
     let _guard = FILES_LOCK.lock().map_err(|e| e.to_string())?;
-    let dir = agent_dir(root, bot, legacy_project)?;
+    let dir = agent_dir(root, bot)?;
     let path = resolve_file(&dir, relative)?;
     if let Some(expected) = expected_hash {
         let current = read_optional(&path)?.unwrap_or_default();
@@ -252,6 +188,7 @@ pub fn save(
             return Err(CONFLICT.into());
         }
     }
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|error| error.to_string())?;
     write_atomic(&path, text)?;
     Ok(content_hash(text))
 }

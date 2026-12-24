@@ -3,40 +3,17 @@ use serde_json::Value;
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let fields = match action {
         "models.list" | "soul.read" | "habits.list" | "bots.list" => "",
-        "bots.read" => "bot before limit maxChars",
-        "bots.historyStatus" => "bot",
-        "bots.recoverHistory" => "bot expectedHistory confirmStopped",
-        "bots.send" => "to message expectReply",
-        "bots.configure" => "compactionMode",
-        "sessions.list" | "folders.list" | "worktrees.list" => "project",
-        "sessions.read" => "sessionId project before limit maxChars",
-        "sessions.start" => {
-            "prompt project harness model modelSettings runtimeMode title draft reveal workspaceMode worktreeBase worktreeCwd notifyOnComplete placement besideSessionId"
-        }
-        "sessions.send" => "sessionId prompt project notifyOnComplete",
-        "sessions.draft" => "sessionId prompt project",
-        "sessions.stop" | "sessions.archive" | "sessions.delete" => "sessionId project",
+        "bots.send" => "to message",
+        "folders.list" => "project",
         "workspace.list" => "project",
-        "workspace.open" => {
-            "project kind sessionId noteId bot document path placement targetPaneId"
-        }
+        "workspace.open" => "project kind bot document path placement targetPaneId",
         "workspace.focus" => "project paneId",
-        "workspace.close" => "project paneId confirmRunning expectedProcess",
+        "workspace.close" => "project paneId",
         "workspace.move" => "project paneId tabId targetPaneId edge",
         "workspace.detach" => "project paneId index",
         "workspace.reorder" => "project tabId index",
         "workspace.resize" => "project tabId sashPath index ratio",
-        "worktrees.create" => "branch base existing project",
-        "worktrees.remove" => "path project",
         "folders.move" => "sessionId folderId newFolderName project",
-        "notes.list" => "project limit offset",
-        "notes.read" => "project id noteId",
-        "notes.write" => "project id noteId title body tags",
-        "minions.hire" => "name role specialties project",
-        "minions.fire" => "minion",
-        "minions.retry" | "minions.discard" => "minion messageId",
-        "minions.spawn" => "prompt name role specialties project harness model",
-        "minions.list" => "",
         "artifacts.list" => "kind limit offset",
         "artifacts.read" => "id",
         "artifacts.write" => "id kind title body summary",
@@ -49,83 +26,30 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "habits.add" => "name instructions schedule",
         "habits.update" => "id name instructions schedule enabled",
         "habits.run" | "habits.remove" => "id",
-        "chat.card" => "type repo number note sessionId options name instructions schedule",
+        "chat.card" => "type options name instructions schedule",
         _ => return Err("Unknown app action. Run app help".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
         if !fields.split_whitespace().any(|f| f == key) {
             return Err(format!("{action} does not take {key}"));
         }
-        if [
-            "draft",
-            "reveal",
-            "notifyOnComplete",
-            "existing",
-            "enabled",
-            "expectReply",
-            "confirmRunning",
-            "confirmStopped",
-        ]
-        .contains(&key.as_str())
-            && !value.is_boolean()
-        {
-            return Err(format!("{key} must be true or false"));
+        match key.as_str() {
+            "enabled" if !value.is_boolean() => return Err("enabled must be true or false".into()),
+            "sessionId" => {
+                if crate::session::id(value).is_none() {
+                    return Err(format!("{key} must be a positive session number"));
+                }
+            }
+            "limit" | "offset" | "index" => {
+                if value.as_u64().is_none() {
+                    return Err(format!("{key} must be a non-negative integer"));
+                }
+            }
+            "id" | "paneId" | "tabId" | "targetPaneId" | "sashPath" | "ratio" | "schedule"
+            | "options" | "enabled" => (),
+            _ if !value.is_string() => return Err(format!("{key} must be text")),
+            _ => (),
         }
-        if ["before", "limit", "offset", "maxChars", "number", "index"].contains(&key.as_str())
-            && value.as_u64().is_none()
-        {
-            return Err(format!("{key} must be a non-negative integer"));
-        }
-        if ![
-            "draft",
-            "reveal",
-            "notifyOnComplete",
-            "existing",
-            "enabled",
-            "expectReply",
-            "confirmRunning",
-            "confirmStopped",
-            "before",
-            "limit",
-            "offset",
-            "maxChars",
-            "number",
-            "index",
-            "id",
-            "sessionId",
-            "besideSessionId",
-            "paneId",
-            "tabId",
-            "targetPaneId",
-            "sashPath",
-            "ratio",
-            "modelSettings",
-            "schedule",
-            "tags",
-            "specialties",
-            "options",
-            "members",
-            "to",
-        ]
-        .contains(&key.as_str())
-            && !value.is_string()
-        {
-            return Err(format!("{key} must be text"));
-        }
-    }
-    if input.get("runtimeMode").is_some_and(|v| {
-        !matches!(
-            v.as_str(),
-            Some("read-only" | "supervised" | "auto-accept-edits" | "auto" | "full-access")
-        )
-    }) {
-        return Err("Unknown runtimeMode".into());
-    }
-    if input
-        .get("workspaceMode")
-        .is_some_and(|v| !matches!(v.as_str(), Some("current" | "checkout" | "worktree")))
-    {
-        return Err("workspaceMode must be current or worktree".into());
     }
     if input
         .get("placement")
@@ -133,73 +57,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     {
         return Err("placement must be tab, right or down".into());
     }
-    if input.get("besideSessionId").is_some()
-        && input
-            .get("placement")
-            .and_then(Value::as_str)
-            .is_none_or(|value| value == "tab")
-    {
-        return Err("besideSessionId requires placement right or down".into());
-    }
     if action.starts_with("workspace.") {
         validate_workspace(action, input)?;
-    }
-    if action.starts_with("notes.") {
-        if input.get("id").is_some() && input.get("noteId").is_some() {
-            return Err("Use id or noteId, not both".into());
-        }
-        if action == "notes.read" && input.get("id").is_none() && input.get("noteId").is_none() {
-            return Err("Provide id or noteId".into());
-        }
-    }
-    if input.get("tags").is_some_and(|v| {
-        v.as_array().is_none_or(|a| {
-            a.len() > 32 || a.iter().any(|v| v.as_str().is_none_or(|s| s.len() > 160))
-        })
-    }) {
-        return Err("tags must be an array of up to 32 short strings".into());
-    }
-    if input.get("specialties").is_some_and(|v| {
-        v.as_array().is_none_or(|a| {
-            a.len() > 32
-                || a.iter().any(|v| {
-                    v.as_str()
-                        .is_none_or(|s| s.trim().is_empty() || s.len() > 160)
-                })
-        })
-    }) {
-        return Err("specialties must be an array of up to 32 nonempty short strings".into());
-    }
-    for key in ["members", "to"]
-        .into_iter()
-        .filter(|key| *key != "to" || action != "bots.send")
-    {
-        if input.get(key).is_some_and(|v| {
-            v.as_array().is_none_or(|a| {
-                a.len() > 32
-                    || a.iter()
-                        .any(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 160))
-            })
-        }) {
-            return Err(format!("{key} must be an array of up to 32 Bot names"));
-        }
-    }
-    if action == "bots.send" && input.get("to").is_some_and(|v| !v.is_string()) {
-        return Err("to must be a Bot name or ID".into());
-    }
-    if action == "bots.configure"
-        && !matches!(
-            input["compactionMode"].as_str(),
-            Some("sessionRollover" | "native")
-        )
-    {
-        return Err("compactionMode must be sessionRollover or native".into());
-    }
-    if action == "bots.recoverHistory"
-        && (input["confirmStopped"].as_bool() != Some(true)
-            || input["expectedHistory"].as_str().is_none_or(str::is_empty))
-    {
-        return Err("Stop or close the external CLI, then provide confirmStopped:true and expectedHistory from bots.historyStatus".into());
     }
     Ok(())
 }
@@ -231,11 +90,9 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .ok_or("Provide kind")?;
             let required = match kind {
-                "session" => Some("sessionId"),
-                "note" => Some("noteId"),
                 "bot" | "botDocument" => Some("bot"),
                 "file" => Some("path"),
-                "notes" | "automations" | "terminal" | "search" => None,
+                "search" => None,
                 _ => return Err("Unknown workspace pane kind".into()),
             };
             if let Some(key) = required {
@@ -253,9 +110,7 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
             if (placement == "tab") != input.get("targetPaneId").is_none() {
                 return Err("targetPaneId requires placement right or down, and split placement requires targetPaneId".into());
             }
-            let allowed = match kind {
-                "session" => &["sessionId"][..],
-                "note" => &["noteId"],
+            let allowed: &[&str] = match kind {
                 "bot" => &["bot"],
                 "botDocument" => &["bot", "document"],
                 "file" => &["path"],
@@ -310,16 +165,8 @@ pub fn is_read_only(action: &str) -> bool {
         action,
         "models.list"
             | "bots.list"
-            | "bots.read"
-            | "bots.historyStatus"
-            | "sessions.list"
-            | "sessions.read"
             | "workspace.list"
             | "folders.list"
-            | "notes.list"
-            | "notes.read"
-            | "minions.list"
-            | "worktrees.list"
             | "artifacts.list"
             | "artifacts.read"
             | "soul.read"
@@ -329,112 +176,27 @@ pub fn is_read_only(action: &str) -> bool {
     )
 }
 
-/// Minions may share memory, read, and take notes. They cannot start work or change the parent.
-pub fn minion_allowed(action: &str) -> bool {
-    action.starts_with("memory.")
-        || action.starts_with("notes.")
-        || matches!(
-            action,
-            "bots.list"
-                | "bots.read"
-                | "bots.send"
-                | "models.list"
-                | "soul.read"
-                | "sessions.list"
-                | "sessions.read"
-                | "workspace.list"
-                | "worktrees.list"
-                | "minions.list"
-                | "artifacts.list"
-                | "artifacts.read"
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn native_recovery_requires_explicit_confirmation_and_is_not_a_minion_action() {
-        assert!(is_read_only("bots.historyStatus"));
-        assert!(!is_read_only("bots.recoverHistory"));
-        assert!(!minion_allowed("bots.recoverHistory"));
-        assert!(validate(
-            "bots.recoverHistory",
-            &json!({"bot":"Helper","expectedHistory":"snapshot","confirmStopped":true})
-        )
-        .is_ok());
-        for input in [
-            json!({"bot":"Helper","expectedHistory":"snapshot"}),
-            json!({"bot":"Helper","expectedHistory":"snapshot","confirmStopped":false}),
-            json!({"bot":"Helper","expectedHistory":"snapshot","confirmStopped":"true"}),
-            json!({"bot":"Helper","confirmStopped":true}),
-        ] {
-            assert!(validate("bots.recoverHistory", &input).is_err());
-        }
-    }
-    #[test]
-    fn removing_a_worktree_needs_a_path_and_is_a_mutation() {
-        assert!(validate("worktrees.remove", &json!({"path":"/tree","project":"/p"})).is_ok());
-        assert!(validate("worktrees.remove", &json!({"path":"/tree","force":true})).is_err());
-        assert!(!is_read_only("worktrees.remove"));
-        assert!(is_read_only("worktrees.list"));
-    }
-    #[test]
-    fn validates_before_mutation() {
-        assert!(validate(
-            "minions.hire",
-            &json!({"name":"Scout","role":"Review","specialties":["Rust"]})
-        )
-        .is_ok());
-        assert!(validate(
-            "minions.hire",
-            &json!({"name":"Scout","role":"Review","specialties":"Rust"})
-        )
-        .is_err());
-        assert!(validate(
-            "minions.hire",
-            &json!({"name":"Scout","role":"Review","specialties":[""]})
-        )
-        .is_err());
-        assert!(validate("minions.fire", &json!({"minion":"scout"})).is_ok());
-        assert!(!is_read_only("minions.hire") && !is_read_only("minions.fire"));
-        assert!(validate(
-            "bots.send",
-            &json!({"to":"Beta","message":"Review","expectReply":true})
-        )
-        .is_ok());
+    fn peer_sends_validate_their_fields_before_admission() {
+        assert!(validate("bots.send", &json!({"to":"Beta","message":"Review"})).is_ok());
         assert!(validate("bots.send", &json!({"to":["Beta"],"message":"Review"})).is_err());
-        assert!(validate("bots.send", &json!({"to":"Beta","expectReply":"true"})).is_err());
-        assert!(
-            is_read_only("bots.read") && is_read_only("bots.list") && !is_read_only("bots.send")
-        );
-        assert!(validate("sessions.start", &json!({"prompt":"x","draft":"false"})).is_err());
-        assert!(validate("sessions.delete", &json!({"sessionId":1,"force":true})).is_err());
-        assert!(validate("sessions.start", &json!({"runtimeMode":"unsafe"})).is_err());
-        assert!(validate(
-            "sessions.start",
-            &json!({"prompt":"x","project":"/code","draft":true})
-        )
-        .is_ok());
+        assert!(is_read_only("bots.list"));
+        assert!(!is_read_only("bots.send"));
     }
-    #[test]
-    fn before_is_a_numeric_page_cursor() {
-        assert!(validate("bots.read", &json!({"bot":"b","before":3})).is_ok());
-        assert!(validate("bots.read", &json!({"bot":"b","before":"3"})).is_err());
-        assert!(validate("sessions.read", &json!({"sessionId":1,"before":"3"})).is_err());
-    }
+
     #[test]
     fn workspace_actions_validate_typed_panes_and_layout_coordinates() {
         assert!(validate("workspace.list", &json!({"project":"/p"})).is_ok());
         assert!(is_read_only("workspace.list"));
-        assert!(minion_allowed("workspace.list"));
         assert!(!is_read_only("workspace.open"));
-        assert!(!minion_allowed("workspace.close"));
         assert!(validate(
             "workspace.open",
-            &json!({"kind":"note","noteId":"x","placement":"right","targetPaneId":-4})
+            &json!({"kind":"file","path":"x","placement":"right","targetPaneId":-4})
         )
         .is_ok());
         assert!(validate(
@@ -444,12 +206,12 @@ mod tests {
         .is_ok());
         assert!(validate(
             "workspace.open",
-            &json!({"kind":"note","noteId":"key","bot":"other"})
+            &json!({"kind":"file","path":"key","bot":"other"})
         )
         .is_err());
         assert!(validate(
             "workspace.open",
-            &json!({"kind":"note","noteId":"n","placement":"down"})
+            &json!({"kind":"file","path":"n","placement":"down"})
         )
         .is_err());
         assert!(validate(
@@ -494,33 +256,6 @@ mod tests {
         assert!(validate(
             "workspace.resize",
             &json!({"tabId":1,"sashPath":[],"index":0,"ratio":1.2})
-        )
-        .is_err());
-        assert!(validate(
-            "workspace.close",
-            &json!({"paneId":-2,"confirmRunning":true})
-        )
-        .is_ok());
-        assert!(validate(
-            "workspace.close",
-            &json!({"paneId":-2,"confirmRunning":true,"expectedProcess":"vim"})
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn native_note_ids_and_legacy_ids_are_mutually_exclusive() {
-        assert!(validate("notes.read", &json!({"noteId":"native-note"})).is_ok());
-        assert!(validate("notes.read", &json!({"id":42})).is_ok());
-        assert!(validate("notes.read", &json!({})).is_err());
-        assert!(validate(
-            "notes.write",
-            &json!({"noteId":"native-note","title":"T","body":"B"})
-        )
-        .is_ok());
-        assert!(validate(
-            "notes.write",
-            &json!({"id":42,"noteId":"native-note","title":"T","body":"B"})
         )
         .is_err());
     }

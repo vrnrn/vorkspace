@@ -1,21 +1,17 @@
-# Saved data
+# Where your work lives
 
-All runs open your existing desktop database, kept in your Mac's Application Support folder, by default so your work and chats persist across restarts. If the launcher leaves out your home folder, the app finds it through your Mac account. An isolated sandbox database is used only if you pass `--dev-data`. Your settings come from the app's own settings file; conversation text and agent session IDs stay intact.
+Vorkspace keeps its chats, settings, Bots and pasted images in `~/Library/Application Support/Vorkspace Local/`. Your project files stay where you put them. Claude Code, Codex and omp keep their own conversation history and sign-in details.
 
-Use `--check-data` to check a selected database without writing to it. Unsent messages, cursor selections, attachments and MCP tags reopen from the same saved draft. Edits are saved while typing and flushed when the view closes or the app quits. If two windows edit the same draft, neither silently overwrites the other. The conflicting input stays saved separately and appears with a preview when you reopen the chat, so you can choose which version to keep. Once you choose, that banner goes away. A Bot send can keep a saved receipt until it is safely queued, so a crash does not send the same message twice. Missing attachments stay recorded so sending cannot silently drop them.
+Vorkspace opens its current data format and leaves earlier installations alone. If it asks for a fresh folder, choose a new empty one and keep the old folder with your files.
 
-Bot memories stay in the Bot's folder inside the data folder, and the app edits them there. A Bot that used to belong to a project keeps that project's folder, and an empty newer folder does not hide it.
+## Trying a build
 
-Adding a Bot opens a setup form with the name field ready to type. You must give it a name and press Create before it is saved. Cancel leaves no new Bot or chat behind. Its chosen model, permissions and soul stay saved while its chat is being prepared, including if the app closes during that preparation. Existing Bots keep their names and chats.
+Run `npm run dev -- --dev-data` to keep test chats and settings in `~/Library/Application Support/Vorkspace Local Development/`. The ordinary development command uses the desktop folder. Both use your existing CLI sign-ins.
 
-When an agent adds text, the app saves the changed part of the chat instead of copying all the old tool output again. Older chats switch to this storage when they are first saved successfully. Opening a database just to check it does not change its format.
+## Messages and scheduled work
 
-Before using this faster saving method, the app prepares the storage needed for queued messages, Bot drafts, delivery claims, local send records, notes and automations. If an unrelated database change happens, the next save checks the saved messages and continues when they match. Changes made by another writer still receive the usual protection. When the app opens, automations look up unfinished runs directly. The app also saves a record of old trigger events once so the same event cannot start another run. Very old automations kept their single trigger in a different place. The first time automations open, the app copies the whole database into a private `backups` folder next to it, checks that the copy opens, and only then updates those automations to the current format. If the copy fails, nothing is changed.
+The message box tries to remember your latest draft. You can still send if autosave fails. If a provider refuses a message, you can edit it and try again. If you start another draft while a message is sending, the earlier send cannot clear your new work. When Vorkspace cannot tell whether the provider got a message, check the conversation before sending it again. Vorkspace never repeats it automatically.
 
-Saved tool details stay intact even when the screen shows only a short preview. If a different editor changes the same conversation during a local turn, the app reloads the saved conversation in place and keeps the competing version under **Recovered versions**. Your unsent draft stays in the composer. If saving the competing version fails, you can still copy it or retry while the app is open. Each time this happens, the app also writes a short note in its `diagnostics` folder saying which saved message changed and which part of the app changed it. The note has no message text, so it's safe to share when reporting the problem. A failed save leaves the previous saved chat and message receipts together.
+Work the provider has already accepted can continue after you quit. Reopen Vorkspace to see the result or return to a turn that is still running. If the Mac or the background runner crashes, the last part of an unfinished answer may be missing. The app starts scheduled Habits while it is open and keeps each Bot’s schedule and recent run results with its Bot files. Reports appear in the Bot’s chat.
 
-Before sending locally, the app saves a record of the message. If the connection breaks or the app stops, it does not assume the agent did nothing and send the message again. Unconfirmed messages stay available to review. You can explicitly put a copy back in an empty composer. Dismissing the notice does not permit an automatic repeat.
-
-When you pick a different provider, the app saves the choice and the old provider’s conversation together. You can switch back to the same conversation before the handoff starts. If you pick another provider while a reply is finishing, that reply can only finish its own handoff. Your previous model settings are read from the existing settings file until the app saves them with the conversation.
-
-Pasted pictures stay in a private attachment folder. The app makes sure a file is saved before sharing its path. A background check can remove old pictures that no saved message or draft uses. If another app process is using the folder, saved data changes, or the check cannot finish safely, it leaves the pictures alone. A read-only data check never cleans attachments.
+[Technical guide](../data-storage.md)

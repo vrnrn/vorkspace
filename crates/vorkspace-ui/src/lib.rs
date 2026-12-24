@@ -9,7 +9,6 @@ pub mod fonts;
 pub mod glide;
 #[cfg(test)]
 mod list_tests;
-pub mod palettes;
 pub mod pane_motion;
 pub mod preferences;
 pub mod radius;
@@ -17,6 +16,5 @@ pub mod reflow_motion;
 pub mod reveal;
 pub mod session_mark;
 pub mod tab_label;
-pub mod tab_motion;
 pub mod theme;
 pub mod traffic_lights;

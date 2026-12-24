@@ -6,76 +6,25 @@ pub mod cards;
 pub mod files;
 pub mod habits;
 pub mod home;
-pub mod launch;
 pub mod memory;
 pub mod peers;
-mod teams;
 #[cfg(test)]
 mod tests;
-pub mod work;
 
 pub use crate::bot_model::*;
-use crate::project_appearance::{
-    default_foreground_color, default_seed_for, normalize_badge_shape, normalize_bot_face,
-    BOT_FACES, MASCOTS,
-};
-use crate::transcript::Row;
+use crate::project_appearance::{normalize_badge_shape, BADGE_SHAPES};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::Path};
 
 impl Bot {
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() {
             return self.name.clone();
         }
-        let name = if self.mascot == "mushroom" {
-            "Shroom".into()
-        } else {
-            let mut chars = self.mascot.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
-        };
-        format!("Bot{name}")
-    }
-    pub fn face_style(&self) -> &'static str {
-        normalize_bot_face(&self.mascot)
+        "Bot".into()
     }
     pub fn badge_shape(&self) -> &'static str {
         normalize_badge_shape(&self.shape)
-    }
-    pub fn resolved_fg_color(&self) -> u32 {
-        self.fg_color
-            .filter(|c| *c <= 0xffffff)
-            .unwrap_or_else(|| default_foreground_color(self.color))
-    }
-    pub fn resolved_seed(&self) -> u32 {
-        self.seed
-            .filter(|&s| s > 0)
-            .unwrap_or_else(|| default_seed_for(&self.id))
-    }
-    /// The body pattern; textured Bots without one print in dither.
-    pub fn resolved_pattern(&self) -> &'static str {
-        if !self.textured {
-            return "solid";
-        }
-        match crate::project_appearance::normalize_bot_pattern(
-            self.pattern.as_deref().unwrap_or("dither"),
-        ) {
-            // Bots no longer offer the rings; an old choice prints in dither.
-            "rings" => "dither",
-            pattern => pattern,
-        }
-    }
-    pub fn resolved_print(&self) -> &'static str {
-        crate::project_appearance::normalize_bot_print(self.print.as_deref().unwrap_or("ground"))
-    }
-    pub fn resolved_grid(&self) -> u8 {
-        self.grid.unwrap_or(4).clamp(2, 8)
     }
     pub fn works_on(&self, project: &str) -> bool {
         self.projects
@@ -133,44 +82,26 @@ impl Bot {
     }
 
     pub fn normalize(&mut self) {
-        self.name = self
-            .name
-            .trim()
-            .chars()
-            .take(if self.is_minion() { 60 } else { 40 })
-            .collect();
-        if !MASCOTS.contains(&self.mascot.as_str()) && !BOT_FACES.contains(&self.mascot.as_str()) {
-            self.mascot = MASCOTS[0].into();
-        }
+        self.name = self.name.trim().chars().take(40).collect();
         self.shape = normalize_badge_shape(&self.shape).into();
         if self.color > 0xffffff {
             self.color = COLORS_BOT[0];
         }
-        self.fg_color = self.fg_color.filter(|c| *c <= 0xffffff);
-        self.seed = self.seed.filter(|&s| s > 0);
-        self.grid = self.grid.map(|g| g.clamp(2, 8));
         let mut seen = HashSet::new();
         self.projects
             .retain(|p| !p.trim().is_empty() && seen.insert(crate::files::path_key(p)));
     }
 }
-pub(crate) type Work = (Vec<Document>, Vec<Launch>);
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Roster {
     pub bots: Vec<Bot>,
     pub hidden_sessions: Vec<i64>,
-    /// Per-message delivery intent travels with the durable outbox.
-    #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
-    pub held_messages: std::collections::HashSet<String>,
-    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub message_modes: std::collections::HashMap<String, String>,
     /// Shared by local snapshots so queued saves compare with the last successful publication.
     #[serde(skip)]
     pub(crate) storage_baseline: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 // Three-way reconciliation applies only this snapshot's changes to the latest
-// durable roster. Identified arrays allow independent Bots and messages to be
+// durable roster. Identified arrays allow independent Bots to be
 // edited concurrently; ambiguous edits are rejected rather than overwritten.
 pub(crate) fn merge_roster_value(
     base: Option<&serde_json::Value>,
@@ -206,44 +137,6 @@ pub(crate) fn merge_roster_value(
         }
         return Ok(Some(Value::Object(result)));
     }
-    if field == "held_messages" {
-        let read = |value: Option<&Value>| -> Result<std::collections::BTreeSet<String>, String> {
-            match value {
-                None => Ok(Default::default()),
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|item| {
-                        item.as_str()
-                            .map(str::to_owned)
-                            .ok_or_else(|| "Invalid held Bot message identity".into())
-                    })
-                    .collect(),
-                _ => Err("Invalid held Bot messages".into()),
-            }
-        };
-        let b = read(base)?;
-        let l = read(local)?;
-        let r = read(remote)?;
-        let ids: std::collections::BTreeSet<_> = b
-            .union(&l)
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>()
-            .union(&r)
-            .cloned()
-            .collect();
-        let merged: Vec<Value> = ids
-            .into_iter()
-            .filter(|id| {
-                if l.contains(id) == b.contains(id) {
-                    r.contains(id)
-                } else {
-                    l.contains(id)
-                }
-            })
-            .map(Value::String)
-            .collect();
-        return Ok((!merged.is_empty()).then_some(Value::Array(merged)));
-    }
     if field == "hidden_sessions" {
         if let (Some(Value::Array(base)), Some(Value::Array(local)), Some(Value::Array(remote))) =
             (base, local, remote)
@@ -263,11 +156,7 @@ pub(crate) fn merge_roster_value(
             return Ok(Some(Value::Array(merged)));
         }
     }
-    if field == "message_modes" && base.is_none() {
-        let empty = Value::Object(Default::default());
-        return merge_roster_value(Some(&empty), local, remote, "modes");
-    }
-    if matches!(field, "bots" | "outbox") {
+    if field == "bots" {
         if let (Some(Value::Array(base)), Some(Value::Array(local)), Some(Value::Array(remote))) =
             (base, local, remote)
         {
@@ -344,64 +233,11 @@ pub(crate) fn merge_roster_value(
     ))
 }
 
-// Apply understood changes back onto the original JSON, retaining fields
-// written by newer or other clients which the native model does not understand.
-pub(crate) fn overlay_roster_value(
-    old: Option<&serde_json::Value>,
-    new: &serde_json::Value,
-    raw: Option<&serde_json::Value>,
-    field: &str,
-) -> serde_json::Value {
-    use serde_json::Value;
-    if old == Some(new) {
-        return raw.cloned().unwrap_or_else(|| new.clone());
-    }
-    if let (Some(Value::Object(old)), Value::Object(new)) = (old, new) {
-        let mut result = raw.and_then(Value::as_object).cloned().unwrap_or_default();
-        for key in old.keys().filter(|key| !new.contains_key(*key)) {
-            result.remove(key);
-        }
-        for (key, value) in new {
-            result.insert(
-                key.clone(),
-                overlay_roster_value(old.get(key), value, raw.and_then(|raw| raw.get(key)), key),
-            );
-        }
-        return Value::Object(result);
-    }
-    if matches!(field, "bots" | "outbox") {
-        if let (Some(Value::Array(old)), Value::Array(new)) = (old, new) {
-            let raw = raw.and_then(Value::as_array);
-            return Value::Array(
-                new.iter()
-                    .map(|item| {
-                        let id = item.get("id").and_then(Value::as_str);
-                        let previous = old
-                            .iter()
-                            .find(|value| value.get("id").and_then(Value::as_str) == id);
-                        let original = raw.and_then(|values| {
-                            values
-                                .iter()
-                                .find(|value| value.get("id").and_then(Value::as_str) == id)
-                        });
-                        overlay_roster_value(previous, item, original, "item")
-                    })
-                    .collect(),
-            );
-        }
-    }
-    new.clone()
-}
-
 impl Roster {
     /// Prepare an unsaved identity without changing the roster or its storage.
     pub fn draft(&self, projects: Vec<String>) -> Bot {
         let mut bot = Bot {
-            mascot: MASCOTS
-                .iter()
-                .find(|name| !self.bots.iter().any(|m| &m.mascot == *name))
-                .unwrap_or(&MASCOTS[self.bots.len() % MASCOTS.len()])
-                .to_string(),
+            shape: BADGE_SHAPES[self.bots.len() % BADGE_SHAPES.len()].into(),
             color: *COLORS_BOT
                 .iter()
                 .find(|color| !self.bots.iter().any(|m| m.color == **color))
@@ -457,134 +293,43 @@ impl Roster {
 }
 
 pub fn load_files(root: &Path, bot: &Bot) -> Result<files::AgentFiles, String> {
-    let owner = bot.storage_id();
-    let mut files = files::load(root, owner, None)?;
+    let owner = &bot.id;
+    let mut files = files::load(root, owner)?;
     if files.soul.is_none() {
         let soul = bot
             .initial_configuration
             .as_ref()
             .and_then(|config| config.soul.as_deref())
             .unwrap_or(DEFAULT_SOUL);
-        match files::save(root, owner, None, "SOUL.md", soul, Some(&files.soul_hash)) {
+        match files::save(root, owner, "SOUL.md", soul, Some(&files.soul_hash)) {
             Ok(hash) => {
                 files.soul = Some(soul.into());
                 files.soul_hash = hash;
             }
-            Err(error) if error == files::CONFLICT => files = files::load(root, owner, None)?,
+            Err(error) if error == files::CONFLICT => files = files::load(root, owner)?,
             Err(error) => return Err(error),
         }
     }
     Ok(files)
 }
 
-static MINIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The experimental Minions setting, published by the app's preferences.
-pub fn set_minions_enabled(enabled: bool) {
-    MINIONS.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
-pub(crate) fn minions_enabled() -> bool {
-    MINIONS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-const MINIONS_GUIDE: &str = "Minions are persistent team members with roles and specialties. Inspect minions.list and reuse useful members with bots.send {to,message,expectReply:true}; replies arrive automatically, so do not poll. Hire a missing role with minions.hire {name,role,specialties?}, then delegate through bots.send. A hire does not start a task. Inspect saved history before recovering failed tasks with minions.retry or minions.discard {minion,messageId}; never blindly replay uncertain work. Use minions.fire {minion} to retire an unhelpful member; its history stays saved. Do not create a new member for each task or every mention of Minions. Members share your soul, memory and live project assignments. Their communication is limited to you and active siblings. Users cannot message them.";
-
 pub fn context(bot: &Bot, files: &files::AgentFiles, executable: &Path) -> String {
-    if bot.minion.is_some() {
-        return teams::context(bot, files, executable);
-    }
     let cli = format!(
         "{} app",
         shlex::try_quote(&executable.to_string_lossy()).unwrap_or_default()
     );
-    let minions_enabled = minions_enabled();
     let projects = if bot.projects.is_empty() {
         "No projects assigned yet. Ask the user to add projects in your settings before doing project work.".into()
     } else {
         bot.project_list()
     };
     format!(
-        "<vorkspace_context>\nVorkspace adds this context, not the user. Act on it without quoting or describing it.\n\nYou are {}, a persistent Bot in vorkspace. Work only on the projects assigned to you:\n{projects}\n\nThe app CLI is `{cli} ACTION --json JSON`. {commands}\n\nUse the primary project by default. Set the working directory for each command to the intended project. For sessions.*, workspace.*, worktrees.* and folders.*, pass its full path as project. Use sessions.start for substantial independent work, inherit your model unless another is appropriate, and avoid overlapping edits. Give delegated work that edits files its own worktree with workspaceMode worktree, and never start two editing sessions in one worktree. Clean up after yourself: when work is integrated, archive its sessions, check worktrees.list, and call worktrees.remove for your finished worktrees that report removable true. Never force a removal, delete files by hand, or discard work. A worktree that isn't removable may hold uncommitted or unmerged work, so tell the user instead. Once delegation is accepted, tell the user and end your turn. You will receive one completion report after every session in that turn's group stops; then inspect and integrate the results. sessions.send supports notifyOnComplete:true. Never poll delegated work.\n\n<soul>\n{}\n</soul>\nStanding instructions rank below the user's current request. Change your soul only when asked, through soul.read and soul.update with expectedHash; never edit its file directly.\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n{memory_guide}\n\nHabits are scheduled work in separate sessions. Suggest them when useful, but add one with habits.add only after agreement. State whether its instructions allow changes. Quiet runs should return NOTHING_TO_REPORT.\n\nSave substantial reports with artifacts.write, kind document or html, title, summary and complete body. Cards appear in the chat and overview. For diagrams in replies and documents use ```mermaid or ```svg blocks (HTML documents may inline <svg> or use <pre class=\"mermaid\">); visual docs has the drawing rules. Use notes.write only for the user's Notes.{}\n\nFor acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji. Questions and requests still get a written answer.\n</vorkspace_context>",
+        "<vorkspace_context>\nVorkspace adds this context, not the user. Act on it without quoting or describing it.\n\nYou are {}, a persistent Bot in vorkspace. Work only on the projects assigned to you:\n{projects}\n\nThe app CLI is `{cli} ACTION --json JSON`. {commands}\n\nUse the primary project by default. Set the working directory for each command to the intended project. For workspace.* and folders.*, pass its full path as project. Preserve existing work. Use bots.list to find independent Bots and bots.send {{to,message}} to pass them context directly. Delivery depends on what the recipient CLI accepts at that moment. Report a refused or unconfirmed send and do not resend automatically.\n\n<soul>\n{}\n</soul>\nStanding instructions rank below the user's current request. Change your soul only when asked, through soul.read and soul.update with expectedHash; never edit its file directly.\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n{memory_guide}\n\nHabits are scheduled work in separate sessions. Suggest them when useful, but add one with habits.add only after agreement. State whether its instructions allow changes. Quiet runs should return NOTHING_TO_REPORT.\n\nSave substantial reports with artifacts.write, kind document or html, title, summary and complete body. Cards appear in the chat and overview. For diagrams in replies and documents use ```mermaid or ```svg blocks (HTML documents may inline <svg> or use <pre class=\"mermaid\">); visual docs has the drawing rules.\n\nFor acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji. Questions and requests still get a written answer.\n</vorkspace_context>",
         bot.label(),
         files.soul.as_deref().unwrap_or_default(),
         memory::within_budget(&files.memory),
         files.topics.join(", "),
-        if minions_enabled {
-            format!("\n\n{MINIONS_GUIDE}")
-        } else {
-            String::new()
-        },
         memory_guide = memory::GUIDE,
-        commands = bridge::command_reference(false, minions_enabled),
+        commands = bridge::command_reference(),
     )
-}
-
-/// A fresh provider session gets a bounded brief; the saved chat stays whole.
-pub fn rotation_brief(rows: &[Row]) -> String {
-    const RECENT_EXCHANGES: usize = 2;
-    const EARLIER_EXCHANGES: usize = 10;
-    let start = rows
-        .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, row)| row.first && row.is_prompt())
-        .nth(RECENT_EXCHANGES + EARLIER_EXCHANGES - 1)
-        .map_or(0, |(index, _)| index);
-    let mut exchanges: Vec<(String, String)> = Vec::new();
-    for row in &rows[start..] {
-        if row.is_prompt() {
-            if row.first || exchanges.is_empty() {
-                exchanges.push((row.text.clone(), String::new()));
-            } else if let Some(last) = exchanges.last_mut() {
-                last.0.push_str(&row.text);
-            }
-        } else if row.role == "assistant" {
-            if let Some(last) = exchanges.last_mut() {
-                if row.first {
-                    last.1 = row.text.clone();
-                } else {
-                    last.1.push_str(&row.text);
-                }
-            }
-        }
-    }
-    if exchanges.is_empty() {
-        return String::new();
-    }
-    let split = exchanges.len().saturating_sub(RECENT_EXCHANGES);
-    let clip = |text: &str, n: usize| text.chars().take(n).collect::<String>();
-    let earlier = exchanges[split.saturating_sub(EARLIER_EXCHANGES)..split]
-        .iter()
-        .map(|(prompt, reply)| {
-            clip(
-                &format!(
-                    "User: {} → {}",
-                    prompt.split_whitespace().collect::<Vec<_>>().join(" "),
-                    reply.split_whitespace().collect::<Vec<_>>().join(" ")
-                ),
-                280,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let recent = exchanges[split..]
-        .iter()
-        .map(|(prompt, reply)| format!("User: {}\nYou: {}", clip(prompt, 2000), clip(reply, 3000)))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    format!(
-        "Your provider context was rotated while preserving the full chat. Earlier exchanges:\n{earlier}\n\nRecent exchanges:\n{recent}"
-    )
-}
-
-/// Reuse the existing provider-owned rollout directory for this account.
-/// Nothing is created or copied when the native UI opens a Bot.
-pub(crate) fn codex_home(root: &Path, account: &str) -> Result<Option<PathBuf>, String> {
-    crate::accounts::validate_id(account)?;
-    let family = root
-        .parent()
-        .ok_or("Bot storage has no data directory")?
-        .join("codex-bots");
-    let home = family.join(account);
-    Ok(home.is_dir().then_some(home))
 }

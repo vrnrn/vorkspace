@@ -1,0 +1,1671 @@
+use vorkspace_ui::radius;
+// Anchored popovers and menus: their placement math and the menus' row and
+// keyboard model.
+use std::{cell::Cell, rc::Rc};
+use vorkspace_ui::clock::Instant;
+use vorkspace_ui::theme::*;
+use vorkui::{
+    AnyElement, AnyView, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Display,
+    Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding, LayoutId,
+    MouseDownEvent, Pixels, Point, Position as CssPosition, Role, SharedString, Style, Toggled,
+    Window, actions, canvas, deferred, div, point, prelude::*, px, rgb, rgba, size,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+impl Side {
+    fn opposite(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+    fn vertical(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Align {
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Options {
+    /// Preferred side of the anchor; flips only when the space runs out.
+    pub side: Side,
+    pub align: Align,
+    /// Space between anchor and popover. Negative overlaps, as flyouts like to.
+    pub gap: f32,
+    /// Breathing room kept against every viewport edge.
+    pub padding: f32,
+    pub width: Option<f32>,
+    /// Height the popover wants before it is worth flipping to the other side.
+    pub min_height: Option<f32>,
+    pub max_height: Option<f32>,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            side: Side::Bottom,
+            align: Align::Start,
+            gap: 6.,
+            padding: 8.,
+            width: None,
+            min_height: None,
+            max_height: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+impl Rect {
+    fn from_bounds(b: Bounds<Pixels>) -> Self {
+        Self {
+            left: f32::from(b.left()),
+            top: f32::from(b.top()),
+            right: f32::from(b.right()),
+            bottom: f32::from(b.bottom()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub side: Side,
+    pub left: f32,
+    /// Set for every side except `Top`, which is pinned by its bottom edge.
+    pub top: Option<f32>,
+    /// Pinning a top-side popover here keeps it still while its content grows.
+    pub bottom: Option<f32>,
+    pub width: f32,
+    pub max_height: f32,
+}
+
+fn clamp(value: f32, min: f32, max: f32) -> f32 {
+    value.max(min).min(max.max(min))
+}
+
+fn room_on(side: Side, a: &Rect, viewport: (f32, f32), gap: f32, padding: f32) -> f32 {
+    match side {
+        Side::Top => a.top - gap - padding,
+        Side::Bottom => viewport.1 - a.bottom - gap - padding,
+        Side::Left => a.left - gap - padding,
+        Side::Right => viewport.0 - a.right - gap - padding,
+    }
+}
+
+fn cross_start(align: Align, start: f32, end: f32, length: f32) -> f32 {
+    match align {
+        Align::Start => start,
+        Align::End => end - length,
+        Align::Center => start + (end - start) / 2. - length / 2.,
+    }
+}
+
+/// `placePopover`: prefer `options.side`, flip when it can't hold the
+/// popover and the other side has more room, then clamp into the viewport.
+pub(crate) fn place(
+    anchor: Rect,
+    popover: (f32, f32),
+    viewport: (f32, f32),
+    o: &Options,
+) -> Placement {
+    let (vw, vh) = viewport;
+    let max = o.max_height.unwrap_or(f32::INFINITY);
+    let width = o
+        .width
+        .unwrap_or(popover.0)
+        .min((vw - o.padding * 2.).max(0.));
+    let wanted = max.min(popover.1.max(o.min_height.unwrap_or(0.)));
+    let needed = if o.side.vertical() { wanted } else { width };
+    let room = room_on(o.side, &anchor, viewport, o.gap, o.padding);
+    let flipped = room_on(o.side.opposite(), &anchor, viewport, o.gap, o.padding);
+    let side = if room >= needed || flipped <= room {
+        o.side
+    } else {
+        o.side.opposite()
+    };
+
+    if side.vertical() {
+        let left = clamp(
+            cross_start(o.align, anchor.left, anchor.right, width),
+            o.padding,
+            vw - width - o.padding,
+        );
+        // A minimum height can outgrow the room beside the anchor, but never
+        // the viewport: past that the overflow would be unreachable.
+        let available = room_on(side, &anchor, viewport, o.gap, o.padding)
+            .max(o.min_height.unwrap_or(0.))
+            .min((vh - o.padding * 2.).max(0.));
+        let max_height = max.min(available);
+        if side == Side::Bottom {
+            let top = (anchor.bottom + o.gap).min(vh - o.padding - max_height);
+            return Placement {
+                side,
+                left,
+                top: Some(top.max(o.padding)),
+                bottom: None,
+                width,
+                max_height,
+            };
+        }
+        let bottom = (vh - anchor.top + o.gap).min(vh - o.padding - max_height);
+        return Placement {
+            side,
+            left,
+            top: None,
+            bottom: Some(bottom.max(o.padding)),
+            width,
+            max_height,
+        };
+    }
+
+    let capped = max.min((vh - o.padding * 2.).max(0.));
+    let height = popover.1.min(capped);
+    let top = clamp(
+        cross_start(o.align, anchor.top, anchor.bottom, height),
+        o.padding,
+        vh - height - o.padding,
+    );
+    let raw_left = if side == Side::Right {
+        anchor.right + o.gap
+    } else {
+        anchor.left - o.gap - width
+    };
+    Placement {
+        side,
+        left: clamp(raw_left, o.padding, vw - width - o.padding),
+        top: Some(top),
+        bottom: None,
+        width,
+        max_height: capped.min(vh - top - o.padding),
+    }
+}
+
+/// Window bounds of a trigger, written while it is laid out so a popover can
+/// open against it. Put [`AnchorSlot::probe`] inside the trigger.
+#[derive(Clone, Default)]
+pub(crate) struct AnchorSlot(Rc<Cell<Option<Bounds<Pixels>>>>);
+impl AnchorSlot {
+    pub(crate) fn get(&self) -> Option<Bounds<Pixels>> {
+        self.0.get()
+    }
+    pub(crate) fn set(&self, bounds: Option<Bounds<Pixels>>) {
+        self.0.set(bounds)
+    }
+    pub(crate) fn probe(&self) -> impl IntoElement {
+        let slot = self.clone();
+        canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, _, _, _| {})
+            // Inset, not sized: a padded anchor's padding must not shift it.
+            .absolute()
+            .inset_0()
+    }
+    /// A probe for sizes the next render lays out from: a change of size
+    /// asks for another frame, so nothing waits on unrelated input to catch up.
+    pub(crate) fn layout_probe(&self) -> impl IntoElement {
+        let slot = self.clone();
+        canvas(
+            move |bounds, window, cx| {
+                let changed = slot.get().is_none_or(|old| old.size != bounds.size);
+                slot.set(Some(bounds));
+                if changed {
+                    cx.notify(window.current_view());
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+/// A trigger, or a bare point for context menus.
+#[derive(Clone)]
+pub(crate) enum Anchor {
+    Slot(AnchorSlot),
+    Point(Point<Pixels>),
+    /// Follow the row vertically, but always measure the gap from the parent
+    /// card's edge, regardless of its row padding or menu style.
+    Submenu {
+        row: AnchorSlot,
+        surface: AnchorSlot,
+    },
+}
+impl Anchor {
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            Self::Slot(slot) => slot.get().unwrap_or_default(),
+            Self::Point(p) => Bounds::new(*p, size(px(0.), px(0.))),
+            Self::Submenu { row, surface } => {
+                let row = row.get().unwrap_or_default();
+                let surface = surface.get().unwrap_or(row);
+                Bounds::new(
+                    point(surface.left(), row.top()),
+                    size(surface.size.width, row.size.height),
+                )
+            }
+        }
+    }
+}
+
+type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+
+// Opening: 170ms, cubic-bezier(.16, 1, .3, 1),
+// fading and travelling 8px from the resolved anchor side. The whole card
+// moves together so content cannot slide inside its frame. Dismissal is immediate.
+const MENU_IN: f32 = 0.17;
+const MENU_TRAVEL: f32 = 8.;
+const SUBMENU_GAP: f32 = 4.;
+// GlassBackdrop's backdrop-blur-xl.
+const BLUR: f32 = 24.;
+
+fn entrance(elapsed: f32) -> f32 {
+    vorkspace_ui::reveal::ease_entrance((elapsed / MENU_IN).clamp(0., 1.))
+}
+fn entrance_offset(side: Side, progress: f32) -> Point<Pixels> {
+    let remaining = px(MENU_TRAVEL * (1. - progress));
+    match side {
+        Side::Top => point(px(0.), remaining),
+        Side::Bottom => point(px(0.), -remaining),
+        Side::Left => point(remaining, px(0.)),
+        Side::Right => point(-remaining, px(0.)),
+    }
+}
+
+/// A menu, dropdown or flyout drawn above everything else in the window,
+/// placed against its anchor with viewport flipping. It has a glass frame,
+/// 10% border and shadow; the whole card fades and slides from the anchored edge.
+/// Pressing outside it (and outside its anchor)
+/// dismisses it, and that press reaches nothing else.
+pub(crate) struct Popover {
+    id: ElementId,
+    anchor: Anchor,
+    options: Options,
+    padding: f32,
+    priority: usize,
+    track: Vec<AnchorSlot>,
+    ignore: Vec<AnchorSlot>,
+    on_dismiss: Option<Dismiss>,
+    consume_outside_press: bool,
+    modal: bool,
+    animate: bool,
+    /// A tooltip: solid ink with paper text instead of the glass card.
+    tip: bool,
+    /// Without a fixed width, the card hugs its content between these.
+    fit: (Option<f32>, Option<f32>),
+    children: Vec<AnyElement>,
+}
+pub(crate) fn popover(id: impl Into<ElementId>, anchor: Anchor) -> Popover {
+    Popover {
+        id: id.into(),
+        anchor,
+        options: Options::default(),
+        padding: 0.,
+        priority: 40,
+        track: Vec::new(),
+        ignore: Vec::new(),
+        on_dismiss: None,
+        consume_outside_press: true,
+        modal: false,
+        animate: true,
+        tip: false,
+        fit: (None, None),
+        children: Vec::new(),
+    }
+}
+impl Popover {
+    /// Dismiss without swallowing the next click. Text-selection toolbars and
+    /// link menus let that press select text or open another link's menu.
+    pub(crate) fn allow_outside_press(mut self) -> Self {
+        self.consume_outside_press = false;
+        self
+    }
+    /// Draws the card as a tooltip, inverted tip: solid ink,
+    /// tip corners, no glass or rule. Its content uses `fluid::tip_text`.
+    pub(crate) fn tip(mut self) -> Self {
+        self.tip = true;
+        self
+    }
+    pub(crate) fn without_animation(mut self) -> Self {
+        self.animate = false;
+        self
+    }
+    /// A modal: 16px corners, a 7% rule and the shared dialog tint.
+    pub(crate) fn modal_surface(mut self) -> Self {
+        self.modal = true;
+        self
+    }
+    pub(crate) fn align(mut self, align: Align) -> Self {
+        self.options.align = align;
+        self
+    }
+    pub(crate) fn side(mut self, side: Side) -> Self {
+        self.options.side = side;
+        self
+    }
+    pub(crate) fn gap(mut self, gap: f32) -> Self {
+        self.options.gap = gap;
+        self
+    }
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.options.width = Some(width);
+        self
+    }
+    /// Sizes the card to its content, wrapping text past `max` instead of
+    /// leaving a fixed width's empty space beside short content.
+    pub(crate) fn max_width(mut self, max: f32) -> Self {
+        self.options.width = None;
+        self.fit.1 = Some(max);
+        self
+    }
+    pub(crate) fn min_width(mut self, min: f32) -> Self {
+        self.fit.0 = Some(min);
+        self
+    }
+    /// A fixed height, such as the model flyout's: `minHeight = maxHeight`.
+    pub(crate) fn height(mut self, height: f32) -> Self {
+        self.options.min_height = Some(height);
+        self.options.max_height = Some(height);
+        self
+    }
+    pub(crate) fn max_height(mut self, height: f32) -> Self {
+        self.options.max_height = Some(height);
+        self
+    }
+    /// The content's own padding, the caller's `className="p-…"`.
+    pub(crate) fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+    pub(crate) fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
+        self
+    }
+    /// Records the surface's bounds, so another popover can ignore them.
+    pub(crate) fn track(mut self, slot: AnchorSlot) -> Self {
+        self.track.push(slot);
+        self
+    }
+    /// A press inside this region is not "outside", like a submenu's surface.
+    pub(crate) fn ignore(mut self, slot: AnchorSlot) -> Self {
+        self.ignore.push(slot);
+        self
+    }
+    pub(crate) fn on_dismiss(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(f));
+        self
+    }
+}
+impl ParentElement for Popover {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements)
+    }
+}
+vorkui::component!(Popover);
+impl RenderOnce for Popover {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Keyed like the surface, so it lives exactly as long as the popover
+        // stays rendered and the entrance replays on every open.
+        let opened = window.use_keyed_state(self.id.clone(), cx, |_, _| Instant::now());
+        let enter = if self.animate {
+            entrance(opened.read(cx).elapsed().as_secs_f32())
+        } else {
+            1.
+        };
+        if enter < 1. {
+            window.request_animation_frame();
+        }
+        self.render_at(enter, window.viewport_size())
+    }
+}
+impl Popover {
+    fn render_at(self, enter: f32, viewport: vorkui::Size<Pixels>) -> impl IntoElement {
+        let (viewport_width, viewport_height) = (viewport.width, viewport.height);
+        let radius = if self.tip {
+            vorkspace_ui::fluid::TIP_RADIUS
+        } else if self.modal {
+            radius::MODAL
+        } else {
+            radius::SURFACE
+        };
+        let border = if self.modal { 0.07 } else { 0.1 };
+        let tint = if self.modal {
+            let mut fill = vorkspace_ui::theme::pane_fill();
+            fill.a = 0.55;
+            fill
+        } else {
+            tint()
+        };
+        let viewport = f32::from(viewport_height) - self.options.padding * 2.;
+        let max_height = self
+            .options
+            .max_height
+            .unwrap_or(f32::INFINITY)
+            .min(viewport);
+        let frame = div()
+            .id(self.id)
+            // An entering tip can overlap its trigger. Taking the pointer
+            // there would close it and immediately trigger another entrance.
+            .when(!self.tip, |d| d.occlude())
+            .relative()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .max_h(px(max_height))
+            .when_some(self.options.min_height, |d, h| d.h(px(h.min(max_height))))
+            .when_some(self.options.width, |d, w| d.w(px(w)))
+            .when_some(self.fit.0, |d, w| d.min_w(px(w)))
+            .when_some(self.fit.1, |d, w| {
+                d.max_w(px(
+                    w.min(f32::from(viewport_width) - self.options.padding * 2.)
+                ))
+            })
+            .rounded(px(radius))
+            .opacity(enter)
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(20.), rgba(0x0000001a).into())
+                    .blur_radius(px(25.))
+                    .spread_radius(px(-5.)),
+                BoxShadow::new(px(0.), px(8.), rgba(0x0000001a).into())
+                    .blur_radius(px(10.))
+                    .spread_radius(px(-6.)),
+            ])
+            .map(|d| {
+                if self.tip {
+                    d.bg(vorkspace_ui::fluid::tip_fill())
+                } else {
+                    d.child(glass(tint, radius, self.modal))
+                }
+            })
+            .child(
+                div()
+                    .debug_selector(|| "popover-inner-container".into())
+                    .relative()
+                    .m(px(1.))
+                    .min_h_0()
+                    // Fixed-height surfaces must give percentage-height children
+                    // the full interior, even when their content is short.
+                    .when(self.options.min_height.is_some(), |d| d.flex_1())
+                    .flex()
+                    .flex_col()
+                    .p(px(self.padding))
+                    .children(self.children),
+            )
+            .when(!self.tip, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(radius))
+                        .border_1()
+                        .border_color(content(border)),
+                )
+            });
+        deferred(Placed {
+            anchor: self.anchor,
+            options: self.options,
+            progress: enter,
+            frame: frame.into_any_element(),
+            track: self.track,
+            ignore: self.ignore,
+            on_dismiss: self.on_dismiss,
+            consume_outside_press: self.consume_outside_press,
+        })
+        .with_priority(self.priority)
+    }
+}
+fn tint() -> Hsla {
+    content(0.02)
+}
+// On macOS the renderer blurs what is already drawn behind this quad.
+fn glass(tint: Hsla, radius: f32, modal: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let scale = window.scale_factor();
+            // Wide editors, tall pickers and dialogs need a quiet reading surface.
+            let effect =
+                if !modal && bounds.size.width <= px(400.) && bounds.size.height <= px(440.) {
+                    notification_glass(scale)
+                } else {
+                    vorkui::render::backdrop_blur(BLUR * scale)
+                };
+            let quad = vorkui::fill(bounds, tint).effect(effect);
+            window.paint_quad(quad.corner_radii(px(radius)));
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+struct Placed {
+    anchor: Anchor,
+    options: Options,
+    progress: f32,
+    frame: AnyElement,
+    track: Vec<AnchorSlot>,
+    ignore: Vec<AnchorSlot>,
+    on_dismiss: Option<Dismiss>,
+    consume_outside_press: bool,
+}
+impl Element for Placed {
+    type Layout = LayoutId;
+    type Geometry = Bounds<Pixels>;
+    fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> (LayoutId, LayoutId) {
+        let child = self.frame.request_layout(window, cx);
+        let style = Style {
+            position: CssPosition::Absolute,
+            display: Display::Flex,
+            ..Style::default()
+        };
+        (window.request_layout(style, [child], cx), child)
+    }
+    fn prepaint(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        child: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Bounds<Pixels> {
+        let surface = window.layout_bounds(*child).size;
+        let viewport = window.viewport_size();
+        let viewport = (f32::from(viewport.width), f32::from(viewport.height));
+        let height = f32::from(surface.height);
+        let placed = place(
+            Rect::from_bounds(self.anchor.bounds()),
+            (f32::from(surface.width), height),
+            viewport,
+            &self.options,
+        );
+        let top = placed.top.unwrap_or_else(|| {
+            viewport.1 - placed.bottom.unwrap_or(0.) - height.min(placed.max_height)
+        });
+        let target = point(px(placed.left).round(), px(top).round());
+        let moving = target + entrance_offset(placed.side, self.progress);
+        // One offset moves the glass, frame, content, clipping and hitboxes.
+        window.with_element_offset(moving - bounds.origin, |window| {
+            self.frame.prepaint(window, cx)
+        });
+        // Dismissal and child menus follow the visible card during its entrance.
+        let placed = Bounds::new(moving, surface);
+        for slot in &self.track {
+            slot.set(Some(placed));
+        }
+        placed
+    }
+    fn paint(
+        &mut self,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        surface: &mut Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.frame.paint(window, cx);
+        let Some(dismiss) = self.on_dismiss.clone() else {
+            return;
+        };
+        let surface = *surface;
+        let anchor = self.anchor.bounds();
+        let ignore = self.ignore.clone();
+        let consume = self.consume_outside_press;
+        let outside = move |position: &Point<Pixels>| {
+            !surface.contains(position)
+                && !anchor.contains(position)
+                && !ignore
+                    .iter()
+                    .any(|slot| slot.get().is_some_and(|b| b.contains(position)))
+        };
+        // Capture, so a trigger beneath that stops propagation still closes
+        // the popover, and before that trigger reacts to the same press.
+        // Then consume that press in bubble so the
+        // content behind cannot act on it too; the next press reaches it.
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if !outside(&event.position) {
+                return;
+            }
+            match phase {
+                DispatchPhase::Capture => dismiss(window, cx),
+                DispatchPhase::Bubble if consume => cx.stop_propagation(),
+                DispatchPhase::Bubble => {}
+            }
+        });
+    }
+}
+
+actions!(
+    popover_menu,
+    [
+        SelectPrevious,
+        SelectNext,
+        Confirm,
+        Cancel,
+        OpenSubmenu,
+        CloseSubmenu
+    ]
+);
+pub(crate) fn bind(cx: &mut App) {
+    let context = Some("PopoverMenu");
+    cx.bind_keys([
+        KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("enter", Confirm, context),
+        KeyBinding::new("escape", Cancel, context),
+        KeyBinding::new("right", OpenSubmenu, context),
+        KeyBinding::new("left", CloseSubmenu, context),
+    ]);
+}
+
+/// Which kind of menu a [`Menu`] draws as. Each has its own row metrics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MenuStyle {
+    /// ExplorerMenu: tab and session context menus, and every submenu.
+    Explorer,
+    /// TabGroupMenu: the project context menu. Icons at 55%, hover only.
+    Group,
+    Switcher,
+    /// The composer's plus menu: an icon, title and one-line hint per row.
+    Composer,
+    /// AccessPicker: like Composer, with a medium title, wrapping hint and
+    /// the selected row filled instead of checked.
+    Access,
+    /// ModelPicker's main menu: a setting per row, its value on the right.
+    Settings,
+    /// SessionFiltersMenu's 228px card and compact checkbox rows.
+    Filter,
+    /// ModelPicker's recent models: 40px rows of harness icon, model name
+    /// over its harness, and a muted check on the current one.
+    Recent,
+}
+impl MenuStyle {
+    fn padding(self) -> f32 {
+        match self {
+            Self::Group => 8.,
+            // Matches the embedded project picker's own list inset.
+            Self::Composer | Self::Switcher => 6.,
+            _ => 4.,
+        }
+    }
+    /// Rows follow the keyboard highlight; the rest only react to hover.
+    fn highlights(self) -> bool {
+        matches!(
+            self,
+            Self::Explorer | Self::Access | Self::Settings | Self::Filter | Self::Recent
+        )
+    }
+}
+
+/// Where a row's flyout comes from: a whole view, like the model list.
+#[derive(Clone)]
+pub(crate) struct Flyout {
+    pub view: AnyView,
+    pub width: f32,
+    /// Card inset for content that does not provide its own padding.
+    pub padding: f32,
+    pub height: Option<f32>,
+    pub max_height: Option<f32>,
+    /// Focused when the flyout opens, such as its search field.
+    pub focus: Option<FocusHandle>,
+    /// A nested Menu uses its host card as the parent of further submenus.
+    pub surface: Option<AnchorSlot>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct MenuAction {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub description: Option<SharedString>,
+    pub shortcut: Option<SharedString>,
+    pub icon: Option<&'static str>,
+    pub image: Option<&'static str>,
+    pub icon_color: Option<Hsla>,
+    /// A provider logo shown with `value`, as the model row's harness icon.
+    pub value_image: Option<&'static str>,
+    pub value: Option<SharedString>,
+    pub disabled: bool,
+    pub danger: bool,
+    pub checked: bool,
+    /// A toggle row uses a switch instead of the selected-item checkmark.
+    pub switch: bool,
+    /// Checkbox-style actions can update their owner without dismissing the menu.
+    pub keep_open: bool,
+    pub submenu: Vec<MenuAction>,
+    pub flyout: Option<Flyout>,
+}
+impl MenuAction {
+    pub(crate) fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn description(mut self, text: impl Into<SharedString>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+    pub(crate) fn shortcut(mut self, text: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(text.into());
+        self
+    }
+    pub(crate) fn icon(mut self, path: &'static str) -> Self {
+        self.icon = Some(path);
+        self
+    }
+    pub(crate) fn image(mut self, provider: &'static str) -> Self {
+        self.image = Some(provider);
+        self
+    }
+    pub(crate) fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+    pub(crate) fn value(mut self, text: impl Into<SharedString>) -> Self {
+        self.value = Some(text.into());
+        self
+    }
+    pub(crate) fn value_image(mut self, provider: &'static str) -> Self {
+        self.value_image = Some(provider);
+        self
+    }
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    pub(crate) fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+    pub(crate) fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+    pub(crate) fn toggle(mut self, on: bool) -> Self {
+        self.checked = on;
+        self.switch = true;
+        self.keep_open = true;
+        self
+    }
+    pub(crate) fn keep_open(mut self) -> Self {
+        self.keep_open = true;
+        self
+    }
+    pub(crate) fn submenu(mut self, items: Vec<MenuAction>) -> Self {
+        self.submenu = items;
+        self
+    }
+    pub(crate) fn flyout(mut self, flyout: Flyout) -> Self {
+        self.flyout = Some(flyout);
+        self
+    }
+    fn opens(&self) -> bool {
+        !self.disabled && (!self.submenu.is_empty() || self.flyout.is_some())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum MenuItem {
+    /// Interactive appearance controls above a project's action rows.
+    Custom(AnyView, FocusHandle),
+    /// A quiet uppercase caption, like the composer's "Add to message".
+    Header(SharedString),
+    Separator,
+    Action(Box<MenuAction>),
+    /// A footnote paragraph, like AccessPicker's busy note.
+    Note(SharedString),
+}
+impl From<MenuAction> for MenuItem {
+    fn from(action: MenuAction) -> Self {
+        Self::Action(Box::new(action))
+    }
+}
+
+pub(crate) enum MenuEvent {
+    /// The picked action, and where its row was, for menus opened from it.
+    Picked(SharedString, Option<Bounds<Pixels>>),
+    Dismissed,
+}
+/// A separate event so lazy flyouts can load without dismissing menu owners.
+pub(crate) struct MenuOpened(pub SharedString);
+
+const MENU_WIDTH: f32 = 228.;
+/// Content-sized menus never shrink below this.
+const MENU_MIN_WIDTH: f32 = 160.;
+// Tailwind v4 reds.
+const RED_300: u32 = 0xffa2a2;
+const RED_500: u32 = 0xfb2c36;
+
+// Destructive actions use softer resting ink and a stronger highlight.
+fn danger_ink(highlighted: bool) -> Hsla {
+    let ink: Hsla = rgb(RED_300).into();
+    ink.opacity(if highlighted { 1. } else { 0.9 })
+}
+
+fn danger_fill(highlighted: bool) -> Hsla {
+    let fill: Hsla = rgb(RED_500).into();
+    fill.opacity(if highlighted { 0.2 } else { 0.15 })
+}
+
+/// ExplorerMenu and its siblings: takes focus on open, highlights under the
+/// pointer and with the arrow keys, and opens one level of submenu or flyout.
+/// Picking or dismissing returns focus to wherever it was before.
+pub(crate) struct Menu {
+    label: SharedString,
+    items: Vec<MenuItem>,
+    style: MenuStyle,
+    width: f32,
+    active: Option<usize>,
+    submenu: Option<usize>,
+    sub_active: Option<usize>,
+    rows: Vec<AnchorSlot>,
+    surface: AnchorSlot,
+    sub_region: AnchorSlot,
+    focus: FocusHandle,
+    restore: Option<FocusHandle>,
+}
+impl EventEmitter<MenuEvent> for Menu {}
+impl EventEmitter<MenuOpened> for Menu {}
+impl Focusable for Menu {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl Menu {
+    pub(crate) fn submenu_region(&self) -> AnchorSlot {
+        self.sub_region.clone()
+    }
+    pub(crate) fn surface_region(&self) -> AnchorSlot {
+        self.surface.clone()
+    }
+    pub(crate) fn new(
+        label: impl Into<SharedString>,
+        items: Vec<MenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut menu = Self::embedded(label, items, cx);
+        menu.restore = window.focused(cx);
+        window.focus(&menu.content_focus(), cx);
+        menu
+    }
+    /// A flyout is constructed before it opens; it must not steal focus then.
+    pub(crate) fn embedded(
+        label: impl Into<SharedString>,
+        items: Vec<MenuItem>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let active = items
+            .iter()
+            .position(|item| matches!(item, MenuItem::Action(_)));
+        Self {
+            label: label.into(),
+            rows: items.iter().map(|_| AnchorSlot::default()).collect(),
+            surface: AnchorSlot::default(),
+            items,
+            style: MenuStyle::Explorer,
+            width: MENU_WIDTH,
+            active,
+            submenu: None,
+            sub_active: None,
+            sub_region: AnchorSlot::default(),
+            focus,
+            restore: None,
+        }
+    }
+    pub(crate) fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+    pub(crate) fn content_focus(&self) -> FocusHandle {
+        self.items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Custom(_, focus) => Some(focus.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.focus.clone())
+    }
+    pub(crate) fn select_value(mut self, value: &str) -> Self {
+        self.active = self.items.iter().position(|item| {
+            matches!(item, MenuItem::Action(action) if action.id.as_str() == value && !action.disabled)
+        });
+        self
+    }
+    pub(crate) fn style(mut self, style: MenuStyle) -> Self {
+        self.style = style;
+        self
+    }
+    /// Replace a loading placeholder in place, retaining the flyout and focus.
+    pub(crate) fn set_items(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        self.active = items
+            .iter()
+            .position(|item| matches!(item, MenuItem::Action(action) if !action.disabled));
+        self.rows = items.iter().map(|_| AnchorSlot::default()).collect();
+        self.items = items;
+        self.submenu = None;
+        self.sub_active = None;
+        self.sub_region.set(None);
+        cx.notify();
+    }
+    /// Rows of the open submenu or flyout's anchor, for anchoring follow-ups.
+    pub(crate) fn row_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
+        self.rows.get(ix).and_then(AnchorSlot::get)
+    }
+    fn action(&self, ix: usize) -> Option<&MenuAction> {
+        match self.items.get(ix) {
+            Some(MenuItem::Action(action)) => Some(action),
+            _ => None,
+        }
+    }
+    fn submenu_items(&self) -> &[MenuAction] {
+        self.submenu
+            .and_then(|ix| self.action(ix))
+            .map_or(&[], |action| &action.submenu)
+    }
+    fn flyout_open(&self) -> bool {
+        self.submenu
+            .and_then(|ix| self.action(ix))
+            .is_some_and(|a| a.flyout.is_some())
+    }
+    pub(crate) fn finish(&mut self, event: MenuEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.restore.take() {
+            window.focus(&handle, cx);
+        }
+        cx.emit(event);
+    }
+    pub(crate) fn replace_items(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        let active_id = self
+            .active
+            .and_then(|ix| self.action(ix))
+            .map(|action| action.id.clone());
+        self.rows.resize_with(items.len(), AnchorSlot::default);
+        self.items = items;
+        self.active = active_id.and_then(|id| {
+            self.items.iter().position(|item| {
+            matches!(item, MenuItem::Action(action) if action.id == id && !action.disabled)
+        })
+        });
+        self.submenu = None;
+        self.sub_active = None;
+        cx.notify();
+    }
+    /// Refresh a live toggle without resetting keyboard focus or its flyout.
+    pub(crate) fn set_toggle(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        if let Some(action) = self.items.iter_mut().find_map(|item| match item {
+            MenuItem::Action(action) if action.id.as_str() == id && action.switch => Some(action),
+            _ => None,
+        }) {
+            action.checked = on;
+            cx.notify();
+        }
+    }
+    pub(crate) fn toggle_state(&self, id: &str) -> Option<bool> {
+        self.items.iter().find_map(|item| match item {
+            MenuItem::Action(action) if action.id.as_str() == id && action.switch => {
+                Some(action.checked)
+            }
+            _ => None,
+        })
+    }
+    /// A menu whose only row opens a flyout opens it straight away: one row
+    /// that leads somewhere else is a click with nothing to decide.
+    pub(crate) fn open_lone_flyout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, MenuItem::Action(_)))
+            .map(|(ix, _)| ix)
+            .collect();
+        if let [ix] = rows[..]
+            && self.action(ix).is_some_and(|a| a.flyout.is_some())
+        {
+            self.open_submenu(ix, None, window, cx);
+        }
+    }
+    fn open_submenu(
+        &mut self,
+        ix: usize,
+        active: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.submenu != Some(ix);
+        self.submenu = Some(ix);
+        self.sub_active = active;
+        if let Some(focus) = self
+            .action(ix)
+            .and_then(|a| a.flyout.as_ref())
+            .and_then(|f| f.focus.clone())
+        {
+            window.focus(&focus, cx);
+        }
+        if changed && let Some(action) = self.action(ix) {
+            cx.emit(MenuOpened(action.id.clone()));
+        }
+        cx.notify();
+    }
+    fn close_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flyout_open() {
+            window.focus(&self.focus, cx);
+        }
+        self.submenu = None;
+        self.sub_active = None;
+        self.sub_region.set(None);
+        cx.notify();
+    }
+    fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.action(ix) else {
+            return;
+        };
+        if action.disabled {
+            return;
+        }
+        if action.opens() {
+            let first = action.flyout.is_none().then(|| {
+                action
+                    .submenu
+                    .iter()
+                    .position(|item| item.checked)
+                    .unwrap_or(0)
+            });
+            self.open_submenu(ix, first, window, cx);
+        } else {
+            let id = action.id.clone();
+            let keep_open = action.keep_open;
+            let row = self.row_bounds(ix);
+            if keep_open {
+                if self.submenu.is_some() {
+                    self.close_submenu(window, cx);
+                }
+                cx.emit(MenuEvent::Picked(id, row));
+            } else {
+                self.finish(MenuEvent::Picked(id, row), window, cx);
+            }
+        }
+    }
+    fn pick_sub(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.submenu_items().get(ix) else {
+            return;
+        };
+        if !action.disabled {
+            let id = action.id.clone();
+            self.finish(MenuEvent::Picked(id, None), window, cx);
+        }
+    }
+    fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let count = self.submenu_items().len();
+        if count > 0 {
+            let next = match self.sub_active {
+                None if direction > 0 => 0,
+                None => count - 1,
+                Some(at) => (at as isize + direction).rem_euclid(count as isize) as usize,
+            };
+            self.sub_active = Some(next);
+        } else {
+            let ids: Vec<_> = (0..self.items.len())
+                .filter(|ix| self.action(*ix).is_some())
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            let from = self
+                .active
+                .and_then(|a| ids.iter().position(|ix| *ix == a))
+                .unwrap_or(0);
+            self.active =
+                Some(ids[(from as isize + direction).rem_euclid(ids.len() as isize) as usize]);
+        }
+        cx.notify();
+    }
+    fn row(
+        &self,
+        ix: usize,
+        action: &MenuAction,
+        style: MenuStyle,
+        highlighted: bool,
+        in_submenu: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let rich = matches!(style, MenuStyle::Composer | MenuStyle::Access);
+        // The plus menu dims a disabled row whole; the others grey its ink.
+        let dim = action.disabled && rich;
+        let ink = if action.disabled && !dim {
+            content(0.3)
+        } else if action.danger {
+            danger_ink(highlighted)
+        } else {
+            content(1.)
+        };
+        let open = self.submenu == Some(ix) && !in_submenu;
+        let filled = (style.highlights() && highlighted)
+            || (style == MenuStyle::Access && action.checked)
+            || (style == MenuStyle::Switcher && open);
+        let fill = match style {
+            MenuStyle::Switcher => content(0.08),
+            _ if action.danger => danger_fill(true),
+            _ => content(0.1),
+        };
+        let hover = match style {
+            _ if action.danger => danger_fill(false),
+            MenuStyle::Switcher => content(0.08),
+            MenuStyle::Composer => content(0.1),
+            _ => content(0.05),
+        };
+        let icon_size = match style {
+            MenuStyle::Group | MenuStyle::Access | MenuStyle::Filter => 14.,
+            _ => 16.,
+        };
+        let icon_ink = action.icon_color.unwrap_or(match style {
+            MenuStyle::Group | MenuStyle::Switcher => content(0.55),
+            MenuStyle::Access => content(0.7),
+            _ => content(1.),
+        });
+        let has_submenu = !action.submenu.is_empty() || action.flyout.is_some();
+        let selector = action.id.clone();
+        div()
+            .id((
+                if in_submenu {
+                    "submenu-item"
+                } else {
+                    "menu-item"
+                },
+                ix,
+            ))
+            .debug_selector(move || format!("menu-action-{selector}"))
+            .role(if action.switch {
+                Role::MenuItemCheckBox
+            } else {
+                Role::MenuItem
+            })
+            .aria_label(action.label.clone())
+            .when_some(action.description.clone(), |d, s| d.aria_description(s))
+            .when_some(action.shortcut.clone(), |d, s| d.aria_keyshortcuts(s))
+            .when(action.checked || action.switch, |d| {
+                d.aria_toggled(if action.checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            })
+            .when(has_submenu, |d| d.aria_expanded(open))
+            .aria_selected(highlighted)
+            .cursor(CursorStyle::Arrow)
+            .relative()
+            .flex_shrink_0()
+            .w_full()
+            .rounded(px(radius::CONTAINER))
+            .flex()
+            .px_2()
+            // The grip's hit area supplies the leading inset for draggable rows.
+            .text_size(px(13.))
+            .text_color(ink)
+            .when(dim, |d| d.opacity(0.4))
+            .map(|d| match style {
+                MenuStyle::Explorer => d.items_center().gap_3().line_height(px(13.)).map(|d| {
+                    if action.description.is_some() {
+                        d.py(px(6.))
+                    } else {
+                        d.h(px(if in_submenu && self.style == MenuStyle::Settings {
+                            32.
+                        } else {
+                            28.
+                        }))
+                    }
+                }),
+                MenuStyle::Group => d
+                    .items_center()
+                    .gap(px(10.))
+                    .min_h(px(32.))
+                    .when(action.description.is_some(), |d| d.py_2()),
+                MenuStyle::Switcher => d.items_center().gap(px(10.)).h(px(36.)).px(px(10.)),
+                MenuStyle::Filter => d.items_center().gap_2().h(px(28.)),
+                MenuStyle::Settings => d.items_center().gap_2().h(px(36.)),
+                MenuStyle::Recent => d.items_center().gap_2().h(px(40.)),
+                MenuStyle::Composer | MenuStyle::Access => d.items_start().gap(px(10.)).py_2(),
+            })
+            .when(filled && !action.disabled, |d| d.bg(fill))
+            .when(!filled && !action.disabled, |d| {
+                d.hover(move |s| s.bg(vorkspace_ui::fluid::wash(hover)))
+            })
+            .when(!in_submenu, |d| d.child(self.rows[ix].probe()))
+            .when_some(action.icon, |d, path| {
+                d.child(
+                    icon(path, icon_size)
+                        .text_color(icon_ink)
+                        .when(rich, |i| i.mt(px(2.))),
+                )
+            })
+            .when_some(action.image, |d, provider| {
+                d.child(provider_icon(provider, icon_size))
+            })
+            .child(self.row_text(action, style))
+            .when_some(action.value.clone(), |d, value| {
+                d.child(match style {
+                    MenuStyle::Settings => div()
+                        .flex_shrink_0()
+                        .max_w(px(if action.value_image.is_some() {
+                            144.
+                        } else {
+                            112.
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(content(0.55))
+                        .when_some(action.value_image, |d, provider| {
+                            d.child(provider_icon(provider, 14.))
+                        })
+                        .child(div().min_w_0().truncate().child(value)),
+                    _ => div()
+                        .flex_shrink_0()
+                        .max_w(px(96.))
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(content(0.4))
+                        .child(value),
+                })
+            })
+            .map(|d| {
+                if has_submenu {
+                    let chevron = match style {
+                        MenuStyle::Switcher => content(0.4),
+                        MenuStyle::Settings => content(0.45),
+                        _ => content(0.5),
+                    };
+                    d.child(icon("chevron-right", 14.).text_color(chevron))
+                } else if action.switch {
+                    // The row is the control; this is the same switch the
+                    // settings pages draw, without its own focus or click.
+                    let on = action.checked;
+                    d.child(
+                        div()
+                            .relative()
+                            .w(px(36.))
+                            .h(px(20.))
+                            .flex_shrink_0()
+                            .rounded(px(vorkspace_ui::fluid::SWITCH_RADIUS))
+                            .map(|d| {
+                                if on {
+                                    d.bg(vorkspace_ui::theme::accent_color())
+                                } else {
+                                    d.bg(vorkspace_ui::fluid::switch_off())
+                                }
+                            })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(2.))
+                                    .left(px(if on { 18. } else { 2. }))
+                                    .size(px(16.))
+                                    .rounded(px(3.))
+                                    .bg(vorkspace_ui::fluid::knob(on)),
+                            ),
+                    )
+                } else if action.checked && style == MenuStyle::Recent {
+                    d.child(icon("check", 14.).text_color(content(0.55)))
+                } else if action.checked && style != MenuStyle::Access {
+                    d.child(
+                        icon(
+                            if in_submenu || style == MenuStyle::Explorer {
+                                "check"
+                            } else {
+                                "check-2"
+                            },
+                            14.,
+                        )
+                        .text_color(action.icon_color.unwrap_or(content(1.)))
+                        .when(rich, |i| i.mt(px(2.))),
+                    )
+                } else if let Some(shortcut) = action.shortcut.clone() {
+                    d.child(vorkspace_ui::fluid::kbd(shortcut))
+                } else {
+                    d
+                }
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if !*hovered {
+                    return;
+                }
+                if in_submenu {
+                    this.sub_active = Some(ix);
+                } else {
+                    this.active = Some(ix);
+                    let opens = this.action(ix).is_some_and(MenuAction::opens);
+                    if opens {
+                        if this.submenu != Some(ix) {
+                            this.open_submenu(ix, None, window, cx);
+                        }
+                    } else if this.submenu.is_some() {
+                        this.close_submenu(window, cx);
+                    }
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if in_submenu {
+                    this.pick_sub(ix, window, cx);
+                } else {
+                    this.pick(ix, window, cx);
+                }
+            }))
+            .into_any()
+    }
+    fn row_text(&self, action: &MenuAction, style: MenuStyle) -> impl IntoElement {
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .when(style == MenuStyle::Access, |d| {
+                d.font_weight(vorkui::FontWeight::MEDIUM)
+                    .line_height(px(20.))
+            })
+            .when(style == MenuStyle::Composer, |d| d.line_height(px(19.5)))
+            .when(style == MenuStyle::Recent, |d| d.line_height(px(16.)))
+            .child(action.label.clone());
+        let hint = action.description.clone().map(|text| {
+            let (alpha, gap) = match style {
+                MenuStyle::Composer | MenuStyle::Recent => (0.45, 0.),
+                MenuStyle::Access => (0.5, 2.),
+                MenuStyle::Group => (0.6, 4.),
+                _ => (0.5, 4.),
+            };
+            div()
+                .mt(px(gap))
+                .text_size(px(11.))
+                .line_height(px(
+                    if matches!(
+                        style,
+                        MenuStyle::Composer | MenuStyle::Access | MenuStyle::Recent
+                    ) {
+                        16.
+                    } else {
+                        15.
+                    },
+                ))
+                .text_color(content(alpha))
+                .when(
+                    matches!(style, MenuStyle::Composer | MenuStyle::Recent),
+                    |d| {
+                        d.truncate()
+                            .when(text.starts_with('/') || text.starts_with("~/"), |d| {
+                                d.text_ellipsis_start()
+                            })
+                    },
+                )
+                .child(text)
+        });
+        div().flex_1().min_w_0().child(title).children(hint)
+    }
+}
+impl Render for Menu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let style = self.style;
+        let rows: Vec<AnyElement> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| match item {
+                // A picker in the project switcher runs to the card's edges,
+                // as it does standalone; its rows and the menu's then share
+                // one inset.
+                MenuItem::Custom(view, _) => div()
+                    .flex_shrink_0()
+                    .when(style == MenuStyle::Switcher, |d| d.mx(px(-style.padding())))
+                    .child(view.clone())
+                    .into_any_element(),
+                MenuItem::Header(text) => div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .pt(px(2.))
+                    .pb_1()
+                    // Sentence case, as every other label in the app.
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .font_weight(vorkui::FontWeight::MEDIUM)
+                    .text_color(content(0.45))
+                    .child(text.clone())
+                    .into_any(),
+                MenuItem::Note(text) => div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py(px(6.))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.5))
+                    .child(text.clone())
+                    .into_any(),
+                MenuItem::Separator => separator(ix, style),
+                MenuItem::Action(action) => {
+                    self.row(ix, action, style, self.active == Some(ix), false, cx)
+                }
+            })
+            .collect();
+        let submenu = self.submenu.and_then(|ix| {
+            let action = self.action(ix)?;
+            let submenu = submenu_popover(
+                ("submenu", ix),
+                self.rows[ix].clone(),
+                self.surface.clone(),
+                self.sub_region.clone(),
+            );
+            if let Some(flyout) = &action.flyout {
+                let p = submenu
+                    .width(flyout.width)
+                    .padding(flyout.padding)
+                    .when_some(flyout.surface.clone(), |p, slot| p.track(slot));
+                let p = match (flyout.height, flyout.max_height) {
+                    (Some(h), _) => p.height(h),
+                    (None, Some(h)) => p.max_height(h),
+                    _ => p,
+                };
+                return Some(p.child(flyout.view.clone()));
+            }
+            let rows: Vec<_> = action
+                .submenu
+                .iter()
+                .enumerate()
+                .map(|(sub, item)| {
+                    self.row(
+                        sub,
+                        item,
+                        MenuStyle::Explorer,
+                        self.sub_active == Some(sub),
+                        true,
+                        cx,
+                    )
+                })
+                .collect();
+            Some(
+                submenu
+                    .max_width(MENU_WIDTH)
+                    .min_width(MENU_MIN_WIDTH)
+                    .padding(4.)
+                    .child(
+                        div()
+                            .id("popover-submenu")
+                            .role(Role::Menu)
+                            .aria_label(action.label.clone())
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                    ),
+            )
+        });
+        div()
+            .id("popover-menu")
+            .debug_selector(|| "popover-menu".into())
+            .role(Role::Menu)
+            .aria_label(self.label.clone())
+            .key_context("PopoverMenu")
+            .track_focus(&self.focus)
+            // Space activates a focused menu, but remains text in its fields.
+            .on_key_down(
+                cx.listener(|this, event: &vorkui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key != "space" || !this.focus.is_focused(window) {
+                        return;
+                    }
+                    match (this.submenu, this.sub_active) {
+                        (Some(_), Some(sub)) => this.pick_sub(sub, window, cx),
+                        _ => {
+                            if let Some(ix) = this.active {
+                                this.pick(ix, window, cx);
+                            }
+                        }
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                match (this.submenu, this.sub_active) {
+                    (Some(_), Some(sub)) => this.pick_sub(sub, window, cx),
+                    _ => {
+                        if let Some(ix) = this.active {
+                            this.pick(ix, window, cx)
+                        }
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSubmenu, window, cx| {
+                if let Some(ix) = this.active
+                    && this.action(ix).is_some_and(MenuAction::opens)
+                {
+                    let first = this
+                        .action(ix)
+                        .filter(|action| action.flyout.is_none())
+                        .map(|action| {
+                            action
+                                .submenu
+                                .iter()
+                                .position(|item| item.checked)
+                                .unwrap_or(0)
+                        });
+                    this.open_submenu(ix, first, window, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &CloseSubmenu, window, cx| this.close_submenu(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                // A flyout's Escape closes everything, as the pickers' does.
+                if this.submenu.is_some() && !this.flyout_open() {
+                    this.close_submenu(window, cx);
+                } else {
+                    this.finish(MenuEvent::Dismissed, window, cx);
+                }
+            }))
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .children(rows)
+            .children(submenu)
+    }
+}
+fn separator(ix: usize, style: MenuStyle) -> AnyElement {
+    div()
+        .id(("menu-separator", ix))
+        .role(Role::Splitter)
+        .flex_shrink_0()
+        .my_1()
+        .h(px(1.))
+        .map(|d| {
+            if style == MenuStyle::Switcher {
+                // Full-bleed, like the embedded picker's own dividers.
+                d.mx(px(-style.padding())).bg(content(0.07))
+            } else {
+                d.bg(content(0.1))
+            }
+        })
+        .into_any()
+}
+
+/// All child menus and picker flyouts share the same card-edge gap, flipping
+/// and layer. Their content only controls size and padding.
+fn submenu_popover(
+    id: impl Into<ElementId>,
+    row: AnchorSlot,
+    surface: AnchorSlot,
+    region: AnchorSlot,
+) -> Popover {
+    popover(id, Anchor::Submenu { row, surface })
+        .side(Side::Right)
+        .gap(SUBMENU_GAP)
+        .priority(41)
+        .track(region)
+}
+
+/// Wraps `menu` in its popover. Pressing outside it, or outside its open
+/// submenu or flyout, dismisses it like Escape does.
+pub(crate) fn menu_popover(menu: &Entity<Menu>, anchor: Anchor, cx: &App) -> Popover {
+    let m = menu.read(cx);
+    let weak = menu.downgrade();
+    // Plain menus hug their rows up to their width; embedded views keep it.
+    let custom = m
+        .items
+        .iter()
+        .any(|item| matches!(item, MenuItem::Custom(..)));
+    popover(("menu", menu.entity_id().as_u64() as usize), anchor)
+        .map(|p| {
+            if custom || m.style == MenuStyle::Filter {
+                p.width(m.width)
+            } else {
+                p.max_width(m.width).min_width(MENU_MIN_WIDTH.min(m.width))
+            }
+        })
+        .when(m.style == MenuStyle::Filter, |p| p.max_height(480.))
+        .padding(m.style.padding())
+        .track(m.surface.clone())
+        .ignore(m.sub_region.clone())
+        .on_dismiss(move |window, cx| {
+            let _ = weak.update(cx, |m, cx| m.finish(MenuEvent::Dismissed, window, cx));
+        })
+        .child(menu.clone())
+}
+
+#[cfg(test)]
+mod tests;
+
+/// macOS must receive button clicks as app content. Only blank titlebar
+/// regions initiate native dragging or the system double-click action.
+pub(crate) fn titlebar_drag_area() -> vorkui::Div {
+    let bounds = AnchorSlot::default();
+    div()
+        .relative()
+        .h_full()
+        .child(bounds.probe())
+        .window_control_area(vorkui::WindowControlArea::Drag)
+        .on_mouse_down(vorkui::MouseButton::Left, move |event, window, cx| {
+            if bounds.get().is_some_and(|b| b.contains(&event.position)) {
+                // Check the measured spacer as well as VorkUI's cached hit test:
+                // native gestures must never start over a neighboring control.
+                cx.stop_propagation();
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else if event.click_count == 1 {
+                    window.start_window_move();
+                }
+            }
+        })
+}
+
+impl vorkui::Fluent for Popover {}

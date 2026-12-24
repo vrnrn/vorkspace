@@ -12,20 +12,14 @@ use sha2::{Digest, Sha256};
 
 use super::Store;
 
-mod edit;
-pub use edit::{EditAdmissionError, EditBarrier, EditClaim};
-
 const MAX_PAYLOAD_BYTES: usize = 64 << 20;
 const MAX_USER_TURN_BYTES: usize = 8 << 20;
-const RECOVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS local_submissions_unfinished_idx
-       ON local_submissions(session_id) WHERE phase IN ('reserved','dispatching');";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmissionInput {
     pub attempt_id: String,
     pub user_turn_id: String,
-    pub session_id: String,
     pub payload_json: String,
     pub user_turn: Option<serde_json::Value>,
 }
@@ -35,7 +29,7 @@ pub struct SubmissionInput {
 pub struct SubmissionReceipt {
     pub attempt_id: String,
     pub user_turn_id: String,
-    pub session_id: String,
+    pub session_id: i64,
     pub signature: String,
     pub phase: String,
     pub outcome: Option<String>,
@@ -56,32 +50,12 @@ pub struct SubmissionClaim {
     pub receipt: SubmissionReceipt,
 }
 
-pub(crate) fn ensure_table(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS local_submissions (
-           attempt_id TEXT PRIMARY KEY,
-           user_turn_id TEXT NOT NULL,
-           session_id TEXT NOT NULL,
-           signature TEXT NOT NULL,
-           user_turn_json TEXT,
-           phase TEXT NOT NULL CHECK(phase IN ('reserved','dispatching','settled','uncertain')),
-           outcome TEXT,
-           error TEXT,
-           owner_pid INTEGER NOT NULL,
-           owner_instance TEXT NOT NULL,
-           created_at INTEGER NOT NULL,
-           updated_at INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS local_submission_deleted_sessions (session_id TEXT PRIMARY KEY);
-         CREATE INDEX IF NOT EXISTS local_submissions_session_idx
-           ON local_submissions(session_id, created_at);",
-    )?;
-    conn.execute_batch(RECOVERY_INDEX)
-}
-
 fn instance() -> &'static str {
     static INSTANCE: OnceLock<String> = OnceLock::new();
-    INSTANCE.get_or_init(|| uuid::Uuid::new_v4().to_string())
+    INSTANCE.get_or_init(|| {
+        crate::process::identity(std::process::id())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+    })
 }
 
 fn now() -> i64 {
@@ -91,10 +65,19 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 
-pub(crate) fn pid_alive(pid: u32) -> bool {
-    if pid == std::process::id() {
-        return true;
+fn owner_alive(pid: u32, owner: &str) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
     }
+    if owner.contains(':') {
+        if let Some(current) = crate::process::identity(pid) {
+            return current == owner;
+        }
+    }
+    pid_alive(pid)
+}
+
+pub(super) fn pid_alive(pid: u32) -> bool {
     if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
@@ -134,17 +117,17 @@ impl SubmissionOwner {
             .contains(&(self.0.clone(), attempt.to_owned()))
     }
 }
-fn recover_unresolved(conn: &Connection, source: Option<&str>) -> rusqlite::Result<()> {
-    let sql = if source.is_some() {
+fn recover_unresolved(conn: &Connection, session: Option<i64>) -> rusqlite::Result<()> {
+    let sql = if session.is_some() {
         "SELECT attempt_id,owner_pid,owner_instance FROM local_submissions
-         WHERE phase IN ('reserved','dispatching') AND session_id=?1"
+         WHERE phase IN ('reserved','dispatching','accepted') AND session_id=?1"
     } else {
         "SELECT attempt_id,owner_pid,owner_instance FROM local_submissions
-         WHERE phase IN ('reserved','dispatching')"
+         WHERE phase IN ('reserved','dispatching','accepted')"
     };
     let mut statement = conn.prepare(sql)?;
     let owners = statement
-        .query_map(rusqlite::params_from_iter(source), |row| {
+        .query_map(rusqlite::params_from_iter(session), |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, u32>(1)?,
@@ -154,26 +137,24 @@ fn recover_unresolved(conn: &Connection, source: Option<&str>) -> rusqlite::Resu
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let identity = SubmissionOwner(connection_identity(conn));
     for (attempt, pid, owner) in owners {
-        if !identity.has_released(&attempt) && (owner == instance() || pid_alive(pid)) {
+        if !identity.has_released(&attempt) && (owner == instance() || owner_alive(pid, &owner)) {
             continue;
         }
-        if attempt.starts_with(edit::ATTEMPT_PREFIX) {
-            conn.execute(
-                "UPDATE local_submissions SET
-                   phase=CASE phase WHEN 'reserved' THEN 'settled' ELSE 'uncertain' END,
-                   outcome=CASE phase WHEN 'reserved' THEN 'failed' END,
-                   error=?1,updated_at=?2
-                 WHERE attempt_id=?3 AND owner_instance=?4 AND phase IN ('reserved','dispatching')",
-                params![
-                    "The message edit ended before local history was updated.",
-                    now(),
-                    attempt,
-                    owner
-                ],
-            )?;
-        } else {
-            conn.execute("UPDATE local_submissions SET phase='uncertain',outcome=NULL,error='The local send ended before completion could be confirmed. The provider may have received it; it was not replayed.',updated_at=?1 WHERE attempt_id=?2 AND owner_instance=?3 AND phase IN ('reserved','dispatching')",params![now(),attempt,owner])?;
-        }
+        // A dead writer before dispatch leaves a retryable draft. After a
+        // confirmed prompt, only the outcome of the turn is missing.
+        let message =
+            "The provider may have received this message. Check its history before trying again.";
+        conn.execute(
+            "UPDATE local_submissions SET
+               phase=CASE phase WHEN 'dispatching' THEN 'uncertain' ELSE 'settled' END,
+               outcome=CASE phase WHEN 'reserved' THEN 'failed' WHEN 'accepted' THEN 'interrupted' END,
+               error=CASE phase WHEN 'reserved' THEN 'The request ended before dispatch.'
+                      WHEN 'accepted' THEN 'The provider received the message. The runner stopped before recording a final result.'
+                      ELSE ?1 END,
+               updated_at=?2
+             WHERE attempt_id=?3 AND owner_instance=?4 AND phase IN ('reserved','dispatching','accepted')",
+            params![message, now(), attempt, owner],
+        )?;
         closed_attempts()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -182,22 +163,10 @@ fn recover_unresolved(conn: &Connection, source: Option<&str>) -> rusqlite::Resu
     Ok(())
 }
 
-pub(crate) fn delete_session(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT OR IGNORE INTO local_submission_deleted_sessions(session_id) VALUES (?1)",
-        [session_id],
-    )?;
+pub(crate) fn delete_session(conn: &Connection, session_id: i64) -> rusqlite::Result<()> {
     // Keep identity/signature tombstones; a delayed retry cannot reserve this
     // attempt again under a different session after transcript deletion.
     conn.execute("UPDATE local_submissions SET phase='settled',outcome='failed',error='This session was deleted; this attempt cannot be dispatched.',user_turn_json=NULL,updated_at=?1 WHERE session_id=?2", params![now(),session_id])?;
-    Ok(())
-}
-
-pub(super) fn delete_if_present(conn: &Connection, source: &str) -> Result<(), String> {
-    if super::sessions::has_table(conn, "local_submissions")? {
-        ensure_table(conn).map_err(|e| e.to_string())?;
-        delete_session(conn, source).map_err(|e| e.to_string())?;
-    }
     Ok(())
 }
 
@@ -246,16 +215,13 @@ fn sanitize_user_turn(
         return Err("Local submission recovery row is too large".into());
     }
     let mut clean = serde_json::json!({"id":user_turn_id,"role":"user","text":text});
-    for key in ["internal", "vorkspace", "localSubmissionOwned"] {
+    for key in ["internal", "localSubmissionOwned"] {
         if value[key] == true {
             clean[key] = serde_json::Value::Bool(true);
         }
     }
-    if matches!(value["intent"].as_str(), Some("plan" | "orchestrate")) {
+    if value["intent"] == "plan" {
         clean["intent"] = value["intent"].clone();
-    }
-    if let Some(request) = value["appRequestId"].as_str().filter(|id| id.len() <= 512) {
-        clean["appRequestId"] = request.into();
     }
     if let Some(attachments) = value["attachments"].as_array() {
         if attachments.len() > 512 {
@@ -298,22 +264,18 @@ fn sanitize_user_turn(
 
 #[cfg(test)]
 fn reserve(conn: &Connection, input: SubmissionInput) -> Result<SubmissionReservation, String> {
-    reserve_checked(conn, input, || Ok(()))
+    reserve_checked(conn, "reserved", 1, input, || Ok(()))
 }
 
 fn reserve_checked(
     conn: &Connection,
+    phase: &str,
+    session: i64,
     input: SubmissionInput,
     check: impl FnOnce() -> Result<(), String>,
 ) -> Result<SubmissionReservation, String> {
     for value in [&input.attempt_id, &input.user_turn_id] {
         validate_id(value)?;
-    }
-    if input.session_id.is_empty()
-        || input.session_id.len() > 4096
-        || input.session_id.contains('\0')
-    {
-        return Err("Invalid local submission session identity".into());
     }
     if input.payload_json.len() > MAX_PAYLOAD_BYTES {
         return Err("Local submission payload exceeds the receipt limit".into());
@@ -331,33 +293,34 @@ fn reserve_checked(
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     check()?;
-    // Edits and compaction have no user turn and exclusively own provider context.
-    // Prompt receipts can still overlap within a run to support steering.
+    // Compaction has no user turn and exclusively owns provider context.
+    // A live input and its running prompt share that context.
     let competing_operation = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?1
-          AND attempt_id<>?2 AND phase IN ('reserved','dispatching')
+          AND attempt_id<>?2 AND phase IN ('reserved','dispatching','accepted')
           AND (?3 OR user_turn_json IS NULL))",
-            params![input.session_id, input.attempt_id, user_turn.is_none()],
+            params![session, input.attempt_id, user_turn.is_none()],
             |row| row.get::<_, bool>(0),
         )
         .map_err(|e| e.to_string())?;
     if competing_operation {
         return Err("A local provider operation is already active in this conversation.".into());
     }
-    let insert = "INSERT INTO local_submissions (attempt_id,user_turn_id,session_id,signature,phase,owner_pid,owner_instance,created_at,updated_at,user_turn_json) SELECT ?1,?2,?3,?4,'reserved',?5,?6,?7,?7,?8 WHERE NOT EXISTS (SELECT 1 FROM local_submission_deleted_sessions WHERE session_id=?3) AND EXISTS(SELECT 1 FROM sessions WHERE id=?3) AND NOT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?3 AND user_turn_id=?2 AND (phase IN ('reserved','dispatching','uncertain') OR outcome='completed')) ON CONFLICT(attempt_id) DO NOTHING";
+    let insert = "INSERT INTO local_submissions (attempt_id,user_turn_id,session_id,signature,phase,owner_pid,owner_instance,created_at,updated_at,user_turn_json) SELECT ?1,?2,?3,?4,?9,?5,?6,?7,?7,?8 WHERE EXISTS(SELECT 1 FROM sessions WHERE id=?3) AND NOT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?3 AND user_turn_id=?2 AND (phase IN ('reserved','dispatching','accepted','uncertain') OR outcome IN ('completed','interrupted'))) ON CONFLICT(attempt_id) DO NOTHING";
     let created = tx
         .execute(
             insert,
             params![
                 input.attempt_id,
                 input.user_turn_id,
-                input.session_id,
+                session,
                 signature,
                 std::process::id(),
                 instance(),
                 now(),
-                user_turn.as_ref().map(serde_json::Value::to_string)
+                user_turn.as_ref().map(serde_json::Value::to_string),
+                phase
             ],
         )
         .map_err(|e| e.to_string())?
@@ -365,7 +328,7 @@ fn reserve_checked(
     let receipt = get(&tx, &input.attempt_id)?.ok_or(
         "The local send session has not been saved, was deleted, or this message already has an accepted or unconfirmed attempt; it was not replayed",
     )?;
-    if receipt.session_id != input.session_id
+    if receipt.session_id != session
         || receipt.user_turn_id != input.user_turn_id
         || receipt.signature != signature
         || receipt.user_turn != user_turn
@@ -388,7 +351,7 @@ fn settle(
     outcome: &str,
     error: Option<String>,
 ) -> Result<SubmissionReceipt, String> {
-    if !["completed", "failed", "uncertain"].contains(&outcome) {
+    if !["completed", "interrupted", "failed", "uncertain"].contains(&outcome) {
         return Err("Invalid local submission outcome".into());
     }
     let phase = if outcome == "uncertain" {
@@ -396,7 +359,7 @@ fn settle(
     } else {
         "settled"
     };
-    conn.execute("UPDATE local_submissions SET phase=?1,outcome=?2,error=?3,updated_at=?4 WHERE attempt_id=?5 AND phase IN ('reserved','dispatching') AND owner_instance=?6", params![phase,if outcome == "uncertain" {None} else {Some(outcome)},error,now(),attempt_id,instance()]).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE local_submissions SET phase=?1,outcome=?2,error=?3,updated_at=?4 WHERE attempt_id=?5 AND phase IN ('reserved','dispatching','accepted') AND owner_instance=?6", params![phase,if outcome == "uncertain" {None} else {Some(outcome)},error,now(),attempt_id,instance()]).map_err(|e| e.to_string())?;
     let receipt = get(conn, attempt_id)?.ok_or("Local submission does not exist")?;
     if receipt.phase != phase
         || receipt.outcome.as_deref()
@@ -412,19 +375,69 @@ fn settle(
 }
 
 impl Store {
+    /// No provider setup remains. Reserve and claim in one write.
+    pub fn begin_live_input(
+        &self,
+        source: &super::ProviderSource,
+        input: SubmissionInput,
+    ) -> Result<SubmissionReceipt, String> {
+        self.require_writable()?;
+        if input.user_turn.is_none() {
+            return Err("Invalid message receipt".into());
+        }
+        let session = source.session;
+        let reservation = reserve_checked(&self.conn, "dispatching", session, input, || {
+            self.check_provider_source(source)
+        })?;
+        if !reservation.created {
+            return Err("This message was already offered to the provider.".into());
+        }
+        Ok(reservation.receipt)
+    }
+
+    pub(super) fn settle_live_input(
+        &self,
+        tx: &Transaction<'_>,
+        input: &SubmissionReceipt,
+        outcome: &str,
+        error: Option<String>,
+    ) -> Result<(), String> {
+        let receipt = settle(tx, &input.attempt_id, outcome, error)?;
+        if input.session_id != receipt.session_id || input.user_turn_id != receipt.user_turn_id {
+            return Err("This receipt does not belong to the message.".into());
+        }
+        Ok(())
+    }
+
+    pub fn fail_live_input(
+        &self,
+        input: &SubmissionReceipt,
+        error: &str,
+        uncertain: bool,
+    ) -> Result<(), String> {
+        let tx = self.write_transaction()?;
+        let (outcome, detail) = if uncertain {
+            (
+                "uncertain",
+                format!(
+                    "{error} The provider may have received this message. It was never retried."
+                ),
+            )
+        } else {
+            ("failed", error.to_owned())
+        };
+        self.settle_live_input(&tx, input, outcome, Some(detail))?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     pub fn local_submission_owner(&self) -> SubmissionOwner {
         SubmissionOwner(connection_identity(&self.conn))
     }
     /// Recover the workspace when opening it for normal desktop use.
     /// A validation-only open does not call this.
     pub fn recover_local_submissions(&self) -> Result<(), String> {
-        if super::sessions::has_table(&self.conn, "local_submissions")? {
-            self.conn
-                .execute_batch(RECOVERY_INDEX)
-                .map_err(|error| error.to_string())?;
-            recover_unresolved(&self.conn, None).map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        self.require_writable()?;
+        recover_unresolved(&self.conn, None).map_err(|error| error.to_string())
     }
 
     /// Refresh just this conversation after loading its history or closing a worker.
@@ -432,96 +445,99 @@ impl Store {
         &self,
         session: i64,
     ) -> Result<Option<SubmissionReceipt>, String> {
-        if !super::sessions::has_table(&self.conn, "local_submissions")? {
-            return Ok(None);
-        }
-        let source = self.submission_source_id(session)?;
-        recover_unresolved(&self.conn, Some(&source)).map_err(|error| error.to_string())?;
-        self.latest_unconfirmed_for_source(&source)
+        recover_unresolved(&self.conn, Some(session)).map_err(|error| error.to_string())?;
+        self.latest_unconfirmed_submission(session)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reserve_local_submission(
         &self,
         session: i64,
         input: SubmissionInput,
     ) -> Result<SubmissionReservation, String> {
-        self.reserve_local_submission_after_native_history(session, input, None)
+        self.reserve_submission(&self.test_source(session)?, input)
     }
 
-    /// Validate the reconciled cursor in the same transaction that excludes
-    /// native import. An importer that wins first makes the caller retry.
-    pub fn reserve_local_submission_after_native_history(
+    pub fn reserve_submission(
         &self,
-        session: i64,
+        source: &super::ProviderSource,
         input: SubmissionInput,
-        history: Option<&super::NativeHistoryRequest>,
     ) -> Result<SubmissionReservation, String> {
-        if input.attempt_id.starts_with(edit::ATTEMPT_PREFIX) {
-            return Err("Invalid local submission identity".into());
-        }
-        self.reserve_submission_checked(session, input, || {
-            if let Some(reason) = self.edit_recovery_reason(session)? {
-                return Err(reason);
-            }
-            if let Some(history) = history {
-                if history.session.id != session || !self.native_history_current(history)? {
-                    return Err("The Bot conversation changed during native history sync. Retry to continue the same session.".into());
-                }
-            }
-            Ok(())
+        self.reserve_submission_checked(source.session, input, || {
+            self.check_provider_source(source)
         })
     }
 
     fn reserve_submission_checked(
         &self,
         session: i64,
-        mut input: SubmissionInput,
+        input: SubmissionInput,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<SubmissionReservation, String> {
-        self.shared_writable()?;
-        input.session_id = self.submission_source_id(session)?;
-        ensure_table(&self.conn).map_err(|e| e.to_string())?;
-        reserve_checked(&self.conn, input, check)
-    }
-    fn submission_source_id(&self, session: i64) -> Result<String, String> {
-        self.persisted_session_id(session)
+        self.require_writable()?;
+        reserve_checked(&self.conn, "reserved", session, input, check)
     }
     /// A local turn or compaction owns this conversation's history from its
     /// reservation until it settles. Other history writers wait for it.
-    pub(super) fn local_turn_active(&self, source: &str) -> Result<bool, String> {
-        if !super::sessions::has_table(&self.conn, "local_submissions")? {
-            return Ok(false);
-        }
+    pub(super) fn local_turn_active(&self, session: i64) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?1 AND phase IN ('reserved','dispatching'))",
-                [source],
+                "SELECT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?1 AND phase IN ('reserved','dispatching','accepted'))",
+                [session],
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())
     }
-    pub fn dispatch_local_submission(&self, attempt: &str) -> Result<SubmissionClaim, String> {
-        dispatch(&self.conn, attempt)
-    }
-    pub fn dispatch_composer_submission(
+    pub fn dispatch_submission(
         &self,
+        source: &super::ProviderSource,
         attempt: &str,
-        origin: &super::ComposerOrigin,
     ) -> Result<SubmissionClaim, String> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(|error| error.to_string())?;
+        let tx = self.write_transaction()?;
+        self.check_provider_source(source)?;
         let claim = dispatch(&tx, attempt)?;
-        if claim.claimed {
-            if claim.receipt.session_id != origin.source
-                || claim.receipt.user_turn_id != origin.message_id()
-            {
-                return Err("Local receipt does not own this composer version".into());
-            }
-            self.transfer_composer_origin(&tx, origin.session, origin)?;
+        if claim.receipt.session_id != source.session {
+            return Err("Local receipt belongs to another conversation".into());
         }
         tx.commit().map_err(|error| error.to_string())?;
         Ok(claim)
     }
+
+    /// Record delivery in the same transaction as the first confirmed prompt.
+    /// The provider pipe is never touched with a database transaction open.
+    pub(super) fn accept_dispatch(
+        &self,
+        tx: &Transaction<'_>,
+        id: i64,
+        attempt: &str,
+    ) -> Result<(), String> {
+        let changed = tx
+            .execute(
+                "UPDATE local_submissions SET phase='accepted',updated_at=?4
+             WHERE session_id=?1 AND attempt_id=?2 AND phase='dispatching' AND owner_instance=?3",
+                params![id, attempt, instance(), now()],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed != 1 {
+            return Err("This session no longer owns the message being sent.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_source(&self, session: i64) -> Result<super::ProviderSource, String> {
+        let summary = self.session(session)?.ok_or("Missing session")?;
+        let settings = self
+            .agent_preferences(session)?
+            .ok_or("Missing preferences")?;
+        Ok(super::ProviderSource::new(&summary, &settings))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dispatch_local_submission(&self, attempt: &str) -> Result<SubmissionClaim, String> {
+        dispatch(&self.conn, attempt)
+    }
+
     pub fn settle_local_submission(
         &self,
         attempt: &str,
@@ -530,47 +546,70 @@ impl Store {
     ) -> Result<SubmissionReceipt, String> {
         settle(&self.conn, attempt, outcome, error)
     }
-    pub fn local_submissions(&self, session: i64) -> Result<Vec<SubmissionReceipt>, String> {
-        if !super::sessions::has_table(&self.conn, "local_submissions")? {
-            return Ok(Vec::new());
+    /// Recover a scheduled occurrence through the same receipt that admits its CLI input.
+    pub fn local_submission_by_message(
+        &self,
+        session: i64,
+        message: &str,
+    ) -> Result<Option<(SubmissionReceipt, u64)>, String> {
+        let lookup = || {
+            self.conn.query_row(
+                "SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json,updated_at
+                 FROM local_submissions WHERE session_id=?1 AND user_turn_id=?2 ORDER BY created_at DESC LIMIT 1",
+                params![session, message],
+                |row| Ok((receipt_row(row)?, row.get::<_, i64>(8)?.max(0) as u64)),
+            ).optional().map_err(|error| error.to_string())
+        };
+        let receipt = lookup()?;
+        if receipt.as_ref().is_some_and(|(receipt, _)| {
+            matches!(
+                receipt.phase.as_str(),
+                "reserved" | "dispatching" | "accepted"
+            )
+        }) {
+            recover_unresolved(&self.conn, Some(session)).map_err(|error| error.to_string())?;
+            lookup()
+        } else {
+            Ok(receipt)
         }
-        let source = self.submission_source_id(session)?;
+    }
+
+    pub fn local_submissions(&self, session: i64) -> Result<Vec<SubmissionReceipt>, String> {
         let mut query = self.conn.prepare("SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json FROM local_submissions WHERE session_id=?1 ORDER BY created_at,attempt_id").map_err(|e|e.to_string())?;
         let rows = query
-            .query_map([source], receipt_row)
+            .query_map([session], receipt_row)
             .map_err(|e| e.to_string())?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| e.to_string());
         rows
     }
-    /// Bounded recovery view: completed historical receipts never enter the UI.
+    /// Only human sends and compactions belong to composer recovery.
     pub fn latest_unconfirmed_submission(
         &self,
         session: i64,
     ) -> Result<Option<SubmissionReceipt>, String> {
-        if !super::sessions::has_table(&self.conn, "local_submissions")? {
-            return Ok(None);
-        }
-        let source = self.submission_source_id(session)?;
-        self.latest_unconfirmed_for_source(&source)
-    }
-
-    fn latest_unconfirmed_for_source(
-        &self,
-        source: &str,
-    ) -> Result<Option<SubmissionReceipt>, String> {
-        self.conn.query_row("SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json FROM local_submissions WHERE session_id=?1 AND phase='uncertain' AND attempt_id NOT GLOB ?2 AND COALESCE(outcome,'') != 'reviewed' ORDER BY updated_at DESC,attempt_id LIMIT 1",params![source,edit::ATTEMPT_PATTERN],receipt_row).optional().map_err(|e|e.to_string())
+        self.conn
+            .query_row(
+                "SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json
+                 FROM local_submissions WHERE session_id=?1 AND phase='uncertain'
+                 AND COALESCE(outcome,'') != 'reviewed'
+                 AND COALESCE(json_extract(user_turn_json, '$.internal'), 0) = 0
+                 ORDER BY updated_at DESC,attempt_id LIMIT 1",
+                [session],
+                receipt_row,
+            )
+            .optional()
+            .map_err(|error| error.to_string())
     }
     /// Dismissing a notice records review, never proof of external completion.
     /// Its uncertainty and stable-message tombstone continue to forbid replay.
     pub fn acknowledge_local_submission(&self, session: i64, attempt: &str) -> Result<(), String> {
-        self.shared_writable()?;
-        let source = self.submission_source_id(session)?;
-        self.conn.execute("UPDATE local_submissions SET outcome='reviewed',updated_at=?1 WHERE session_id=?2 AND attempt_id=?3 AND phase='uncertain'",params![now(),source,attempt]).map_err(|e|e.to_string())?;
+        self.require_writable()?;
+        self.conn.execute("UPDATE local_submissions SET outcome='reviewed',updated_at=?1 WHERE session_id=?2 AND attempt_id=?3 AND phase='uncertain'",params![now(),session,attempt]).map_err(|e|e.to_string())?;
         Ok(())
     }
-    pub(super) fn delete_local_submissions(&self, source: &str) -> Result<(), String> {
-        delete_if_present(&self.conn, source)
+    pub(super) fn delete_local_submissions(&self, session: i64) -> Result<(), String> {
+        delete_session(&self.conn, session).map_err(|e| e.to_string())
     }
 }
 

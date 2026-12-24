@@ -1,29 +1,11 @@
-# Building vorkspace
+# Building Vorkspace
 
-Install Rust through `rustup`, Zig 0.17.x, Node.js 24 or newer, and Xcode with the macOS 26 SDK on a Mac running macOS 26 or newer. To run the tests, also install `cargo-nextest` once with `cargo install --locked cargo-nextest`. Run `npm run dev` to build and open vorkspace with your normal saved data. The quick-to-rebuild version opens from its build folder. Add `--release` to use the optimized build. Type `r` then Enter in its terminal to rebuild and reopen it. Both profiles let the runner close the app normally before reopening it. A release run with normal desktop data can replace the copy in Applications. If installation fails, the runner opens the fresh build from its output folder. Use `--dev-data` to open an isolated copy from the build folder with either profile.
+Use macOS 26 or newer. Install Rust through `rustup`, Node.js 24 or newer, Python 3, and Xcode with the macOS SDK and Metal Toolchain. The checkout chooses the Rust version. Install `cargo-nextest` with `cargo install --locked cargo-nextest` to run Rust tests. See the [technical build guide](../building.md) if the Metal compiler is missing.
 
-You can also use vorkspace to work on vorkspace itself: run `npm run build`, confirm it installed the new app, then choose **Restart vorkspace** or press `⌘⌥R`. Restart uses the app's normal shutdown and saved state, and waits for the old app to exit before opening the new one. It does not rebuild the code. Use the terminal's `r` to rebuild a development copy.
+Run `npm run dev` to build the app and launch it from its build folder. Type **r** then Enter in the shell running npm to rebuild and reopen it. Add `--dev-data` to use practice data, and use `VORKSPACE_DEV_DATA_DIR` to choose its folder. The `--chat-fixture` flag adds a sample conversation in that mode.
 
-Use `npm run check` to check the build tools and Rust code. `npm run assets` rebuilds the editor tools included with the app.
+Run `npm run build` to make an optimized copy and install it in Applications when permitted. Run `VORKSPACE_NO_INSTALL=1 npm run build` to keep the copy in the build folder. **Restart vorkspace** reopens the same app bundle after a build.
 
-The project selects a specific Rust compiler and its required tools automatically. Builds require macOS 26 throughout, and packaging checks the executable before signing the app.
+Use `npm run check` to check build tools and Rust code. `npm run assets` regenerates the app’s packaged tools for highlighting code and finding text in files. Automated checks reuse compiled dependencies when possible and still run the tests. A published release goes through a separately started workflow that checks, signs, and packages it.
 
-Automated checks use a faster-to-compile version of the application, while keeping the JavaScript interpreter fast enough for its time limits. This does not change the normal development or release builds. GitHub checks and releases reuse compiled dependencies where possible, but still run all checks. A new compiler or SDK can make the first run slower.
-
-The Rust workspace contains the desktop window and its shared core. Zig builds the included Ghostty terminal engine. People using the finished app do not need to install Zig.
-
-The desktop runs its Copilot connection directly in Rust.
-
-Developer tools live under `scripts/`. The small JavaScript components that ship inside the app have their own `embedded/` folder.
-
-The copy of the window toolkit under `vendor/` lets the GPU draw the stippled texture used by some controls.
-
-The **Mac release** workflow is started manually from `main`. It picks a free version, numbers the build, includes that version's release notes, runs checks, signs the downloads, and publishes only after those steps succeed. Normal code pushes do not publish anything. The app can show its included notes offline and announces a newly installed version once. If you open notes that were not included in the app, it tries to read that exact version's published notes without blocking the window.
-
-Restart always reopens the copy of the app you are using, so a development build stays a development build even if an older app sits in your Applications folder.
-
-Building leaves a lot of files behind, and the Rust tools never throw old ones away on their own. To keep your disk from filling up, the app's build commands tidy up after themselves: they keep the newest couple of copies of each built program and delete the older ones. If you build by hand with `cargo`, run `npm run target:prune` afterwards to do the same. Try not to give each task its own build folder; every extra folder is another full copy of everything.
-
-Starting a new worktree? Run `npm run worktree:seed` first to reuse build files from your main checkout and speed up the first build. To seed new worktrees automatically, set `npm run worktree:seed` as the project's setup command under **Settings → Worktrees**.
-
-Add `--dev-data` to `npm run dev` to use a separate set of practice data. The sample conversations from `--fixture` only work with that option.
+Build output takes disk space. Keep a single build folder per checkout. If you invoke Cargo directly, run `npm run target:prune` afterward. If you work in a newly linked checkout, `npm run worktree:seed` lets it reuse Cargo output from the main checkout.

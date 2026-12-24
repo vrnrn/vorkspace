@@ -67,11 +67,11 @@ mod tests {
             "/repo/target/native-dev/vorkspace.app",
             "/Applications/vorkspace.app",
         ] {
-            let exe = Path::new(bundle).join("Contents/MacOS/vorkspace-gpui");
+            let exe = Path::new(bundle).join("Contents/MacOS/vorkspace-desktop");
             assert_eq!(running_bundle(&exe), Some(Path::new(bundle)));
         }
         assert_eq!(
-            running_bundle(Path::new("/repo/target/native-dev/vorkspace-gpui")),
+            running_bundle(Path::new("/repo/target/native-dev/vorkspace-desktop")),
             None
         );
     }

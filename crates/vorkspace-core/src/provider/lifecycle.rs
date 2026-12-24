@@ -37,27 +37,20 @@ impl Protocol {
         Ok(())
     }
 
-    pub(super) fn claude_prompt(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+    pub(super) fn claude_prompt(&mut self) -> Result<(), String> {
         if self.claude_prompt_sent {
             return Ok(());
         }
-        let prompt = if self.request.settings.effort.as_deref() == Some("ultrathink") {
-            if self.request.prompt.is_empty() {
-                "Ultrathink:".into()
-            } else {
-                format!("Ultrathink:\n{}", self.request.prompt)
-            }
-        } else {
-            self.request.prompt.clone()
-        };
-        let mut input = json!({"type":"user","session_id":"","parent_tool_use_id":null,
-            "message":{"role":"user","content":self.request.claude_content(&prompt)?}});
-        if let Some(id) = &self.request.settings.native_prompt_id {
-            input["uuid"] = json!(id);
-        }
-        write_json(stdin, input)?;
+        let id = self
+            .request
+            .settings
+            .native_prompt_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let frame = self.request.content().claude_input(&id)?;
+        self.opening_prompt = Some(frame);
+        self.claude_inputs.sent(id);
         self.claude_prompt_sent = true;
-        self.follow_up_ready = true;
         Ok(())
     }
 
@@ -67,19 +60,16 @@ impl Protocol {
         stdin: &mut impl Write,
     ) -> Result<Vec<Event>, String> {
         let mut events = self.expire_questions(stdin)?;
-        if self.request.kind.is_acp() {
-            events.extend(self.acp_tick(stdin)?);
-        } else if self.request.kind.is_pi() {
-            events.extend(self.pi_tick(stdin)?);
+        if self.request.kind == Kind::Omp {
+            events.extend(self.omp_tick(stdin)?);
         } else if self.request.kind == Kind::Claude {
-            // Proceed after eight seconds even when older
-            // CLIs never acknowledge the initialize control request.
-            if !self.claude_prompt_sent && started.elapsed() >= Duration::from_secs(8) {
-                self.claude_prompt(stdin)?;
+            if !self.claude_prompt_sent && started.elapsed() >= Duration::from_secs(30) {
+                return Err("Claude did not finish starting. No message was sent.".into());
             }
             if self.claude_result_seen
-                && self.activities.claude_background.is_empty()
-                && self.activities.claude_pending.is_empty()
+                && !self.claude_inputs.pending()
+                && self.claude_background.is_empty()
+                && self.claude_pending.is_empty()
                 && self.claude_resume_at.is_none_or(|at| Instant::now() >= at)
             {
                 self.done = true;
@@ -111,8 +101,8 @@ impl Protocol {
                 Ok(false)
             }
             Kind::Claude => {
-                // Deny outstanding permissions and skip questions before interrupt,
-                // exactly as cancelClaudeTurn does. Stop includes background tasks.
+                // Deny outstanding prompts and stop background tasks. A plain
+                // interrupt lets Claude run pending user inputs immediately.
                 for id in self.approvals.keys().cloned().collect::<Vec<_>>() {
                     self.respond(
                         Control {
@@ -131,7 +121,7 @@ impl Protocol {
                         stdin,
                     )?;
                 }
-                let tasks: Vec<_> = self.activities.claude_background.keys().cloned().collect();
+                let tasks: Vec<_> = self.claude_background.iter().cloned().collect();
                 for (ix, task) in tasks.iter().enumerate() {
                     write_json(
                         stdin,
@@ -140,25 +130,21 @@ impl Protocol {
                 }
                 write_json(
                     stdin,
-                    json!({"type":"control_request","request_id":interrupt_id,"request":{"subtype":"interrupt"}}),
+                    json!({"type":"control_request","request_id":interrupt_id,"request":{"subtype":"interrupt","cancel_queued":true}}),
                 )?;
                 Ok(self.claude_prompt_sent)
             }
-            kind if kind.is_pi() => {
-                self.pi_cancel(stdin)?;
-                Ok(self.follow_up_ready)
+            Kind::Omp => {
+                self.omp_cancel(stdin)?;
+                Ok(self.prompted)
             }
-            _ => {
-                let active = self.acp_active_session().is_some();
-                self.acp_cancel(stdin)?;
-                Ok(active)
-            }
+            Kind::Unsupported => Ok(false),
         }
     }
 
     pub(super) fn codex_access(&self) -> (Value, &'static str, Value, &'static str) {
         let (policy, sandbox, mut sandbox_policy, reviewer) = self.request.settings.access.codex();
-        if sandbox_policy["type"] == "workspaceWrite" && !self.request.settings.text_only {
+        if sandbox_policy["type"] == "workspaceWrite" {
             if let Some(bot) = &self.request.settings.bot {
                 // A Bot works from its own home, rather than the user's home.
                 // Assigned projects remain writable under the selected policy.
@@ -171,11 +157,6 @@ impl Protocol {
                 }
                 sandbox_policy["writableRoots"] = json!(roots);
             }
-        }
-        if (self.request.settings.operator || self.request.settings.orchestrator)
-            && sandbox_policy["type"] != "dangerFullAccess"
-        {
-            sandbox_policy["networkAccess"] = true.into();
         }
         (policy, sandbox, sandbox_policy, reviewer)
     }
@@ -254,21 +235,6 @@ fn mcp_confirmation(request: &Value) -> Option<(String, Value)> {
         title.push_str(&detail);
     }
     Some((title, content.into()))
-}
-
-pub(super) fn recoverable_codex_resume(error: &str) -> bool {
-    let message = error.to_lowercase();
-    message.contains("thread")
-        && [
-            "not found",
-            "unknown thread",
-            "no such thread",
-            "does not exist",
-            "missing thread",
-            "thread id",
-        ]
-        .iter()
-        .any(|part| message.contains(part))
 }
 
 pub(super) fn claude_session_id() -> String {

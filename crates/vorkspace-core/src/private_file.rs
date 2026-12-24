@@ -1,9 +1,5 @@
 //! Publish complete owner-only files in their destination directory.
-use std::{
-    fs::{self, File},
-    io,
-    path::Path,
-};
+use std::{fs::File, io, path::Path};
 
 fn parent(path: &Path) -> &Path {
     path.parent()
@@ -23,18 +19,10 @@ pub(crate) fn replace(
     File::open(directory)?.sync_all()
 }
 
-pub(crate) fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => File::open(parent(path))?.sync_all(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Write, os::unix::fs::PermissionsExt};
+    use std::{fs, io::Write, os::unix::fs::PermissionsExt};
 
     #[test]
     fn failed_replacement_leaves_the_previous_file_and_no_temporary() {
@@ -55,8 +43,5 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        remove(&path).unwrap();
-        remove(&path).unwrap();
-        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }

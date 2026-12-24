@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-exclude = ["vendor/block", "vendor/gpui-pre", "vendor/gpui-pre-apple", "vendor/gpui-pre-macos"]
 
 [workspace.package]
 version = "1.1.0"
@@ -11,17 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.40.2", features = ["bundled", "hooks"], default-features = false }
-
-# Exclude the unused screen-capture dependency.
-# Keep the Apple renderer's alpha and font-matching fixes.
-# The macOS bridge owns per-window cursor state and AppKit cursor rectangles.
-# `block` is patched so cocoa and metal keep compiling on future Rust releases.
-[patch.crates-io]
-block = { path = "vendor/block" }
-gpui-pre = { path = "vendor/gpui-pre" }
-gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
-gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+rusqlite = { version = "0.40.2", features = ["bundled", "fallible_uint", "hooks"], default-features = false }
 
 # Plain `cargo build` and `cargo test`, and editor tooling, use `dev`. Full
 # debug info made every artifact several times larger and let target/debug
@@ -41,6 +30,9 @@ opt-level = 3
 [profile.native-dev]
 inherits = "dev"
 debug = 0
+# Local ThinLTO reoptimizes unchanged codegen units on small UI edits.
+# Keep each unit optimized independently in development.
+lto = "off"
 # Fast relinks after small edits. Cargo never prunes this cache, so
 # scripts/desktop/prune-target.mjs keeps it bounded (see docs/building.md).
 incremental = true
@@ -48,7 +40,10 @@ incremental = true
 [profile.native-dev.package."*"]
 opt-level = 1
 
-[profile.native-dev.package.vorkspace-gpui]
+[profile.native-dev.package.vorkspace-desktop]
+opt-level = 1
+
+[profile.native-dev.package.vorkui]
 opt-level = 1
 
 [profile.native-dev.package.vorkspace-ui]
@@ -74,6 +69,10 @@ debug = 0
 incremental = false
 
 [profile.verify.package."*"]
+opt-level = 1
+
+# Exercise the same text, layout and pixel processing as the interactive build.
+[profile.verify.package.vorkui]
 opt-level = 1
 
 # Release code generation for scripts/benchmarks/benchmark-native.mjs, built apart

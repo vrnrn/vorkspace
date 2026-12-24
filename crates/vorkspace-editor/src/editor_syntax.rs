@@ -1,23 +1,13 @@
-//! The file editor's syntax on Tree-sitter: highlight tokens, folds, syntax
-//! errors and the git gutter, in the `Analysis` shape the editor renders. A
-//! session keeps its last tree, so an edit reparses and re-highlights only the
-//! lines it touched. Languages without a grammar here use the QuickJS path.
-use crate::editor_analysis::{Analysis, Change, Diagnostic, Edit, Fold, Token, TokenKind};
+//! Native highlights and folds. Grammar queries are shared across read-only tabs.
+use crate::editor_analysis::{Analysis, Fold, Token, TokenKind};
 use std::{
     collections::HashMap,
     ops::Range,
     sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
 };
 use streaming_iterator::StreamingIterator;
-use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, Tree};
+use tree_sitter::{Language, Node, Parser, Query, QueryCursor, Tree};
 use tree_sitter_language::LanguageFn;
-
-/// Past this a file is a viewer, not linted.
-const MAX_LINT_BYTES: usize = 512 * 1024;
-/// One bad character can strand the rest of the file behind follow-on errors.
-const MAX_DIAGNOSTICS: usize = 50;
-const MAX_TOKEN_CHARS: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Lang {
@@ -76,30 +66,6 @@ fn language_for_path(path: &str) -> Option<Lang> {
 /// Whether `path` is analysed natively; everything else uses QuickJS.
 pub fn supports(path: &str) -> bool {
     language_for_path(path).is_some()
-}
-
-/// Files whose extension gets parser diagnostics.
-fn lintable(path: &str) -> bool {
-    let name = path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(path)
-        .to_lowercase();
-    let extension = name.rfind('.').map_or("", |at| &name[at..]);
-    matches!(
-        extension,
-        ".js"
-            | ".jsx"
-            | ".mjs"
-            | ".cjs"
-            | ".ts"
-            | ".tsx"
-            | ".json"
-            | ".css"
-            | ".html"
-            | ".htm"
-            | ".py"
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -267,7 +233,7 @@ impl Grammar {
     }
 }
 
-/// Queries are compiled once per language and shared by every session.
+/// Queries are compiled once per language and shared by every viewer.
 fn grammar(lang: Lang) -> Option<&'static Grammar> {
     static GRAMMARS: OnceLock<Mutex<HashMap<Lang, Option<&'static Grammar>>>> = OnceLock::new();
     let mut grammars = GRAMMARS.get_or_init(Default::default).lock().ok()?;
@@ -494,387 +460,27 @@ fn folds(tree: &Tree, text: &str) -> Vec<Fold> {
     folds
 }
 
-/// Error and missing nodes left by the parser's recovery, as diagnostics.
-fn diagnostics(tree: &Tree, text: &str) -> Vec<Diagnostic> {
-    let mut found = Vec::new();
-    if text.len() > MAX_LINT_BYTES || !tree.root_node().has_error() {
-        return found;
+/// Parse the current file snapshot without retaining a per-tab parser or tree.
+pub fn analyze(path: &str, text: &str) -> Result<Analysis, String> {
+    let lang = language_for_path(path).ok_or_else(|| format!("no syntax grammar for {path}"))?;
+    let grammar =
+        grammar(lang).ok_or_else(|| format!("could not load the syntax grammar for {path}"))?;
+    let mut parser = Parser::new();
+    parser
+        .set_language(&grammar.language)
+        .map_err(|error| error.to_string())?;
+    let tree = parser
+        .parse(text, None)
+        .ok_or_else(|| format!("could not parse {path}"))?;
+    let mut tokens = highlight(grammar, &tree, text, 0..text.len());
+    if lang == Lang::Html {
+        tokens.extend(injections(&tree, text));
+        tokens.sort_by_key(|token| token.from);
     }
-    walk(tree, |node| {
-        if found.len() >= MAX_DIAGNOSTICS || !node.has_error() {
-            return false;
-        }
-        if !node.is_error() && !node.is_missing() {
-            return true;
-        }
-        let (mut from, mut to) = (node.start_byte(), node.end_byte());
-        let message = if node.is_missing() {
-            if node.is_named() {
-                format!("Expected {}", node.kind())
-            } else {
-                format!("Expected {}", quote(node.kind()))
-            }
-        } else {
-            let skipped = text[from..to].trim();
-            if !skipped.is_empty() {
-                format!("Unexpected {}", quote(skipped))
-            } else if let Some(token) = token_at(text, from) {
-                format!("Unexpected {}", quote(token))
-            } else if from >= text.len() {
-                "Unexpected end of file".into()
-            } else {
-                "Unexpected end of line".into()
-            }
-        };
-        // Zero-width points widen to one character, never across a line break.
-        if from == to {
-            let line_start = text[..from].rfind('\n').map_or(0, |at| at + 1);
-            let next = text[from..].chars().next().filter(|ch| *ch != '\n');
-            if let Some(ch) = next {
-                to += ch.len_utf8();
-            } else if from > line_start {
-                from -= text[..from].chars().next_back().map_or(0, char::len_utf8);
-            }
-        }
-        found.push(Diagnostic {
-            from,
-            to,
-            severity: "error".into(),
-            message,
-        });
-        // Error nodes nest; their children would repaint the same typo.
-        false
-    });
-    found
-}
-
-fn token_at(text: &str, at: usize) -> Option<&str> {
-    let line = &text[at..text[at..].find('\n').map_or(text.len(), |end| at + end)];
-    let rest = line.trim_start();
-    let first = rest.chars().next()?;
-    let len = if first.is_alphanumeric() || first == '_' {
-        rest.find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .unwrap_or(rest.len())
-    } else {
-        first.len_utf8()
-    };
-    Some(&rest[..len])
-}
-
-fn quote(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(MAX_TOKEN_CHARS) {
-        Some((at, _)) => format!("\"{}…\"", &flat[..at]),
-        None => format!("\"{flat}\""),
-    }
-}
-
-/// Line starts, and where a run of lines ending before line `ix` stops: one
-/// past its last line break, as @codemirror/merge's chunk ends are.
-struct Lines<'a> {
-    text: &'a str,
-    starts: Vec<usize>,
-}
-impl<'a> Lines<'a> {
-    fn new(text: &'a str) -> Self {
-        let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
-        if text.ends_with('\n') || text.is_empty() {
-            starts.pop();
-        }
-        Self { text, starts }
-    }
-    fn start(&self, line: usize) -> usize {
-        self.starts.get(line).copied().unwrap_or(self.text.len())
-    }
-    fn end(&self, line: usize) -> usize {
-        self.starts
-            .get(line)
-            .copied()
-            .unwrap_or(self.text.len() + usize::from(!self.text.ends_with('\n')))
-    }
-}
-
-/// The git gutter: line chunks between the baseline and the buffer, in the
-/// shape the CodeMirror `Chunk.build` path produced.
-fn changes(original: &str, current: &str, original_tokens: &[Token]) -> Vec<Change> {
-    let diff = similar::TextDiff::configure()
-        .algorithm(similar::Algorithm::Myers)
-        .deadline(Instant::now() + Duration::from_millis(100))
-        .diff_lines(original, current);
-    let (old, new) = (Lines::new(original), Lines::new(current));
-    // Merge runs of edits, and edits split only by a single blank line, as
-    // `toChunks` does when the next change starts on the following line.
-    let mut groups: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    let mut gap: Option<(usize, usize, usize)> = None;
-    for op in diff.ops() {
-        let (old_range, new_range) = (op.old_range(), op.new_range());
-        if matches!(op.tag(), similar::DiffTag::Equal) {
-            gap = Some((old_range.start, old_range.len(), new_range.start));
-            continue;
-        }
-        let joins = match (groups.last(), gap.take()) {
-            (Some(_), None) => true,
-            (Some(_), Some((line, 1, _))) => original
-                [old.start(line)..old.end(line + 1).min(original.len())]
-                .trim_end_matches(['\n', '\r'])
-                .is_empty(),
-            _ => false,
-        };
-        match groups.last_mut() {
-            Some((a, b)) if joins => {
-                a.end = old_range.end;
-                b.end = new_range.end;
-            }
-            _ => groups.push((old_range, new_range)),
-        }
-    }
-    groups
-        .into_iter()
-        .map(|(a, b)| {
-            let from_a = old.start(a.start);
-            let to_a = if a.is_empty() { from_a } else { old.end(a.end) };
-            let from_b = new.start(b.start);
-            let to_b = if b.is_empty() { from_b } else { new.end(b.end) };
-            let end_b = from_b.max(to_b.saturating_sub(1));
-            let slice = &original[from_a.min(original.len())..to_a.min(original.len())];
-            Change {
-                kind: match (a.is_empty(), b.is_empty()) {
-                    (false, false) => "mod",
-                    (false, true) => "del",
-                    _ => "add",
-                }
-                .into(),
-                from: from_b.min(current.len()),
-                to: end_b.min(current.len()),
-                deleted: a.len().max(1),
-                original: slice.to_owned(),
-                old_line: a.start + 1,
-                tokens: original_tokens
-                    .iter()
-                    .filter(|t| t.to > from_a && t.from < to_a)
-                    .map(|t| Token {
-                        from: t.from.max(from_a) - from_a,
-                        to: t.to.min(to_a) - from_a,
-                        kind: t.kind,
-                    })
-                    .collect(),
-            }
-        })
-        .collect()
-}
-
-fn point(text: &str, at: usize) -> Point {
-    let line_start = text[..at].rfind('\n').map_or(0, |nl| nl + 1);
-    Point::new(text[..at].matches('\n').count(), at - line_start)
-}
-
-/// Widens byte ranges to whole lines and merges the overlapping ones.
-fn line_ranges(text: &str, mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    for range in &mut ranges {
-        range.start = text[..range.start.min(text.len())]
-            .rfind('\n')
-            .map_or(0, |nl| nl + 1);
-        let end = range.end.min(text.len());
-        range.end = text[end..].find('\n').map_or(text.len(), |nl| end + nl + 1);
-    }
-    ranges.sort_by_key(|range| range.start);
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
-        }
-    }
-    merged
-}
-
-/// Replaces the `dirty` ranges of sorted `tokens` with `fresh` ones.
-fn splice(tokens: Vec<Token>, dirty: &[Range<usize>], fresh: Vec<Token>) -> Vec<Token> {
-    let mut out = Vec::with_capacity(tokens.len() + fresh.len());
-    let mut first = 0;
-    for token in tokens {
-        while first < dirty.len() && dirty[first].end <= token.from {
-            first += 1;
-        }
-        let mut from = token.from;
-        for range in dirty[first..]
-            .iter()
-            .take_while(|range| range.start < token.to)
-        {
-            if from < range.start {
-                out.push(Token {
-                    from,
-                    to: range.start,
-                    kind: token.kind,
-                });
-            }
-            from = from.max(range.end);
-        }
-        if from < token.to {
-            out.push(Token { from, ..token });
-        }
-    }
-    out.extend(fresh);
-    out.sort_by_key(|token| token.from);
-    out
-}
-
-/// One open file's parser, last tree and tokens.
-pub struct Session {
-    path: String,
-    lang: Lang,
-    grammar: &'static Grammar,
-    parser: Parser,
-    tree: Option<Tree>,
-    text: String,
-    tokens: Vec<Token>,
-    original: Option<(String, Vec<Token>)>,
-}
-
-impl Session {
-    pub(crate) fn new(path: &str) -> Option<Self> {
-        let lang = language_for_path(path)?;
-        let grammar = grammar(lang)?;
-        let mut parser = Parser::new();
-        parser.set_language(&grammar.language).ok()?;
-        Some(Self {
-            path: path.to_owned(),
-            lang,
-            grammar,
-            parser,
-            tree: None,
-            text: String::new(),
-            tokens: Vec::new(),
-            original: None,
-        })
-    }
-
-    pub(crate) fn path(&self) -> &str {
-        &self.path
-    }
-
-    fn full_tokens(&self, tree: &Tree, text: &str) -> Vec<Token> {
-        let mut tokens = highlight(self.grammar, tree, text, 0..text.len());
-        if self.lang == Lang::Html {
-            tokens.extend(injections(tree, text));
-            tokens.sort_by_key(|token| token.from);
-        }
-        tokens
-    }
-
-    /// Reparses `text` against the previous tree and re-highlights only the
-    /// lines whose text or structure changed.
-    fn update(&mut self, text: &str) -> Option<&Tree> {
-        if self.tree.is_some() && self.text == text {
-            return self.tree.as_ref();
-        }
-        let edit = self
-            .tree
-            .is_some()
-            .then(|| Edit::between(&self.text, text))
-            .flatten();
-        let previous = self.tree.take();
-        let (tree, dirty) = match (previous, edit) {
-            (Some(mut old), Some(edit)) => {
-                old.edit(&InputEdit {
-                    start_byte: edit.start,
-                    old_end_byte: edit.old_end,
-                    new_end_byte: edit.new_end,
-                    start_position: point(text, edit.start),
-                    old_end_position: point(&self.text, edit.old_end),
-                    new_end_position: point(text, edit.new_end),
-                });
-                let tree = self.parser.parse(text, Some(&old))?;
-                let mut dirty: Vec<_> = old
-                    .changed_ranges(&tree)
-                    .map(|range| range.start_byte..range.end_byte)
-                    .collect();
-                dirty.push(edit.start..edit.new_end);
-                let tokens = std::mem::take(&mut self.tokens)
-                    .into_iter()
-                    .filter_map(|token| {
-                        let (from, to) = edit.map(token.from, token.to)?;
-                        Some(Token { from, to, ..token })
-                    })
-                    .collect();
-                self.tokens = tokens;
-                (tree, Some(line_ranges(text, dirty)))
-            }
-            _ => (self.parser.parse(text, None)?, None),
-        };
-        self.tokens = match dirty {
-            Some(dirty) if self.lang != Lang::Html => {
-                let fresh = dirty
-                    .iter()
-                    .flat_map(|range| highlight(self.grammar, &tree, text, range.clone()))
-                    .collect();
-                splice(std::mem::take(&mut self.tokens), &dirty, fresh)
-            }
-            _ => self.full_tokens(&tree, text),
-        };
-        self.text = text.to_owned();
-        self.tree = Some(tree);
-        self.tree.as_ref()
-    }
-
-    fn original_tokens(&mut self, original: &str) -> &[Token] {
-        if self
-            .original
-            .as_ref()
-            .is_none_or(|(text, _)| text != original)
-        {
-            let tokens = self
-                .parser
-                .parse(original, None)
-                .map(|tree| self.full_tokens(&tree, original))
-                .unwrap_or_default();
-            self.original = Some((original.to_owned(), tokens));
-        }
-        &self.original.as_ref().unwrap().1
-    }
-
-    pub(crate) fn analyze(&mut self, text: &str, original: Option<&str>) -> Analysis {
-        let Some(tree) = self.update(text).cloned() else {
-            return Analysis::default();
-        };
-        let diagnostics = if lintable(&self.path) {
-            diagnostics(&tree, text)
-        } else {
-            Vec::new()
-        };
-        let changes = match original.filter(|original| *original != text) {
-            Some(original) => {
-                let tokens = self.original_tokens(original).to_vec();
-                changes(original, text, &tokens)
-            }
-            None => Vec::new(),
-        };
-        Analysis {
-            diagnostics,
-            changes,
-            folds: folds(&tree, text),
-            tokens: self.tokens.clone(),
-        }
-    }
-}
-
-/// Analyses `text` in the session held for a file, starting one for `path`
-/// (or replacing a renamed file's) as needed.
-pub fn analyze(
-    session: &Mutex<Option<Session>>,
-    path: &str,
-    text: &str,
-    original: Option<&str>,
-) -> Result<Analysis, String> {
-    let mut session = session.lock().map_err(|e| e.to_string())?;
-    if session.as_ref().is_none_or(|s| s.path() != path) {
-        *session = Session::new(path);
-    }
-    let session = session
-        .as_mut()
-        .ok_or_else(|| format!("no syntax grammar for {path}"))?;
-    Ok(session.analyze(text, original))
+    Ok(Analysis {
+        folds: folds(&tree, text),
+        tokens,
+    })
 }
 
 #[cfg(test)]

@@ -1,15 +1,3 @@
-#[test]
-fn starter_skills_validate_and_never_replace_existing_content() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = super::create_blank(dir.path().to_str().unwrap(), "My Skill", false).unwrap();
-    assert!(path.ends_with(".agents/skills/my-skill/SKILL.md"));
-    let before = std::fs::read_to_string(&path).unwrap();
-    assert!(before.contains("description: My Skill. Use when the user asks to my skill."));
-    assert!(super::create_blank(dir.path().to_str().unwrap(), "my-skill", false).is_err());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    assert!(super::create_blank(dir.path().to_str().unwrap(), "!!!", false).is_err());
-}
-
 use super::*;
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,12 +114,6 @@ fn agents_skills_win_over_provider_dirs() {
         "greet",
         "---\nname: greet\ndescription: Hello\n---\n",
     );
-    write_skill(
-        &project.0.join(".cursor/skills"),
-        "retired-only",
-        "---\nname: retired-only\ndescription: Retired integration\n---\n",
-    );
-
     let skills = list_skills_from(&project.0, Some(&home.0), None);
     let ship = skills.iter().find(|s| s.name == "ship").unwrap();
     assert_eq!(ship.description, "vorkspace ship");
@@ -141,8 +123,6 @@ fn agents_skills_win_over_provider_dirs() {
     let greet = skills.iter().find(|s| s.name == "greet").unwrap();
     assert_eq!(greet.scope, "user");
     assert_eq!(greet.source, "agents");
-
-    assert!(skills.iter().all(|skill| skill.name != "retired-only"));
 }
 
 #[test]
@@ -171,65 +151,27 @@ fn lists_large_catalogs_from_every_root() {
 }
 
 #[test]
-fn discovers_pi_project_and_user_skills() {
-    let project = tmp("proj-pi");
-    let home = tmp("home-pi");
+fn discovers_omp_project_and_user_skills() {
+    let project = tmp("proj-omp");
+    let home = tmp("home-omp");
     write_skill(
-        &project.0.join(".pi/skills"),
-        "pi-review",
-        "---\nname: pi-review\ndescription: Pi project skill\n---\n",
+        &project.0.join(".omp/skills"),
+        "omp-review",
+        "---\nname: omp-review\ndescription: omp project skill\n---\n",
     );
     write_skill(
-        &home.0.join(".pi/agent/skills"),
-        "pi-global",
-        "---\nname: pi-global\ndescription: Pi user skill\n---\n",
+        &home.0.join(".omp/agent/skills"),
+        "omp-global",
+        "---\nname: omp-global\ndescription: omp user skill\n---\n",
     );
 
     let skills = list_skills_from(&project.0, Some(&home.0), None);
-    let project_skill = skills.iter().find(|s| s.name == "pi-review").unwrap();
-    assert_eq!(project_skill.source, "pi");
+    let project_skill = skills.iter().find(|s| s.name == "omp-review").unwrap();
+    assert_eq!(project_skill.source, "omp");
     assert_eq!(project_skill.scope, "project");
-    let user_skill = skills.iter().find(|s| s.name == "pi-global").unwrap();
-    assert_eq!(user_skill.source, "pi");
+    let user_skill = skills.iter().find(|s| s.name == "omp-global").unwrap();
+    assert_eq!(user_skill.source, "omp");
     assert_eq!(user_skill.scope, "user");
-}
-
-#[test]
-fn discovers_antigravity_user_skills() {
-    let project = tmp("proj-agy");
-    let home = tmp("home-agy");
-    write_skill(
-        &home.0.join(".gemini/antigravity/skills"),
-        "agy-review",
-        "---\nname: agy-review\ndescription: Antigravity user skill\n---\n",
-    );
-    let skills = list_skills_from(&project.0, Some(&home.0), None);
-    let agy = skills.iter().find(|s| s.name == "agy-review").unwrap();
-    assert_eq!(agy.source, "antigravity");
-    assert_eq!(agy.scope, "user");
-}
-
-#[test]
-fn antigravity_skills_do_not_shadow_existing_providers() {
-    let project = tmp("proj-agy-shadow");
-    let home = tmp("home-agy-shadow");
-    for (root, desc) in [
-        (home.0.join(".omp/agent/skills"), "OMP agent skill"),
-        (
-            home.0.join(".gemini/antigravity/skills"),
-            "Antigravity user skill",
-        ),
-    ] {
-        write_skill(
-            &root,
-            "shared-name",
-            &format!("---\nname: shared-name\ndescription: {desc}\n---\n"),
-        );
-    }
-    let skills = list_skills_from(&project.0, Some(&home.0), None);
-    let skill = skills.iter().find(|s| s.name == "shared-name").unwrap();
-    assert_eq!(skill.description, "OMP agent skill");
-    assert_eq!(skill.source, "omp");
 }
 
 #[test]
@@ -529,24 +471,4 @@ fn disabled_skill_matching_preserves_distinct_unix_paths_with_backslashes() {
         slash_skill.is_some(),
         "distinct backslash path on Unix must not be disabled by colliding slash path"
     );
-}
-#[test]
-fn retired_provider_skill_roots_are_not_discovered() {
-    let project = tmp("retired-skills-project");
-    let home = tmp("retired-skills-home");
-    for provider in ["cursor", "opencode", "grok", "fx", "hermes", "devin"] {
-        for root in [&project.0, &home.0] {
-            write_skill(
-                &root.join(format!(".{provider}/skills")),
-                provider,
-                &format!("---\nname: {provider}\ndescription: retired provider\n---\n"),
-            );
-        }
-    }
-    write_skill(
-        &home.0.join(".config/devin/skills"),
-        "retired-global",
-        "---\nname: retired-global\n---\n",
-    );
-    assert!(list_skills_from(&project.0, Some(&home.0), None).is_empty());
 }

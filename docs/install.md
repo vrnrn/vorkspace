@@ -1,11 +1,13 @@
-# Installing a native build
+# Installing Vorkspace
 
-Build from source using [building](building.md). On macOS, `npm run build` creates `target/release/vorkspace.app` and installs it directly to `/Applications/vorkspace.app`. All builds use existing desktop data by default, keeping sessions and project continuity persistent across builds.
+Vorkspace requires macOS 26 or newer. On Apple Silicon, open the disk image from the published release and drag Vorkspace to Applications. Open the app from Finder.
 
-Published updates use the installed app's usual updater. Release preparation provides the existing desktop download format alongside native Sparkle updates. Both replace the normal app bundle and retain its saved data. See [updates](updates.md) for signing and feed configuration.
+To build from source, follow [building](building.md) and run `npm run build`. This places the bundle in `target/release/vorkspace.app` and installs it at `/Applications/vorkspace.app` when permitted. For a bundle in the output directory alone, use `VORKSPACE_NO_INSTALL=1 npm run build`. Published builds use [Sparkle](updates.md) for updates. Local builds are ad-hoc signed by default.
 
-Local builds are ad-hoc signed by default. Sparkle is enabled by supplying its framework during release packaging. Developer ID signing and notarization are optional. Building alone never publishes a release.
+## First launch
 
-Release launches use existing desktop data. Isolated development data is available only when explicitly requested via `--dev-data`. See [data continuity](data-storage.md) before choosing `--vorkspace-db` or overriding the development directory.
+The default database is `~/Library/Application Support/Vorkspace Local/vorkspace.db`. The app can initialize an empty data directory and opens databases in the current format. To practice with separate data, run `npm run dev -- --dev-data`. See [data selection](data-storage.md).
 
-The main window has one tab strip and a rail for Bots and sessions across [projects](projects.md). Pick a project at the top of the sidebar for Explorer and Changes. Drag the right edge to resize it or press ⇧⌘B to toggle it. The project menu opens notification settings. Open a Bot’s settings to change its folders. The Bot’s floating island lists changes, launched sessions and documents. In a narrow pane, use the Bot face or top-right button to reveal it. Settings → Appearance controls theme, translucency and interface scale.
+Install and sign in to a supported [provider CLI](providers.md) to send messages. Vorkspace supports Codex, Claude Code, and omp. **Settings → Providers** shows detected executables and account controls.
+
+Choose a [project](projects.md) to open its folder. Use Explorer or ⌘P to find files, and open a conversation from the project or a Bot. A Bot’s **Documents** panel shows its material. Use **Bot settings** for assigned folders and Habits. See the [file viewer guide](file-viewer.md) for opening and reading local files.

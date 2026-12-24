@@ -1,108 +1,124 @@
-//! Local, allowlisted post-hoc foreground timing records. No application payloads.
-mod active_task;
+//! Local stall attribution. Only timings and fixed type or event names cross
+//! the boundary from the UI to the bounded file writer.
 mod storage;
+mod watch;
 
-use gpui::{
-    App,
-    profiler::hang::{
-        HangIncident, HangMonitorConfig, HangMonitorPoll, HangMonitorPollReason, HangTrigger,
-        SerializedHangContributor, SerializedHangIncident,
-    },
-};
 use serde::Serialize;
 use std::{
     io::{self, Write},
     path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use vorkui::{
+    App,
+    timing::{Event, Work},
 };
 
 const THRESHOLD: Duration = Duration::from_millis(500);
-const FRAME_BUDGET: Duration = Duration::from_millis(32);
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const ACTIVE_THRESHOLD: Duration = Duration::from_secs(5);
 const MAX_CONTRIBUTORS: usize = 8;
 const MAX_STRING_BYTES: usize = 160;
 const MAX_RECORD_BYTES: usize = 32 * 1024;
-const MAX_RECORDS_PER_POLL: usize = 8;
 
-/// Called exactly once, at the beginning of the native application callback.
-/// GPUI owns thread lifetime and the final worker flush (200ms shutdown budget).
 pub fn start(cx: &mut App, path: PathBuf) {
-    let callback = callback(cx, path);
-    // Errors are deliberately silent: never expose paths/payloads or interrupt UI.
-    let _ = cx.start_hang_monitor(config(), callback);
+    let Ok(mut writer) = watch::Writer::open(path, Instant::now()) else {
+        return;
+    };
+    let mut activity = Activity::default();
+    cx.observe_foreground(move |event| match event {
+        Event::Presented => activity.presented = true,
+        Event::Start(work, at) => {
+            if activity.stack.is_empty() {
+                writer.begin(work, at);
+            }
+            activity.begin(work, at);
+        }
+        Event::End(at) => {
+            let incident = activity.end(at);
+            if activity.stack.is_empty() {
+                writer.finish(incident);
+            }
+        }
+    });
 }
 
-fn callback(cx: &App, path: PathBuf) -> impl FnMut(HangMonitorPoll) + Send + 'static + use<> {
-    let startup = cx.background_executor().now();
-    let run = Run::new();
-    let mut active_task = active_task::Observer::new();
-    let mut sink = Sink::new(path);
-    move |poll: HangMonitorPoll| {
-        if sink.disabled {
-            return;
+#[derive(Clone, Copy)]
+struct Span {
+    work: Work,
+    start: Instant,
+    elapsed: Duration,
+    depth: usize,
+}
+
+#[derive(Default)]
+struct Activity {
+    stack: Vec<(Work, Instant)>,
+    longest: Vec<Span>,
+    events: usize,
+    last_input: Option<Instant>,
+    presented: bool,
+    steady: bool,
+}
+struct Incident {
+    root: Span,
+    longest: Vec<Span>,
+    events: usize,
+    steady: bool,
+    in_use: bool,
+    lost: usize,
+}
+impl Activity {
+    fn begin(&mut self, work: Work, at: Instant) {
+        if self.stack.is_empty() {
+            self.steady = self.presented;
+            self.events = 0;
+            self.longest.clear();
         }
-        let active = active_task.poll(&run);
-        let completed_limit = MAX_RECORDS_PER_POLL - usize::from(active.is_some());
-        let elided = poll
-            .incidents
-            .iter()
-            .filter(|i| qualifies(i))
-            .count()
-            .saturating_sub(completed_limit);
-        if let Some(active) = active {
-            sink.record(&active);
+        if matches!(
+            work,
+            Work::Input("key_down" | "mouse_down" | "scroll_wheel" | "pinch")
+        ) {
+            self.last_input = Some(at);
         }
-        for incident in poll
-            .incidents
-            .iter()
-            .filter(|i| qualifies(i))
-            .take(completed_limit)
-        {
-            if sink.disabled {
-                break;
+        self.stack.push((work, at));
+    }
+    fn end(&mut self, at: Instant) -> Option<Incident> {
+        let (work, start) = self.stack.pop()?;
+        let depth = self.stack.len();
+        let elapsed = at.saturating_duration_since(start);
+        self.events += 1;
+        let span = Span {
+            work,
+            start,
+            elapsed,
+            depth,
+        };
+        if elapsed >= Duration::from_millis(1) {
+            let rank = self
+                .longest
+                .partition_point(|s| (s.elapsed, depth) > (elapsed, s.depth));
+            if rank < MAX_CONTRIBUTORS {
+                if self.longest.len() == MAX_CONTRIBUTORS {
+                    self.longest.pop();
+                }
+                self.longest.insert(rank, span);
             }
-            let timing = SerializedHangIncident::convert(
-                startup,
-                incident,
-                MAX_CONTRIBUTORS,
-                poll.first_present_at,
-            );
-            let mut record = Record::new(&run, timing, elided);
-            if let gpui::profiler::journal::IntervalBoundary::FrameSkipped(skipped) =
-                incident.snapshot.boundary
-            {
-                use gpui::profiler::journal::FrameSkipReason;
-                record.frame_skip_reason = Some(match skipped.reason {
-                    FrameSkipReason::NoRenderNeeded => "no_render_needed",
-                    FrameSkipReason::InactiveFrameRateLimit => "inactive_frame_rate_limit",
-                    FrameSkipReason::ThermalFrameRateLimit => "thermal_frame_rate_limit",
-                });
-            }
-            sink.record(&record);
         }
-        if poll.reason == HangMonitorPollReason::Flush {
-            sink.flush();
+        if depth != 0 || elapsed < THRESHOLD {
+            return None;
         }
+        Some(Incident {
+            root: span,
+            longest: std::mem::take(&mut self.longest),
+            events: self.events,
+            steady: self.steady,
+            in_use: self
+                .last_input
+                .is_some_and(|t| start.saturating_duration_since(t) <= Duration::from_secs(60)),
+            lost: 0,
+        })
     }
 }
-
-fn config() -> HangMonitorConfig {
-    HangMonitorConfig {
-        threshold: THRESHOLD,
-        frame_budget: FRAME_BUDGET,
-        interval: POLL_INTERVAL,
-    }
-}
-
-fn qualifies(incident: &HangIncident) -> bool {
-    // GPUI also reports ordinary missed frame budgets. Those must not grow logs.
-    incident.trigger == HangTrigger::Threshold
-        && incident
-            .contributors
-            .iter()
-            .any(|event| event.duration() >= THRESHOLD)
-}
-
 #[derive(Serialize)]
 struct Run {
     started_unix_ms: u64,
@@ -126,33 +142,11 @@ fn unix_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
-// Explicit schema: never serialize a GPUI object wholesale. New upstream fields
-// require a deliberate privacy review before they can enter a local record.
 #[derive(Serialize)]
-struct Record<'a> {
-    schema_version: u32,
-    run: &'a Run,
-    observed_unix_ms: u64,
-    threshold_ms: u64,
-    measurement_version: u32,
-    phase: &'static str,
-    during_active_use: bool,
-    trigger: &'static str,
-    start_ms: f64,
-    active_ms: f64,
-    stall_ms: f64,
-    dirty_to_present_ms: Option<f64>,
-    sealed_by: &'static str,
-    frame_skip_reason: Option<&'static str>,
-    busy_fraction: f64,
-    event_count: usize,
-    small_poll_count: u64,
-    small_poll_total_ms: f64,
-    dropped_events: u64,
-    journal_discontinuous: bool,
-    contributors_elided: usize,
-    incidents_elided_in_poll: usize,
-    contributors: Vec<Contributor>,
+struct Source {
+    file: String,
+    line: u32,
+    column: u32,
 }
 #[derive(Serialize)]
 struct Contributor {
@@ -164,162 +158,109 @@ struct Contributor {
     name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<Source>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    phase: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    self_ms: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    draw: Option<Draw>,
 }
-#[derive(Serialize)]
-struct Source {
-    file: String,
-    line: u32,
-    column: u32,
+impl Contributor {
+    fn new(origin: Instant, span: Span) -> Self {
+        let mut name = None;
+        let mut source = None;
+        let kind = match span.work {
+            Work::Task(loc) => {
+                source = Some(Source {
+                    file: source_file(loc.file()),
+                    line: loc.line(),
+                    column: loc.column(),
+                });
+                "task_poll"
+            }
+            Work::Input(label) => {
+                name = Some(bounded(safe_input_kind(label)));
+                "input"
+            }
+            Work::Action(label) => {
+                name = Some(bounded(label));
+                "action"
+            }
+            Work::View(label) => {
+                name = Some(bounded(label));
+                "view"
+            }
+            Work::Frame => "frame",
+            Work::Layout => "layout",
+            Work::Prepaint => "prepaint",
+            Work::Paint => "paint",
+            Work::Present => "present",
+        };
+        Self {
+            kind,
+            name,
+            source,
+            start_ms: millis(span.start.saturating_duration_since(origin)),
+            duration_ms: millis(span.elapsed),
+            depth: span.depth,
+        }
+    }
 }
-#[derive(Serialize)]
-struct Draw {
-    request_layout_ms: f64,
-    prepaint_ms: f64,
-    paint_ms: f64,
-    dirty_to_draw_ms: Option<f64>,
-    invalidations: u64,
+fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.
 }
 
+#[derive(Serialize)]
+struct Record<'a> {
+    run: &'a Run,
+    observed_unix_ms: u64,
+    threshold_ms: u64,
+    phase: &'static str,
+    during_active_use: bool,
+    start_ms: f64,
+    stall_ms: f64,
+    event_count: usize,
+    incidents_dropped: usize,
+    contributors_elided: usize,
+    contributors: Vec<Contributor>,
+}
 impl<'a> Record<'a> {
-    fn new(run: &'a Run, timing: SerializedHangIncident, elided: usize) -> Self {
+    fn new(run: &'a Run, origin: Instant, incident: Incident) -> Self {
         Self {
-            schema_version: 1,
             run,
             observed_unix_ms: unix_ms(),
             threshold_ms: THRESHOLD.as_millis() as u64,
-            measurement_version: timing.measurement_version,
-            phase: timing.phase,
-            during_active_use: timing.during_active_use,
-            trigger: timing.trigger.as_str(),
-            start_ms: timing.start_ms,
-            active_ms: timing.active_ms,
-            stall_ms: timing.stall_ms,
-            dirty_to_present_ms: timing.dirty_to_present_ms,
-            sealed_by: timing.sealed_by,
-            frame_skip_reason: None,
-            busy_fraction: timing.busy_fraction,
-            event_count: timing.event_count,
-            small_poll_count: timing.small_poll_count,
-            small_poll_total_ms: timing.small_poll_total_ms,
-            dropped_events: timing.dropped_events,
-            journal_discontinuous: timing.journal_discontinuous,
-            contributors_elided: timing.contributors_elided
-                + timing.contributors.len().saturating_sub(MAX_CONTRIBUTORS),
-            incidents_elided_in_poll: elided,
-            contributors: timing
-                .contributors
+            phase: if incident.steady { "steady" } else { "startup" },
+            during_active_use: incident.in_use,
+            start_ms: millis(incident.root.start.saturating_duration_since(origin)),
+            stall_ms: millis(incident.root.elapsed),
+            event_count: incident.events,
+            incidents_dropped: incident.lost,
+            contributors_elided: incident.events - incident.longest.len(),
+            contributors: incident
+                .longest
                 .into_iter()
-                .take(MAX_CONTRIBUTORS)
-                .map(Contributor::from)
+                .map(|span| Contributor::new(origin, span))
                 .collect(),
         }
     }
 }
-impl From<SerializedHangContributor> for Contributor {
-    fn from(value: SerializedHangContributor) -> Self {
-        use SerializedHangContributor::*;
-        let (kind, start_ms, duration_ms, depth) = match &value {
-            TaskPoll {
-                start_ms,
-                duration_ms,
-                depth,
-                ..
-            } => ("task_poll", *start_ms, *duration_ms, *depth),
-            Action {
-                start_ms,
-                duration_ms,
-                depth,
-                ..
-            } => ("action", *start_ms, *duration_ms, *depth),
-            Input {
-                start_ms,
-                duration_ms,
-                depth,
-                ..
-            } => ("input", *start_ms, *duration_ms, *depth),
-            Draw {
-                start_ms,
-                duration_ms,
-                depth,
-                ..
-            } => ("draw", *start_ms, *duration_ms, *depth),
-            View {
-                start_ms,
-                duration_ms,
-                depth,
-                ..
-            } => ("view", *start_ms, *duration_ms, *depth),
-            Present {
-                start_ms,
-                duration_ms,
-                depth,
-                ..
-            } => ("present", *start_ms, *duration_ms, *depth),
-        };
-        let mut result = Self {
-            kind,
-            start_ms,
-            duration_ms,
-            depth,
-            name: None,
-            source: None,
-            phase: None,
-            self_ms: None,
-            draw: None,
-        };
-        match value {
-            TaskPoll { location, .. } => {
-                // Compile-time source only, with build-machine path prefixes removed.
-                result.source = Some(Source {
-                    file: source_file(location.file.as_ref()),
-                    line: location.line,
-                    column: location.column,
-                });
-            }
-            Action { name, .. } => result.name = Some(bounded(name)),
-            View {
-                name,
-                phase,
-                self_ms,
-                ..
-            } => {
-                result.name = Some(bounded(name));
-                result.phase = Some(match phase {
-                    "request_layout" => "request_layout",
-                    "prepaint" => "prepaint",
-                    "paint" => "paint",
-                    _ => "unknown",
-                });
-                result.self_ms = Some(self_ms);
-            }
-            Draw {
-                request_layout_ms,
-                prepaint_ms,
-                paint_ms,
-                dirty_to_draw_ms,
-                invalidations,
-                ..
-            } => {
-                result.draw = Some(self::Draw {
-                    request_layout_ms,
-                    prepaint_ms,
-                    paint_ms,
-                    dirty_to_draw_ms,
-                    invalidations,
-                });
-            }
-            Input { input_kind, .. } => result.name = Some(bounded(safe_input_kind(input_kind))),
-            _ => {}
+#[derive(Serialize)]
+struct Active<'a> {
+    record_kind: &'static str,
+    run: &'a Run,
+    observed_unix_ms: u64,
+    threshold_ms: u64,
+    elapsed_ms: f64,
+    work: Contributor,
+}
+impl<'a> Active<'a> {
+    fn new(run: &'a Run, origin: Instant, span: Span) -> Self {
+        Self {
+            record_kind: "active_task",
+            run,
+            observed_unix_ms: unix_ms(),
+            threshold_ms: ACTIVE_THRESHOLD.as_millis() as u64,
+            elapsed_ms: millis(span.elapsed),
+            work: Contributor::new(origin, span),
         }
-        result
     }
 }
+
 fn source_file(file: &str) -> String {
     let relative = file
         .strip_prefix("crates/")
@@ -333,13 +274,13 @@ fn safe_input_kind(kind: &str) -> &'static str {
     match kind {
         "key_down" => "key_down",
         "key_up" => "key_up",
-        "modifiers_changed" => "modifiers_changed",
         "mouse_down" => "mouse_down",
         "mouse_up" => "mouse_up",
         "mouse_move" => "mouse_move",
         "mouse_exited" => "mouse_exited",
-        "mouse_pressure" => "mouse_pressure",
         "scroll_wheel" => "scroll_wheel",
+        "pinch" => "pinch",
+        "file_drop_exit" => "file_drop_exit",
         _ => "other",
     }
 }

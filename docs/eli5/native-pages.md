@@ -1,19 +1,11 @@
-# A consistent look across pages
+# How pages fit together
 
-Notes, Automations and Search share the same compact controls, text sizes, spacing and colors. Page titles are easy to distinguish from content, and secondary details remain readable in light and dark mode. Buttons and tabs use the same sizing and keyboard focus treatment. Corners follow the same pattern across pages: tighter on small controls, softer on cards and panes, and rounder on floating dialogs. Hover highlights keep the shape of the control they belong to.
+The search field becomes more visible when you focus it. The results stay in your tab when you switch back to a chat.
 
-If an automation changes elsewhere, Reset loads that saved version into your editor. An older editor cannot overwrite it or run with out-of-date settings. You can keep typing during a save and save the new text again when ready.
+Use tabs and splits to arrange a chat beside a file or a search. Search remembers your query as you change projects. An empty search shows recent items.
 
-Filters sit quietly in their toolbar until you click or focus them to type. The field background disappears when you move focus elsewhere. Press **+** above the Notes list to create a note. Opening a blank note leaves it unsaved until you add content.
+A Bot's documents and settings button sit in the panel on the right. In a small pane, click the Bot face or the button at the top right to see them. Click outside or press Escape to return to the conversation.
 
-Pages can open as tabs beside your conversations. Different notes can each have a tab, with their own unfinished text and reading position. Drag tabs into a split to keep related work together. Reopening a page already beside a project’s conversation brings that project and layout back together. An agent in another project cannot use that page to open the unrelated conversation. Search keeps your query when you switch projects, but searches and opens files from the new working copy. Before you type, Search shows your recent conversations, the files you opened last and your projects, so you can jump straight back in. Clicking a session or document in a Bot's list opens it beside the Bot when there is room, or in its own tab when there is not.
+The app uses one dark palette. Appearance settings let you adjust glass and choose one background image for regular and Bot chats.
 
-A narrow Notes or Automations pane lets you switch between the list and your selection even in a wide window. Automation templates stack and long search paths fit the available space.
-
-In a note, **Preview** shows your written text and **Source** edits it. The active tab has a line underneath its name. Turning off Notes in **Settings → General** keeps your saved notes on this Mac.
-
-Settings groups pages under **App** and **Agents**. Pages use the same cards and spacing as Providers. Each control explains what changes. Model menus show the selected model directly.
-
-The [technical guide](../native-pages.md) records the shared sizes and implementation boundaries. Click a workspace icon to open its sidebar; moving the mouse over the icons or their edge does not open a floating preview.
-
-A Bot keeps its documents in a floating island on the right of its own pane; the sessions it starts are listed on the left of the window with the Bot's name. The island collapses before it would squeeze the chat’s normal width. Click the Bot face or the small top-right button to open it. The top of the island lists the files the Bot changed in its latest turn; click one to open it. Under that are the sessions it started in the last day. Older ones drop off this list; you can still open them from the Bot’s chat, or from the Sessions list on the left when the Bot shows its sessions there. A settings gear sits in the corner. It shows the three most recently updated documents; the down chevron shows the rest and the up chevron shrinks it again. The island is slightly more opaque than the pane behind it. To change a Bot’s appearance, open its settings and click the pencil on its avatar, or choose its look when creating it. Pick its shape, face, colours and a printed pattern for its body (dither, halftone, grain, stripes or plain); each pattern choice shows the Bot wearing it. Habits are in Bot settings too. The app’s main sidebar always stays on the left, with a continuous background across its compact rail and top navigation. When you hover over or drag the edge of the note list, the highlight follows the pane’s rounded corners.
+[Technical guide](../native-pages.md)

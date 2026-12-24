@@ -1,8 +1,8 @@
-//! Durable admission for authenticated app commands. SQLite and provider/UI/Git
+//! Durable admission for authenticated app commands. SQLite and provider/UI
 //! effects cannot form one transaction: an admitted command with no saved result
 //! is unconfirmed and is never dispatched again.
 use super::Store;
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -43,16 +43,6 @@ fn fingerprint(action: &str, input: &Value) -> String {
     hash(input, &mut state);
     format!("{:x}", state.finalize())
 }
-pub(super) fn ensure(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS app_command_receipts(
-        caller_session_id TEXT NOT NULL, request_id TEXT NOT NULL,
-        fingerprint TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('admitted','settled')),
-        result_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        PRIMARY KEY(caller_session_id,request_id));",
-    )
-    .map_err(|e| e.to_string())
-}
 fn validate(request: &str, action: &str, input: &Value) -> Result<(), String> {
     if request.is_empty()
         || request.len() > 128
@@ -74,7 +64,7 @@ impl Store {
         if target == caller {
             return Err("App commands cannot target the calling session".into());
         }
-        let session = self.bot_session(target)?.ok_or("Session is unavailable")?;
+        let session = self.session(target)?.ok_or("Session is unavailable")?;
         if crate::files::path_key(&session.cwd) != crate::files::path_key(project) {
             return Err("Session is outside the assigned project".into());
         }
@@ -88,91 +78,15 @@ impl Store {
         if protected {
             return Err("Bot, habit and hidden sessions are protected from app commands".into());
         }
-        {
-            let legacy_launch = if let Some(parent) = self.shared_app_launch_caller(target)? {
-                roster
-                    .of_session(parent)
-                    .is_some_and(|bot| bot.works_on(&session.cwd))
-                    || self.bot_session(parent)?.is_some_and(|parent| {
-                        crate::files::path_key(&parent.cwd) == crate::files::path_key(&session.cwd)
-                    })
-            } else {
-                false
-            };
-            let ordinary_launch = legacy_launch
-                || roster.bots.iter().any(|bot| {
-                    bot.launches
-                        .iter()
-                        .any(|launch| launch.session_id == target)
-                });
-            if self.shared_sidebar_hidden()?.contains(&target) && !ordinary_launch {
-                return Err(
-                    "Internal or unclassified hidden sessions are protected from app commands"
-                        .into(),
-                );
+        if let Some(bot) = roster.of_session(caller) {
+            if !bot.works_on(project) {
+                return Err("Project is outside the calling Bot's assignments".into());
             }
-            if super::sessions::has_table(&self.conn, "orchestration_workers")? {
-                let original = self.persisted_session_id(target)?;
-                if self
-                    .conn
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM orchestration_workers WHERE session_id=?1)",
-                        [original],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .map_err(|e| e.to_string())?
-                {
-                    return Err("Orchestration workers are protected from app commands".into());
-                }
-            }
-        }
-        for (_, raw) in self.settings_with_prefix("orchestration:")? {
-            let summary: crate::orchestration::Summary = serde_json::from_str(&raw)
-                .map_err(|e| format!("Cannot verify orchestration ownership: {e}"))?;
-            if summary
-                .tasks
-                .iter()
-                .any(|task| task.session == Some(target))
-            {
-                return Err("Orchestration workers are protected from app commands".into());
-            }
-        }
-        if self
-            .agent_settings(target)?
-            .is_some_and(|settings| settings.bot.is_some())
-        {
-            return Err("Bot sessions are protected from app commands".into());
         }
         Ok(())
     }
-    pub fn archive_app_session(
-        &self,
-        caller: i64,
-        target: i64,
-        project: &str,
-    ) -> Result<(), String> {
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        self.check_app_target(caller, target, project)?;
-        self.set_archived(target, true)?;
-        tx.commit().map_err(|e| e.to_string())
-    }
-    pub fn delete_app_session(
-        &mut self,
-        caller: i64,
-        target: i64,
-        project: &str,
-    ) -> Result<(), String> {
-        self.delete_checked(target, Some((caller, project)))
-    }
-    fn app_caller_identity(&self, caller: i64) -> Result<String, String> {
-        self.persisted_session_id(caller)
-    }
+
     pub fn app_command_known(&self, caller: i64, request: &str) -> Result<bool, String> {
-        if !super::sessions::has_table(&self.conn, "app_command_receipts")? {
-            return Ok(false);
-        }
-        let caller = self.app_caller_identity(caller)?;
         self.conn.query_row("SELECT EXISTS(SELECT 1 FROM app_command_receipts WHERE caller_session_id=?1 AND request_id=?2)",params![caller,request],|row|row.get(0)).map_err(|e|e.to_string())
     }
     pub fn admit_app_command(
@@ -183,21 +97,12 @@ impl Store {
         input: &Value,
     ) -> Result<AppCommandAdmission, String> {
         validate(request, action, input)?;
-        {
-            self.shared_writable()?;
-            // Receipt DDL belongs to the same explicit-write schema owner as
-            // history guards. Adding it after scalar snapshots would invalidate
-            // active conversations as though an external writer changed schema.
-            self.shared_history_schema()?;
-        }
-        let caller = self.app_caller_identity(caller)?;
+        self.require_writable()?;
         let signature = fingerprint(action, input);
-        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-            .map_err(|e| e.to_string())?;
-        let table = "sessions";
-        let created=tx.execute(&format!("INSERT INTO app_command_receipts(caller_session_id,request_id,fingerprint,phase,created_at,updated_at)
-            SELECT ?1,?2,?3,'admitted',?4,?4 WHERE EXISTS(SELECT 1 FROM {table} WHERE id=?1)
-            ON CONFLICT(caller_session_id,request_id) DO NOTHING"),params![caller,request,signature,crate::time::now_ms().min(i64::MAX as u64) as i64]).map_err(|e|e.to_string())? ==1;
+        let tx = self.write_transaction()?;
+        let created=tx.execute("INSERT INTO app_command_receipts(caller_session_id,request_id,fingerprint,phase,created_at,updated_at)
+            SELECT ?1,?2,?3,'admitted',?4,?4 WHERE EXISTS(SELECT 1 FROM sessions WHERE id=?1)
+            ON CONFLICT(caller_session_id,request_id) DO NOTHING",params![caller,request,signature,crate::time::now_ms().min(i64::MAX as u64) as i64]).map_err(|e|e.to_string())? ==1;
         let saved:Option<(String,String,Option<String>)>=tx.query_row("SELECT fingerprint,phase,result_json FROM app_command_receipts WHERE caller_session_id=?1 AND request_id=?2",params![caller,request],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e|e.to_string())?;
         let (previous, phase, result) =
             saved.ok_or("The app command caller no longer exists; no action was admitted")?;
@@ -229,13 +134,35 @@ impl Store {
         input: &Value,
         result: &Result<Value, String>,
     ) -> Result<(), String> {
+        self.finish_app_command_with_card(caller, request, action, input, result, None)
+    }
+
+    /// Settle the command and its optional Habit presentation in the same row.
+    /// Repeating an exact command returns only its original tool result.
+    pub fn finish_app_command_with_card(
+        &self,
+        caller: i64,
+        request: &str,
+        action: &str,
+        input: &Value,
+        result: &Result<Value, String>,
+        habit_card: Option<&Value>,
+    ) -> Result<(), String> {
         validate(request, action, input)?;
-        let caller = self.app_caller_identity(caller)?;
         let raw = serde_json::to_string(result).map_err(|e| e.to_string())?;
-        if raw.len() > 4 * 1024 * 1024 {
+        let card = habit_card
+            .filter(|_| result.is_ok())
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if raw.len() + card.as_ref().map_or(0, String::len) > 4 * 1024 * 1024 {
             return Err("App command result exceeds its receipt limit; its effect is unconfirmed and must not be replayed".into());
         }
-        let changed=self.conn.execute("UPDATE app_command_receipts SET phase='settled',result_json=?4,updated_at=?5 WHERE caller_session_id=?1 AND request_id=?2 AND fingerprint=?3 AND phase='admitted'",params![caller,request,fingerprint(action,input),raw,crate::time::now_ms().min(i64::MAX as u64) as i64]).map_err(|e|format!("Could not save the app command result; it may have executed and must not be replayed: {e}"))?;
+        let changed = self.conn.execute(
+            "UPDATE app_command_receipts SET phase='settled',result_json=?4,habit_card_json=?5,updated_at=?6
+             WHERE caller_session_id=?1 AND request_id=?2 AND fingerprint=?3 AND phase='admitted'",
+            params![caller, request, fingerprint(action, input), raw, card, crate::time::now_ms().min(i64::MAX as u64) as i64],
+        ).map_err(|e| format!("Could not save the app command result; it may have executed and must not be replayed: {e}"))?;
         if changed != 1 {
             return Err(
                 "App command result no longer belongs to this admission; it was not replayed"
@@ -243,6 +170,25 @@ impl Store {
             );
         }
         Ok(())
+    }
+
+    /// Each Habit occurrence has its own caller session.
+    pub fn habit_app_cards(&self, session: i64) -> Result<Vec<Value>, String> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT habit_card_json FROM app_command_receipts
+             WHERE caller_session_id=?1 AND phase='settled' AND habit_card_json IS NOT NULL
+             ORDER BY created_at,rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([session], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.map(|card| {
+            serde_json::from_str(&card.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        })
+        .collect()
     }
 }
 

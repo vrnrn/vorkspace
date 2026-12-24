@@ -1,11 +1,10 @@
 //! Composer dock motion: move the first submitted composer's painted surface
 //! from its empty-session slot to the dock, without moving the transcript layout.
 use crate::clock::Instant;
-use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Point, Window, point, px,
-};
 use std::{cell::RefCell, rc::Rc, time::Duration};
+use vorkui::{
+    AnyElement, App, Bounds, Element, IntoElement, LayoutId, Pixels, Point, Window, point, px,
+};
 
 const DURATION: Duration = Duration::from_millis(480);
 const LAUNCH_WINDOW: Duration = Duration::from_millis(1500);
@@ -72,52 +71,22 @@ struct Slide {
     motion: ComposerMotion,
     child: AnyElement,
 }
-impl IntoElement for Slide {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 impl Element for Slide {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
+    type Layout = ();
+    type Geometry = ();
+    fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         (self.child.request_layout(window, cx), ())
     }
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    fn prepaint(&mut self, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         let (offset, active) = self.motion.offset(bounds, Instant::now());
         if active {
             window.request_animation_frame();
         }
         // Prepaint moves paint bounds, hitboxes, the caret and IME together.
-        window.with_element_offset(offset, |window| {
-            self.child.prepaint(window, cx);
-        });
+        self.child.prepaint_at(bounds.origin + offset, window, cx);
     }
     fn paint(
         &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
         _: &mut (),
@@ -131,7 +100,7 @@ impl Element for Slide {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use vorkui::size;
 
     #[test]
     fn launch_matches_reacts_translation_and_easing_then_settles() {

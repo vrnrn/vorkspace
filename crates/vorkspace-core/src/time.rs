@@ -6,6 +6,19 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// First wall-clock millisecond at which the visible relative label changes.
+/// The formatter rounds to seconds, so "1m" starts at 59.5 seconds.
+pub fn next_relative_change(value: u64, now: u64) -> Option<u64> {
+    const MINUTE: u64 = 60_000;
+    const DAY: u64 = 1_440 * MINUTE;
+    let age = now.saturating_sub(value).saturating_add(500);
+    if value == 0 || age >= 7 * DAY {
+        return None;
+    }
+    let step = if age < DAY { MINUTE } else { DAY };
+    value.checked_add((age / step + 1) * step - 500)
+}
+
 pub fn relative(value: u64, now: u64) -> String {
     if value == 0 {
         return String::new();
@@ -44,6 +57,23 @@ mod tests {
     fn session_ages_match_the_sidebar_and_keep_unknown_times_blank() {
         let value = 1_700_000_000_000;
         assert_eq!(relative(0, value), "");
+        assert_eq!(next_relative_change(0, value), None);
+        for age in [
+            0,
+            59_499,
+            59_500,
+            3_599_500,
+            86_399_499,
+            86_399_500,
+            604_799_499,
+        ] {
+            let now = value + age;
+            let at = next_relative_change(value, now).unwrap();
+            assert!(at > now);
+            assert_eq!(relative(value, now), relative(value, at - 1));
+            assert_ne!(relative(value, now), relative(value, at));
+        }
+        assert_eq!(next_relative_change(value, value + 604_799_500), None);
         assert_eq!(relative(value, value - 1_000), "now");
         assert_eq!(relative(value, value + 59_499), "now");
         assert_eq!(relative(value, value + 59_500), "1m");

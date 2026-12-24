@@ -1,4 +1,6 @@
 use super::*;
+use crate::database::{open, Access};
+use std::sync::Arc;
 struct Fixture {
     directory: tempfile::TempDir,
     conn: Connection,
@@ -6,8 +8,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let conn = Connection::open(directory.path().join("vorkspace.db")).unwrap();
-        conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE composer_attachment_processes(owner_instance TEXT PRIMARY KEY,owner_pid INTEGER NOT NULL);").unwrap();
+        let conn = open(&directory.path().join("vorkspace.db"), Access::Create).unwrap();
         Self { directory, conn }
     }
     fn file(&self, name: &str, old: bool) -> PathBuf {
@@ -30,9 +31,7 @@ impl Fixture {
             &self.conn,
             self.directory.path(),
             SystemTime::now(),
-            &owner,
-            &AtomicBool::new(false),
-            |_| false,
+            data_version(&self.conn).unwrap(),
         )
         .unwrap()
     }
@@ -61,40 +60,21 @@ fn pasted_bytes_reopen_privately_and_names_cannot_escape_the_owned_directory() {
     );
 }
 #[test]
-fn collector_scans_all_sql_owners_and_raw_sidecar_then_removes_only_old_orphans() {
+fn collector_scans_all_sql_owners_and_settings_then_removes_only_old_orphans() {
     let fixture = Fixture::new();
+    fixture.conn.execute("INSERT INTO sessions(cwd,harness,title,created_at,updated_at) VALUES('/repo','codex','project',0,0)", []).unwrap();
     let mut kept = Vec::new();
-    for table in [
-        "composer_drafts",
-        "composer_draft_recoveries",
-        "ordinary_blocks",
-        "bot_blocks",
-        "local_submissions",
-        "sessions",
-        "notes",
-        "future_owner",
-    ] {
-        fixture
-            .conn
-            .execute_batch(&format!("CREATE TABLE {table}(payload_json TEXT);"))
-            .unwrap();
-        let file = fixture.file(table, true);
-        fixture
-            .conn
-            .execute(
-                &format!("INSERT INTO {table} VALUES(?1)"),
-                [format!("malformed raw reference {}", file.display())],
-            )
-            .unwrap();
+    for (index, statement) in [
+        "INSERT INTO composer_drafts VALUES(1,'draft',?1)",
+        "INSERT INTO settings VALUES('example',?1)",
+        "INSERT INTO session_blocks(session_id,block_id,position,block_json,starts_turn,row_start,row_count) VALUES(1,'prompt',0,?1,1,0,1)",
+        "INSERT INTO local_submissions(attempt_id,user_turn_id,session_id,signature,user_turn_json,phase,owner_pid,owner_instance,created_at,updated_at) VALUES('attempt','turn',1,'signature',?1,'uncertain',1,'owner',0,0)",
+    ].iter().enumerate() {
+        let file = fixture.file(&format!("owner-{index}"), true);
+        let payload = serde_json::json!({"path":file}).to_string();
+        fixture.conn.execute(statement, [payload]).unwrap();
         kept.push(file);
     }
-    let sidecar = fixture.file("native-sidecar", true);
-    std::fs::write(
-        fixture.directory.path().join("vorkspace.db.gpui.json"),
-        format!("{{broken:{}", sidecar.display()),
-    )
-    .unwrap();
-    kept.push(sidecar);
     let orphan = fixture.file("orphan", true);
     let young = fixture.file("not-published-yet", false);
     let unknown = fixture
@@ -123,40 +103,23 @@ fn read_failure_expired_budget_and_live_owners_preserve_every_candidate() {
     assert!(orphan.exists());
     fixture
         .conn
-        .execute_batch("CREATE TABLE malformed(value TEXT); INSERT INTO malformed VALUES(x'FF');")
+        .execute_batch("INSERT INTO settings VALUES('corrupt',x'FF');")
         .unwrap();
     assert_eq!(fixture.collect(), 0);
     assert!(orphan.exists());
-    fixture.conn.execute_batch("DROP TABLE malformed").unwrap();
+    fixture.conn.execute_batch("DELETE FROM settings").unwrap();
     assert!(register_attachment_process(&fixture.conn, "live", 99, |_| false).unwrap());
     assert!(!register_attachment_process(&fixture.conn, "second", 100, |pid| pid == 99).unwrap());
-    assert_eq!(
-        collect_cached_attachments(
-            &fixture.conn,
-            fixture.directory.path(),
-            SystemTime::now(),
-            "second",
-            &AtomicBool::new(false),
-            |pid| pid == 99
-        )
-        .unwrap(),
-        0
-    );
     assert!(orphan.exists());
 }
 #[test]
-fn foreground_sidecar_publication_from_another_store_cancels_collection() {
+fn foreground_setting_publication_from_another_store_cancels_collection() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("vorkspace.db");
     let first = Store::open_vorkspace(&path).unwrap();
     let second = Store::open_vorkspace(&path).unwrap();
-    let activity = Arc::new(AtomicBool::new(false));
-    activity_registry()
-        .lock()
-        .unwrap()
-        .insert(activity_key(&path), Arc::downgrade(&activity));
+    let baseline = data_version(&first.conn).unwrap();
     second.save_ui_state("{\"project\":\"/saved\"}").unwrap();
-    assert!(activity.load(Ordering::SeqCst));
     let file = cache_attachment(directory.path(), "old", b"private").unwrap();
     std::fs::File::open(&file)
         .unwrap()
@@ -165,15 +128,8 @@ fn foreground_sidecar_publication_from_another_store_cancels_collection() {
         )
         .unwrap();
     assert_eq!(
-        collect_cached_attachments(
-            &first.conn,
-            directory.path(),
-            SystemTime::now(),
-            "not-admitted",
-            &activity,
-            |_| false
-        )
-        .unwrap(),
+        collect_cached_attachments(&first.conn, directory.path(), SystemTime::now(), baseline)
+            .unwrap(),
         0
     );
     assert!(file.exists());
@@ -252,11 +208,8 @@ fn composer_attachment_gc_read_scan_allows_publication_and_rechecks_data_version
     use rusqlite::hooks::{AuthAction, Authorization};
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("publication.db");
-    let conn = Connection::open(&database).unwrap();
-    conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE durable_roots(reference TEXT);")
-        .unwrap();
+    let conn = open(&database, Access::Create).unwrap();
     conn.busy_timeout(Duration::from_millis(100)).unwrap();
-    conn.execute_batch("CREATE TABLE composer_attachment_processes(owner_instance TEXT PRIMARY KEY,owner_pid INTEGER NOT NULL)").unwrap();
     assert!(register_attachment_process(&conn, "collector", 1, |_| false).unwrap());
     let file = cache_attachment(directory.path(), "publishing", b"private").unwrap();
     std::fs::File::open(&file)
@@ -276,8 +229,8 @@ fn composer_attachment_gc_read_scan_allows_publication_and_rechecks_data_version
                 && matches!(
                     context.action,
                     AuthAction::Read {
-                        table_name: "durable_roots",
-                        column_name: "reference"
+                        table_name: "settings",
+                        column_name: "value"
                     }
                 )
             {
@@ -292,15 +245,13 @@ fn composer_attachment_gc_read_scan_allows_publication_and_rechecks_data_version
             &conn,
             &root,
             SystemTime::now(),
-            "collector",
-            &AtomicBool::new(false),
-            |_| false,
+            data_version(&conn).unwrap(),
         )
         .unwrap()
     });
     scanning.recv_timeout(Duration::from_secs(5)).unwrap();
     let published = conn.execute(
-        "INSERT INTO durable_roots(reference) VALUES (?1)",
+        "INSERT INTO settings VALUES ('reference', ?1)",
         [file.to_string_lossy().as_ref()],
     );
     // Always release the scanner before asserting, including on a regression.

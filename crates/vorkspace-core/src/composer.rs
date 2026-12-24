@@ -107,7 +107,8 @@ pub fn consume_command<'a>(text: &'a str, command: &str) -> Option<&'a str> {
     let text = text.trim_start();
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
     text[..end]
-        .eq_ignore_ascii_case(&format!("/{command}"))
+        .strip_prefix('/')?
+        .eq_ignore_ascii_case(command)
         .then(|| text[end..].trim_start())
 }
 
@@ -318,6 +319,9 @@ pub fn highlight_ranges(
     text: &str,
     known: &std::collections::HashSet<String>,
 ) -> Vec<Range<usize>> {
+    if !text.contains(['@', '/']) {
+        return Vec::new();
+    }
     static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = TOKENS.get_or_init(|| {
         regex::Regex::new(r#"(?m)(?:^|\s)(/[a-z0-9][a-z0-9:-]*|@"(?:\\.|[^"\r\n])*"|@[^\s]+)"#)

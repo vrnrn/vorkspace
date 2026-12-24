@@ -15,7 +15,7 @@ const { values } = parseArgs({ options: {
 const runs = Number(values.runs);
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error("Invalid --runs");
 
-const profile = ["test", "--locked", "-p", "vorkspace-gpui", "--profile", "perf"];
+const profile = ["test", "--locked", "-p", "vorkspace-desktop", "--profile", "perf"];
 const filter = ["shell::perf_tests::native_perf_sample", "--", "--ignored", "--exact"];
 execFileSync("cargo", [...profile, "--no-run"], { stdio: "inherit" });
 const directory = mkdtempSync(join(tmpdir(), "vorkspace-perf-"));

@@ -1,5 +1,5 @@
 //! One selection thumb that springs between the items of a list or strip, as
-//! fluidither's Nav does, instead of each item painting its own fill.
+//! Nav does, instead of each item painting its own fill.
 //!
 //! Items record their bounds during prepaint; the thumb, painted after every
 //! prepaint, springs toward the selected item's bounds from that same frame,
@@ -8,10 +8,10 @@
 //! item paints its own fill, so the first frame never loses the selection.
 use crate::clock::Instant;
 use crate::fluid::{GLIDE, LONGEST_STEP, Spring};
-use gpui::{
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use vorkui::{
     AnyElement, App, Bounds, ElementId, Hsla, IntoElement, Pixels, Window, canvas, prelude::*, px,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Default)]
 struct Measured {
@@ -52,8 +52,8 @@ impl Springs {
     }
     fn bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
-            gpui::point(px(self.x.position as f32), px(self.y.position as f32)),
-            gpui::size(
+            vorkui::point(px(self.x.position as f32), px(self.y.position as f32)),
+            vorkui::size(
                 px(self.width.position as f32),
                 px(self.height.position as f32),
             ),
@@ -136,7 +136,7 @@ impl State {
 /// `probe(index)` and the list `container()`, and put `thumb(..)` first among
 /// the list's children so it paints behind them.
 pub struct Glide {
-    state: gpui::Entity<State>,
+    state: vorkui::Entity<State>,
     measured: Rc<RefCell<Measured>>,
     selected: Option<usize>,
     ready: bool,
@@ -149,7 +149,7 @@ impl Glide {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let state = window.use_keyed_state(id.into(), cx, |_, _| State {
+        let state = window.use_keyed_state(id, cx, |_, _| State {
             measured: Rc::default(),
             springs: None,
             selected,
@@ -219,7 +219,7 @@ impl Glide {
                 let (bounds, moving) =
                     state.update(cx, |state, _| state.advance(selected, reduce_motion));
                 if let Some(bounds) = bounds.filter(|_| ready) {
-                    window.paint_quad(gpui::fill(bounds, fill).corner_radii(px(radius)));
+                    window.paint_quad(vorkui::fill(bounds, fill).corner_radii(px(radius)));
                 }
                 if moving || (bounds.is_some() && !ready) {
                     window.request_animation_frame();
@@ -236,11 +236,10 @@ type Items = Box<dyn FnOnce(&Glide) -> Vec<AnyElement>>;
 /// A list or strip whose selection is one gliding thumb. `items` builds the
 /// children with the frame's glide: each adds `glide.probe(index)` and paints
 /// its own selected fill only while `!glide.ready()`.
-#[derive(IntoElement)]
 pub struct GlideList {
     id: ElementId,
     selected: Option<usize>,
-    base: gpui::Div,
+    base: vorkui::Div,
     fill: Hsla,
     radius: f32,
     items: Items,
@@ -250,7 +249,7 @@ impl GlideList {
     pub fn new(
         id: impl Into<ElementId>,
         selected: Option<usize>,
-        base: gpui::Div,
+        base: vorkui::Div,
         fill: Hsla,
         radius: f32,
         items: impl FnOnce(&Glide) -> Vec<AnyElement> + 'static,
@@ -266,7 +265,8 @@ impl GlideList {
     }
 }
 
-impl gpui::RenderOnce for GlideList {
+vorkui::component!(GlideList);
+impl vorkui::RenderOnce for GlideList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let glide = Glide::new(self.id, self.selected, window, cx);
         let items = (self.items)(&glide);
@@ -285,7 +285,10 @@ mod tests {
     #[test]
     fn settled_thumb_stays_attached_when_its_item_moves() {
         let bounds = |x, y, width, height| {
-            Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(width), px(height)))
+            Bounds::new(
+                vorkui::point(px(x), px(y)),
+                vorkui::size(px(width), px(height)),
+            )
         };
         let original = bounds(20., 30., 80., 24.);
         let shifted = bounds(60., 58., 72., 30.);

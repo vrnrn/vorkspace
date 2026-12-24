@@ -1,33 +1,20 @@
 //! File-type icons: the Material Icon Theme lookup, from the
 //! react-material-icon-theme 1.2.0 tables (scripts/assets/generate-material-icons.mjs).
-use gpui::{AnyElement, img, prelude::*, px};
-use serde::Deserialize;
-use std::{borrow::Cow, collections::HashMap, sync::OnceLock};
+use std::borrow::Cow;
+use vorkui::{AnyElement, img, prelude::*, px};
 
-#[derive(Deserialize)]
-struct Table {
-    files: HashMap<String, String>,
-    exts: HashMap<String, String>,
-    folders: HashMap<String, String>,
-    svgs: HashMap<String, String>,
+include!(concat!(env!("OUT_DIR"), "/icons.rs"));
+
+fn lookup(entries: &'static [(&str, &str)], name: &str) -> Option<&'static str> {
+    entries
+        .binary_search_by_key(&name, |(key, _)| *key)
+        .ok()
+        .map(|i| entries[i].1)
 }
-fn table() -> &'static Table {
-    static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut table: Table = serde_json::from_str(include_str!("../assets/material-icons.json"))
-            .expect("bundled icon table");
-        table.files.retain(|_, icon| table.svgs.contains_key(icon));
-        table.exts.retain(|_, icon| table.svgs.contains_key(icon));
-        table
-            .folders
-            .retain(|_, icon| table.svgs.contains_key(icon));
-        table
-    })
-}
+
 /// The package matches the whole lowercased name, then each compound suffix
 /// (`d.ts`, then `ts`).
 pub(crate) fn file_icon_name(name: &str) -> &'static str {
-    let table = table();
     let key = if name
         .bytes()
         .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
@@ -36,12 +23,12 @@ pub(crate) fn file_icon_name(name: &str) -> &'static str {
     } else {
         Cow::Owned(name.to_lowercase())
     };
-    if let Some(icon) = table.files.get(key.as_ref()) {
+    if let Some(icon) = lookup(FILES, &key) {
         return icon;
     }
     let name = key.strip_prefix('.').unwrap_or(&key);
     for (dot, _) in name.match_indices('.') {
-        if let Some(icon) = table.exts.get(&name[dot + 1..]) {
+        if let Some(icon) = lookup(EXTS, &name[dot + 1..]) {
             return icon;
         }
     }
@@ -49,12 +36,11 @@ pub(crate) fn file_icon_name(name: &str) -> &'static str {
 }
 /// `getFolderIcon` with the specific theme, never as a root.
 fn folder_icon_name(name: &str, open: bool) -> Cow<'static, str> {
-    let table = table();
-    let base = table.folders.get(name).map_or("folder", String::as_str);
+    let base = lookup(FOLDERS, name).unwrap_or("folder");
     if open {
         if base != "folder" {
             let icon = format!("{base}-open");
-            if table.svgs.contains_key(&icon) {
+            if lookup(SVGS, &icon).is_some() {
                 return Cow::Owned(icon);
             }
         }
@@ -66,7 +52,7 @@ fn folder_icon_name(name: &str, open: bool) -> Cow<'static, str> {
 /// `mi/<icon>.svg` asset bytes.
 pub fn svg(asset: &str) -> Option<&'static [u8]> {
     let name = asset.strip_prefix("mi/")?.strip_suffix(".svg")?;
-    table().svgs.get(name).map(|svg| svg.as_bytes())
+    lookup(SVGS, name).map(str::as_bytes)
 }
 /// Colored, so drawn as an image rather than a monochrome SVG mask.
 pub fn file_type_icon(name: &str, is_dir: bool, open: bool, side: f32) -> AnyElement {
@@ -86,14 +72,13 @@ mod tests {
     use super::*;
     #[test]
     fn names_then_compound_extensions_then_folders() {
-        assert_eq!(
-            file_icon_name("Package.JSON"),
-            table().files["package.json"]
-        );
+        assert_eq!(file_icon_name("Package.JSON"), "nodejs");
         assert_eq!(file_icon_name("Cargo.toml"), "toml");
         assert_eq!(file_icon_name("main.rs"), "rust");
-        assert_eq!(file_icon_name("index.d.ts"), table().exts["d.ts"]);
-        assert_eq!(file_icon_name(".index.d.ts"), table().exts["d.ts"]);
+        assert_eq!(file_icon_name("CLAUDE.md"), "claude");
+        assert_eq!(file_icon_name("syntax.tmLanguage"), "xml");
+        assert_eq!(file_icon_name("index.d.ts"), "typescript-def");
+        assert_eq!(file_icon_name(".index.d.ts"), "typescript-def");
         assert_eq!(file_icon_name(".rs"), "file");
         assert_eq!(
             file_icon_name("Instructions.md"),

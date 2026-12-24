@@ -10,7 +10,8 @@ test-support = ["vorkspace-core/test-support"]
 
 [dependencies]
 serde_json.workspace = true
-base64 = "0.22"
+serde.workspace = true
+libc = "0.2"
 async-channel = "2"
 vorkspace-core = { path = "../vorkspace-core" }
 

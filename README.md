@@ -4,21 +4,21 @@
 
 # vorkspace
 
-A native GPUI workspace for working with coding agents, projects, conversations, files, terminals, and Bots.
+A native Mac workspace for coding agents, projects, conversations, files, and Bots.
 
-The desktop and Copilot gateway run in Rust. Vorkspace supervises provider CLIs as child processes. The editor uses embedded JavaScript for code analysis and formatting.
+Vorkspace runs Claude Code, Codex, and omp through their local CLIs. Its interface uses VorkUI, a Rust library built with AppKit, Core Text, and Metal.
 
 ## Run locally
 
-You need macOS 26 or newer, Rust installed through `rustup` (the repository pins its toolchain), Zig 0.17.x, Node.js 24 or newer, and Xcode with macOS 26 platform components. Install and sign in to at least one supported [provider CLI](docs/providers.md).
+You need macOS 26 or newer, Xcode with the macOS 26 SDK and Metal Toolchain, Rust through `rustup`, Node.js 24 or newer, and Python 3. Install and sign in to at least one supported [provider CLI](docs/providers.md).
 
 ```sh
 npm run dev -- --cwd /path/to/project
 ```
 
-This builds the app in the fast-rebuilding `native-dev` profile, runs it from `target/native-dev/`, and leaves `/Applications` alone. It opens your normal desktop data, so add `--dev-data` for an isolated launch. Type `r` then Enter in the terminal to rebuild and restart.
+This builds and runs `target/native-dev/vorkspace.app` with your normal desktop data. Add `--dev-data` for an isolated launch. Type `r` then Enter in the shell running npm to rebuild and restart.
 
-To test, install `cargo-nextest` once, then run the full check:
+Install `cargo-nextest` once before running the full check.
 
 ```sh
 cargo install --locked cargo-nextest
@@ -26,22 +26,18 @@ npm ci
 npm run check
 ```
 
-`npm run build` makes the release bundle at `target/release/vorkspace.app` and installs it to `/Applications/vorkspace.app`. See [building](docs/building.md) for every option.
+`npm run build` creates `target/release/vorkspace.app` and installs it at `/Applications/vorkspace.app` when permitted. See the [build guide](docs/building.md) for launch and packaging options.
 
 ## Features and architecture
 
-- Native conversations, approvals, Stop, drafts, attachments, provider accounts, and saved session history.
-- Files, editor syntax and formatting, Git changes, worktrees, search, and terminal docks.
-- Persistent Bots, scheduled habits, time-based automations, Markdown notes, and agent-generated visuals.
-- Quick Composer for starting a session from any app.
-- macOS app packaging with optional Sparkle signing and update configuration.
+- Conversations with a saved draft, attachments, image annotation, approvals, and Stop.
+- Tabs, splits, Quick Open, file search, and a read-only file viewer with syntax highlighting and rendered Markdown and HTML. Video and `.scope` files open in the macOS default app.
+- Bots with project folders, memory, scheduled habits, direct messages, and reports.
+- Charts, 2D drawings, Mermaid, and SVG in chats and reports.
+- Signed app updates checked at launch, plus release notes in Settings.
 
-vorkspace requires macOS 26 or newer.
-
-See the [repository map](docs/repository.md) for source ownership and the [documentation index](docs/README.md) for all guides.
-
-Read [building](docs/building.md), [architecture](docs/architecture.md), [data continuity](docs/data-storage.md), and [release packaging](docs/updates.md). Each technical document has a matching plain-English version under `docs/eli5/`.
+See the [documentation index](docs/README.md) for guides and plain-English companions, and the [repository map](docs/repository.md) for source ownership.
 
 ## License
 
-MIT for application code; vendored GPUI code is Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for attribution and embedded dependency notices.
+Vorkspace and VorkUI use the MIT license. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for attribution and embedded dependency notices.

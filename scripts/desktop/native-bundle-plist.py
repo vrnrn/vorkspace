@@ -41,7 +41,7 @@ def configure(plist, env):
         minimum_parts = tuple(map(int, minimum.split(".")))
         if minimum_parts + (0,) * (3 - len(minimum_parts)) > (26, 0, 0):
             raise ValueError("Sparkle framework requires a newer macOS version than the application")
-        result.update(SUFeedURL=feed, SUPublicEDKey=key, SUEnableAutomaticChecks=True,
+        result.update(SUFeedURL=feed, SUPublicEDKey=key, SUEnableAutomaticChecks=False,
                       SUAutomaticallyUpdate=False, SUAllowsAutomaticUpdates=True,
                       SUVerifyUpdateBeforeExtraction=True)
     return result

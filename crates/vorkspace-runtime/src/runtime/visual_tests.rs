@@ -72,7 +72,8 @@ for line in sys.stdin:
     let worker = std::thread::spawn(move || {
         run_turn_using(
             TurnInput {
-                composer_origin: None,
+                compact: false,
+                message_id: vorkspace_core::session::new_id(),
                 summary,
                 prompt: "Show a native visual".into(),
                 settings: Settings::default(),
@@ -151,7 +152,7 @@ for line in sys.stdin:
     assert!(before < visual && visual < after);
     let settings = locked(&store)
         .unwrap()
-        .agent_settings(session)
+        .agent_preferences(session)
         .unwrap()
         .unwrap();
     assert!(

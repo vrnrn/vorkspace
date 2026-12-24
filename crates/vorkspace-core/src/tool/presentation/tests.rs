@@ -243,7 +243,7 @@ fn old_rollout_actions_and_pathless_file_lists_are_readable() {
     assert_eq!(shown.target, "a.rs");
 }
 #[test]
-fn encoded_arguments_and_worktree_base_are_display_only() {
+fn encoded_arguments_and_project_base_are_display_only() {
     let input = json!({"arguments":"{ \"filePath\": \"/repo/feature/src/main.rs\", \"line\": 9 }"});
     let call = call("Read", input.clone());
     let shown = call.presentation_in(Some("/repo/feature"));
@@ -254,10 +254,6 @@ fn encoded_arguments_and_worktree_base_are_display_only() {
     );
     assert_eq!(shown.start_line, Some(9));
     assert_eq!(call.input, input.to_string());
-    assert_eq!(
-        serde_json::from_str::<Value>(&call.input_detail()).unwrap(),
-        input
-    );
 }
 #[test]
 fn chained_commands_split_into_captioned_steps() {

@@ -1,0 +1,137 @@
+use super::*;
+use vorkspace_core::agent::{AccessMode, BotContext, TurnInfo};
+
+// Settings on disk deliberately exclude per-turn state. Carry just the fields
+// needed to launch. Only the runner can mint bridge credentials and prompt IDs.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Start {
+    pub id: String,
+    pub input: TurnInput,
+    pub binary: Option<PathBuf>,
+    pub idle: Idle,
+    turn_model: Option<TurnInfo>,
+    disable_claude_hooks: bool,
+    bot: Option<BotContext>,
+    internal_message: bool,
+    peer_hop: u8,
+    habit_run_id: Option<String>,
+    attachments: Vec<PathBuf>,
+}
+
+impl Start {
+    pub fn new(id: String, mut input: TurnInput, idle: Idle) -> Self {
+        let settings = &mut input.settings;
+        Self {
+            id,
+            binary: provider::resolve(provider::Kind::from_id(&input.summary.provider)),
+            idle,
+            turn_model: settings.turn_model.take(),
+            disable_claude_hooks: settings.disable_claude_hooks,
+            bot: settings.bot.take(),
+            internal_message: settings.internal_message,
+            peer_hop: settings.peer_hop,
+            habit_run_id: settings.habit_run_id.take(),
+            attachments: std::mem::take(&mut settings.attachments),
+            input,
+        }
+    }
+    pub fn unpack(self) -> (ActiveRun, TurnInput, Option<PathBuf>) {
+        let mut input = self.input;
+        let settings = &mut input.settings;
+        settings.turn_model = self.turn_model;
+        settings.disable_claude_hooks = self.disable_claude_hooks;
+        settings.bot = self.bot;
+        settings.internal_message = self.internal_message;
+        settings.peer_hop = self.peer_hop;
+        settings.habit_run_id = self.habit_run_id;
+        settings.attachments = self.attachments;
+        let meta = ActiveRun {
+            id: self.id,
+            session: input.summary.id,
+            message_id: input.message_id.clone(),
+            provider: input.summary.provider.clone(),
+            provider_id: input.summary.provider_id.clone(),
+            model: settings
+                .turn_model
+                .as_ref()
+                .and_then(|t| t.model_id.clone())
+                .or_else(|| settings.model.clone()),
+            model_label: settings.turn_model.as_ref().map(|t| t.model.clone()),
+            bot: settings.bot.as_ref().map(|ctx| ctx.bot.id.clone()),
+            habit_run_id: settings.habit_run_id.clone(),
+            access: if settings.plan {
+                AccessMode::ReadOnly
+            } else {
+                settings.access
+            },
+            started_at: settings
+                .turn_model
+                .as_ref()
+                .and_then(|t| t.started_at)
+                .unwrap_or_else(vorkspace_core::time::now_ms),
+        };
+        (meta, input, self.binary)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActiveRun {
+    pub id: String,
+    pub session: i64,
+    pub message_id: String,
+    pub provider: String,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub model_label: Option<String>,
+    pub bot: Option<String>,
+    pub habit_run_id: Option<String>,
+    pub started_at: u64,
+    pub access: AccessMode,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Idle {
+    pub limit: usize,
+    pub visible: std::collections::HashSet<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Request {
+    Start(Box<Start>),
+    Attach(String),
+    Stop(String),
+    StopTool {
+        run: String,
+        pid: u32,
+        identity: String,
+    },
+    List,
+    Agents,
+    Idle(Idle),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Output {
+    Replaced,
+    Update(Box<Update>),
+    Operator {
+        session: i64,
+        request_id: String,
+        action: String,
+        input: serde_json::Value,
+        peer_hop: u8,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Input {
+    Control(Control),
+    Reply(String, Result<serde_json::Value, String>),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Root {
+    pub run: String,
+    pub pid: u32,
+    pub identity: String,
+}

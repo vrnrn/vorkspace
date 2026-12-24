@@ -1,51 +1,37 @@
 use super::*;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 use vorkspace_core::{
-    accounts, bot, checkpoint, native_history as provider_history, orchestration, process,
-    worktree_management, worktree_setup,
-};
-use vorkspace_core::{
+    agent::LiveInput,
     agent::{Approval, BotContext, ConfigurationPatch, Handoff, Question, TurnInfo, TurnMetrics},
     context::Usage,
-    follow_up::Message,
-    store::ProviderSource,
+    limit::Limit,
     tool::{ToolCall, ToolState},
-    usage::Limit,
     visual_bridge::{Publication, Server},
-    worktree_setup::Notice,
 };
+use vorkspace_core::{bot, process};
 mod events;
 struct RunningTurn {
     input: TurnInput,
-    session: i64,
-    account: String,
-    user_prompt: String,
     transcript: Transcript,
-    history_loaded: bool,
-    recovery_id: String,
+    reply_end: Option<usize>,
     pending: PendingSave,
+    pending_prompt: Option<Box<Settings>>,
     submissions: submissions::Submissions,
     provider_completed: bool,
-    delivered: Option<String>,
-    accepted_ids: Vec<String>,
-    provider_id: Option<String>,
+    last_input: Option<(String, Result<(), String>)>,
     binding: ProviderBinding,
+    unsaved_session: Option<String>,
     provider_reset: bool,
-    start: usize,
+    base: usize,
     turn_info: Option<(usize, TurnInfo)>,
     bot_context: Option<BotContextReceipt>,
     bot: Option<BotContext>,
     discovery: Option<visual_discovery::Discovery>,
     handoff: Option<Handoff>,
     configuration: Option<ProviderConfiguration>,
-    revision: u64,
-    handoff_accepted: bool,
     handoff_retired: bool,
-    // SessionReview's recorded turn: its project and id, once the baseline is taken.
-    checkpoint: Option<(String, String)>,
-    created_worktree: Option<String>,
     context: Usage,
     usage_limit: Option<Limit>,
     store: Database,
@@ -62,19 +48,17 @@ impl RunningTurn {
     fn publish(&self, update: Update) -> Result<(), String> {
         publish(&self.tx, &self.cancel, update)
     }
-    fn source(&self) -> ProviderSource<'_> {
-        ProviderSource {
-            session: self.session,
-            provider: &self.input.summary.provider,
-            account: &self.account,
-            provider_id: self.provider_id.as_deref(),
-            revision: self.revision,
-        }
-    }
     fn flush(&mut self, now: Instant) -> Result<(), String> {
+        if let Some(settings) = self.pending_prompt.take() {
+            let title = self.prompt_title(&settings);
+            if let Err(error) = self.save_prompt(&settings, title.as_deref()) {
+                self.pending_prompt = Some(settings);
+                return Err(error);
+            }
+        }
         self.pending.flush(
             &self.store,
-            self.session,
+            &self.submissions.source,
             &self.transcript,
             &self.context,
             now,
@@ -87,43 +71,30 @@ impl RunningTurn {
         tx: async_channel::Sender<Update>,
     ) -> Self {
         let settings = &mut input.settings;
-        if settings.account.root.is_none() && settings.account.id != accounts::DEFAULT {
-            settings.account.root = locked(&store)
-                .ok()
-                .and_then(|s| s.data_dir().map(Path::to_path_buf));
-        }
-        let mut turn = Self {
-            account: settings.account.id.clone(),
-            user_prompt: input.prompt.clone(),
+        Self {
             transcript: Transcript::default(),
-            history_loaded: false,
-            recovery_id: bot::new_id(),
+            reply_end: None,
             pending: PendingSave::new(Instant::now()),
-            submissions: submissions::Submissions::new(store.clone(), input.summary.id),
+            pending_prompt: None,
+            submissions: submissions::Submissions::new(store.clone(), &input.summary, settings),
             provider_completed: false,
-            delivered: None,
-            accepted_ids: Vec::new(),
-            provider_id: input.summary.provider_id.clone(),
+            last_input: None,
             binding: ProviderBinding::Unchanged,
+            unsaved_session: None,
             provider_reset: false,
-            start: 0,
+            base: 0,
             turn_info: None,
             bot_context: None,
             bot: settings.bot.clone(),
             discovery: None,
             handoff: None,
             configuration: None,
-            revision: settings.revision,
-            handoff_accepted: false,
             handoff_retired: false,
-            checkpoint: None,
-            created_worktree: None,
             context: Usage::default(),
             usage_limit: None,
             store,
             cancel,
             tx,
-            session: input.summary.id,
             input,
             tool_rows: Default::default(),
             update: Default::default(),
@@ -131,157 +102,41 @@ impl RunningTurn {
             context_changed: false,
             completed_batch: false,
             boundary: false,
-        };
-        turn.pending.own_context(
-            &turn.input.summary.provider,
-            &turn.account,
-            turn.input.summary.provider_id.as_deref(),
-        );
-        turn.context = locked(&turn.store)
-            .ok()
-            .and_then(|s| s.context_usage(turn.session).ok().flatten())
-            .unwrap_or_default();
-        turn
+        }
+    }
+    fn check_running(&self) -> Result<(), String> {
+        if self.cancel.load(Ordering::Relaxed) {
+            Err("Stopped".into())
+        } else {
+            Ok(())
+        }
     }
     fn prepare_history(&mut self) -> Result<Kind, String> {
+        self.check_running()?;
         let settings = &mut self.input.settings;
         let summary = &self.input.summary;
-        if self.input.composer_origin.is_some() && self.cancel.load(Ordering::Relaxed) {
-            return Err("Stopped".into());
-        }
-        let kind = Kind::parse(&summary.provider).ok_or_else(|| {
-            format!(
-                "Provider {} is no longer supported; its saved history is still available",
-                summary.provider
-            )
-        })?;
-        if let Some(reason) = locked(&self.store)?.edit_recovery_reason(summary.id)? {
-            return Err(reason);
-        }
-        if settings.worktree_removed {
-            return Err("Select a branch or worktree to continue this conversation.".into());
-        }
-        if settings.account.id != accounts::DEFAULT
-            && !locked(&self.store)?
-                .provider_accounts()?
-                .exists(Kind::from_id(&summary.provider), &settings.account.id)
+        let kind = Kind::require(&summary.provider)?;
+        self.submissions
+            .reserve_initial(&self.input.prompt, settings, &self.input.message_id)?;
         {
-            return Err(
-                "This provider account was removed. Choose another account to continue.".into(),
-            );
-        }
-        let native_history =
-            native_history::before_turn(&self.store, summary, settings, &self.cancel)?;
-        if settings.bot.is_none() {
             let store = locked(&self.store)?;
+            if !store.provider_source_current(&self.submissions.source)? {
+                return Err(
+                    "The conversation changed before this turn. Reopen it and retry.".into(),
+                );
+            }
             self.context = store.context_usage(summary.id)?.unwrap_or_default();
-            (self.transcript, self.pending.writer) = store.load_turn_history(summary.id)?;
-            self.history_loaded = true;
-            self.start = self.transcript.rows.len();
+            let writer = store.start_turn_history(summary.id)?;
+            self.base = writer.offset;
+            self.pending.writer = Some(writer);
         }
-        if let Err(error) = self.submissions.reserve_initial(
-            &self.input.prompt,
-            settings,
-            native_history.as_ref(),
-            self.input.composer_origin.as_ref(),
-        ) {
-            // Rejected admission owns no transcript rows, even when the
-            // ordinary chat loaded a read baseline during preparation.
-            self.history_loaded = false;
-            return Err(error);
-        }
-        if settings.bot.is_some() {
-            // Reservation excludes background import before this writer takes
-            // its baseline, including imports finishing during preparation.
-            {
-                let store = locked(&self.store)?;
-                let current = store
-                    .bot_session(summary.id)?
-                    .ok_or("The Bot session no longer exists")?;
-                let saved = store.agent_settings(summary.id)?.unwrap_or_default();
-                if current.provider != summary.provider
-                    || current.cwd != summary.cwd
-                    || saved.account.id != self.account
-                {
-                    return Err("The Bot conversation changed before this turn. Retry to use its current settings.".into());
-                }
-                self.provider_reset = self.provider_id != current.provider_id;
-                self.provider_id = current.provider_id;
-                if self.provider_reset {
-                    self.binding = ProviderBinding::Set(self.provider_id.clone());
-                }
-                self.pending.own_context_thread(self.provider_id.as_deref());
-                self.context = store.context_usage(summary.id)?.unwrap_or_default();
-                (self.transcript, self.pending.writer) = store.load_turn_history(summary.id)?;
-                settings.turns = saved.turns;
-            }
-            self.history_loaded = true;
-            self.start = self.transcript.rows.len();
-            if kind == Kind::Claude {
-                settings.native_prompt_id = Some(provider_history::input_uuid(&bot::new_id()));
-            }
-            let raw_native_command = kind == Kind::Omp
-                && provider::native_prompt(
-                    kind,
-                    settings
-                        .prepared_prompt
-                        .as_deref()
-                        .unwrap_or(&self.input.prompt),
-                )
-                .trim_start()
-                .starts_with('/');
-            let rollover = !raw_native_command
-                && settings
-                    .bot
-                    .as_ref()
-                    .is_some_and(|b| b.bot.compaction_mode == bot::CompactionMode::SessionRollover)
-                && self.provider_id.is_some()
-                && self.context.ratio().is_some_and(|ratio| ratio >= 0.8);
-            if rollover || (self.provider_id.is_none() && self.context != Usage::default()) {
-                let previous = self.provider_id.clone();
-                if !locked(&self.store)?.replace_bot_provider_session(
-                    summary.id,
-                    &summary.provider,
-                    &self.account,
-                    previous.as_deref(),
-                    None,
-                )? {
-                    return Err("The Bot session changed before context rollover. Retry to continue its current session.".into());
-                }
-                self.provider_id = None;
-                self.binding = ProviderBinding::Set(None);
-                self.pending.own_context_thread(None);
-                self.context = Usage::default();
-                self.provider_reset = true;
-                if let Some(previous) = previous {
-                    provider::forget_session(
-                        kind,
-                        &previous,
-                        &self.account,
-                        Path::new(&summary.cwd),
-                    );
-                }
-                self.publish(Update {
-                    binding: self.binding.clone(),
-                    context: Some(self.context),
-                    status: "Starting fresh context…".into(),
-                    ..Default::default()
-                })?;
-            }
+        if kind == Kind::Claude {
+            settings.native_prompt_id = Some(provider::input_uuid(&bot::new_id()));
         }
         Ok(kind)
     }
-    fn save_prompt(&mut self) -> Result<bool, String> {
-        let settings = &self.input.settings;
+    fn stage_prompt(&mut self, settings: &Settings) -> (usize, TurnInfo) {
         let summary = &self.input.summary;
-        let mut persisted = settings.clone();
-        // These modes belong to this turn, not the next composer draft.
-        persisted.plan = false;
-        persisted.operator = false;
-        persisted.orchestrator = false;
-        if self.pending.writer.is_some() {
-            persisted.turns.clear();
-        }
         let start = self.transcript.begin(if settings.internal_message {
             "bot-system"
         } else {
@@ -294,29 +149,10 @@ impl RunningTurn {
         {
             self.transcript.rows[start].sent_at = Some(at);
         }
-        if settings.bot.is_some()
-            && let Some(at) = settings.bot_sent_at
-        {
-            self.transcript.rows[start].sent_at = Some(at);
-        }
         let started_at = self.transcript.rows[start].sent_at;
         self.transcript.append(&self.input.prompt);
+        let turn = self.transcript.rows.len();
         self.transcript.attach_files(&settings.attachments);
-        // Show the working receipt while connecting, before the first token.
-        self.transcript.begin("assistant");
-        // Keep the already painted prompt in the failure replay even if saving
-        // the turn's configuration fails before its first transcript write.
-        locked(&self.store)?.configure_agent(summary.id, &summary.provider, &persisted)?;
-        self.pending.write(
-            &mut *locked(&self.store)?,
-            summary.id,
-            start,
-            &self.transcript.rows[start..],
-            settings.bot_message_id.as_deref(),
-        )?;
-        // A retained recap belongs to this admitted request until the provider
-        // accepts it. A failed restart must leave the packet ready for retry.
-        self.handoff = settings.handoff.clone();
         let mut info = settings.turn_model.clone().unwrap_or_else(|| TurnInfo {
             provider: summary.provider.clone(),
             model_id: settings.model.clone(),
@@ -326,215 +162,138 @@ impl RunningTurn {
         if let Some(id) = &settings.native_prompt_id {
             info.provider_turn_id = Some(id.clone());
         }
-        // The receipt's key follows all continuation rows of the prompt.
-        let turn = self
-            .transcript
-            .rows
-            .iter()
-            .rposition(Row::is_prompt)
-            .map_or(0, |at| at + 1);
-        self.pending
-            .receipt(&self.store, summary.id, turn, info.clone())?;
-        self.turn_info = Some((turn, info));
-        self.delivered = settings.bot_message_id.clone();
-        let creating_worktree = settings.new_worktree && settings.worktree_cwd.is_none();
-        let bot_snapshot = self.bot.is_some();
-        self.publish(Update {
-            delivered: settings.bot_message_id.clone(),
-            // A native import may have committed while its idle UI refresh
-            // was superseded by this submission. Publish the admitted Bot
-            // baseline together with its prompt, never a tail over stale rows.
-            transcript: if self.input.composer_origin.is_some() {
-                TranscriptPatch::Unchanged
-            } else if bot_snapshot {
-                TranscriptPatch::BotSnapshot {
-                    turn_start: self.start,
-                    rows: self.transcript.rows.clone(),
-                }
-            } else {
-                TranscriptPatch::tail(start, self.transcript.rows[start..].to_vec())
+        (turn, info)
+    }
+
+    fn prompt_title(&self, settings: &Settings) -> Option<String> {
+        if self.bot.is_some() || settings.internal_message {
+            return None;
+        }
+        self.input.summary.first_prompt_title(&self.input.prompt)
+    }
+
+    fn save_prompt(&mut self, settings: &Settings, title: Option<&str>) -> Result<(), String> {
+        let (_, receipt) = self.turn_info.as_ref().ok_or("Missing turn details")?;
+        self.pending.accept(
+            &self.store,
+            self.input.summary.id,
+            0,
+            &self.transcript,
+            vorkspace_core::store::Prompt::Initial {
+                source: &self.submissions.source,
+                attempt: self.submissions.attempt()?,
+                title,
+                settings,
+                receipt,
             },
+            Instant::now(),
+        )
+    }
+
+    fn record_prompt(&mut self, settings: &Settings, session: Option<&str>) -> Result<(), String> {
+        self.turn_info = Some(self.stage_prompt(settings));
+        self.transcript.begin("assistant");
+        self.submissions.accepted();
+        let title = self.prompt_title(settings);
+        let recorded = self.save_prompt(settings, title.as_deref());
+        if recorded.is_err() {
+            // A busy database must not lose the acceptance, title or settings
+            // on the next successful text checkpoint. Never resend to the CLI.
+            self.pending_prompt = Some(Box::new(Settings {
+                revision: settings.revision,
+                plan: settings.plan,
+                usage_limit: settings.usage_limit.clone(),
+                internal_message: settings.internal_message,
+                ..Default::default()
+            }));
+            self.pending.changed(0);
+        }
+        if let Some(id) = session {
+            self.session_id(id.to_owned());
+        }
+        self.handoff = settings.handoff.clone();
+        self.input
+            .settings
+            .pending_provider_switch
+            .clone_from(&settings.pending_provider_switch);
+        // The accepted opening already carried the recap, even if the CLI
+        // exits before Ready. Settlement retries if this save is busy.
+        let _ = self.retire_handoff();
+        let update = Update {
+            handoff_retired: self.handoff_retired,
+            transition: TurnTransition::MessageAccepted(std::mem::take(&mut self.input.message_id)),
+            transcript: TranscriptPatch::tail(self.base, self.transcript.rows.clone()),
             binding: self.binding.clone(),
             context: self.provider_reset.then_some(self.context),
-            status: if creating_worktree {
-                "Creating worktree…"
-            } else if settings.pending_provider_switch.is_some() {
-                "Preparing handoff…"
-            } else {
-                "Connecting…"
-            }
-            .into(),
+            title,
+            status: recorded
+                .err()
+                .map(|_| "Local history save pending…".into())
+                .unwrap_or_else(|| "Connecting…".into()),
             ..Default::default()
-        })?;
-        Ok(creating_worktree)
-    }
-    fn prepare_worktree(&mut self, creating_worktree: bool) -> Result<Option<Notice>, String> {
-        let settings = &mut self.input.settings;
-        let summary = &self.input.summary;
-        if creating_worktree {
-            let path = vorkspace_core::git::create_worktree(
-                Path::new(&summary.cwd),
-                settings.worktree_base.as_deref().unwrap_or("HEAD"),
-                summary.id,
-            )?;
-            let cwd = path.to_string_lossy().into_owned();
-            self.created_worktree = Some(cwd.clone());
-            settings.worktree_cwd = Some(cwd.clone());
-            settings.new_worktree = false;
-            {
-                let store = locked(&self.store)?;
-                let mut persisted = store.agent_preferences(summary.id)?.unwrap_or_default();
-                persisted.worktree_cwd = Some(cwd.clone());
-                persisted.new_worktree = false;
-                store.save_agent_preferences(summary.id, &persisted)?;
-            }
-            self.publish(Update {
-                worktree_cwd: Some(cwd),
-                status: "Connecting…".into(),
-                ..Default::default()
-            })?;
-        }
-        let settings = &self.input.settings;
-        let working = settings
-            .worktree_cwd
-            .clone()
-            .unwrap_or_else(|| summary.cwd.clone());
-        if worktree_management::is_being_removed(&working) {
-            return Err("This worktree is being removed.".into());
-        }
-        let setup_data = locked(&self.store)?.data_dir().map(Path::to_path_buf);
-        let setup_notice = if let Some(data_dir) = setup_data
-            .as_deref()
-            .filter(|data_dir| worktree_setup::is_due(data_dir, Path::new(&working)))
-        {
-            self.publish(Update {
-                status: "Preparing worktree…".into(),
-                ..Default::default()
-            })?;
-            let notice = process::owned_turn(summary.id, &self.cancel, || {
-                worktree_setup::run_due(
-                    data_dir,
-                    Path::new(&summary.cwd),
-                    Path::new(&working),
-                    &self.cancel,
-                )
-            })
-            .map_err(|error| format!("Could not prepare worktree setup: {error}"))?;
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err("Stopped".into());
-            }
-            notice
-        } else {
-            None
         };
-        Ok(setup_notice)
+        self.publish(update)
     }
-    fn prepare_handoff(&mut self) -> Result<(), String> {
-        let settings = &mut self.input.settings;
-        let summary = &self.input.summary;
-        if let Some(source) = settings.pending_provider_switch.take() {
-            let root = locked(&self.store)?.data_dir().map(Path::to_path_buf);
-            let prepared = handoff::prepare(
-                TurnHistory {
-                    summary,
-                    earlier: &self.transcript.rows[..self.start],
-                },
-                &source,
-                settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd),
-                &self.user_prompt,
-                root,
-                self.cancel.clone(),
-            );
-            locked(&self.store)?.prepare_local_provider_handoff(
-                summary.id,
-                &summary.provider,
-                &self.account,
-                &source,
-                &prepared,
+    fn retire_handoff(&mut self) -> Result<(), String> {
+        if let Some(prepared) = self.handoff.as_ref().filter(|_| !self.handoff_retired) {
+            self.handoff_retired = locked(&self.store)?.settle_local_provider_handoff(
+                self.input.summary.id,
+                &self.input.summary.provider,
+                self.input.settings.pending_provider_switch.as_ref(),
+                prepared,
             )?;
-            settings.handoff = Some(prepared.clone());
-            self.handoff = Some(prepared.clone());
-            self.provider_id = None;
-            self.publish(Update {
-                handoff: Some(Some(prepared)),
-                status: "Connecting…".into(),
-                ..Default::default()
-            })?;
         }
         Ok(())
     }
+
     fn prepare_request(
         &mut self,
         kind: Kind,
         binary: PathBuf,
-        setup_notice: &mut Option<Notice>,
     ) -> Result<(Request, Option<Server>), String> {
         let settings = &mut self.input.settings;
         let summary = &self.input.summary;
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.
-        let earlier = &self.transcript.rows[..self.start];
-        let prompt = settings
-            .prepared_prompt
-            .take()
-            .unwrap_or(std::mem::take(&mut self.input.prompt));
+        let prompt = self.input.prompt.clone();
         let raw_native_command = kind == Kind::Omp
             && provider::native_prompt(kind, &prompt)
                 .trim_start()
                 .starts_with('/');
-        *setup_notice = setup_notice.take().filter(|_| !raw_native_command);
         let prompt = if raw_native_command {
+            // The next ordinary message can still carry the pending recap.
+            settings.handoff = None;
             prompt
         } else {
+            // A provider can learn its outgoing thread ID between the GUI
+            // selection and this send. Use the binding committed by that turn.
+            if settings.pending_provider_switch.is_some() || settings.handoff.is_some() {
+                let saved = locked(&self.store)?
+                    .agent_preferences(summary.id)?
+                    .ok_or("No saved provider settings.")?;
+                settings.pending_provider_switch = saved.pending_provider_switch;
+                settings.handoff = saved.handoff;
+            }
+            if let Some(source) = settings.pending_provider_switch.as_ref() {
+                let page = locked(&self.store)?.indexed_history_page(summary.id, None, 2)?;
+                settings.handoff = Some(Handoff {
+                    from: source.from.clone(),
+                    brief: vorkspace_core::response::handoff(&page.rows),
+                });
+            }
             turn_prompt(
                 prompt,
                 settings,
-                TurnHistory { summary, earlier },
-                self.provider_id.as_deref(),
+                summary,
+                self.submissions.source.provider_id.as_deref(),
                 &mut self.bot_context,
                 &self.store,
             )?
         };
-        let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
-        if settings.bot.is_none()
-            && cwd != "~"
-            && let Some(store) = checkpoint::store()
-        {
-            let id = checkpoint::new_turn_id();
-            let session = summary.id.to_string();
-            // Capture errors are persisted and shown in the review.
-            let _ = store.exclusive(|store| {
-                // An interrupted turn continues with this session's edit evidence.
-                store.capture(&session, cwd, &edited_paths(earlier))?;
-                store.begin_turn(&session, cwd, &id)
-            });
-            self.checkpoint = Some((cwd.to_owned(), id));
-        }
+        let cwd = &summary.cwd;
         let mut prompt = provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?;
-        if !raw_native_command && self.user_prompt.contains("@note:") {
-            prompt = locked(&self.store)?.apply_legacy_notes_to_turn(&self.user_prompt, prompt)?;
-        }
-        if !raw_native_command && settings.orchestrator {
-            prompt = format!("{}\n\nUser request:\n{prompt}", orchestration::INSTRUCTIONS);
-        }
-        if !raw_native_command && settings.operator {
-            let cli = std::env::current_exe().map_err(|e| e.to_string())?;
-            prompt = format!(
-                "You have vorkspace app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, notes.list {{}}, notes.read {{id}}, notes.write {{id?,title,body}}, worktrees.list {{}}. Scope is this thread's project. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
-                shlex_quote(&cli.to_string_lossy())
-            );
-        }
-        if let Some(notice) = &*setup_notice {
-            // Keep command output out of the composer and note token parsers.
-            let warning = notice.warning();
-            prompt = format!(
-                "<vorkspace_context>\nVorkspace adds this context, not the user. {warning}\n</vorkspace_context>\n\n{prompt}"
-            );
-        }
-        // Every foreground session receives an independent visual capability.
-        // This happens after configuration was persisted, and Settings' env is
-        // transport-only, so credentials never enter saved conversation settings.
-        let visual_bridge = if !settings.text_only && !raw_native_command {
+        // The bridge environment is transport-only and never serialized.
+        let visual_bridge = if !raw_native_command {
             Some(Server::start(summary.id)?)
         } else {
             None
@@ -548,8 +307,7 @@ impl RunningTurn {
                 &*locked(&self.store)?,
                 summary.id,
                 kind,
-                &settings.account.id,
-                self.provider_id.as_deref(),
+                self.submissions.source.provider_id.as_deref(),
                 &executable,
             )?;
             if let Some(discovery) = &self.discovery {
@@ -559,13 +317,9 @@ impl RunningTurn {
         let request = Request {
             kind,
             binary,
-            cwd: settings
-                .worktree_cwd
-                .as_deref()
-                .unwrap_or(&summary.cwd)
-                .into(),
+            cwd: PathBuf::from(&summary.cwd),
             prompt,
-            provider_id: self.provider_id.clone(),
+            provider_id: self.submissions.source.provider_id.clone(),
             model: settings.model.clone(),
             settings: std::mem::take(settings),
         };
@@ -577,11 +331,11 @@ impl RunningTurn {
         // unseen by the UI. Replay the turn on failure before sending an error or
         // settled tools; starting after those missing rows would abort in patch().
         let mut final_start = if result.is_err() {
-            self.start
+            0
         } else {
             self.transcript.rows.len()
         };
-        for (ix, row) in self.transcript.rows.iter_mut().enumerate().skip(self.start) {
+        for (ix, row) in self.transcript.rows.iter_mut().enumerate() {
             if row.role != "tool" {
                 continue;
             }
@@ -606,22 +360,42 @@ impl RunningTurn {
                 final_start = final_start.min(ix);
             }
         }
-        if let Some((cwd, id)) = &self.checkpoint
-            && let Some(store) = checkpoint::store()
-        {
-            // The provider has exited, so this snapshot is the turn's settled result.
-            let session = self.session.to_string();
-            let _ = store.exclusive(|store| {
-                store.capture_current(
-                    &session,
-                    cwd,
-                    id,
-                    &edited_paths(&self.transcript.rows[self.start..]),
-                )?;
-                store.finish_turn(&session, cwd, id)
-            });
-        }
         final_start
+    }
+
+    fn finish_setup(&mut self, result: &Result<(), String>, cancelled: bool) -> String {
+        let mut status = if cancelled {
+            "Ready".to_string()
+        } else {
+            result
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_else(|| "The turn did not start".into())
+        };
+        if self.binding == ProviderBinding::Set(None) {
+            let saved = locked(&self.store).and_then(|store| {
+                store.end_missing_session(
+                    &self.submissions.source,
+                    &mut self.transcript.rows,
+                    self.pending
+                        .writer
+                        .as_mut()
+                        .ok_or("No active history writer")?,
+                )
+            });
+            if matches!(saved, Ok(true)) {
+                self.context = Usage::default();
+                self.provider_reset = true;
+                return status;
+            }
+            self.binding = ProviderBinding::Unchanged;
+            if let Err(error) = saved {
+                status = format!("Could not record the missing session. {error}");
+            }
+        }
+        self.pending.writer = None;
+        status
     }
 
     fn finish_history(
@@ -630,25 +404,12 @@ impl RunningTurn {
         cancelled: bool,
         final_start: usize,
         outcome: &mut TurnOutcome,
-    ) -> (usize, String, Option<String>, Option<HistoryRecovery>) {
-        let (mut start, mut status) = if self.pending.overlap {
-            (0, String::new())
-        } else if !self.history_loaded {
-            // A rejected preflight has no row baseline. Writing an error at row 0
-            // would replace a real conversation's first saved message.
-            (
-                0,
-                if cancelled {
-                    "Ready".into()
-                } else {
-                    result
-                        .as_ref()
-                        .err()
-                        .cloned()
-                        .unwrap_or_else(|| "Conversation was not loaded".into())
-                },
-            )
-        } else if let Err(error) = result.as_ref()
+    ) -> (usize, String, Option<String>) {
+        if self.turn_info.is_none() {
+            let status = self.finish_setup(result, cancelled);
+            return (0, status, None);
+        }
+        let (start, mut status) = if let Err(error) = result.as_ref()
             && !cancelled
         {
             let start = final_start.min(self.transcript.begin("error"));
@@ -675,48 +436,22 @@ impl RunningTurn {
         // Settle provenance in storage before notifying the view, including when
         // its window has closed or the provider was cancelled.
         let mut settled_provider_turn_id = None;
-        if let Some((turn, mut info)) = self.turn_info.take().filter(|_| !self.pending.overlap) {
+        if !self.pending.unsaved_rows()
+            && let Some((turn, mut info)) = self.turn_info.take()
+        {
             let completed = vorkspace_core::time::now_ms();
-            info.duration_ms = info.started_at.map_or(0, |at| completed.saturating_sub(at));
-            info.duration_known = true;
+            info.duration_ms = info.started_at.map(|at| completed.saturating_sub(at));
             info.completed_at = info.started_at.map(|_| completed);
             settled_provider_turn_id = info.provider_turn_id.clone();
-            if let Err(error) = self.pending.receipt(&self.store, self.session, turn, info) {
+            if let Err(error) = self
+                .pending
+                .receipt(&self.store, self.input.summary.id, turn, info)
+            {
                 *outcome = TurnOutcome::Failed;
                 status = format!("{status} · Saving turn metadata failed: {error}");
             }
         }
-        let mut history_recovery = None;
-        if self.pending.overlap {
-            *outcome = TurnOutcome::Failed;
-            let recovery = locked(&self.store).and_then(|store| {
-                store.save_or_retain_turn_overlap(
-                    self.session,
-                    &self.recovery_id,
-                    &self.transcript.rows[self.start..],
-                    self.provider_id
-                        .as_deref()
-                        .filter(|_| self.submissions.was_dispatched()),
-                )
-            });
-            start = 0;
-            match recovery {
-                Ok(()) => {
-                    history_recovery = Some(HistoryRecovery::Saved);
-                    status = "Recovered a competing version of this turn".into();
-                }
-                Err(error) => {
-                    // The store retains the complete payload until its retry
-                    // commits, independently of the projected transcript.
-                    history_recovery = Some(HistoryRecovery::Unsaved);
-                    if self.bot.is_none() {
-                        start = self.start;
-                    }
-                    status = format!("Could not save the recovered version: {error}");
-                }
-            }
-        }
-        (start, status, settled_provider_turn_id, history_recovery)
+        (start, status, settled_provider_turn_id)
     }
 
     fn finish(mut self, result: Result<(), String>) {
@@ -724,95 +459,63 @@ impl RunningTurn {
             || result.as_ref().is_err_and(|error| error == "Stopped");
         let mut outcome = if cancelled {
             TurnOutcome::Cancelled
-        } else if result.is_ok() && self.history_loaded {
+        } else if result.is_ok() && self.pending.writer.is_some() {
             TurnOutcome::Completed
         } else {
             TurnOutcome::Failed
         };
-        let mut handoff = self.handoff_retired.then_some(None);
-        let retained_handoff = self
-            .handoff
-            .as_ref()
-            .filter(|_| !self.handoff_accepted)
-            .map(|prepared| {
-                let mut ready = prepared.clone();
-                // This accepted user message never reached the incoming provider.
-                // Carry it with the ready packet when the user continues later.
-                if !self.user_prompt.trim().is_empty() {
-                    ready.brief.push_str(
-                        "\n\nAfter the switch, before this message, the user also sent:\n\n",
-                    );
-                    ready.brief.push_str(&self.user_prompt);
-                }
-                ready
-            });
         let final_start = self.settle_tools(&result, cancelled);
-        let (mut start, mut status, settled_provider_turn_id, history_recovery) =
+        let (start, mut status, settled_provider_turn_id) =
             self.finish_history(&result, cancelled, final_start, &mut outcome);
-        let mut submissions = self.submissions;
-        let submission_save = submissions.finish(&result, self.provider_completed);
-        drop(submissions);
-        if let (Some(prepared), Some(ready)) = (self.handoff.as_ref(), retained_handoff)
-            && !self.pending.overlap
-        {
-            match locked(&self.store).and_then(|store| {
-                store.settle_local_provider_handoff(
-                    self.session,
-                    &self.input.summary.provider,
-                    &self.account,
-                    prepared,
-                    Some(&ready),
-                )
-            }) {
-                Ok(true) => handoff = Some(Some(ready)),
-                Ok(false) => (),
-                Err(error) => {
-                    outcome = TurnOutcome::Failed;
-                    status = format!("{status} · Saving handoff failed: {error}");
-                }
+        if let Some(id) = self.unsaved_session.take() {
+            self.session_id(id);
+            if self.unsaved_session.is_some() {
+                status = format!("{status} · The native session ID could not be saved.");
             }
         }
+        if let Err(error) = self.retire_handoff() {
+            status = format!("{status} · Could not retire the recap. {error}");
+        }
+        let submission_save = if self.pending.unsaved_rows() && self.provider_completed {
+            self.submissions.accepted();
+            self.submissions.finish(&Err(status.clone()), false)
+        } else {
+            self.submissions.finish(&result, self.provider_completed)
+        };
         if let Err(error) = submission_save {
             outcome = TurnOutcome::Failed;
             status = format!("{status} · Saving local send receipt failed: {error}");
         }
         let settlement = TurnSettlement {
             outcome,
-            history_recovery,
+            refresh_history: !self.pending.unsaved_rows()
+                && self
+                    .pending
+                    .writer
+                    .as_ref()
+                    .is_some_and(|writer| writer.refresh),
             usage_limit: if cancelled {
                 None
             } else {
                 self.usage_limit.take()
             },
         };
-        let bot_snapshot = self.history_loaded && !self.pending.overlap && self.bot.is_some();
-        let ordinary_unsaved_recovery =
-            self.bot.is_none() && settlement.history_recovery == Some(HistoryRecovery::Unsaved);
-        if let Some(bot) = self.bot.filter(|bot| bot_snapshot && !bot.bot.is_minion()) {
+        if let Some(bot) = self.bot.filter(|_| self.pending.writer.is_some()) {
             // Publish the pointer from durable state after the turn settles. A
-            // delayed provider event must not restore an old account or session.
+            // delayed provider event must not restore an old session.
             let saved = (|| {
                 let store = locked(&self.store)?;
-                let Some(session) = store.bot_session(self.session)? else {
+                let Some(session) = store.session(self.input.summary.id)? else {
                     return Ok(());
                 };
-                let settings = store.agent_preferences(self.session)?.unwrap_or_default();
-                if session.provider == self.input.summary.provider
-                    && settings.account.id == self.account
-                    && settings.worktree_cwd.is_none()
-                {
+                if session.provider == self.input.summary.provider {
                     // Folder assignments can change during a turn. Never restore
                     // an old --add-dir from the launch context on completion.
                     let roster = bot::Roster::load(&store)?;
                     if let Some(current) = roster.get(&bot.bot.id)
-                        && current.session_id == Some(self.session)
+                        && current.session_id == Some(self.input.summary.id)
                     {
-                        bot::home::refresh_session(
-                            &bot.root,
-                            current,
-                            &session,
-                            &settings.account,
-                        )?;
+                        bot::home::refresh_session(&bot.root, current, &session)?;
                     }
                 }
                 Ok::<_, String>(())
@@ -823,45 +526,33 @@ impl RunningTurn {
                 eprintln!("Could not update Bot SESSION.md: {error}");
             }
         }
-        // Stop can discard the initial snapshot even after the worker enqueues it.
-        // Send the whole admitted Bot transcript at settlement. Durable writes above
-        // still start at the changed suffix; the final snapshot takes the owned rows.
-        if bot_snapshot {
-            start = 0;
-        }
-        let rows = if !self.history_loaded || (self.pending.overlap && !ordinary_unsaved_recovery) {
+        // Stop may skip a paint, so its final patch covers the whole active turn.
+        let start = if cancelled { 0 } else { start };
+        let rows = if self.pending.writer.is_none() {
             Vec::new()
         } else if start == 0 {
             self.transcript.rows
         } else {
             self.transcript.rows.split_off(start)
         };
+        drop(self.submissions);
         // Final status must still arrive after cancellation. Dropping a window closes
         // the receiver, so the worker never keeps a closed viewport alive.
         let _ = self.tx.send_blocking(Update {
-            // A stop can make the UI skip intermediate updates. Keep the created
-            // checkout in the final receipt so the next Send cannot create it twice.
-            worktree_cwd: self.created_worktree,
-            follow_up_delivered: self.accepted_ids,
-            delivered: self.delivered,
-            transcript: if bot_snapshot {
-                TranscriptPatch::BotSnapshot {
-                    turn_start: self.start,
-                    rows,
-                }
-            } else {
-                TranscriptPatch::tail(start, rows)
-            },
-            provider_turn_id: settled_provider_turn_id.filter(|_| bot_snapshot),
-            binding: if self.pending.overlap {
-                ProviderBinding::Unchanged
-            } else {
-                self.binding
-            },
-            configuration: self.configuration.filter(|_| !self.pending.overlap),
-            context: (self.provider_reset && !self.pending.overlap).then_some(self.context),
+            input_result: self.last_input,
+            transcript: TranscriptPatch::tail(self.base + start, rows),
+            provider_turn_id: settled_provider_turn_id,
+            binding: self.binding,
+            configuration: self.configuration,
+            context: self.provider_reset.then_some(self.context),
             transition: TurnTransition::Settled(settlement),
-            handoff: if self.pending.overlap { None } else { handoff },
+            committed_range: self
+                .pending
+                .writer
+                .as_ref()
+                .filter(|_| !self.pending.unsaved_rows())
+                .and_then(|writer| writer.committed_range()),
+            handoff_retired: self.handoff_retired,
             status,
             ..Default::default()
         });
@@ -878,9 +569,7 @@ pub(super) fn run_turn_using(
     let mut turn = RunningTurn::new(input, store, cancel, tx);
     let result = (|| {
         let kind = turn.prepare_history()?;
-        let creating_worktree = turn.save_prompt()?;
-        let mut setup_notice = turn.prepare_worktree(creating_worktree)?;
-        turn.prepare_handoff()?;
+        turn.check_running()?;
         let binary = resolve_binary(kind).ok_or_else(|| {
             format!(
                 "{} CLI not found. Install it and sign in, or set VORKSPACE_{}_BINARY.",
@@ -888,59 +577,152 @@ pub(super) fn run_turn_using(
                 kind.id().to_uppercase()
             )
         })?;
-        let (request, visual_bridge) = turn.prepare_request(kind, binary, &mut setup_notice)?;
-        if turn.cancel.load(Ordering::Relaxed) {
-            return Err("Stopped".into());
-        }
-        turn.submissions
-            .dispatch_initial(turn.input.composer_origin.as_ref())?;
-        if let Some(origin) = turn.input.composer_origin.take() {
-            // The transfer has already committed. Deliver it even if Stop is
-            // concurrently draining progress updates.
-            turn.tx
-                .send_blocking(Update {
-                    transition: TurnTransition::AcceptedComposer(origin),
-                    transcript: TranscriptPatch::tail(
-                        turn.start,
-                        turn.transcript.rows[turn.start..].to_vec(),
-                    ),
-                    status: "Connecting…".into(),
-                    ..Default::default()
-                })
-                .map_err(|_| "Window closed".to_owned())?;
-        }
+        let (request, visual_bridge) = turn.prepare_request(kind, binary)?;
         let cancel = turn.cancel.clone();
         // The running-work list attributes the provider and its tools to this session.
-        let result = process::owned_turn(turn.session, &cancel, || {
-            provider::run_with_controls(request, cancel.clone(), Some(controls), |events| {
-                turn.events(events, kind, visual_bridge.as_ref())
+        let result = process::owned_turn(turn.input.summary.id, &cancel, || {
+            provider::run_session(request, cancel.clone(), controls, |step| match step {
+                provider::SessionStep::MissingSession => {
+                    turn.binding = ProviderBinding::Set(None);
+                    Ok(())
+                }
+                provider::SessionStep::Claim => {
+                    turn.check_running()?;
+                    turn.submissions.claim()?;
+                    locked(&turn.store)?.begin_streaming()
+                }
+                provider::SessionStep::Rejected => {
+                    turn.submissions.rejected();
+                    Ok(())
+                }
+                provider::SessionStep::Written => {
+                    turn.submissions.mark_dispatched();
+                    Ok(())
+                }
+                provider::SessionStep::Prompt(settings, session) => {
+                    turn.record_prompt(settings, session)
+                }
+                provider::SessionStep::Input(input) => {
+                    // An opening receipt must be attached to its own prompt before
+                    // another user row can be appended to this turn.
+                    if turn.pending_prompt.is_some() {
+                        turn.flush(Instant::now())?;
+                    }
+                    turn.last_input = None;
+                    turn.submissions.dispatch_input(input)
+                }
+                provider::SessionStep::Events(events) => {
+                    turn.events(events, kind, visual_bridge.as_ref())
+                }
             })
         });
+        locked(&turn.store)?.begin_settlement()?;
         if result.is_ok() {
             turn.provider_completed = true;
         }
         // Provider readiness has different meanings across transports. A
         // confirmed turn proves the prompt was carried, even if the UI closed.
-        if turn.provider_completed
-            && let Some(notice) = setup_notice
-        {
-            let _ = notice.acknowledge();
-        }
         if result.is_ok()
             && let Some(receipt) = &turn.bot_context
         {
-            locked(&turn.store)?.save_setting(
-                &format!("bot-context:{}", turn.session),
-                &receipt.encode(turn.provider_id.as_deref()),
-            )?;
+            // Failed context hints can be regenerated on the next turn.
+            let _ = locked(&turn.store).and_then(|store| {
+                store.save_setting(
+                    &format!("bot-context:{}", turn.input.summary.id),
+                    &receipt.encode(turn.submissions.source.provider_id.as_deref()),
+                )
+            });
         }
         if result.is_ok()
             && !turn.cancel.load(Ordering::Relaxed)
             && let Some(discovery) = &turn.discovery
         {
-            discovery.remember(&*locked(&turn.store)?, turn.provider_id.as_deref())?;
+            let _ = locked(&turn.store).and_then(|store| {
+                discovery.remember(&store, turn.submissions.source.provider_id.as_deref())
+            });
         }
         result
     })();
     turn.finish(result);
+}
+
+#[test]
+fn delivered_input_stays_after_the_reply_it_interrupted_across_storage_rows() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let summary = store.create("claude", "/demo").unwrap();
+    let id = summary.id;
+    let db = Arc::new(Mutex::new(store));
+    let (tx, rx) = async_channel::unbounded();
+    let mut turn = RunningTurn::new(
+        TurnInput {
+            compact: false,
+            summary,
+            settings: Settings::default(),
+            prompt: "First".into(),
+            message_id: "a".into(),
+        },
+        db.clone(),
+        Arc::new(AtomicBool::new(false)),
+        tx,
+    );
+    let kind = turn.prepare_history().unwrap();
+    turn.submissions.claim().unwrap();
+    turn.record_prompt(&Settings::default(), None).unwrap();
+    let input = LiveInput {
+        id: "b".into(),
+        text: "Second".into(),
+        ..Default::default()
+    };
+    turn.submissions.dispatch_input(&input).unwrap();
+    turn.events(
+        vec![Event::Text("Start".into()), Event::InputDuringReply(input)],
+        kind,
+        None,
+    )
+    .unwrap();
+    let extra = "x".repeat(5000);
+    turn.events(
+        vec![
+            Event::Text(extra.clone()),
+            Event::Reasoning("Checking".into()),
+            Event::BeginAssistant,
+            Event::Text("Finished".into()),
+            Event::InputStarted,
+            Event::BeginAssistant,
+            Event::Text("End".into()),
+            Event::Done,
+        ],
+        kind,
+        None,
+    )
+    .unwrap();
+    turn.finish(Ok(()));
+    let last = std::iter::from_fn(|| rx.try_recv().ok()).last().unwrap();
+    assert_eq!(last.status, "Ready");
+    let db = locked(&db).unwrap();
+    let rows = db.load(id).unwrap().rows;
+    let live = rows.iter().position(|r| r.text == "Second").unwrap();
+    let receipts = db.turn_receipts(id).unwrap();
+    assert_eq!(
+        receipts[&(live + 1)].provider_turn_id,
+        Some(provider::input_uuid("b"))
+    );
+    let mut messages: Vec<String> = Vec::new();
+    for row in rows {
+        if row.first {
+            messages.push(row.role + ":");
+        }
+        messages.last_mut().unwrap().push_str(&row.text);
+    }
+    assert_eq!(
+        messages,
+        [
+            "user:First",
+            &format!("assistant:Start{extra}"),
+            "reasoning:Checking",
+            "assistant:Finished",
+            "user:Second",
+            "assistant:End"
+        ]
+    );
 }

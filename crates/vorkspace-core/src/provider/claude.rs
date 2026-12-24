@@ -1,4 +1,82 @@
 use super::*;
+use std::collections::HashSet;
+
+pub(super) fn missing_resume(result: &Value, resumed_id: &str) -> bool {
+    result["type"] == "result"
+        && result["is_error"] == true
+        && result["num_turns"] == 0
+        && result["session_id"] == resumed_id
+        && result["parent_tool_use_id"].is_null()
+        && result["errors"]
+            == json!([format!(
+                "No conversation found with session ID: {resumed_id}"
+            )])
+}
+
+impl attachments::Content<'_> {
+    pub(super) fn claude_input(&self, id: &str) -> Result<Value, String> {
+        let enhanced;
+        let prompt = if self.effort == Some("ultrathink") {
+            enhanced = format!("Ultrathink:\n{}", self.prompt.trim_end());
+            enhanced.as_str()
+        } else {
+            self.prompt
+        };
+        Ok(
+            json!({"type":"user","uuid":id,"session_id":"","parent_tool_use_id":null,
+            "message":{"role":"user","content":self.claude_content(prompt)?}}),
+        )
+    }
+}
+
+/// A result can answer multiple inputs. A repeated result cannot settle a newer one.
+#[derive(Default)]
+pub(super) struct Inputs {
+    waiting: HashSet<String>,
+    pub(super) awaiting_start: HashSet<String>,
+    retired: HashSet<String>,
+}
+
+impl Inputs {
+    pub(super) fn sent(&mut self, id: String) {
+        self.waiting.insert(id);
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    pub(super) fn forget(&mut self, id: String) {
+        self.waiting.remove(&id);
+        self.retired.insert(id);
+    }
+
+    fn answered(&mut self, result: &Value) -> Result<Option<Vec<String>>, String> {
+        let mut ids: Vec<_> = result["user_message_uuids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(result["user_message_uuid"].as_str())
+            .map(str::to_owned)
+            .collect();
+        if self.waiting.is_empty() {
+            return Ok(Some(vec![]));
+        }
+        if ids.is_empty() && self.waiting.len() == 1 && self.retired.is_empty() {
+            ids.extend(self.waiting.iter().cloned());
+        }
+        if !ids.is_empty() && ids.iter().all(|id| self.retired.contains(id)) {
+            return Ok(None);
+        }
+        ids.retain(|id| self.waiting.remove(id));
+        if ids.is_empty() {
+            return Err("Claude did not identify the messages it answered. Check the conversation before resending.".into());
+        }
+        self.retired.extend(ids.iter().cloned());
+        Ok(Some(ids))
+    }
+}
 
 impl Protocol {
     pub(super) fn claude_message_start(&mut self, v: &Value) {
@@ -35,6 +113,11 @@ impl Protocol {
         mut events: Vec<Event>,
         stdin: &mut impl Write,
     ) -> Result<DecodedFrame, String> {
+        // Child output cannot settle or replace the main conversation. Native
+        // requests still pass through the existing permissions protocol.
+        if !v["parent_tool_use_id"].is_null() && v["type"] != "control_request" {
+            return Ok(events.into());
+        }
         if let Some(id) = v["session_id"].as_str() {
             events.push(Event::SessionId(id.into()));
         }
@@ -47,8 +130,15 @@ impl Protocol {
                     crate::limit::Limit::from_claude_info(&v["rate_limit_info"]);
             }
             "control_response" if v["response"]["request_id"] == "native-init" => {
-                self.claude_prompt(stdin)?;
+                if v["response"]["subtype"] == "error" || !v["response"]["error"].is_null() {
+                    return Err(v["response"]["error"]
+                        .as_str()
+                        .unwrap_or("Claude refused initialization.")
+                        .to_owned());
+                }
+                self.claude_prompt()?;
             }
+            "system" => self.claude_background_lifecycle(&v, &mut events),
             "stream_event" => {
                 self.claude_stream(&v, &mut events);
             }
@@ -72,8 +162,8 @@ impl Protocol {
                         });
                         tool.input =
                             serde_json::to_string_pretty(&block["input"]).unwrap_or_default();
-                        tool.refresh_agent_input();
-                        events.push(Event::Tool(tool.clone()));
+
+                        events.push(Event::Tool(Box::new(tool.clone())));
                     }
                 }
                 let text = v["message"]["content"]
@@ -139,23 +229,25 @@ impl Protocol {
             let block = &e["content_block"];
             let id = block["id"].as_str().unwrap_or("");
             let tool = ToolCall::new(id, block["name"].as_str().unwrap_or("Tool"));
+
             self.claude_tools
                 .insert(e["index"].as_u64().unwrap_or(0), (id.into(), String::new()));
             self.tools.insert(id.into(), tool.clone());
-            events.push(Event::Tool(tool));
+            events.push(Event::Tool(Box::new(tool)));
         }
         if e["type"] == "content_block_delta" && e["delta"]["type"] == "input_json_delta" {
-            // Keep the last input that
-            // parses; a half-streamed object is not shown.
+            // Publish only complete argument objects.
             if let Some((id, partial)) =
                 self.claude_tools.get_mut(&e["index"].as_u64().unwrap_or(0))
             {
                 partial.push_str(e["delta"]["partial_json"].as_str().unwrap_or(""));
-                let parsed =
-                    serde_json::from_str::<Value>(partial).is_ok_and(|value| value.is_object());
-                if let Some(tool) = self.tools.get_mut(id.as_str()).filter(|_| parsed) {
-                    tool.input = partial.clone();
-                    events.push(Event::Tool(tool.clone()));
+                if let (Some(tool), Ok(Value::Object(_))) = (
+                    self.tools.get_mut(id.as_str()),
+                    serde_json::from_str::<Value>(partial),
+                ) {
+                    tool.input.clone_from(partial);
+
+                    events.push(Event::Tool(Box::new(tool.clone())));
                 }
             }
         }
@@ -174,17 +266,57 @@ impl Protocol {
         }
     }
 
+    fn claude_background_lifecycle(&mut self, frame: &Value, events: &mut Vec<Event>) {
+        let Some(id) = frame["task_id"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let subtype = frame["subtype"].as_str().unwrap_or_default();
+        if frame["ambient"] == true
+            || !matches!(
+                subtype,
+                "task_started" | "task_updated" | "task_notification"
+            )
+        {
+            return;
+        }
+        let update = if subtype == "task_updated" {
+            &frame["patch"]
+        } else {
+            frame
+        };
+        if subtype == "task_started" {
+            self.claude_pending.insert(id.into());
+        }
+        if let Some(background) = update["is_backgrounded"].as_bool() {
+            if background {
+                self.claude_background.insert(id.into());
+            } else {
+                self.claude_background.remove(id);
+            }
+        }
+        if subtype == "task_notification" {
+            if self.claude_background.remove(id) && self.claude_result_seen {
+                // The CLI may continue after a background result.
+                self.claude_resume_at = Some(Instant::now() + Duration::from_secs(15));
+            }
+            self.claude_pending.remove(id);
+            if let Some(summary) = frame["summary"].as_str() {
+                let mut tool = ToolCall::new(&format!("native:{id}"), "Background task");
+                tool.output = summary.to_owned();
+                tool.bound_output();
+                tool.state = match frame["status"].as_str() {
+                    Some("failed" | "error") => ToolState::Failed,
+                    Some("stopped" | "cancelled" | "canceled") => ToolState::Cancelled,
+                    _ => ToolState::Completed,
+                };
+                events.push(Event::Tool(Box::new(tool)));
+            }
+        }
+    }
+
     fn claude_user(&mut self, v: &Value, events: &mut Vec<Event>) {
         for block in v["message"]["content"].as_array().into_iter().flatten() {
             if block["type"] == "tool_result" {
-                // A background Agent's launch receipt is not its final report.
-                if block["is_error"] != true
-                    && block["tool_use_id"]
-                        .as_str()
-                        .is_some_and(|id| self.activities.background_calls.contains(id))
-                {
-                    continue;
-                }
                 if let Some(tool) = block["tool_use_id"]
                     .as_str()
                     .and_then(|id| self.tools.get_mut(id))
@@ -208,7 +340,7 @@ impl Protocol {
                     } else {
                         ToolState::Completed
                     };
-                    events.push(Event::Tool(tool.clone()));
+                    events.push(Event::Tool(Box::new(tool.clone())));
                 }
             }
         }
@@ -217,6 +349,14 @@ impl Protocol {
     fn claude_result(&mut self, v: &Value, events: &mut Vec<Event>) -> Result<(), String> {
         if self.compact && !self.compact_confirmed && v["is_error"] != true {
             return Err("Claude Code did not confirm context compaction".into());
+        }
+        if v["is_error"] != true {
+            let Some(answered) = self.claude_inputs.answered(v)? else {
+                return Ok(());
+            };
+            for id in answered {
+                events.extend(self.confirm_claude_input(&id));
+            }
         }
         let usage = &v["usage"];
         let input = usage["input_tokens"].as_u64().unwrap_or(0);
@@ -268,8 +408,11 @@ impl Protocol {
             );
         }
         self.claude_result_seen = true;
-        if self.activities.claude_background.is_empty()
-            && self.activities.claude_pending.is_empty()
+        if self.claude_inputs.pending() {
+            return Ok(());
+        }
+        if self.claude_background.is_empty()
+            && self.claude_pending.is_empty()
             && self.claude_resume_at.is_none()
         {
             events.push(Event::Done);

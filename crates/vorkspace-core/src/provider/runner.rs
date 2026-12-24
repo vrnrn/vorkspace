@@ -57,7 +57,7 @@ impl Batch {
             result.extend(events.by_ref().take(at - consumed));
             consumed = at;
             if let Some(tool) = protocol.tool_snapshot(&id) {
-                result.push(Event::Tool(tool));
+                result.push(Event::Tool(Box::new(tool)));
             }
         }
         result.extend(events);
@@ -80,70 +80,15 @@ pub fn run_with_controls(
     controls: Option<mpsc::Receiver<Control>>,
     emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<(), String> {
-    run_operation(
-        request,
-        cancel,
-        controls,
-        Operation::Turn(DEFAULT_TEXT_TIMEOUT),
-        emit,
-    )
-    .map(|_| ())
+    run_operation(request, cancel, controls, Operation::Turn, emit).map(|_| ())
 }
 
-/// A bounded, separate conversation for titles and other background text work.
-/// Never resume the user's conversation or inherit its app capabilities/tools.
-pub fn run_text(request: Request, cancel: Arc<AtomicBool>) -> Result<String, String> {
-    run_text_with_timeout(request, cancel, DEFAULT_TEXT_TIMEOUT)
+/// The helper only needs to remain resident while an actual warm child can be reused.
+pub fn idle_agent_wait() -> Option<Duration> {
+    parked::remaining()
 }
 
-/// Providers available for background text generation.
-fn supports_text_only(kind: Kind) -> bool {
-    matches!(kind, Kind::Codex | Kind::Claude) || kind.is_pi()
-}
-
-pub(super) fn run_text_with_timeout(
-    mut request: Request,
-    cancel: Arc<AtomicBool>,
-    timeout: Duration,
-) -> Result<String, String> {
-    if !supports_text_only(request.kind) {
-        return Err("This provider cannot run tool-free background text requests.".into());
-    }
-    request.provider_id = None;
-    request.settings = Settings {
-        account: request.settings.account.clone(),
-        text_only: true,
-        access: AccessMode::ReadOnly,
-        effort: request
-            .settings
-            .effort
-            .clone()
-            .or_else(|| (request.kind == Kind::Codex).then(|| "low".into())),
-        ..Default::default()
-    };
-    let mut output = String::new();
-    run_operation(request, cancel, None, Operation::Turn(timeout), |events| {
-        for event in events {
-            match event {
-                Event::Text(text) if output.len() + text.len() <= 64 * 1024 => {
-                    output.push_str(&text)
-                }
-                Event::Text(_) => return Err("Background text response exceeded its limit".into()),
-                Event::Tool(tool) if tool.is_compaction() => {}
-                Event::Tool(_) | Event::Approval(_) | Event::Question(_) => {
-                    return Err(
-                        "Background text request attempted to use tools or request input".into(),
-                    );
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    })?;
-    Ok(output)
-}
-
-pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Result<Value, String> {
+pub(crate) fn catalog_for(kind: Kind) -> Result<Value, String> {
     let binary = resolve(kind).ok_or_else(|| {
         format!(
             "{} CLI not installed. Sign in with {}.",
@@ -164,7 +109,6 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
             provider_id: None,
             model: None,
             settings: Settings {
-                account,
                 access: AccessMode::ReadOnly,
                 ..Default::default()
             },
@@ -177,13 +121,32 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
     .ok_or_else(|| format!("{} returned no model catalog", kind.label()))
 }
 
-const DEFAULT_TEXT_TIMEOUT: Duration = Duration::from_secs(45);
-
 pub(super) enum Operation {
-    Turn(Duration),
+    Turn,
     Catalog,
     Compact,
     Commands,
+}
+
+/// A claim precedes the first byte. Written means the CLI may have seen
+/// input. Only its acknowledgement admits a prompt to the conversation.
+pub enum SessionStep<'a> {
+    Claim,
+    Written,
+    Rejected,
+    MissingSession,
+    Prompt(&'a Settings, Option<&'a str>),
+    Input(&'a crate::agent::LiveInput),
+    Events(Vec<Event>),
+}
+
+pub fn run_session(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: mpsc::Receiver<Control>,
+    emit: impl FnMut(SessionStep<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    drive(request, cancel, Some(controls), Operation::Turn, emit).map(|_| ())
 }
 
 pub(super) fn run_operation(
@@ -193,22 +156,40 @@ pub(super) fn run_operation(
     operation: Operation,
     mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<Option<Value>, String> {
+    drive(request, cancel, controls, operation, |step| match step {
+        SessionStep::Events(events) => emit(events),
+        _ => Ok(()),
+    })
+}
+pub(super) fn drive(
+    mut request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: Option<mpsc::Receiver<Control>>,
+    operation: Operation,
+    mut emit: impl FnMut(SessionStep<'_>) -> Result<(), String>,
+) -> Result<Option<Value>, String> {
     let probe = matches!(operation, Operation::Catalog);
     let compact = matches!(operation, Operation::Compact);
     let command_probe = matches!(operation, Operation::Commands);
-    let text_timeout = match operation {
-        Operation::Turn(timeout) => timeout,
-        _ => DEFAULT_TEXT_TIMEOUT,
-    };
     if !request.kind.is_supported() {
-        return Err("This historical provider is no longer supported. Choose a supported provider for a new conversation.".into());
+        return Err("Unknown provider.".into());
     }
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
-    let claude_new_session = (request.kind == Kind::Claude
-        && request.provider_id.is_none()
-        && !request.settings.text_only)
+    // A cold compaction changes the native context behind the parked process.
+    if compact {
+        parked::discard_session(&request);
+        for key in crate::shell_env::OPERATOR_ENV {
+            request.settings.environment.remove(key);
+        }
+    }
+    let claude_resume_id = if request.kind == Kind::Claude {
+        request.provider_id.clone()
+    } else {
+        None
+    };
+    let claude_new_session = (request.kind == Kind::Claude && claude_resume_id.is_none())
         .then(lifecycle::claude_session_id);
     let mut command = provider_command(
         &request,
@@ -219,62 +200,64 @@ pub(super) fn run_operation(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
-    let eligible = !probe && !command_probe && !request.settings.text_only;
-    let (mut wire, mut protocol, warm) = acquire_process(request, &mut command, eligible)?;
+    // Codex verifies the resumed thread and fences replies from the previous
+    // turn. Bot operator grants and arbitrary launch environments are per turn.
+    let consider_warm = parked::enabled() && !probe && !compact && !command_probe;
+    let warm_binary = if consider_warm
+        && request.kind == Kind::Codex
+        && request.settings.bot.is_none()
+        && crate::visual_bridge::reusable_environment(&request.settings.environment)
+    {
+        parked::BinaryStamp::read(&request.binary)
+    } else {
+        None
+    };
+    if consider_warm && warm_binary.is_none() {
+        parked::discard_session(&request);
+    }
+    let (mut wire, mut protocol, warm) = acquire_process(request, &mut command, warm_binary)?;
     let mut pending = Batch::default();
     if let Some(id) = claude_new_session {
         protocol.request.provider_id = Some(id.clone());
         pending.push(Event::SessionId(id));
     }
-    let mut stop_confirmed = false;
-    let result = (|| {
-        protocol.probe = probe;
-        protocol.compact = compact;
-        protocol.command_probe = command_probe;
-        protocol.startup(&mut wire.stdin, warm)?;
-        RunningOperation {
-            wire: &mut wire,
-            pending: &mut pending,
-            stop_confirmed: &mut stop_confirmed,
-            cancel: &cancel,
-            controls: &controls,
-            emit: &mut emit,
-        }
-        .run(&mut protocol, text_timeout)
-    })();
-    // Cancellation can arrive while publishing an event batch. Its callback
-    // then returns Stopped before the next receive-loop iteration can interrupt.
-    if cancel.load(Ordering::Relaxed) && protocol.interrupt_id.is_none() {
-        let _ = protocol.interrupt(&mut wire.stdin);
+    wire.stdin.cancel = Some(cancel.clone());
+    protocol.probe = probe;
+    protocol.compact = compact;
+    protocol.command_probe = command_probe;
+    let mut operation = RunningOperation {
+        wire: &mut wire,
+        pending: &mut pending,
+        cancel: &cancel,
+        controls: &controls,
+        emit: &mut emit,
+        claude_resume_id: claude_resume_id.as_deref(),
+    };
+    let result = operation
+        .startup(&mut protocol, warm)
+        .and_then(|()| operation.run(&mut protocol));
+    let result = operation.finish(&mut protocol, result);
+    if result.is_ok() && protocol.request.kind == Kind::Omp && !probe && !command_probe {
+        wire.finish_omp()?;
     }
-    if cancel.load(Ordering::Relaxed) && protocol.done {
-        stop_confirmed = true;
-    }
-    if result.is_err() && !cancel.load(Ordering::Relaxed) {
-        if let Some(limit) = protocol.claude_usage_limit.take() {
-            pending.push(Event::UsageLimited(limit));
-        }
-    }
-    if !pending.is_empty() {
-        let _ = emit(pending.take(&protocol));
-    }
-    // Compaction releases its exclusive local claim when this worker returns.
-    // Reap an unfinished cancelled child here instead of parking its drain.
-    if compact && cancel.load(Ordering::Relaxed) && !protocol.done {
-        return result;
-    }
-    if eligible
-        && cancel.load(Ordering::Relaxed)
-        && !protocol.done
-        && protocol.request.kind != Kind::Antigravity
-        && protocol.interrupt_id.is_some()
-    {
-        parked::settle_cancelled(wire, protocol);
-    } else if eligible
-        && ((result.is_ok() && !cancel.load(Ordering::Relaxed))
-            || (stop_confirmed && protocol.request.kind != Kind::Antigravity))
-    {
-        parked::put(wire, protocol);
+    // A cancelled or unacknowledged turn must not leak a late frame into
+    // the next request. Drop the wire here while this worker still owns it.
+    if let Some(binary) = warm_binary.filter(|_| {
+        result.is_ok()
+            && !cancel.load(Ordering::Acquire)
+            && !wire.stdin.broken()
+            && protocol.pending_input.is_none()
+            && protocol.active_turn.is_some()
+            && protocol.approvals.is_empty()
+            && protocol.questions.is_empty()
+            && protocol.async_answers.is_empty()
+            && protocol
+                .tools
+                .values()
+                .all(|tool| tool.state != ToolState::Running)
+    }) {
+        wire.stdin.cancel = None;
+        parked::put(wire, protocol, binary);
     }
     result
 }
@@ -282,23 +265,20 @@ pub(super) fn run_operation(
 fn acquire_process(
     request: Request,
     command: &mut Command,
-    eligible: bool,
-) -> Result<(parked::Wire, Protocol, bool), String> {
-    let cached = eligible
-        .then(|| parked::take(&parked::key(&request)))
-        .flatten();
+    warm_binary: Option<parked::BinaryStamp>,
+) -> Result<(transport::Wire, Protocol, bool), String> {
+    let cached = warm_binary.and_then(|binary| parked::take(&request, binary));
     Ok(if let Some(cached) = cached {
         let mut protocol = Protocol::new(request);
         cached.continuation.restore(&mut protocol);
         (cached.wire, protocol, true)
     } else {
-        if eligible {
-            // A new process supersedes older warm launch configurations and
-            // any cancelled process still draining for this provider binding.
+        if warm_binary.is_some() {
+            // A new process supersedes older warm configurations for this binding.
             parked::discard_session(&request);
         }
         (
-            parked::Wire::spawn(command, &request)?,
+            transport::Wire::spawn(command, &request)?,
             Protocol::new(request),
             false,
         )
@@ -326,39 +306,23 @@ fn provider_command(
     if request.kind == Kind::Claude {
         crate::shell_env::apply_claude_env(&mut command);
     }
-    crate::shell_env::apply_gui_env(&mut command);
-    command.envs(&request.settings.environment);
-    request.settings.account.apply(request.kind, &mut command)?;
+    request.apply_environment(&mut command, !probe && !command_probe);
     match request.kind {
         Kind::Codex => {
             command.arg("app-server");
             crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
-            if let Some(bot) = &request.settings.bot {
-                if let Some(home) = crate::bot::codex_home(&bot.root, &request.settings.account.id)?
-                {
-                    let sqlite_home = serde_json::to_string(&home).map_err(|e| e.to_string())?;
-                    command
-                        .env("CODEX_HOME", &home)
-                        .env("CODEX_SQLITE_HOME", &home)
-                        .args(["-c", &format!("sqlite_home={sqlite_home}")]);
-                }
-            }
         }
         Kind::Claude => {
             claude_arguments(&mut command, request);
             claude_settings(&mut command, request, session);
         }
-        kind if kind.is_pi() => {
-            pi::configure(&mut command, request, probe || command_probe);
+        Kind::Omp => {
+            omp::configure(&mut command, request, probe || command_probe);
         }
-        _ => acp::configure(request)?,
+        _ => return Err("Unknown provider.".into()),
     }
     command
-        .current_dir(if request.kind == Kind::Antigravity {
-            request.binary.parent().unwrap_or(&request.cwd)
-        } else {
-            &request.cwd
-        })
+        .current_dir(&request.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -375,6 +339,7 @@ fn claude_arguments(command: &mut Command, request: &Request) {
         "--output-format",
         "stream-json",
         "--include-partial-messages",
+        "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
     ]);
@@ -385,36 +350,26 @@ fn claude_arguments(command: &mut Command, request: &Request) {
         settings.access.claude()
     };
     command.args(["--permission-mode", mode]);
-    if settings.text_only {
+    if settings.access == AccessMode::ReadOnly {
         command.args([
             "--tools",
-            "",
-            "--setting-sources",
-            "",
-            "--max-turns",
-            "1",
-            "--no-session-persistence",
-            "--strict-mcp-config",
-            "--mcp-config",
-            "{\"mcpServers\":{}}",
+            "Read,Glob,Grep,Bash",
+            "--allowedTools",
+            "Read,Glob,Grep,Bash(pwd),Bash(ls *),Bash(rg *)",
         ]);
-    } else if settings.access == AccessMode::ReadOnly {
-        command.args(["--tools", "Read,Glob,Grep,Bash", "--allowedTools", "Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)"]);
     }
-    if !settings.text_only {
-        if let Some(bot) = &settings.bot {
-            for project in &bot.bot.projects {
-                if std::path::Path::new(project).is_absolute() {
-                    command.args(["--add-dir", project]);
-                }
+    if let Some(bot) = &settings.bot {
+        for project in &bot.bot.projects {
+            if std::path::Path::new(project).is_absolute() {
+                command.args(["--add-dir", project]);
             }
         }
-        if let Some(server) = crate::visual_bridge::mcp_server(&settings.environment) {
-            command.args([
-                "--mcp-config",
-                &json!({"mcpServers":{"vorkspace_visual":server}}).to_string(),
-            ]);
-        }
+    }
+    if let Some(server) = crate::visual_bridge::mcp_server(&settings.environment) {
+        command.args([
+            "--mcp-config",
+            &json!({"mcpServers":{"vorkspace_visual":server}}).to_string(),
+        ]);
     }
     if mode == "bypassPermissions" {
         command.arg("--allow-dangerously-skip-permissions");
@@ -424,7 +379,7 @@ fn claude_arguments(command: &mut Command, request: &Request) {
 fn claude_settings(command: &mut Command, request: &Request, session: Option<&str>) {
     let settings = &request.settings;
     let mut config = json!({});
-    if settings.disable_claude_hooks || settings.text_only {
+    if settings.disable_claude_hooks {
         config["disableAllHooks"] = true.into();
     }
     if settings.fast {
@@ -461,22 +416,14 @@ fn claude_settings(command: &mut Command, request: &Request, session: Option<&st
         command.args(["--effort", effort]);
     }
     command.args(["--settings", &config.to_string()]);
-    if !settings.text_only {
-        command.arg("--setting-sources=user,project,local");
-    }
+    command.arg("--setting-sources=user,project,local");
     if let Some(id) = &request.provider_id {
         command.args(["--resume", id]);
     } else if let Some(id) = session {
         command.args(["--session-id", id]);
     }
     if let Some(model) = &request.model {
-        let model = if settings
-            .model_settings
-            .get("context")
-            .is_some_and(|value| value == "1m")
-            && !model.ends_with("[1m]")
-            && !model.starts_with("copilot/")
-        {
+        let model = if settings.long_context == Some(true) && !model.ends_with("[1m]") {
             format!("{model}[1m]")
         } else {
             model.clone()
@@ -486,26 +433,52 @@ fn claude_settings(command: &mut Command, request: &Request, session: Option<&st
 }
 
 impl Protocol {
+    // Only a negative resume reply for this exact ID can end a binding. A
+    // transport failure, an auth error or a later tool result is not evidence.
+    fn missing_resume(
+        &self,
+        value: &Value,
+        claude_resume_id: Option<&str>,
+        prompt_confirmed: bool,
+    ) -> bool {
+        match self.request.kind {
+            Kind::Codex => {
+                !self.prompted
+                    && self.request.provider_id.as_ref().is_some_and(|id| {
+                        value.get("method").is_none()
+                            && value["id"] == self.codex_thread_rpc
+                            && value["error"]["code"] == -32600
+                            && value["error"]["message"]
+                                == format!("no rollout found for thread id {id}")
+                    })
+            }
+            Kind::Claude => {
+                // Claude can return its resume error after receiving the user
+                // frame. Require the original resumed ID and no acceptance.
+                !prompt_confirmed
+                    && !self.ready()
+                    && !self.compact_confirmed
+                    && claude_resume_id.is_some_and(|id| claude::missing_resume(value, id))
+            }
+            _ => false,
+        }
+    }
+
+    fn omp_missing_resume(&self, diagnostic: &str) -> bool {
+        self.request.kind == Kind::Omp
+            && !self.prompted
+            && self.request.provider_id.as_ref().is_some_and(|id| {
+                diagnostic.lines().next()
+                    == Some(format!("Error: Session \"{id}\" not found.").as_str())
+            })
+    }
+
     fn startup(&mut self, mut stdin: &mut impl Write, warm: bool) -> Result<(), String> {
         if warm {
-            if self.request.kind.is_acp() {
-                self.acp_resume_warm(&mut stdin)?;
-            } else if self.request.kind.is_pi() {
-                self.pi_start(&mut stdin)?;
-            } else if self.request.kind == Kind::Codex {
-                self.initialized = true;
-                self.decode_frame(json!({"id":1,"result":{}}), &mut stdin)?;
-            } else {
-                self.follow_up_ready = true;
-                self.decode_frame(
-                    json!({"type":"control_response","response":{"request_id":"native-init"}}),
-                    &mut stdin,
-                )?;
-            }
-        } else if self.request.kind.is_acp() {
-            self.acp_start(&mut stdin)?;
-        } else if self.request.kind.is_pi() {
-            self.pi_start(&mut stdin)?;
+            self.initialized = true;
+            self.codex_open_thread(&mut stdin)?;
+        } else if self.request.kind == Kind::Omp {
+            self.omp_start(&mut stdin)?;
         } else if self.request.kind == Kind::Codex {
             write_json(
                 &mut stdin,
@@ -523,108 +496,284 @@ impl Protocol {
 }
 
 struct RunningOperation<'a, F> {
-    wire: &'a mut parked::Wire,
+    wire: &'a mut transport::Wire,
     pending: &'a mut Batch,
-    stop_confirmed: &'a mut bool,
     cancel: &'a Arc<AtomicBool>,
     controls: &'a Option<mpsc::Receiver<Control>>,
     emit: &'a mut F,
+    claude_resume_id: Option<&'a str>,
 }
 
-impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
-    fn run(
+impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
+    fn startup(&mut self, protocol: &mut Protocol, warm: bool) -> Result<(), String> {
+        protocol
+            .startup(&mut self.wire.stdin, warm)
+            .or_else(|error| self.resume_write_failed(protocol, error, false))
+    }
+
+    fn send_prompt(&mut self, protocol: &mut Protocol) -> Result<(), String> {
+        if let Some(frame) = protocol.opening_prompt.take() {
+            if self.cancel.load(Ordering::Acquire) {
+                return Err("Stopped".into());
+            }
+            if protocol.prompted {
+                return Err("The provider tried to start the same prompt twice.".into());
+            }
+            let bytes = encode_frame(&frame)?;
+            drop(frame);
+            (self.emit)(SessionStep::Claim)?;
+            if let Err(error) = self.wire.stdin.write_all(&bytes) {
+                let wrote_bytes = self.wire.stdin.wrote_bytes;
+                if wrote_bytes {
+                    (self.emit)(SessionStep::Written)?;
+                }
+                return if protocol.request.kind == Kind::Claude {
+                    self.resume_write_failed(protocol, error.to_string(), wrote_bytes)
+                } else {
+                    Err(error.to_string())
+                };
+            }
+            protocol.prompted = true;
+            (self.emit)(SessionStep::Written)?;
+            // The wire now owns the message. Warm providers never need its body.
+            protocol.request.prompt = String::new();
+        }
+        Ok(())
+    }
+
+    fn resume_write_failed(
         &mut self,
-        protocol: &mut Protocol,
-        text_timeout: Duration,
-    ) -> Result<Option<Value>, String> {
+        protocol: &Protocol,
+        write_error: String,
+        prompt_may_have_been_written: bool,
+    ) -> Result<(), String> {
+        let resume_can_be_missing = match protocol.request.kind {
+            Kind::Claude => self.claude_resume_id.is_some(),
+            Kind::Omp => protocol.request.provider_id.is_some(),
+            _ => false,
+        };
+        if !self.wire.stdin.broken() || !resume_can_be_missing || protocol.prompted {
+            return Err(write_error);
+        }
+
+        // A CLI can report a missing conversation and close stdin before even
+        // reading initialization. Inspect the existing output without sending
+        // anything else or masking an unrelated transport failure.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while !self.cancel.load(Ordering::Acquire) {
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let missing = match self.wire.recv_timeout(left.min(TICK)) {
+                Ok(Ok(line)) => match Self::parse_line(&line) {
+                    Ok(Some(value)) => {
+                        protocol.missing_resume(&value, self.claude_resume_id, false)
+                    }
+                    Ok(None) => false,
+                    Err(_) => break,
+                },
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if protocol.request.kind != Kind::Omp {
+                        break;
+                    }
+                    let diagnostic = self.wire.exit_diagnostic();
+                    if !protocol.omp_missing_resume(&diagnostic) {
+                        break;
+                    }
+                    true
+                }
+                Ok(Err(_)) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+            };
+            if missing {
+                if prompt_may_have_been_written {
+                    (self.emit)(SessionStep::Rejected)?;
+                }
+                return self.missing_session();
+            }
+        }
+        Err(write_error)
+    }
+
+    fn run(&mut self, protocol: &mut Protocol) -> Result<Option<Value>, String> {
         let visual_bridge =
             crate::visual_bridge::configured(&protocol.request.settings.environment);
-        let mut last_emit = Instant::now();
         let started = Instant::now();
+        let mut last_emit = started;
+        self.send_prompt(protocol)?;
+        let mut prompt_confirmed = false;
         let mut ready_emitted = false;
         let mut interrupted = false;
 
         loop {
             if self.cancel.load(Ordering::Relaxed) && !interrupted {
                 interrupted = true;
+                self.wire.begin_stop();
                 if !protocol.interrupt(&mut self.wire.stdin)? {
                     return Err("Stopped".into());
                 }
-                if protocol.compact || protocol.request.kind == Kind::Claude {
+                if protocol.compact {
                     return Err("Stopped".into());
                 }
             }
             if !interrupted {
+                if protocol.request.kind == Kind::Codex
+                    && !protocol.prompted
+                    && !protocol.compact
+                    && !protocol.probe
+                    && !protocol.command_probe
+                    && started.elapsed() > Duration::from_secs(45)
+                {
+                    return Err("Codex did not finish starting. No message was sent.".into());
+                }
                 self.drain_controls(protocol)?;
-                self.pending.extend(protocol.expire_steering());
+                if let Some(error) = protocol.expire_input() {
+                    self.pending.push(error);
+                }
                 self.pending
                     .extend(protocol.lifecycle_tick(started, &mut self.wire.stdin)?);
-                if protocol.ready() && !ready_emitted {
-                    ready_emitted = true;
-                    self.pending.push(Event::Ready);
-                }
+                self.send_prompt(protocol)?;
             }
-            if interrupted && protocol.request.kind.is_pi() {
-                let _ = protocol.pi_tick(&mut self.wire.stdin);
+            if interrupted && protocol.request.kind == Kind::Omp {
+                let _ = protocol.omp_tick(&mut self.wire.stdin);
             }
-            if interrupted && protocol.done {
-                *self.stop_confirmed = true;
+            if interrupted && (protocol.done || self.wire.stdin.expired()) {
                 return Err("Stopped".into());
             }
-            if protocol.request.settings.text_only && started.elapsed() >= text_timeout {
-                return Err("Background text request timed out".into());
-            }
-            match self.wire.rx.recv_timeout(TICK) {
+            match self.wire.recv_timeout(TICK) {
                 Ok(Ok(line)) => {
                     let Some(value) = Self::parse_line(&line)? else {
                         continue;
                     };
-                    if !self.receive_frame(protocol, value, interrupted)? {
-                        continue;
-                    }
+                    self.receive_frame(protocol, value, interrupted, prompt_confirmed)?;
                 }
                 Ok(Err(error)) => return Err(error),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     if interrupted {
                         return Err("Stopped".into());
                     }
+                    let error = self.wire.exit_diagnostic();
+                    if protocol.omp_missing_resume(&error) {
+                        return self.missing_session();
+                    }
                     return Err(format!(
-                        "Provider exited before completing the turn. {}",
-                        String::from_utf8_lossy(&self.wire.tail.lock().unwrap())
+                        "Provider exited before completing the turn. {error}"
                     ));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            // A visual can arrive while its provider is blocked awaiting the
-            // tool reply. Give it the same cadence as ordinary publication.
-            let tick = last_emit.elapsed() >= TICK;
-            if (!self.pending.is_empty()
-                && (tick || self.pending.bytes >= BATCH_BYTES || protocol.done))
-                || (visual_bridge && tick)
-            {
-                (self.emit)(self.pending.take(protocol))?;
-                last_emit = Instant::now();
+            if protocol.prompted && !protocol.compact && !interrupted {
+                // Some providers start returning work before they accept live
+                // follow-ups. An opening RPC write alone proves neither.
+                if !prompt_confirmed
+                    && (protocol.ready()
+                        || protocol.done
+                        || protocol.begun
+                        || self.pending.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                Event::Reasoning(_)
+                                    | Event::Tool(_)
+                                    | Event::Approval(_)
+                                    | Event::Question(_)
+                            )
+                        }))
+                {
+                    prompt_confirmed = true;
+                    (self.emit)(SessionStep::Prompt(
+                        &protocol.request.settings,
+                        protocol.request.provider_id.as_deref(),
+                    ))?;
+                }
+                if !ready_emitted && protocol.ready() && !protocol.done {
+                    ready_emitted = true;
+                    self.pending.push(Event::Ready);
+                }
             }
             if protocol.done {
+                if !protocol.prompted
+                    && !protocol.compact
+                    && !protocol.probe
+                    && !protocol.command_probe
+                    && !interrupted
+                {
+                    return Err("The provider ended the turn before the message was sent.".into());
+                }
                 if interrupted {
-                    *self.stop_confirmed = true;
                     return Err("Stopped".into());
                 }
                 return Ok(protocol.catalog_result.take());
             }
+            // A visual can arrive while its provider is blocked awaiting the
+            // tool reply. Give it the same cadence as ordinary publication.
+            let tick = last_emit.elapsed() >= TICK;
+            if (!self.pending.is_empty() && (tick || self.pending.bytes >= BATCH_BYTES))
+                || (visual_bridge && tick)
+            {
+                // A cancelled UI publication can race Stop. Return to the
+                // interrupt path and drain its reply before dropping the child.
+                let published = (self.emit)(SessionStep::Events(self.pending.take(protocol)));
+                if !self.cancel.load(Ordering::Acquire) {
+                    published?;
+                }
+                last_emit = Instant::now();
+            }
             if protocol.command_probe && started.elapsed() > Duration::from_secs(45) {
                 return Err("Command discovery timed out".into());
             }
-            let discovery_timeout = match protocol.request.kind {
-                Kind::Pi | Kind::Omp => Some(45),
-                Kind::Antigravity => None,
-                _ => Some(60),
-            };
             if protocol.probe
-                && discovery_timeout
-                    .is_some_and(|seconds| started.elapsed() > Duration::from_secs(seconds))
+                && protocol.request.kind == Kind::Omp
+                && started.elapsed() > Duration::from_secs(45)
             {
                 return Err("Model discovery timed out".into());
+            }
+        }
+    }
+
+    fn finish(
+        &mut self,
+        protocol: &mut Protocol,
+        result: Result<Option<Value>, String>,
+    ) -> Result<Option<Value>, String> {
+        // A cancelled publication may exit the loop before it sends Stop.
+        if self.cancel.load(Ordering::Acquire) {
+            if protocol.interrupt_id.is_none() && !protocol.done && !self.wire.stdin.broken() {
+                self.wire.begin_stop();
+                let _ = protocol.interrupt(&mut self.wire.stdin);
+            }
+        } else if result.is_err() {
+            if let Some(limit) = protocol.claude_usage_limit.take() {
+                self.pending.push(Event::UsageLimited(limit));
+            }
+        }
+        // Even a broken stdin can have a definitive reply waiting on stdout.
+        if protocol.pending_input.is_some() {
+            self.read_last_input_reply(protocol);
+        }
+        if !self.pending.is_empty() {
+            let published = (self.emit)(SessionStep::Events(self.pending.take(protocol)));
+            if result.is_ok() {
+                published?;
+            }
+        }
+        result
+    }
+
+    // Turn completion and a live input reply can cross in either order.
+    // Await only that reply, within the remaining Stop budget.
+    fn read_last_input_reply(&mut self, protocol: &mut Protocol) {
+        let until = self.wire.stdin.reply_deadline();
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            let Ok(Ok(line)) = self.wire.recv_timeout(left) else {
+                break;
+            };
+            if let Ok(Some(value)) = Self::parse_line(&line) {
+                if let Some(events) = protocol.input_response(&value) {
+                    self.pending.extend(events);
+                    if protocol.pending_input.is_none() {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -632,16 +781,33 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
     fn drain_controls(&mut self, protocol: &mut Protocol) -> Result<(), String> {
         if let Some(controls) = self.controls {
             while let Ok(control) = controls.try_recv() {
-                if let Decision::Steer(message) = control.decision {
+                if let Decision::Send(message) = control.decision {
                     let id = message.id.clone();
-                    match protocol.steer(message, &mut self.wire.stdin, self.cancel, |message| {
-                        (self.emit)(vec![Event::FollowUpDispatch(message.clone())])
-                    }) {
-                        Ok(events) => self.pending.extend(events),
-                        Err(error) => self.pending.push(Event::FollowUpFailed { id, error }),
+                    self.wire.stdin.wrote_bytes = false;
+                    match protocol.send_input(
+                        message,
+                        &mut self.wire.stdin,
+                        self.cancel,
+                        |message| (self.emit)(SessionStep::Input(message)),
+                    ) {
+                        Ok(()) => {}
+                        Err(error) if self.wire.stdin.broken() => {
+                            self.pending.push(Event::InputFailed {
+                                id,
+                                error: error.clone(),
+                                uncertain: self.wire.stdin.wrote_bytes,
+                            });
+                            return Err(error);
+                        }
+                        Err(error) => self.pending.push(Event::InputFailed {
+                            id,
+                            error,
+                            uncertain: false,
+                        }),
                     }
                 } else {
-                    protocol.respond(control, &mut self.wire.stdin)?;
+                    self.pending
+                        .extend(protocol.respond(control, &mut self.wire.stdin)?);
                 }
             }
         }
@@ -669,15 +835,14 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
             let item = &value["params"]["item"];
             if !method.is_empty() && !method.ends_with("Delta") && !method.ends_with("/delta") {
                 eprintln!(
-                    "provider-frame method={method} type={} status={} id={} output_bytes={} keys={:?} legacy={}",
+                    "provider-frame method={method} type={} status={} id={} output_bytes={} keys={:?}",
                     item["type"],
                     item["status"],
                     item["id"],
                     item["aggregatedOutput"].as_str().map_or(0, str::len),
                     value["params"]
                         .as_object()
-                        .map(|o| o.keys().collect::<Vec<_>>()),
-                    value["params"]["msg"]["type"]
+                        .map(|o| o.keys().collect::<Vec<_>>())
                 );
             }
         }
@@ -685,12 +850,21 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
         Ok(Some(value))
     }
 
+    fn missing_session<T>(&mut self) -> Result<T, String> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err("Stopped".into());
+        }
+        (self.emit)(SessionStep::MissingSession)?;
+        Err("The provider could not find this session. Send again to start fresh here.".into())
+    }
+
     fn receive_frame(
         &mut self,
         protocol: &mut Protocol,
         value: Value,
         interrupted: bool,
-    ) -> Result<bool, String> {
+        prompt_confirmed: bool,
+    ) -> Result<(), String> {
         let mut stdin = &mut self.wire.stdin;
         if interrupted {
             let reply_id = value["id"].as_str();
@@ -705,14 +879,47 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
             let codex_ack = protocol.request.kind == Kind::Codex
                 && (reply_id.is_some() && reply_id == protocol.interrupt_id.as_deref() || terminal);
             let claude_end = protocol.request.kind == Kind::Claude && value["type"] == "result";
-            if codex_ack || claude_end {
-                *self.stop_confirmed = value.get("error").is_none_or(Value::is_null);
-                if terminal || claude_end {
-                    protocol.done = true;
-                }
-                return Err("Stopped".into());
+            if codex_ack || (claude_end && protocol.pending_input.is_none()) {
+                protocol.done = true;
+                return Ok(());
             }
         }
+        if !interrupted && protocol.missing_resume(&value, self.claude_resume_id, prompt_confirmed)
+        {
+            if protocol.prompted {
+                (self.emit)(SessionStep::Rejected)?;
+            }
+            return self.missing_session();
+        }
+        // Only an explicit negative reply to the opening RPC establishes
+        // refusal. A broken pipe, unrelated error or late turn failure cannot.
+        let refused = protocol.prompted
+            && !protocol.ready()
+            && match protocol.request.kind {
+                Kind::Codex => {
+                    value["id"] == protocol.codex_thread_rpc + 1
+                        && value.get("method").is_none()
+                        && !value["error"].is_null()
+                }
+                Kind::Omp => {
+                    value["type"] == "response"
+                        && value["command"]
+                            == (if protocol.compact {
+                                "compact"
+                            } else {
+                                "prompt"
+                            })
+                        && value["id"] == protocol.omp.prompt_id
+                        && value["success"] == false
+                }
+                Kind::Claude => {
+                    value["type"] == "result"
+                        && value["is_error"] == true
+                        && value["num_turns"] == 0
+                        && !protocol.begun
+                }
+                Kind::Unsupported => false,
+            };
         let events = match protocol.decode_frame(value, &mut stdin) {
             Ok(DecodedFrame::Events(events)) => events,
             Ok(DecodedFrame::ToolOutput { id, bytes }) => {
@@ -722,11 +929,19 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
                 Vec::new()
             }
             Err(_) if interrupted => return Err("Stopped".into()),
-            Err(error) => return Err(error),
+            Err(error) => {
+                if refused {
+                    (self.emit)(SessionStep::Rejected)?;
+                }
+                return Err(error);
+            }
         };
 
         self.deliver_events(protocol, events, interrupted)?;
-        Ok(true)
+        if !interrupted {
+            self.send_prompt(protocol)?;
+        }
+        Ok(())
     }
 
     fn deliver_events(
@@ -757,7 +972,7 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
                     )?;
                 }
             }
-            if interrupted {
+            if interrupted && !event.is_receipt() {
                 continue;
             }
             if let Event::SessionId(id) = &event {
@@ -773,6 +988,187 @@ impl<F: FnMut(Vec<Event>) -> Result<(), String>> RunningOperation<'_, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn claude_missing_result(id: &str) -> Value {
+        json!({
+            "type": "result",
+            "is_error": true,
+            "num_turns": 0,
+            "session_id": id,
+            "parent_tool_use_id": null,
+            "errors": [format!("No conversation found with session ID: {id}")]
+        })
+    }
+
+    #[test]
+    fn early_resume_refusal_survives_a_broken_pipe() {
+        let id = "original-thread";
+        for (kind, opening_prompt) in [
+            (Kind::Omp, false),
+            (Kind::Claude, false),
+            (Kind::Claude, true),
+        ] {
+            for exact in [true, false] {
+                let reported = if exact { id } else { "another-thread" };
+                let script = if kind == Kind::Claude {
+                    format!("printf '%s\\n' '{}'", claude_missing_result(reported))
+                } else {
+                    format!("printf '%s\\n' 'Error: Session \"{reported}\" not found.' >&2")
+                };
+                let request = Request {
+                    kind,
+                    binary: "/bin/sh".into(),
+                    cwd: std::env::temp_dir(),
+                    prompt: "Continue".into(),
+                    provider_id: Some(id.into()),
+                    model: None,
+                    settings: Settings::default(),
+                };
+                let mut command = Command::new(&request.binary);
+                command
+                    .args(["-c", &script])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                process::isolate(&mut command);
+                let mut wire = transport::Wire::spawn(&mut command, &request).unwrap();
+                assert!(process::wait_for_exit(&wire.child, Duration::from_secs(5)));
+
+                let mut protocol = Protocol::new(request);
+                let cancel = Arc::new(AtomicBool::new(false));
+                let mut pending = Batch::default();
+                let mut observed = Vec::new();
+                let mut emit = |step: SessionStep<'_>| {
+                    observed.push(match step {
+                        SessionStep::Claim => "claim",
+                        SessionStep::MissingSession => "missing",
+                        _ => "unexpected",
+                    });
+                    Ok(())
+                };
+                let mut operation = RunningOperation {
+                    wire: &mut wire,
+                    pending: &mut pending,
+                    cancel: &cancel,
+                    controls: &None,
+                    emit: &mut emit,
+                    claude_resume_id: (kind == Kind::Claude).then_some(id),
+                };
+                let error = if opening_prompt {
+                    protocol.claude_prompt().unwrap();
+                    operation.send_prompt(&mut protocol)
+                } else {
+                    operation.startup(&mut protocol, false)
+                }
+                .unwrap_err();
+                let mut expected = Vec::new();
+                if opening_prompt {
+                    expected.push("claim");
+                }
+                if exact {
+                    expected.push("missing");
+                    assert!(error.contains("Send again to start fresh"), "{error}");
+                } else {
+                    assert!(error.contains("closed its input stream"), "{error}");
+                }
+                assert_eq!(observed, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn claude_resume_refusal_after_initialization_is_rejected_and_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("claude-fixture");
+        let refusal = claude_missing_result("original-thread");
+        std::fs::write(
+            &binary,
+            format!(
+                r#"#!/bin/sh
+IFS= read -r initialize || exit 1
+printf '%s\n' '{{"type":"control_response","response":{{"request_id":"native-init","subtype":"success"}}}}'
+IFS= read -r prompt || exit 2
+printf '%s\n' '{refusal}'
+"#,
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (_controls, input) = mpsc::channel();
+        let mut observed = Vec::new();
+        let error = run_session(
+            Request {
+                kind: Kind::Claude,
+                binary,
+                cwd: directory.path().to_owned(),
+                prompt: "Continue".into(),
+                provider_id: Some("original-thread".into()),
+                model: None,
+                settings: Settings::default(),
+            },
+            Arc::new(AtomicBool::new(false)),
+            input,
+            |step| {
+                match step {
+                    SessionStep::Claim => observed.push("claim"),
+                    SessionStep::Written => observed.push("written"),
+                    SessionStep::Rejected => observed.push("rejected"),
+                    SessionStep::MissingSession => observed.push("missing"),
+                    SessionStep::Prompt(..) => observed.push("accepted"),
+                    _ => {}
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("Send again to start fresh"), "{error}");
+        assert_eq!(observed, ["claim", "written", "rejected", "missing"]);
+    }
+
+    #[test]
+    fn claude_missing_resume_requires_exact_evidence_for_the_original_unaccepted_session() {
+        let mut protocol = Protocol::new(Request {
+            kind: Kind::Claude,
+            binary: PathBuf::new(),
+            cwd: PathBuf::new(),
+            prompt: String::new(),
+            provider_id: Some("later-reported-thread".into()),
+            model: None,
+            settings: Settings::default(),
+        });
+        let resumed = Some("original-thread");
+        let refusal = claude_missing_result("original-thread");
+        protocol.prompted = true;
+        assert!(protocol.missing_resume(&refusal, resumed, false));
+        assert!(!protocol.missing_resume(&refusal, None, false));
+        assert!(!protocol.missing_resume(&refusal, resumed, true));
+        assert!(!protocol.missing_resume(
+            &claude_missing_result("later-reported-thread"),
+            resumed,
+            false
+        ));
+        for (field, value) in [
+            ("is_error", json!(false)),
+            ("num_turns", json!(1)),
+            ("session_id", Value::Null),
+            ("parent_tool_use_id", json!("child-tool")),
+            ("errors", Value::Null),
+            ("errors", json!(["Session is busy"])),
+            ("errors", json!(["Sign in first"])),
+        ] {
+            let mut other = refusal.clone();
+            other[field] = value;
+            assert!(!protocol.missing_resume(&other, resumed, false), "{other}");
+        }
+        protocol.claude_prompt_sent = true;
+        protocol.input_ready = true;
+        assert!(!protocol.missing_resume(&refusal, resumed, false));
+        protocol.input_ready = false;
+        protocol.compact_confirmed = true;
+        assert!(!protocol.missing_resume(&refusal, resumed, false));
+    }
 
     #[test]
     fn repeated_output_in_a_batch_publishes_once_at_its_first_position() {
@@ -797,7 +1193,7 @@ mod tests {
             batch.take(&protocol),
             [
                 Event::Text("before".into()),
-                Event::Tool(call),
+                Event::Tool(Box::new(call)),
                 Event::Text("after".into()),
             ]
         );

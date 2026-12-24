@@ -5,9 +5,8 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
-const buildScript = new URL("../../crates/vorkspace-gpui/build.rs", import.meta.url);
+const buildScript = new URL("../../crates/vorkspace-desktop/build.rs", import.meta.url);
 function resolveNativeEnv(base = process.env) {
   const env = { ...base };
   const home = homedir();
@@ -88,15 +87,4 @@ test("native build rejects a renamed active dependency at a different version", 
   const result = f.cargo("build");
   assert.notEqual(result.status, 0, result.output);
   assert.match(result.output, /zed-scap is prohibited/);
-});
-
-test("GPUI refuses to enable screen capture before compiling its implementation", async (t) => {
-  const f = await fixture(t);
-  const result = spawnSync("rustc", [
-    fileURLToPath(new URL("../../vendor/gpui-pre/build.rs", import.meta.url)),
-    "--edition", "2024", "--cfg", 'feature="screen-capture"', "--out-dir", f.root,
-  ], { env: nativeEnv, encoding: "utf8", timeout: 60_000 });
-  assert.ifError(result.error);
-  assert.notEqual(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stderr, /Screen capture is disabled in Vorkspace/);
 });

@@ -88,11 +88,11 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
     }
     let mut input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
     normalize_inputs(&mut input, 0);
-    let desktop = call.display.as_ref().unwrap_or(&input["__desktop"]);
-    let preview = &desktop["preview"];
+    let metadata = call.display.as_ref().unwrap_or(&Value::Null);
+    let preview = &metadata["preview"];
     let mut records = Vec::new();
     inputs(&input, 0, &mut records);
-    inputs(desktop, 0, &mut records);
+    inputs(metadata, 0, &mut records);
     let field = |keys: &[&str]| -> Option<String> { records.iter().find_map(|v| string(v, keys)) };
     let cwd = field(&["cwd", "workingDirectory", "working_directory"])
         .or_else(|| fallback_cwd.map(str::to_owned));
@@ -109,7 +109,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         "file",
     ])
     .or_else(|| string(preview, &["path", "fileName"]))
-    .or_else(|| location(desktop).and_then(|v| string(v, &["path", "filePath", "uri", "file"])));
+    .or_else(|| location(metadata).and_then(|v| string(v, &["path", "filePath", "uri", "file"])));
     let query = field(&[
         "pattern",
         "query",
@@ -123,9 +123,9 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         .iter()
         .find_map(|v| number(v, &["line", "offset", "startLine"]))
         .or_else(|| number(preview, &["startLine"]))
-        .or_else(|| location(desktop).and_then(|v| number(v, &["line"])));
-    let title = string(desktop, &["title"]).unwrap_or_else(|| call.name.clone());
-    let kind = string(desktop, &["kind"])
+        .or_else(|| location(metadata).and_then(|v| number(v, &["line"])));
+    let title = string(metadata, &["title"]).unwrap_or_else(|| call.name.clone());
+    let kind = string(metadata, &["kind"])
         .filter(|kind| kind != "other")
         .or_else(|| string(preview, &["kind"]))
         .unwrap_or_default();
@@ -141,7 +141,6 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
                 .iter()
                 .find_map(|key| command_value(&v[*key]))
         })
-        .or_else(|| string(&input, &["__command"]))
         .or_else(|| execute.then(|| string(preview, &["title"])).flatten())
         .or_else(|| (execute && !input.is_object()).then(|| call.input.clone()));
     let command = raw_command
@@ -278,8 +277,7 @@ fn location(value: &Value) -> Option<&Value> {
         .and_then(|items| items.iter().find(|item| item.is_object()))
         .or_else(|| locations.is_object().then_some(locations))
 }
-// Parse nested argument bags on the disposable display copy only. Raw input
-// stays byte-for-byte available through ToolCall::input_detail.
+// Normalize only the display copy. Callers still need the original arguments.
 fn normalize_inputs(value: &mut Value, depth: usize) {
     if depth > 5 {
         return;
@@ -303,7 +301,6 @@ fn normalize_inputs(value: &mut Value, depth: usize) {
             "input",
             "rawInput",
             "raw_input",
-            "__desktop",
         ] {
             if let Some(nested) = object.get_mut(key) {
                 normalize_inputs(nested, depth + 1);
@@ -332,7 +329,6 @@ fn inputs<'a>(value: &'a Value, depth: usize, out: &mut Vec<&'a Value>) {
         "input",
         "rawInput",
         "raw_input",
-        "__desktop",
     ] {
         inputs(&value[key], depth + 1, out);
     }

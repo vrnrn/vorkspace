@@ -20,7 +20,7 @@ function replaceVersion(source, pattern, label) {
 }
 const manifest = replaceVersion(read("Cargo.toml"), /^(version = ")[^"]+(")/m, "workspace");
 // Every workspace crate inherits the version, so a stale lock entry fails --locked.
-const lock = replaceVersion(read("Cargo.lock"), /(name = "vorkspace-[^"]+"\nversion = ")[^"]+(")/g, "workspace crates");
+const lock = replaceVersion(read("Cargo.lock"), /(name = "(?:vorkspace-[^"]+|vorkui)"\nversion = ")[^"]+(")/g, "workspace crates");
 // Validate every manifest before changing any file; repeating a version is safe.
 for (const [name, value] of [
   ["package.json", JSON.stringify(packageJson, null, 2) + "\n"],

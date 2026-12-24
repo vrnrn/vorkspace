@@ -1,7 +1,6 @@
 //! Project folder membership and publication against the current saved groups.
 use super::{sessions, Store};
 use crate::session_groups::{FolderDestination, Groups};
-use rusqlite::{Transaction, TransactionBehavior};
 
 impl Store {
     pub fn groups(&self, cwd: &str) -> Result<Groups, String> {
@@ -23,16 +22,28 @@ impl Store {
         edit: impl FnOnce(&mut Groups) -> Result<(), String>,
     ) -> Result<(), String> {
         let key = format!("groups:{cwd}");
-        self.update_settings(|settings| {
-            let mut groups = self.groups_from(settings.get(&key).map(String::as_str))?;
-            edit(&mut groups)?;
-            Ok(((), vec![(key, sessions::encode(&groups)?)]))
+        let tx = self.write_transaction()?;
+        let mut groups = self.groups(cwd)?;
+        edit(&mut groups)?;
+        self.save_setting(&key, &sessions::encode(&groups)?)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// App-requested moves recheck the current Bot's access in the write transaction.
+    pub fn move_bot_folder_member(
+        &self,
+        caller: i64,
+        session: i64,
+        project: &str,
+        destination: FolderDestination,
+    ) -> Result<(), String> {
+        self.edit_groups(project, |groups| {
+            self.check_app_target(caller, session, project)?;
+            groups.move_sessions(&[session], destination)
         })
     }
 
-    /// Revalidate every selected conversation at the durable owner. The SQLite
-    /// write fence precedes the settings lock, so local deletion or a checkout
-    /// change cannot move a stale row between the scope check and publication.
+    /// Scope checks and folder changes share a single write transaction.
     pub fn move_sessions_to_folder(
         &self,
         project: &str,
@@ -42,16 +53,9 @@ impl Store {
         if sessions.is_empty() {
             return Ok(());
         }
-        let tx = {
-            self.shared_writable()?;
-            Some(
-                Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
-                    .map_err(|error| error.to_string())?,
-            )
-        };
         self.edit_groups(project, |groups| {
             for &id in sessions {
-                let summary = self.bot_session(id)?;
+                let summary = self.session(id)?;
                 if summary.is_none_or(|session| session.cwd != project) {
                     return Err(
                         "A selected conversation is outside this project or was removed.".into(),
@@ -59,9 +63,19 @@ impl Store {
                 }
             }
             groups.move_sessions(sessions, destination)
-        })?;
-        if let Some(tx) = tx {
-            tx.commit().map_err(|error| error.to_string())?;
+        })
+    }
+
+    pub(super) fn remove_folder_members(
+        &self,
+        project: &str,
+        sessions: &[i64],
+    ) -> Result<(), String> {
+        let key = format!("groups:{project}");
+        if let Some(saved) = self.setting(&key)? {
+            let mut groups = self.groups_from(Some(&saved))?;
+            groups.remove_sessions(sessions);
+            self.save_setting(&key, &sessions::encode(&groups)?)?;
         }
         Ok(())
     }
@@ -77,7 +91,7 @@ mod tests {
         let path = dir.path().join("folders.db");
         let store = Store::open_vorkspace(&path).unwrap();
         let first = store.create("codex", "/alpha").unwrap().id;
-        let second = store.create("pi", "/alpha").unwrap().id;
+        let second = store.create("omp", "/alpha").unwrap().id;
         let unrelated = store.create("codex", "/beta").unwrap().id;
         for (project, id) in [("/alpha", first), ("/beta", unrelated)] {
             store

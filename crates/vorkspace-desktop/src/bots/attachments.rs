@@ -1,0 +1,139 @@
+use super::*;
+
+struct AttachedChat {
+    view: Entity<Conversation>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// A chat's observer lifetime follows its attachment, including when another
+/// pane still holds the old view after reset, replacement, or retirement.
+#[derive(Default)]
+pub(super) struct Chats(HashMap<String, AttachedChat>);
+
+impl Chats {
+    pub(super) fn get(&self, id: &str) -> Option<&Entity<Conversation>> {
+        self.0.get(id).map(|chat| &chat.view)
+    }
+
+    pub(super) fn contains_key(&self, id: &str) -> bool {
+        self.0.contains_key(id)
+    }
+
+    pub(super) fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &Entity<Conversation>> {
+        self.0.values().map(|chat| &chat.view)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&String, &Entity<Conversation>)> {
+        self.0.iter().map(|(id, chat)| (id, &chat.view))
+    }
+
+    pub(super) fn remove(&mut self, id: &str) -> Option<Entity<Conversation>> {
+        self.0.remove(id).map(|chat| chat.view)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl std::ops::Index<&str> for Chats {
+    type Output = Entity<Conversation>;
+
+    fn index(&self, id: &str) -> &Self::Output {
+        &self.0[id].view
+    }
+}
+
+impl Bots {
+    pub(super) fn attach_chat(
+        &mut self,
+        id: String,
+        view: Entity<Conversation>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_chat_visibility(&id, &view, cx);
+        let subscriptions = Self::observe_chat(&id, &view, cx);
+        self.chats.0.insert(
+            id,
+            AttachedChat {
+                view,
+                _subscriptions: subscriptions,
+            },
+        );
+    }
+
+    fn observe_chat(
+        id: &str,
+        view: &Entity<Conversation>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let mut subscriptions = Vec::new();
+        let source = id.to_owned();
+        subscriptions.push(
+            cx.subscribe(view, move |this, _, event: &SessionChanged, cx| {
+                this.chat_changed(&source, event, cx);
+            }),
+        );
+        let source = id.to_owned();
+        let mut status = view.read(cx).bot_status_label();
+        let session = view.read(cx).summary.id;
+        let mut restore = crate::conversation::turn_driver::active(cx)
+            .into_iter()
+            .any(|run| {
+                run.session == session
+                    && run.bot.as_deref() == Some(id)
+                    && run.habit_run_id.is_none()
+            });
+        subscriptions.push(cx.observe(view, move |this, view, cx| {
+            if restore && !view.read(cx).bot_history_loading() {
+                restore = false;
+                view.update(cx, |view, cx| {
+                    view.reattach_turn(cx);
+                });
+            }
+            let next = view.read(cx).bot_status_label();
+            if this.active.as_ref() == Some(&source) || status != next {
+                cx.notify();
+            }
+            status = next;
+            this.publish_reports(&source, cx);
+        }));
+        let transcript = view.read(cx).transcript.clone();
+        let target = view.entity_id();
+        let source = id.to_owned();
+        subscriptions.push(cx.subscribe(
+            &transcript,
+            move |_, _, event: &crate::transcript::QuoteBotResponse, cx| {
+                let owner = cx.weak_entity();
+                let source = source.clone();
+                let text = event.text.clone();
+                let handle = event.window;
+                cx.defer(move |cx| {
+                    let Some(view) = owner
+                        .upgrade()
+                        .and_then(|owner| owner.read(cx).chats.get(&source).cloned())
+                        .filter(|view| view.entity_id() == target)
+                    else {
+                        return;
+                    };
+                    let _ = handle.update(cx, |_, window, cx| {
+                        view.update(cx, |v, cx| v.bot_quote(&text, window, cx))
+                    });
+                });
+            },
+        ));
+        let source = id.to_owned();
+        subscriptions.push(cx.subscribe(
+            &transcript,
+            move |this, _, event: &crate::transcript::bot_cards::CardAction, cx| {
+                this.card_action(&source, &event.0, cx)
+            },
+        ));
+        subscriptions
+    }
+}

@@ -1,9 +1,8 @@
-use super::Profile;
 use crate::kind::Kind;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[derive(Clone, Serialize, Deserialize, Default, Debug, PartialEq)]
 pub struct Identity {
     pub email: Option<String>,
@@ -11,16 +10,24 @@ pub struct Identity {
     pub plan: Option<String>,
     pub organization: Option<String>,
 }
-pub(super) fn read(profile: &Profile, kind: Kind) -> Option<Identity> {
-    let dir = profile.directory(kind).ok()?;
+pub fn read(kind: Kind) -> Option<Identity> {
+    let configured = |key: &str| {
+        std::env::var_os(key)
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+    };
     match kind {
-        Kind::Claude => claude_identity(dir),
-        Kind::Codex => codex_identity(dir),
+        Kind::Claude => {
+            let root = configured("CLAUDE_CONFIG_DIR").or_else(crate::shell_env::home)?;
+            parse_claude_identity(&read_json(&root.join(".claude.json"))?)
+        }
+        Kind::Codex => {
+            let root = configured("CODEX_HOME")
+                .or_else(|| crate::shell_env::home().map(|home| home.join(".codex")))?;
+            parse_codex_identity(&read_json(&root.join("auth.json"))?)
+        }
         _ => None,
     }
-}
-fn home() -> Option<PathBuf> {
-    super::home()
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -44,14 +51,6 @@ fn capitalize(value: &str) -> String {
         .unwrap_or_default()
 }
 
-fn claude_identity(dir: Option<PathBuf>) -> Option<Identity> {
-    let path = match dir {
-        Some(dir) => dir.join(".claude.json"),
-        None => home()?.join(".claude.json"),
-    };
-    parse_claude_identity(&read_json(&path)?)
-}
-
 /// Parse the `oauthAccount` block Claude Code writes to `.claude.json`.
 fn parse_claude_identity(config: &Value) -> Option<Identity> {
     let account = config.get("oauthAccount")?;
@@ -64,16 +63,6 @@ fn parse_claude_identity(config: &Value) -> Option<Identity> {
         plan,
         organization: text(account, "organizationName"),
     })
-}
-
-fn codex_identity(dir: Option<PathBuf>) -> Option<Identity> {
-    let dir = match dir {
-        Some(dir) => dir,
-        None => std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home().map(|home| home.join(".codex")))?,
-    };
-    parse_codex_identity(&read_json(&dir.join("auth.json"))?)
 }
 
 /// Parse the claims of the `id_token` in Codex's `auth.json`.

@@ -1,47 +1,44 @@
-# Data selection and continuity
+# Data selection and storage
 
-All desktop launches use the existing production database by default, keeping sessions and project continuity persistent across builds. Isolated development data under `vorkspace Native Development` is used only when explicitly requested with `--dev-data`. `VORKSPACE_NATIVE_DATA_DIR` overrides the development directory. Without a directory override, the app resolves its data location from an absolute home directory, using the system account when the launch environment omits it.
+## Data folder
 
-```sh
-npm run dev
-npm run dev -- --dev-data
-npm run dev -- --vorkspace-db /absolute/path/to/store.db
-```
+| Launch | Database |
+| --- | --- |
+| Desktop, `npm run dev`, or `--vorkspace-data` | `~/Library/Application Support/Vorkspace Local/vorkspace.db` |
+| `npm run dev -- --dev-data` | `~/Library/Application Support/Vorkspace Local Development/vorkspace.db` |
+| `VORKSPACE_DEV_DATA_DIR=/absolute/path npm run dev -- --dev-data` | `/absolute/path/vorkspace.db` |
+| `npm run dev -- --vorkspace-db /absolute/path/store.db` | The named database and its containing folder |
 
-`--check-data` opens the selected store read-only, prints its validation result, and exits. Fixture flags are allowed only with isolated development data.
+Use a dedicated empty folder when creating a store. The app serializes first creation and prepares the SQLite schema in a private temporary file before publishing it without overwriting an existing database. Existing stores must have the current format marker and required schema. Vorkspace leaves earlier installations untouched. If a store is incompatible, select a fresh folder.
 
-The default production location is `com.vorkspace.desktop/vorkspace.db` under macOS Application Support.
+The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require development data. Add `--check-data` to open an existing store read-only, check SQLite consistency and foreign keys, and print its session count.
 
-The session schema belongs to the app. Preferences, accounts, Bot identities and folders come from the native settings sidecar. Transcript text, arbitrary document JSON, paths, and provider IDs remain untouched. Saving uses atomic sidecar replacement.
+## Where data lives
 
-Bot memory and habit files use their owner directory under `bots/` in the selected data directory. A project-indexed owner there stays where it is, and an empty placeholder directory does not hide it. Codex Bot homes live under `codex-bots/`. No files are moved when a Bot opens.
+| Data | Owner |
+| --- | --- |
+| Workspace layout, preferences, projects, conversation folders and Bot roster | SQLite in the selected data folder. |
+| Conversation display history and provider binding | SQLite stores the provider and model selection, the native session reference and the transcript recorded in Vorkspace. Transcript blocks have indexed positions and revision checks. |
+| Native conversation context, history and credentials | The provider CLI keeps these in its own configuration and storage. Development data uses the same CLI sign-ins as the desktop. Project files stay in their original folders. |
+| Bot files | `bots/<id>/` holds `SOUL.md`, `MEMORY.md`, topic notes and `habits.json`. A named entry in `bot-workspaces/` points to the same files. `SESSION.md` records the provider reference and resume command when available. |
+| Images | Pasted images are private files in `composer-attachments/`. An imported chat background lives in `backgrounds/`. |
 
-New Bot setup stays in memory until the user supplies a name and confirms Create. Cancelling setup creates no roster entry, backing session or Bot files. Confirmation saves the named identity with its selected provider configuration and soul before creating its backing session. Those setup choices remain in the roster until its files and session settings are saved and its session ID is published, so reopening during setup completion retains the selected configuration. Existing Bot names and conversations remain unchanged.
+## Drafts, delivery and Habits
 
-## Unsent composer state
+Vorkspace tries to save the latest draft text, selection and attachments for each conversation. Send does not wait for autosave. The runner records a submission before writing to a CLI. A reserved or in-flight message stays out of draft restoration. An explicit refusal makes that draft available again if no newer typing has replaced it. The message ID keeps acceptance of an earlier message from clearing the new one.
 
-Normal session drafts use the existing `composer_drafts` table. Text, UTF-16 selection, attachment order and metadata, and MCP tags are restored when the session opens. Native edits save through a coalesced writer, with a final flush on disposal or quit. Reads and unchanged restores do not rewrite the row. Revision checks reject conflicting writers; clearing leaves a revision tombstone so an older writer cannot recreate a deleted draft. A failed compare-and-save preserves the pending variant in per-writer SQLite recovery rows. Reopening shows a preview and explicit restore or keep-saved choices. Restoring compares the current revision and dismisses the selected choice after the chosen draft is durable; other variants remain available. Ordinary recovery rows are removed at that point. A direct Bot submission keeps its durable receipt until outbox acknowledgement so reopening cannot submit it twice, while the resolved banner stays dismissed in the current view. Missing attachment references or malformed saved state remain recoverable in storage and block sending until resolved. Bot workspace drafts retain their separate workspace owner.
+A durable acceptance distinguishes an interrupted turn from an input whose delivery remains uncertain. Reopening after a runner crash can recover an undelivered reservation, show an unconfirmed dispatch or show an interruption after acceptance. Vorkspace never replays these messages automatically.
 
-## Incremental history writes
+Streaming text appears from memory. During continuous output, the runner normally saves the changed portion about once per second. Requests for input and final results trigger a save immediately. Quitting the interface leaves this work in the runner. If the runner or Mac fails, the latest unsaved output can be missing from local history.
 
-Saved history uses ordered block rows so a streaming update can replace its changed tail without loading or rewriting unchanged tool output. Existing JSON histories are converted inside their first successful write transaction; read-only inspection does not convert them. A loaded view retains a compact history index and revision guard. Each active local turn retains its own save baseline independently of view reloads. If a competing edit changes its saved row boundaries or content, the app preserves the interrupted turn in a separate recovery record. The open conversation refreshes from its authoritative history while keeping the composer intact. **Recovered versions** shows the saved alternatives in that conversation and can copy the full text. If SQLite rejects the recovery write, the open app keeps a separate in-memory copy and lets the user retry or copy it.
+A detached local runner owns provider processes and saves accepted work independently of the window. Reopening attaches to active work or reads the saved transcript. A direct Bot message uses the receiving Bot’s ordinary or live-input send path. Failure or uncertainty goes back to the sender.
 
-When a turn's save is refused because its baseline changed, the store appends one line to `diagnostics/history-refusals.jsonl` beside the database. The line names the operation (turn rows or turn metadata), both history versions, both row counts, and the first row that differs: its role, flags, timestamp and length. Neither its text nor a hash of it is written, because a hash of a short message can be matched by guessing. It also lists the conversation's recent history writes, each with its time and the source location of the app code that asked for it. The store keeps those write notes in memory only: 16 per conversation, for at most 64 conversations. The file is owner-only (`0600`) in an owner-only directory. It rotates once to `history-refusals.1.jsonl` past 512 KiB. Failing to record never changes the refusal.
+The app schedules Habits while it is open. Each occurrence uses its own provider conversation. A claim in `habits.json` links to the SQLite submission so the app can recover its outcome. A report is saved once in the Bot’s chat under that occurrence’s identity before the claim is cleared. Recovery never relaunches the occurrence.
 
-The first explicit history write coordinates queue metadata, Bot draft origins, dispatch claims, local-send receipts and deletion tombstones, notes columns and indexes, and automation tables and indexes before publishing scalar revision guards. Their later writes use that prepared schema, so normal app activity cannot invalidate another open conversation through a schema change. The automation service migrates legacy event claims and publishes the migration marker in the same transaction. It also stores the trigger list for definitions saved before automations had one. That conversion first copies the database with `VACUUM INTO` to `backups/<UTC time>-definition-triggers-v1/` in the data directory. The folders are owner-only, and the copy is flushed and must open and pass `PRAGMA quick_check`. If the backup fails, the service does not open and nothing is converted. The rewrite and its `definition-triggers-v1` marker commit in one transaction. Fields the app does not know stay in the saved JSON. A partial index selects pending and running records for recovery, so settled launch prompts stay on disk. Unexpected schema changes suspend the scalar fast path until the next save verifies the complete rich history against the loaded block fingerprints; opening or inspecting a database remains read-only.
+## Maintenance
 
-Changed blocks are merged with their complete durable source before publication, preserving tool fields omitted from the display. History changes, message receipts, queued-message removal, and their revision commit together. A failed transaction leaves both the durable history and the view's committed index unchanged.
+If a turn save conflicts with the recorded transcript, the store preserves the committed history. It records structural details of the refusal in `diagnostics/history-refusals.jsonl`.
 
-## Local submission receipts
+A bounded startup pass collects old, unreferenced composer images. Collection defers when another live owner is using the cache, the scan cannot finish, or the database changes during the check.
 
-Local sends reserve their stable message identity before provider admission. The durable receipt advances before provider input, then records completion or an uncertain outcome. Startup reconciles receipts whose process owner has exited; it never automatically replays a send whose external effects are unknown. An unconfirmed send remains visible for review. Restoring its text to an empty composer requires an explicit action, and dismissing the notice retains its no-replay identity. Session deletion retains receipt tombstones so delayed send work cannot recreate deleted state.
-
-## Local provider selection
-
-The selected provider, model, thread binding, and native handoff preferences commit together in SQLite. A pending switch retains the outgoing thread ID, including an ID learned by the previous worker before selection commits. Selecting that provider again before the handoff starts restores its saved binding. A worker settles only the handoff it prepared, so a later selection retains its own state. Existing native agent settings remain readable from the sidecar until the first successful preference write for that conversation creates its SQLite record.
-
-## Private composer attachments
-
-Pasted images are cached under `composer-attachments/` in the selected data directory. Publication follows exclusive file creation, file flush and directory flush; Unix directories and files use owner-only permissions. Drafts, queued messages, history and receipts retain references to those files.
-
-A cold-start worker may collect old, unreferenced cache files. It scans durable references outside the interactive path, uses a publication grace period and bounded scan, and defers collection when another live process owns the cache or writes invalidate its snapshot. Unknown files, symlinks, incomplete scans and malformed storage preserve files. Opening with `--check-data` neither registers this owner nor starts collection.
+[Plain English guide](eli5/data-storage.md) · [Architecture](architecture.md)

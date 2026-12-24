@@ -4,13 +4,13 @@ use chrono::{DateTime, Datelike, Duration, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 pub(crate) const MAX: usize = 20;
-pub const GRACE_MS: u64 = 2 * 60 * 60 * 1000;
+const GRACE_MS: u64 = 2 * 60 * 60 * 1000;
 pub const TIMEOUT_MS: u64 = 60 * 60 * 1000;
 pub const APPROVAL_WAIT_MS: u64 = 12 * 60 * 60 * 1000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Schedule {
-    #[serde(alias = "kind")]
+    #[serde(rename = "kind")]
     pub schedule_kind: String,
     #[serde(default)]
     pub minute: u32,
@@ -118,12 +118,14 @@ pub struct Habit {
     pub last_run_at: Option<u64>,
     pub last_outcome: Option<String>,
     pub last_error: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_history")]
     pub runs: Vec<Run>,
     #[serde(default)]
     pub run_requested: bool,
     #[serde(default)]
     pub running_since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_session: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_card: Option<String>,
 }
@@ -169,6 +171,7 @@ impl Habit {
             runs: Vec::new(),
             run_requested: false,
             running_since: None,
+            running_session: None,
             from_card: None,
         })
     }
@@ -177,69 +180,169 @@ impl Habit {
             && (self.run_requested
                 || self.enabled && self.next_run_at <= now && now - self.next_run_at <= GRACE_MS)
     }
-    pub fn finish(&mut self, run: Run) -> Result<(), String> {
+    pub fn submission_id(&self, session: i64, at: u64) -> String {
+        format!("habit:{session}:{at}:{}", self.id)
+    }
+
+    pub fn finish(&mut self, run: Run) {
         self.last_run_at = Some(run.at);
         self.last_outcome = Some(run.outcome.clone());
         self.last_error = run.error.clone();
         self.running_since = None;
+        self.running_session = None;
         self.runs.insert(0, run);
         self.runs.truncate(20);
-        Ok(())
     }
 }
 pub fn load(root: &Path, id: &str) -> Result<Vec<Habit>, String> {
-    let file = files::read(root, id, None, "habits.json")?;
+    let file = files::read(root, id, "habits.json")?;
     parse(file.text.as_deref())
 }
 fn parse(text: Option<&str>) -> Result<Vec<Habit>, String> {
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
         return Ok(Vec::new());
     };
-    let values: Vec<serde_json::Value> =
+    // A malformed definition must not silently vanish on the next edit.
+    let habits: Vec<Habit> =
         serde_json::from_str(text).map_err(|e| format!("Cannot read habits: {e}"))?;
-    Ok(values
+    if habits.len() > MAX {
+        return Err(format!("At most {MAX} habits per Bot"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for h in &habits {
+        if !files::valid_id(&h.id) || h.id.len() > 128 || !ids.insert(&h.id) {
+            return Err("Each habit needs a unique ID".into());
+        }
+        if h.name.trim().is_empty() || h.instructions.trim().is_empty() {
+            return Err("A habit needs a name and instructions".into());
+        }
+        h.schedule.validate()?;
+    }
+    Ok(habits)
+}
+
+// Damage to one old report must not disable its schedule or controls.
+fn read_history<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<Run>, D::Error> {
+    let serde_json::Value::Array(items) = serde_json::Value::deserialize(reader)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items
         .into_iter()
-        .filter_map(|mut value| {
-            // The parser accepts each recent run independently. A bad
-            // history item must not make the habit (and its controls) disappear.
-            if let Some(items) = value.get_mut("runs") {
-                let runs: Vec<Run> = items
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|run| serde_json::from_value::<Run>(run.clone()).ok())
-                    .filter(|run| {
-                        ["posted", "quiet", "failed", "interrupted"].contains(&run.outcome.as_str())
-                    })
-                    .take(20)
-                    .collect();
-                *items = serde_json::to_value(runs).ok()?;
-            }
-            serde_json::from_value::<Habit>(value).ok()
+        .filter_map(|item| serde_json::from_value::<Run>(item).ok())
+        .filter(|run| {
+            matches!(
+                run.outcome.as_str(),
+                "posted" | "quiet" | "failed" | "interrupted"
+            )
         })
-        .filter(|h| {
-            !h.id.trim().is_empty()
-                && !h.name.trim().is_empty()
-                && !h.instructions.trim().is_empty()
-                && h.schedule.validate().is_ok()
-        })
-        .take(MAX)
+        .take(20)
         .collect())
 }
+pub struct ScheduleCheck {
+    pub due: bool,
+    pub running: bool,
+    pub next_at: Option<u64>,
+    pub recovered: Vec<(i64, Run)>,
+}
+
+pub fn submission_occurrence(session: i64, key: &str) -> Option<(&str, u64)> {
+    let (owner, tail) = key.strip_prefix("habit:")?.split_once(':')?;
+    let (claimed, habit) = tail.split_once(':')?;
+    let claimed = claimed.parse().ok()?;
+    (owner.parse::<i64>().ok()? == session && habit.len() <= 128 && files::valid_id(habit))
+        .then_some((habit, claimed))
+}
+
+impl ScheduleCheck {
+    fn from(habits: &[Habit], now: u64, recovered: Vec<(i64, Run)>) -> Self {
+        Self {
+            due: habits.iter().any(|habit| habit.due(now)),
+            running: habits.iter().any(|habit| habit.running_since.is_some()),
+            next_at: habits
+                .iter()
+                .filter(|habit| habit.enabled)
+                .map(|habit| habit.next_run_at)
+                .min(),
+            recovered,
+        }
+    }
+}
+
+/// A live receipt keeps its claim. Only an expired schedule or terminal
+/// receipt needs a write. The recovery callback returns None for live work.
+pub fn check_schedule(
+    root: &Path,
+    id: &str,
+    now: u64,
+    recover: impl Fn(&Habit, u64) -> Result<Option<Run>, String>,
+) -> Result<ScheduleCheck, String> {
+    let snapshot = load(root, id)?;
+    let expired = |habit: &Habit| habit.enabled && now.saturating_sub(habit.next_run_at) > GRACE_MS;
+    if !snapshot
+        .iter()
+        .any(|habit| habit.running_since.is_some() || expired(habit))
+    {
+        return Ok(ScheduleCheck::from(&snapshot, now, Vec::new()));
+    }
+    update(root, id, |all| {
+        let mut recovered = Vec::new();
+        for habit in all.iter_mut() {
+            let run = habit
+                .running_since
+                .map(|at| recover(habit, at))
+                .transpose()?
+                .flatten();
+            if let Some(run) = run {
+                if let Some(session) = habit.running_session {
+                    recovered.push((session, run.clone()));
+                }
+                habit.finish(run);
+            }
+            if expired(habit) {
+                habit.next_run_at = habit.schedule.next(now)?;
+            }
+        }
+        Ok(ScheduleCheck::from(all, now, recovered))
+    })
+}
+
+pub fn claim_due(root: &Path, id: &str, now: u64) -> Result<Option<Habit>, String> {
+    update(root, id, |all| {
+        if all.iter().any(|habit| habit.running_since.is_some()) {
+            return Ok(None);
+        }
+        if let Some(habit) = all.iter_mut().find(|habit| habit.due(now)) {
+            habit.running_since = Some(now);
+            let manual = std::mem::take(&mut habit.run_requested);
+            if !manual || habit.next_run_at <= now {
+                habit.next_run_at = habit.schedule.next(now)?;
+            }
+            return Ok(Some(habit.clone()));
+        }
+        Ok(None)
+    })
+}
+
 pub fn update<T>(
     root: &Path,
     id: &str,
     change: impl Fn(&mut Vec<Habit>) -> Result<T, String>,
 ) -> Result<T, String> {
     for _ in 0..5 {
-        let file = files::read(root, id, None, "habits.json")?;
+        let file = files::read(root, id, "habits.json")?;
         let mut habits = parse(file.text.as_deref())?;
         let result = change(&mut habits)?;
         if habits.len() > MAX {
-            return Err("At most 20 habits per Bot".into());
+            return Err(format!("At most {MAX} habits per Bot"));
+        }
+        if file.text.is_none() && habits.is_empty() {
+            return Ok(result);
         }
         let text = serde_json::to_string_pretty(&habits).map_err(|e| e.to_string())? + "\n";
-        match files::save(root, id, None, "habits.json", &text, Some(&file.hash)) {
+        if file.text.as_ref() == Some(&text) {
+            return Ok(result);
+        }
+        match files::save(root, id, "habits.json", &text, Some(&file.hash)) {
             Ok(_) => return Ok(result),
             Err(e) if e == files::CONFLICT => continue,
             Err(e) => return Err(e),
@@ -265,9 +368,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn idle_habit_checks_do_not_create_or_replace_files() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let id = "idle";
+        let folder = root.path().join(id);
+        let recover = |_: &Habit, _| unreachable!("there is no claimed habit");
+        let check = check_schedule(root.path(), id, 1_792_411_200_000, recover).unwrap();
+        assert!(!check.due);
+        assert!(check.next_at.is_none());
+        assert!(
+            !folder.exists(),
+            "reading an empty schedule must not create Bot data"
+        );
+
+        let habit = Habit::new(
+            "Digest".into(),
+            "Read".into(),
+            Schedule::default(),
+            1_792_411_200_000,
+        )
+        .unwrap();
+        update(root.path(), id, |all| {
+            all.push(habit.clone());
+            Ok(())
+        })
+        .unwrap();
+        let saved = folder.join("habits.json");
+        let before = std::fs::File::open(&saved).unwrap();
+        let check = check_schedule(root.path(), id, 1_792_411_200_000, recover).unwrap();
+        assert!(!check.due);
+        assert_eq!(check.next_at, Some(habit.next_run_at));
+        assert_eq!(
+            saved.metadata().unwrap().ino(),
+            before.metadata().unwrap().ino()
+        );
+        let claimed = claim_due(root.path(), id, habit.next_run_at)
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.id, habit.id);
+        assert_eq!(
+            load(root.path(), id).unwrap()[0].running_since,
+            Some(habit.next_run_at)
+        );
+    }
+
+    #[test]
     fn saved_habit_optional_timestamps_and_partial_history_remain_editable() {
         let text = r#"[{"id":"desktop","name":"Digest","instructions":"Check the news",
-            "schedule":{"scheduleKind":"daily"},"fromCard":"suggestion-1",
+            "schedule":{"kind":"daily"},"fromCard":"suggestion-1",
             "runs":[{"at":100,"outcome":"posted","report":"**News**"},
                     {"at":"bad","outcome":"failed"},
                     {"at":80,"outcome":"quiet"}]}]"#;
@@ -287,7 +436,7 @@ mod tests {
     #[test]
     fn malformed_history_does_not_hide_an_otherwise_valid_habit() {
         let text = r#"[{"id":"desktop","name":"Digest","instructions":"Check updates",
-            "schedule":{"scheduleKind":"hourly","minute":15},"runs":null}]"#;
+            "schedule":{"kind":"hourly","minute":15},"runs":null}]"#;
         let habits = parse(Some(text)).unwrap();
         assert_eq!(habits.len(), 1);
         assert!(habits[0].runs.is_empty());

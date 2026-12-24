@@ -1,10 +1,7 @@
 //! A manual compaction is a local provider operation without a user turn.
 use super::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
-use vorkspace_core::store::NativeHistoryRequest;
 use vorkspace_core::{
-    agent::TurnInfo,
     context::Usage,
     tool::{ToolCall, ToolState},
 };
@@ -12,38 +9,66 @@ use vorkspace_core::{
 pub const ATTEMPT_PREFIX: &str = "manual-compaction-";
 
 pub struct Started {
-    pub rows: Vec<Row>,
-    pub turns: HashMap<usize, TurnInfo>,
+    pub at: usize,
+    pub row: Row,
 }
 
 pub struct Finished {
     pub result: Result<(), String>,
-    pub row: Option<(usize, Row)>,
+    committed_range: Option<(i64, i64)>,
+    transcript: TranscriptPatch,
+    binding: ProviderBinding,
     pub context: Option<Usage>,
     pub commands: Option<Vec<provider::NativeCommand>>,
 }
 
 pub(super) fn run(
-    summary: Session,
-    settings: Settings,
+    input: TurnInput,
     store: Database,
     cancel: Arc<AtomicBool>,
-    started: impl FnOnce(Started),
-) -> Finished {
-    run_using(
-        summary,
-        settings,
+    updates: async_channel::Sender<Update>,
+    resolve: impl FnOnce(Kind) -> Option<PathBuf>,
+) {
+    let origin = input.message_id.clone();
+    let finished = run_using(
+        input,
         store,
         cancel,
-        started,
-        provider::resolve,
+        |started| {
+            let _ = updates.send_blocking(Update {
+                transcript: TranscriptPatch::tail(started.at, vec![started.row]),
+                status: "Compacting context…".into(),
+                ..Default::default()
+            });
+        },
+        resolve,
         |request, cancel, emit| provider::compact(request, cancel, emit),
-    )
+    );
+    let (outcome, status) = match finished.result {
+        Ok(()) => {
+            let _ = updates.send_blocking(Update {
+                transition: TurnTransition::MessageAccepted(origin),
+                ..Default::default()
+            });
+            (TurnOutcome::Completed, "Ready".to_owned())
+        }
+        Err(error) if error == "Stopped" => (TurnOutcome::Cancelled, "Ready".to_owned()),
+        Err(error) => (TurnOutcome::Failed, error),
+    };
+    let _ = updates.send_blocking(Update {
+        transition: TurnTransition::settled(outcome),
+        transcript: finished.transcript,
+        binding: finished.binding,
+        context: finished.context,
+        commands: finished.commands,
+        committed_range: finished.committed_range,
+        status,
+        ..Default::default()
+    });
 }
 
 pub(super) fn run_using(
-    summary: Session,
-    mut settings: Settings,
+    input: TurnInput,
     store: Database,
     cancel: Arc<AtomicBool>,
     started: impl FnOnce(Started),
@@ -51,87 +76,88 @@ pub(super) fn run_using(
     compact: impl FnOnce(
         Request,
         Arc<AtomicBool>,
-        &mut dyn FnMut(Vec<Event>) -> Result<(), String>,
+        &mut dyn FnMut(provider::SessionStep<'_>) -> Result<(), String>,
     ) -> Result<(), String>,
 ) -> Finished {
+    let TurnInput {
+        summary,
+        settings,
+        message_id,
+        ..
+    } = input;
     let id = summary.id;
-    let account = settings.account.id.clone();
-    let cwd = settings
-        .worktree_cwd
-        .clone()
-        .unwrap_or_else(|| summary.cwd.clone());
     let attempt = format!("{ATTEMPT_PREFIX}{}", vorkspace_core::bot::new_id());
     let mut tool = ToolCall::new(&attempt, "contextCompaction");
-    let mut submissions = submissions::Submissions::new(store.clone(), id);
+    let mut submissions = submissions::Submissions::new(store.clone(), &summary, &settings);
     let mut saved = None;
     let mut context = Usage::default();
     let mut commands = None;
+    let mut binding = ProviderBinding::Unchanged;
+    let mut missing = false;
     let result = (|| {
-        let (kind, thread, history) = prepare(&summary, &mut settings, &store, &cancel, &account)?;
+        let (kind, thread) = prepare(&summary)?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        submissions.reserve_compaction(&attempt, history.as_ref())?;
+        submissions.reserve_compaction(&attempt, &message_id)?;
         let history = {
-            let mut owner = locked(&store)?;
-            if !owner.compaction_binding_current(&summary, &account, &cwd)?
-                || vorkspace_core::worktree_management::is_being_removed(&cwd)
-            {
+            let owner = locked(&store)?;
+            if !owner.provider_source_current(&submissions.source)? {
                 return Err(
                     "The conversation changed before compaction. Retry with its current settings."
                         .into(),
                 );
             }
-            let (mut history, mut writer) = owner.load_turn_history(id)?;
-            let turns = owner.agent_settings(id)?.unwrap_or_default().turns;
+            let mut writer = owner.start_turn_history(id)?;
             context = owner.context_usage(id)?.unwrap_or_default();
-            let at = history.rows.len();
+            let at = writer.offset;
             let row = Row {
                 role: "tool".into(),
                 text: serde_json::to_string(&tool).map_err(|error| error.to_string())?,
                 first: true,
                 sent_at: Some(vorkspace_core::time::now_ms()),
             };
-            if !owner.write_turn_rows(id, at, std::slice::from_ref(&row), None, writer.as_mut())? {
-                return Err("The saved conversation changed before compaction.".into());
-            }
-            history.rows.push(row.clone());
-            saved = Some((at, row, writer));
-            Started {
-                rows: history.rows,
-                turns,
-            }
+            owner.write_turn_rows(id, 0, std::slice::from_ref(&row), None, &mut writer)?;
+            saved = Some((at, row.clone(), writer));
+            Started { at, row }
         };
         started(history);
         let binary = resolve(kind).ok_or_else(|| format!("{} CLI not found.", kind.label()))?;
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        if !locked(&store)?.compaction_binding_current(&summary, &account, &cwd)?
-            || vorkspace_core::worktree_management::is_being_removed(&cwd)
-        {
-            return Err(
-                "The conversation changed before compaction. Retry with its current settings."
-                    .into(),
-            );
-        }
-        submissions.dispatch_initial(None)?;
         let request = Request {
             kind,
             binary,
-            cwd: PathBuf::from(&cwd),
+            cwd: PathBuf::from(&summary.cwd),
             prompt: String::new(),
             provider_id: Some(thread.into()),
             model: settings.model.clone(),
             settings,
         };
         vorkspace_core::process::owned_turn(id, &cancel, || {
-            compact(request, cancel.clone(), &mut |events| {
+            compact(request, cancel.clone(), &mut |step| {
+                let events = match step {
+                    provider::SessionStep::Claim => return submissions.claim(),
+                    provider::SessionStep::Written => {
+                        submissions.mark_dispatched();
+                        return Ok(());
+                    }
+                    provider::SessionStep::Rejected => {
+                        submissions.rejected();
+                        return Ok(());
+                    }
+                    provider::SessionStep::Events(events) => events,
+                    provider::SessionStep::MissingSession => {
+                        submissions.rejected();
+                        missing = true;
+                        return Ok(());
+                    }
+                    _ => return Ok(()),
+                };
                 for event in events {
                     match event {
-                        Event::SessionId(id)
-                            if matches!(kind, Kind::Codex | Kind::Claude) && id != thread =>
-                        {
+                        Event::SessionId(id) if id != thread => {
                             return Err("The provider changed sessions during compaction.".into());
                         }
                         Event::Context { used, window } => context.merge(used, window),
@@ -143,8 +169,9 @@ pub(super) fn run_using(
             })
         })
     })();
-    let mut row = None;
+    let mut transcript = TranscriptPatch::Unchanged;
     let mut context_saved = false;
+    let mut committed_range = None;
     let save = (|| {
         let Some((at, mut current_row, mut writer)) = saved else {
             return Ok(());
@@ -158,44 +185,49 @@ pub(super) fn run_using(
         };
         tool.output = result.as_ref().err().cloned().unwrap_or_default();
         current_row.text = serde_json::to_string(&tool).map_err(|error| error.to_string())?;
-        let mut owner = locked(&store)?;
-        if !owner.write_turn_rows(
-            id,
-            at,
-            std::slice::from_ref(&current_row),
-            None,
-            writer.as_mut(),
-        )? {
-            return Err("The saved conversation changed during compaction.".into());
-        }
-        row = Some((at, current_row));
+        let owner = locked(&store)?;
+        owner.begin_settlement()?;
+        let mut rows = vec![current_row];
+        let write = if missing {
+            owner
+                .end_missing_session(&submissions.source, &mut rows, &mut writer)
+                .map(|changed| {
+                    if changed {
+                        binding = ProviderBinding::Set(None);
+                    }
+                })
+        } else {
+            owner.write_turn_rows(id, 0, &rows, None, &mut writer)
+        };
+        transcript = TranscriptPatch::tail(at, rows);
+        write?;
+        committed_range = writer.committed_range();
         if result.is_ok() {
-            context_saved =
-                owner.save_compaction_context_usage(&summary, &account, &cwd, &context)?;
+            context_saved = owner.save_context_usage_if_owner(&submissions.source, &context)?;
             if !context_saved {
                 return Err("The conversation changed during compaction.".into());
             }
         }
         Ok(())
     })();
-    let confirmed = result.is_ok() && row.is_some();
+    let confirmed = result.is_ok() && !matches!(transcript, TranscriptPatch::Unchanged);
     let result = combine(result, save);
     let receipt = submissions.finish(&result, confirmed);
     Finished {
         result: combine(result, receipt),
-        row,
-        context: context_saved.then_some(context),
+        committed_range,
+        transcript,
+        context: if binding == ProviderBinding::Set(None) {
+            Some(Usage::default())
+        } else {
+            context_saved.then_some(context)
+        },
+        binding,
         commands: commands.filter(|_| context_saved),
     }
 }
 
-fn prepare<'a>(
-    summary: &'a Session,
-    settings: &mut Settings,
-    store: &Database,
-    cancel: &Arc<AtomicBool>,
-    account: &str,
-) -> Result<(Kind, &'a str, Option<NativeHistoryRequest>), String> {
+fn prepare(summary: &Session) -> Result<(Kind, &str), String> {
     let kind = Kind::from_id(&summary.provider);
     if !provider::supports_compact(kind) {
         return Err(format!(
@@ -207,24 +239,7 @@ fn prepare<'a>(
         .provider_id
         .as_deref()
         .ok_or("Send a message before compacting this chat.")?;
-    {
-        let owner = locked(store)?;
-        if let Some(reason) = owner.edit_recovery_reason(summary.id)? {
-            return Err(reason);
-        }
-        if account != vorkspace_core::accounts::DEFAULT {
-            if !owner.provider_accounts()?.exists(kind, account) {
-                return Err(
-                    "This provider account was removed. Choose another account to continue.".into(),
-                );
-            }
-            if settings.account.root.is_none() {
-                settings.account.root = owner.data_dir().map(PathBuf::from);
-            }
-        }
-    }
-    let history = native_history::before_turn(store, summary, settings, cancel)?;
-    Ok((kind, thread, history))
+    Ok((kind, thread))
 }
 
 fn combine(result: Result<(), String>, save: Result<(), String>) -> Result<(), String> {

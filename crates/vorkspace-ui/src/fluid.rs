@@ -1,19 +1,45 @@
-//! The fluidither layer: printed surfaces, spring motion and Obel Mono.
-//!
-//! This module is the one owner of how vorkspace uses fluidither. Hovers stay
-//! flat tints; dither marks surfaces that carry meaning. Dither is drawn
-//! with the workspace theme's content ink, so it follows every theme, light and
-//! dark, and the user's accent stays the only color. The cells come from the
-//! GPUI fork's `dither` background: one quad per fill, clipped by its rounded
-//! corners, with the same 4×4 Bayer ranks fluidither uses on the web.
+//! Vorkspace's printed surfaces, typography and motion.
 use crate::theme::{black, content};
-use gpui::{App, Background, Global};
+use vorkui::{App, Background, Global};
 
-pub use fluidither::generated::{GLIDE, QUICK};
-pub use fluidither::spring::{LONGEST_STEP, Spring};
+const CELL: f32 = 2.;
+pub(crate) const LONGEST_STEP: f64 = 1. / 30.;
+pub(crate) const GLIDE: f64 = 38.;
 
-/// Pattern cells, in logical points. fluidither's own fine cell.
-pub(crate) const CELL: f32 = fluidither::generated::DITHER_HOVER_CELL;
+pub(crate) struct Spring {
+    pub position: f64,
+    pub target: f64,
+    velocity: f64,
+    rate: f64,
+}
+impl Spring {
+    pub fn new(rate: f64, position: f64) -> Self {
+        Self {
+            position,
+            target: position,
+            velocity: 0.,
+            rate,
+        }
+    }
+    pub fn landed(&self) -> bool {
+        (self.position - self.target).abs() < 0.01 && self.velocity.abs() < 0.1
+    }
+    // Closed-form critically damped motion. Reversing mid-flight preserves velocity.
+    pub fn step(&mut self, dt: f64) -> bool {
+        let offset = self.position - self.target;
+        let decay = (-self.rate * dt).exp();
+        let change = (self.velocity + self.rate * offset) * dt;
+        self.position = self.target + (offset + change) * decay;
+        self.velocity = (self.velocity - self.rate * change) * decay;
+        if self.landed() {
+            self.position = self.target;
+            self.velocity = 0.;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// A hover wash: a flat tint of content ink. Hover stays quiet and solid; the
 /// printed look belongs to surfaces that carry meaning (tracks, charts, empty
@@ -24,13 +50,8 @@ pub fn hover(weight: f32) -> Background {
 
 /// A hover wash in a color of its own (danger red, the accent, ink on a
 /// colored fill). Flat, like `hover`.
-pub fn wash(tint: gpui::Hsla) -> Background {
+pub fn wash(tint: vorkui::Hsla) -> Background {
     tint.into()
-}
-
-/// A press: the hover tint, half again as strong.
-pub fn pressed(weight: f32) -> Background {
-    content((weight * 1.5).min(1.)).into()
 }
 
 /// The empty part of a slider, meter or progress track: a dotted rule. A
@@ -38,52 +59,52 @@ pub fn pressed(weight: f32) -> Background {
 /// so a thin track prints as evenly spaced dots, never a checkerboard. The
 /// filled part stays solid, so the value reads at a glance.
 pub fn track(weight: f32) -> Background {
-    gpui::dither(content((weight * 4.).min(1.)), 0.25, CELL)
+    vorkui::dither(content((weight * 4.).min(1.)), 0.25, CELL)
 }
 
 /// The unfilled ring of a gauge, drawn as a path: the same dotted quarter
 /// tone in 1pt cells, so a 2pt stroke prints as a ring of dots.
-pub fn ring_track(color: gpui::Hsla) -> Background {
-    let ink = gpui::Hsla {
+pub fn ring_track(color: vorkui::Hsla) -> Background {
+    let ink = vorkui::Hsla {
         a: (color.a * 4.).min(1.),
         ..color
     };
-    gpui::dither(ink, 0.25, 1.)
+    vorkui::dither(ink, 0.25, 1.)
 }
 
 /// Shading under a line in an area chart: solid ink right under the line,
-/// dithering out to nothing at the baseline, as fluidither's area charts do.
-pub fn area(color: gpui::Hsla) -> Background {
-    gpui::vertical_dither(color, 1., 0., CELL)
+/// dithering out to nothing at the baseline, as area charts do.
+pub fn area(color: vorkui::Hsla) -> Background {
+    vorkui::vertical_dither(color, 1., 0., CELL)
 }
 
 /// A bar in a bar chart: full strength at its top, printing down to three
 /// quarter tone at its base. The ramp stops short of half tone, where the
 /// Bayer matrix prints a checkerboard; the base reads as solid ink with holes.
-pub fn bar(color: gpui::Hsla) -> Background {
-    gpui::vertical_dither(color, 1., 0.75, CELL)
+pub fn bar(color: vorkui::Hsla) -> Background {
+    vorkui::vertical_dither(color, 1., 0.75, CELL)
 }
 
 /// The printed ground under an empty state's icon: a quarter-tone dot grid
 /// right beneath it that fades to paper, like a shadow cast on newsprint. It
 /// never passes quarter tone, where the dots would join into a checker.
 pub(crate) fn plate() -> Background {
-    gpui::vertical_dither(content(0.8), 0.25, 0., CELL)
+    vorkui::vertical_dither(content(0.8), 0.25, 0., CELL)
 }
 
 /// An empty state's mark: the icon on clean paper, standing above its
 /// printed ground, so no dots run through the glyph. `side` is the mark's
 /// width; the icon keeps its own size.
-pub fn empty_mark(icon: impl gpui::IntoElement, side: f32) -> gpui::Div {
-    use gpui::{ParentElement, Styled, px};
-    gpui::div()
+pub fn empty_mark(icon: impl vorkui::IntoElement, side: f32) -> vorkui::Div {
+    use vorkui::{ParentElement, Styled, px};
+    vorkui::div()
         .w(px(side))
         .flex()
         .flex_col()
         .items_center()
         .gap(px(4.))
         .child(
-            gpui::div()
+            vorkui::div()
                 .h(px(side * 0.55))
                 .flex()
                 .items_center()
@@ -91,7 +112,7 @@ pub fn empty_mark(icon: impl gpui::IntoElement, side: f32) -> gpui::Div {
                 .child(icon),
         )
         .child(
-            gpui::div()
+            vorkui::div()
                 .w_full()
                 .h(px(side * 0.5))
                 .rounded(px(3.))
@@ -99,19 +120,13 @@ pub fn empty_mark(icon: impl gpui::IntoElement, side: f32) -> gpui::Div {
         )
 }
 
-/// A dotted wash for drop targets and other "something can land here" hints.
-pub fn hint(weight: f32) -> Background {
-    gpui::dither(content((weight * 6.).min(1.)), 0.25, CELL)
-}
-
-/// `hint` in a color of its own, such as the accent for a split's landing
-/// zone. `weight` is the flat wash's alpha.
-pub fn hint_in(color: gpui::Hsla, weight: f32) -> Background {
-    let ink = gpui::Hsla {
+/// Dotted color wash for a drop target. The weight is its equivalent flat opacity.
+pub fn hint_in(color: vorkui::Hsla, weight: f32) -> Background {
+    let ink = vorkui::Hsla {
         a: (weight * 6.).min(1.),
         ..color
     };
-    gpui::dither(ink, 0.25, CELL)
+    vorkui::dither(ink, 0.25, CELL)
 }
 
 /// The screen behind a dialog: a flat dim at `weight`. A printed scrim
@@ -121,51 +136,31 @@ pub fn scrim(weight: f32) -> Background {
     black(weight).into()
 }
 
-/// A still, printed field for an empty page's header: fluidither's aurora
-/// field in strong content ink, in large cells. It is drawn once into a
-/// texture and costs nothing until its size or theme changes.
-const FIELD_KIND: fluidither::fields::Field = fluidither::fields::Field::Aurora;
-
-pub fn field(id: impl Into<gpui::ElementId>) -> impl gpui::IntoElement {
-    Field(id.into())
+/// A timeless field of scattered ink behind the empty page heading.
+pub fn field(id: impl Into<vorkui::ElementId>) -> impl vorkui::IntoElement {
+    use vorkui::Styled;
+    vorkui::div()
+        .id(id)
+        .size_full()
+        .bg(Background::Field {
+            ink: content(0.3),
+            pitch: 2.,
+        })
+        .rounded(vorkui::px(crate::radius::SURFACE))
 }
 
-/// Installs fluidither's theme on first render, so a view drawn without the
-/// app's startup (a test, a detached window) still finds it.
-#[derive(gpui::IntoElement)]
-struct Field(gpui::ElementId);
-
-impl gpui::RenderOnce for Field {
-    fn render(self, _: &mut gpui::Window, cx: &mut App) -> impl gpui::IntoElement {
-        use gpui::Styled;
-        init(cx);
-        fluidither::DitherGradient::field(self.0, FIELD_KIND)
-            // Blue noise scatters its dots like grain: Bayer's mid-tones form
-            // a checkerboard, and halftone crosses read as blocks at this size.
-            .matrix(fluidither::dither::Matrix::BlueNoise)
-            // Still: an empty page is not a reason to draw frames.
-            .speed(0.)
-            .ink(gpui::Rgba::from(content(0.3)))
-            .cell(2.)
-            .corner_radius(crate::radius::SURFACE)
-            .w_full()
-            .h_full()
-    }
-}
-
-/// A keyboard shortcut as a chip: Obel Mono on a soft pill, as fluidither's
-/// `Kbd`, in the workspace theme's ink. Obel Mono has no macOS key symbols
+/// A keyboard shortcut on a tinted pill. Obel Mono has no macOS key symbols
 /// (⌘ ⇧ ⌥ ⌫ …), whose fallback prints at a fraction of the size, so a chip
 /// carrying one uses the system font, which draws them at text size.
-pub fn kbd(keys: impl Into<gpui::SharedString>) -> gpui::Div {
-    use gpui::{ParentElement, Styled, px};
+pub fn kbd(keys: impl Into<vorkui::SharedString>) -> vorkui::Div {
+    use vorkui::{ParentElement, Styled, px};
     let keys = keys.into();
     let font = if keys.is_ascii() {
         MONO
     } else {
         crate::fonts::UI
     };
-    gpui::div()
+    vorkui::div()
         .flex_none()
         .min_w(px(20.))
         .flex()
@@ -180,19 +175,20 @@ pub fn kbd(keys: impl Into<gpui::SharedString>) -> gpui::Div {
         .child(keys)
 }
 
-/// How lit the point at `x` (0 to 1 across a line of text) is by the working
-/// shimmer at `seconds`, from 0 at rest to 1 at the band's centre: the sweep
-/// of fluidither's shimmer, applied smoothly per glyph. Glyphs are too few
-/// samples to dither, so the band is drawn as a gradient of ink instead.
-pub fn shimmer_sweep(x: f32, seconds: f32) -> f32 {
-    fluidither::dither::shimmer_sweep(f64::from(x), f64::from(seconds)) as f32
+/// The working label's brightness at x, with the band centred in line coordinates.
+pub fn shimmer_sweep(x: f32, center: f32) -> f32 {
+    let distance = ((x - center) / 0.32).abs();
+    if distance >= 1. {
+        return 0.;
+    }
+    0.5 + 0.5 * (distance * std::f32::consts::PI).cos()
 }
 
 /// Keyboard hints for a picker or field: each key as a `kbd` chip beside
 /// what it does, in one quiet row.
-pub fn key_hints(hints: &[(&'static str, &'static str)]) -> gpui::Div {
-    use gpui::{ParentElement, Styled, px};
-    gpui::div()
+pub fn key_hints(hints: &[(&'static str, &'static str)]) -> vorkui::Div {
+    use vorkui::{ParentElement, Styled, px};
+    vorkui::div()
         .flex()
         .flex_wrap()
         .items_center()
@@ -200,7 +196,7 @@ pub fn key_hints(hints: &[(&'static str, &'static str)]) -> gpui::Div {
         .text_size(px(11.))
         .text_color(content(0.4))
         .children(hints.iter().map(|&(keys, what)| {
-            gpui::div()
+            vorkui::div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -209,35 +205,11 @@ pub fn key_hints(hints: &[(&'static str, &'static str)]) -> gpui::Div {
         }))
 }
 
-/// A notice's tone at its leading edge, as fluidither's `Banner`: a solid
-/// 3pt bar with a printed column of dots behind it. It is one quad, the bar
-/// its left border and the dots its fill, so it follows the card's rounded
-/// corners (`radius`, the card's own) instead of poking out of them; GPUI
-/// clips children to a rectangle. Place it as the first child of a
-/// `relative` card and pad the content past `STRIP_WIDTH`.
-pub fn strip(tone: gpui::Hsla, radius: f32) -> gpui::Div {
-    use gpui::{Styled, px};
-    let ink = gpui::Hsla {
-        a: tone.a * 0.6,
-        ..tone
-    };
-    gpui::div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .w(px(STRIP_WIDTH))
-        .rounded_l(px(radius))
-        .border_l(px(3.))
-        .border_color(tone)
-        .bg(gpui::dither(ink, 0.25, CELL))
-}
-
-/// A short status label, as fluidither's `Badge`: a square cell carries the
+/// A short status label, as `Badge`: a square cell carries the
 /// tone so the label itself stays at full contrast.
-pub fn badge(label: impl Into<gpui::SharedString>, tone: gpui::Hsla) -> gpui::Div {
-    use gpui::{ParentElement, Styled, px};
-    gpui::div()
+pub fn badge(label: impl Into<vorkui::SharedString>, tone: vorkui::Hsla) -> vorkui::Div {
+    use vorkui::{ParentElement, Styled, px};
+    vorkui::div()
         .flex()
         .flex_none()
         .items_center()
@@ -249,8 +221,8 @@ pub fn badge(label: impl Into<gpui::SharedString>, tone: gpui::Hsla) -> gpui::Di
         .text_color(content(0.9))
         .text_size(px(11.))
         .line_height(px(14.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .child(gpui::div().flex_none().size(px(6.)).bg(tone))
+        .font_weight(vorkui::FontWeight::MEDIUM)
+        .child(vorkui::div().flex_none().size(px(6.)).bg(tone))
         .child(label.into())
 }
 
@@ -263,24 +235,24 @@ pub enum Step {
     Skipped,
 }
 
-/// A step's mark, as fluidither's `Steps`: an 8pt square, solid when done,
+/// A step's mark, as `Steps`: an 8pt square, solid when done,
 /// outlined with printed dots while active, an empty outline while waiting,
 /// and a dash when skipped. Centered in a `slot`-point square so it lines up
 /// with icons of that size.
-pub fn step_mark(step: Step, color: gpui::Hsla, slot: f32) -> gpui::Div {
-    use gpui::{ParentElement, Styled, px};
-    let mark = gpui::div().flex_none();
+pub fn step_mark(step: Step, color: vorkui::Hsla, slot: f32) -> vorkui::Div {
+    use vorkui::{ParentElement, Styled, px};
+    let mark = vorkui::div().flex_none();
     let mark = match step {
         Step::Done => mark.size(px(8.)).bg(color),
         Step::Active => mark
             .size(px(8.))
             .border_1()
             .border_color(color)
-            .bg(gpui::dither(color, 0.25, 1.)),
+            .bg(vorkui::dither(color, 0.25, 1.)),
         Step::Waiting => mark.size(px(8.)).border_1().border_color(color),
         Step::Skipped => mark.w(px(8.)).h(px(1.5)).bg(color),
     };
-    gpui::div()
+    vorkui::div()
         .flex_none()
         .size(px(slot))
         .flex()
@@ -291,7 +263,7 @@ pub fn step_mark(step: Step, color: gpui::Hsla, slot: f32) -> gpui::Div {
 
 /// Whether a table cell reads as a number (`42`, `-3.5`, `1,204`, `85%`,
 /// `$12`), so it can be set in Obel Mono with tabular digits, as
-/// fluidither's tables set their numeric columns.
+/// tables set their numeric columns.
 pub fn is_numeric(text: &str) -> bool {
     let text = text.trim();
     let text = text
@@ -306,12 +278,11 @@ pub fn is_numeric(text: &str) -> bool {
             .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '_'))
 }
 
-/// A slider's thumb, as fluidither's: an upright rounded bar rather than a
-/// dot, `THUMB_WIDTH` wide and `THUMB_HEIGHT` tall. Position it absolutely,
+/// An upright slider thumb. Position it absolutely,
 /// centred on the value and on the track.
-pub fn thumb(color: gpui::Hsla) -> gpui::Div {
-    use gpui::{Styled, px};
-    gpui::div()
+pub fn thumb(color: vorkui::Hsla) -> vorkui::Div {
+    use vorkui::{Styled, px};
+    vorkui::div()
         .absolute()
         .w(px(THUMB_WIDTH))
         .h(px(THUMB_HEIGHT))
@@ -322,16 +293,16 @@ pub fn thumb(color: gpui::Hsla) -> gpui::Div {
 /// A compact slider's rail, track, fill and thumb, for a `relative` row
 /// 14pt tall that centres its children: the dotted track, solid ink up to
 /// `fraction`, and the upright thumb, kept inside the rail at both ends.
-pub fn slider_parts(fraction: f32) -> [gpui::Div; 3] {
-    use gpui::{Styled, px, relative};
+pub fn slider_parts(fraction: f32) -> [vorkui::Div; 3] {
+    use vorkui::{Styled, px, relative};
     let fraction = fraction.clamp(0., 1.);
     [
-        gpui::div()
+        vorkui::div()
             .w_full()
             .h(px(4.))
             .rounded_full()
             .bg(track(0.15)),
-        gpui::div()
+        vorkui::div()
             .absolute()
             .left_0()
             .top(px(5.))
@@ -351,40 +322,40 @@ pub(crate) const THUMB_HEIGHT: f32 = 16.;
 
 /// A switch's knob: white, as a knob reads on the solid accent and on the
 /// flat off track; black only on an accent pale enough to lose it.
-pub fn knob(on: bool) -> gpui::Hsla {
+pub fn knob(on: bool) -> vorkui::Hsla {
     if on && crate::theme::accent_color().l > 0.8 {
         black(1.)
     } else {
-        gpui::white()
+        vorkui::white()
     }
 }
 
-/// A switch track's corners: a rounded square, as fluidither's Switch, so the
+/// A switch track's corners: a rounded square, as Switch, so the
 /// square knob sits in a shape of its own kind rather than inside a pill.
 pub const SWITCH_RADIUS: f32 = 5.;
 
 /// A switch's off track: a flat tint, so the knob sits on a calm field
 /// instead of a checker of printed cells.
-pub fn switch_off() -> gpui::Hsla {
+pub fn switch_off() -> vorkui::Hsla {
     content(0.16)
 }
 
 /// Text and icons on a solid ink fill (a primary button, the submit): the
 /// pane's paper, opaque, so it inverts with the theme.
-pub fn on_ink() -> gpui::Hsla {
+pub fn on_ink() -> vorkui::Hsla {
     let mut paper = crate::theme::pane_fill();
     paper.a = 1.;
     paper
 }
 
-/// A tooltip's fill, as fluidither's tips: solid ink, the theme inverted.
+/// A tooltip's fill, as tips: solid ink, the theme inverted.
 /// Opaque, so the text a tip covers never shows through it: 92% of the way
 /// from the pane's paper to the ink.
-pub fn tip_fill() -> gpui::Hsla {
+pub fn tip_fill() -> vorkui::Hsla {
     let ink = content(1.);
     let mut paper = crate::theme::pane_fill();
     paper.a = 1.;
-    gpui::Hsla {
+    vorkui::Hsla {
         h: ink.h,
         s: ink.s,
         l: paper.l + (ink.l - paper.l) * 0.92,
@@ -394,19 +365,19 @@ pub fn tip_fill() -> gpui::Hsla {
 
 /// Text on a tip: the pane's own color, so it reads as paper on ink in every
 /// theme. `alpha` dims secondary lines.
-pub fn tip_text(alpha: f32) -> gpui::Hsla {
+pub fn tip_text(alpha: f32) -> vorkui::Hsla {
     let mut paper = crate::theme::pane_fill();
     paper.a = 1.;
-    gpui::Hsla { a: alpha, ..paper }
+    vorkui::Hsla { a: alpha, ..paper }
 }
 
 /// A tip's corners: a pill for one line, a soft card when it wraps.
 pub const TIP_RADIUS: f32 = 14.;
 
 /// A short tooltip: paper text on a solid ink pill.
-pub fn tip() -> gpui::Div {
-    use gpui::{Styled, px};
-    gpui::div()
+pub fn tip() -> vorkui::Div {
+    use vorkui::{Styled, px};
+    vorkui::div()
         .px(px(9.))
         .py(px(4.))
         .rounded(px(TIP_RADIUS))
@@ -416,21 +387,18 @@ pub fn tip() -> gpui::Div {
         .line_height(px(16.))
 }
 
-/// How far `strip` reaches into a card; content starts past it.
-pub const STRIP_WIDTH: f32 = 16.;
-
 /// A horizontal rule printed as a line of dots, for Markdown's `---`.
-pub fn rule() -> gpui::Div {
-    use gpui::{Styled, px};
-    gpui::div()
+pub fn rule() -> vorkui::Div {
+    use vorkui::{Styled, px};
+    vorkui::div()
         .w_full()
         .h(px(2.))
-        .bg(gpui::dither(content(0.7), 0.25, 1.))
+        .bg(vorkui::dither(content(0.7), 0.25, 1.))
 }
 
 /// Code, keyboard hints and numeric readouts. Prose and controls stay on the
-/// system font; the terminal and editor keep the user's fixed font.
-pub(crate) const MONO: &str = fluidither::generated::FONT_MONO;
+/// system font; the source viewer keeps the fixed font.
+pub(crate) const MONO: &str = crate::fonts::MONO;
 
 struct Loaded;
 impl Global for Loaded {}
@@ -440,21 +408,48 @@ pub fn init(cx: &mut App) {
     if cx.has_global::<Loaded>() {
         return;
     }
-    fluidither::load_fonts(cx);
-    // fluidither's components read its theme global. Vorkspace passes its own
-    // ink to every one it draws and keeps Tab focus to itself, so only the
-    // global is installed, not `fluidither::init`'s key bindings.
-    cx.set_global(fluidither::Theme {
-        mode: if crate::theme::is_light() {
-            fluidither::Mode::Light
-        } else {
-            fluidither::Mode::Dark
-        },
-        mono_font: MONO.into(),
-        reduced_motion: false,
-        keyboard_input: false,
-        modal: None,
-    });
+    use vorkui::{FontStyle::*, FontWeight};
+    for (weight, style, bytes) in [
+        (
+            FontWeight::NORMAL,
+            Normal,
+            &include_bytes!("../fonts/obel-mono/ObelMono-Regular.otf")[..],
+        ),
+        (
+            FontWeight::MEDIUM,
+            Normal,
+            include_bytes!("../fonts/obel-mono/ObelMono-Medium.otf"),
+        ),
+        (
+            FontWeight::SEMIBOLD,
+            Normal,
+            include_bytes!("../fonts/obel-mono/ObelMono-SemiBold.otf"),
+        ),
+        (
+            FontWeight::BOLD,
+            Normal,
+            include_bytes!("../fonts/obel-mono/ObelMono-Bold.otf"),
+        ),
+        (
+            FontWeight::NORMAL,
+            Italic,
+            include_bytes!("../fonts/obel-mono/ObelMono-Italic.otf"),
+        ),
+        (
+            FontWeight::BOLD,
+            Italic,
+            include_bytes!("../fonts/obel-mono/ObelMono-BoldItalic.otf"),
+        ),
+    ] {
+        cx.text_system().register(
+            vorkui::Font {
+                weight,
+                style,
+                ..vorkui::font(MONO)
+            },
+            bytes,
+        );
+    }
     cx.set_global(Loaded);
 }
 

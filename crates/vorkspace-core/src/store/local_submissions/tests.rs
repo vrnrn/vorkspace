@@ -4,12 +4,11 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 fn saved_owner(conn: &Connection) {
-    conn.execute("INSERT INTO sessions(id,cwd,harness,model,runtime_mode,title,created_at,updated_at) VALUES(?1,'/repo','codex','codex:default','supervised','Fixture',0,0)", ["chat/example.中国"]).unwrap();
+    conn.execute("INSERT INTO sessions(id,cwd,harness,title,created_at,updated_at) VALUES(?1,'/repo','codex','Fixture',0,0)", [1]).unwrap();
 }
 
 fn db() -> Store {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
-    ensure_table(&store.conn).unwrap();
     saved_owner(&store.conn);
     store
 }
@@ -17,7 +16,6 @@ fn input(id: &str) -> SubmissionInput {
     SubmissionInput {
         attempt_id: id.into(),
         user_turn_id: id.into(),
-        session_id: "chat/example.中国".into(),
         payload_json: r#"{"cwd":"/repo","text":"hello","attachments":[{"data":"exact"}]}"#.into(),
         user_turn: Some(json!({"id":id,"role":"user","text":"hello"})),
     }
@@ -54,19 +52,22 @@ fn changed_payload_attachments_or_scope_never_reuses_an_id() {
     reserve(&conn.conn, input("same")).unwrap();
     for field in ["payload", "attachments", "session", "turn"] {
         let mut changed = input("same");
+        let mut session = 1;
         match field {
             "payload" => changed.payload_json = r#"{"text":"changed"}"#.into(),
             "attachments" => changed.payload_json = r#"{"attachments":[{"data":"other"}]}"#.into(),
-            "session" => changed.session_id = "another/session".into(),
+            "session" => session = conn.create("codex", "/repo").unwrap().id,
             "turn" => {
                 changed.user_turn_id = "different".into();
                 changed.user_turn = None;
             }
             _ => unreachable!(),
         }
-        assert!(reserve(&conn.conn, changed)
-            .unwrap_err()
-            .contains("different scope or content"));
+        assert!(
+            reserve_checked(&conn.conn, "reserved", session, changed, || Ok(()))
+                .unwrap_err()
+                .contains("different scope or content")
+        );
     }
 }
 
@@ -74,7 +75,6 @@ fn changed_payload_attachments_or_scope_never_reuses_an_id() {
 fn concurrent_connections_reserve_only_one_owner() {
     let path = std::env::temp_dir().join(format!("local-submission-{}.db", uuid::Uuid::new_v4()));
     let first = Store::test(&path).unwrap();
-    ensure_table(&first.conn).unwrap();
     saved_owner(&first.conn);
     drop(first);
     let barrier = Arc::new(Barrier::new(2));
@@ -102,13 +102,12 @@ fn concurrent_connections_reserve_only_one_owner() {
 }
 
 #[test]
-fn reopen_marks_both_crash_boundaries_uncertain_and_preserves_live_owners() {
+fn reopen_allows_retry_before_dispatch_and_preserves_uncertainty_after_it() {
     let path = std::env::temp_dir().join(format!(
         "local-submission-reopen-{}.db",
         uuid::Uuid::new_v4()
     ));
     let conn = Store::test(&path).unwrap();
-    ensure_table(&conn.conn).unwrap();
     saved_owner(&conn.conn);
     for id in ["before", "after", "live-owner", "this-owner"] {
         reserve(&conn.conn, input(id)).unwrap();
@@ -118,11 +117,26 @@ fn reopen_marks_both_crash_boundaries_uncertain_and_preserves_live_owners() {
     conn.conn.execute("UPDATE local_submissions SET owner_instance='another-live-instance' WHERE attempt_id='live-owner'", []).unwrap();
     drop(conn);
     let conn = Store::test(&path).unwrap();
-    ensure_table(&conn.conn).unwrap();
     recover_unresolved(&conn.conn, None).unwrap();
+    let before = get(&conn.conn, "before").unwrap().unwrap();
+    assert_eq!(before.phase, "settled");
+    assert_eq!(before.outcome.as_deref(), Some("failed"));
+    assert_eq!(
+        get(&conn.conn, "after").unwrap().unwrap().phase,
+        "uncertain"
+    );
     for id in ["before", "after"] {
-        assert_eq!(get(&conn.conn, id).unwrap().unwrap().phase, "uncertain");
         assert!(!dispatch(&conn.conn, id).unwrap().claimed);
+        let retry = SubmissionInput {
+            attempt_id: format!("retry-{id}"),
+            ..input(id)
+        };
+        let result = reserve(&conn.conn, retry);
+        if id == "before" {
+            assert!(result.unwrap().created)
+        } else {
+            assert!(result.is_err())
+        }
     }
     for id in ["live-owner", "this-owner"] {
         assert_eq!(get(&conn.conn, id).unwrap().unwrap().phase, "reserved");
@@ -133,14 +147,19 @@ fn reopen_marks_both_crash_boundaries_uncertain_and_preserves_live_owners() {
 
 #[test]
 fn deletion_keeps_identity_tombstones_and_defeats_delayed_new_reservations() {
-    let conn = db();
+    let mut conn = db();
     reserve(&conn.conn, input("old")).unwrap();
-    delete_session(&conn.conn, "chat/example.中国").unwrap();
+    assert!(conn.delete(1).unwrap_err().contains("active turn"));
+    assert!(dispatch(&conn.conn, "old").unwrap().claimed);
+    assert!(conn.delete(1).unwrap_err().contains("active turn"));
+    conn.settle_local_submission("old", "completed", None)
+        .unwrap();
+    conn.delete(1).unwrap();
+    let replacement = conn.create("codex", "/repo").unwrap().id;
+    assert_ne!(replacement, 1);
     assert!(!dispatch(&conn.conn, "old").unwrap().claimed);
     assert!(reserve(&conn.conn, input("delayed")).is_err());
-    let mut moved = input("old");
-    moved.session_id = "other".into();
-    assert!(reserve(&conn.conn, moved).is_err());
+    assert!(reserve_checked(&conn.conn, "reserved", replacement, input("old"), || Ok(())).is_err());
     assert!(get(&conn.conn, "old").unwrap().unwrap().user_turn.is_none());
 }
 
@@ -176,18 +195,18 @@ fn recovery_snapshot_strips_live_bytes_and_rejects_mismatched_identity() {
     assert!(reserve(&conn.conn, bad).is_err());
 }
 #[test]
-fn real_store_uses_original_session_identity_and_reads_do_not_create_tables() {
+fn recovery_keeps_the_submission_in_its_own_session() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sessions.db");
     let mut store = { Store::test(&path) }.unwrap();
     let session = store.create("codex", "/project").unwrap();
     assert!(store.local_submissions(session.id).unwrap().is_empty());
     store.recover_local_submissions().unwrap();
-    assert!(!super::super::sessions::has_table(&store.conn, "local_submissions").unwrap());
+    assert!(store.local_submissions(session.id).unwrap().is_empty());
     let reserved = store
         .reserve_local_submission(session.id, input("durable"))
         .unwrap();
-    let source = store.persisted_session_id(session.id).unwrap();
+    let source = session.id;
     assert_eq!(reserved.receipt.session_id, source);
     assert!(store.dispatch_local_submission("durable").unwrap().claimed);
     store
@@ -223,17 +242,21 @@ fn failed_delete_rolls_back_receipts_and_session_together() {
     store
         .reserve_local_submission(session, input("kept"))
         .unwrap();
+    let mut second = Store::open_vorkspace(&path).unwrap();
+    assert!(second.delete(session).unwrap_err().contains("active turn"));
+    assert!(store.dispatch_local_submission("kept").unwrap().claimed);
+    assert!(second.delete(session).unwrap_err().contains("active turn"));
+    store
+        .settle_local_submission("kept", "failed", None)
+        .unwrap();
     store.conn.execute_batch("CREATE TRIGGER refuse_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'delete denied'); END").unwrap();
     assert!(store.delete(session).unwrap_err().contains("delete denied"));
     drop(store);
     let store = Store::test(&path).unwrap();
     let receipt = &store.local_submissions(session).unwrap()[0];
-    assert_eq!(receipt.phase, "reserved");
+    assert_eq!(receipt.phase, "settled");
+    assert_eq!(receipt.outcome.as_deref(), Some("failed"));
     assert!(receipt.user_turn.is_some());
-    assert!(store.dispatch_local_submission("kept").unwrap().claimed);
-    store
-        .settle_local_submission("kept", "failed", None)
-        .unwrap();
     assert!(store
         .reserve_local_submission(session, input("next"))
         .is_ok());

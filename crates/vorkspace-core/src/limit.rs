@@ -5,7 +5,6 @@ use serde_json::Value;
 #[serde(default)]
 pub struct Limit {
     pub resets_at: Option<i64>,
-    pub resume_at_reset: bool,
 }
 impl Limit {
     pub fn from_error(message: &str) -> Option<Self> {
@@ -25,19 +24,11 @@ impl Limit {
             && info["rateLimitType"] != "overage")
             .then(|| Self {
                 resets_at: timestamp(&info["resetsAt"]),
-                resume_at_reset: false,
             })
-    }
-    pub fn resume_due(&self, now: i64, busy: bool) -> bool {
-        !busy
-            && self.resume_at_reset
-            && self
-                .resets_at
-                .is_some_and(|at| now >= at.saturating_add(30_000))
     }
 }
 
-pub(crate) fn timestamp(value: &Value) -> Option<i64> {
+fn timestamp(value: &Value) -> Option<i64> {
     let numeric = value
         .as_f64()
         .or_else(|| value.as_str()?.parse::<f64>().ok());

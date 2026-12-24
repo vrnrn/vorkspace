@@ -32,7 +32,7 @@ test("Finder launches use normal desktop data by default and honor explicit isol
     await t.test(`${profile}: ${override ?? "default"}`, async () => {
       const output = join(target, profile);
       await mkdir(output, { recursive: true });
-      const executable = join(output, "vorkspace-gpui");
+      const executable = join(output, "vorkspace-desktop");
       await writeFile(executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
       await chmod(executable, 0o755);
       const bundle = join(output, "vorkspace.app/Contents");
@@ -52,10 +52,10 @@ test("Finder launches use normal desktop data by default and honor explicit isol
       await assert.rejects(access(join(bundle, "PlugIns")), { code: "ENOENT" });
       await assert.rejects(access(join(bundle, "Helpers")), { code: "ENOENT" });
       assert.ok(plist.includes(`<key>VorkspaceDataMode</key><string>${mode}</string>`));
-      assert.ok(plist.includes("<key>CFBundleExecutable</key><string>vorkspace-gpui</string>"));
+      assert.ok(plist.includes("<key>CFBundleExecutable</key><string>vorkspace-desktop</string>"));
       assert.doesNotMatch(plist, /NS(Microphone|AudioCapture|SpeechRecognition)UsageDescription/);
       await assert.rejects(access(join(bundle, "MacOS/vorkspace-launcher")));
-      const launched = spawnSync(join(bundle, "MacOS/vorkspace-gpui"), ["--cwd", "a project with spaces"], {
+      const launched = spawnSync(join(bundle, "MacOS/vorkspace-desktop"), ["--cwd", "a project with spaces"], {
         encoding: "utf8",
       });
       assert.ifError(launched.error);

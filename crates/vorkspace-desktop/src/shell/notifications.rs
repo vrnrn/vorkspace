@@ -1,0 +1,732 @@
+//! Delivers window notifications and routes native clicks back to their session.
+use super::*;
+use crate::notifications::{
+    app_update::{self, AppUpdateEvent, InstalledUpdateNotice, WhatsNew, WhatsNewEvent},
+    approvals::{self, ApprovalNotices, SessionInputs},
+    delivery::{self, Permission, Target},
+    errors,
+    file_error::{FileActionError, FileActionErrorEvent},
+    harness_updates::{HarnessUpdates, HarnessUpdatesEvent},
+    platform,
+};
+use crate::settings::ProjectNotifications;
+use std::{collections::BTreeSet, time::Duration};
+
+pub(super) struct State {
+    pub region: AnchorSlot,
+    pub harness: Entity<HarnessUpdates>,
+    pub approvals: Entity<ApprovalNotices>,
+    pub installed: Entity<InstalledUpdateNotice>,
+    pub file_error: Entity<FileActionError>,
+    pub(super) whats_new: Option<(Entity<WhatsNew>, Subscription, FocusHandle)>,
+    html_notice_visible: bool,
+    announcements: approvals::InputAnnouncements,
+    #[cfg(test)]
+    spoken: Vec<String>,
+    responding: HashSet<i64>,
+    pending_input_sessions: BTreeSet<i64>,
+    sequence: u64,
+    badge: usize,
+    sounds_enabled: bool,
+    sounds_enabled_at: u64,
+    mute_expiry: Option<(u64, vorkui::Task<()>)>,
+}
+
+impl State {
+    pub(super) fn new(workspace: &Workspace, cx: &mut Context<Shell>) -> Self {
+        Self {
+            region: AnchorSlot::default(),
+            harness: cx.new_entity(|cx| HarnessUpdates::new(&workspace.preferences, cx)),
+            approvals: cx.new_entity(|_| ApprovalNotices::default()),
+            installed: cx.new_entity(|_| InstalledUpdateNotice::new(None)),
+            file_error: cx.new_entity(|_| FileActionError::new()),
+            whats_new: None,
+            html_notice_visible: false,
+            announcements: Default::default(),
+            #[cfg(test)]
+            spoken: Vec::new(),
+            responding: HashSet::new(),
+            pending_input_sessions: BTreeSet::new(),
+            sequence: 0,
+            badge: 0,
+            sounds_enabled: workspace.preferences.sounds,
+            sounds_enabled_at: 0,
+            mute_expiry: None,
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn refresh_notification_permission(&self, cx: &mut Context<Self>) {
+        if let Some(core) = &self.app_core {
+            core.update(cx, |core, cx| core.refresh_notification_permission(cx));
+        }
+    }
+
+    /// Observe completion independently of whether the window paints a frame.
+    pub(super) fn notification_session_changed(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.notification_input_changed(id, cx);
+        let Some(view) = self.sessions.get(&id) else {
+            return;
+        };
+        let chat = view.read(cx);
+        if chat.responding() {
+            self.notification_state.responding.insert(id);
+            return;
+        }
+        if !self.notification_state.responding.remove(&id)
+            || chat.notification_was_cancelled()
+            || chat.summary.archived
+            || self
+                .bots
+                .as_ref()
+                .is_some_and(|bots| bots.read(cx).is_bot_session(id))
+        {
+            return;
+        }
+        let summary = chat.summary.clone();
+        let body = chat.notification_reply_body(cx);
+        self.announce(format!("{} finished", summary.title));
+        self.deliver_session_notice(
+            &summary,
+            "agentFinished",
+            &body,
+            Some(crate::sound::Cue::Finished),
+            cx,
+        );
+    }
+
+    pub(super) fn release_session_notice(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.notification_state.responding.remove(&id);
+        self.notification_input_changed(id, cx);
+    }
+
+    fn notification_input_changed(&mut self, id: i64, cx: &mut Context<Self>) {
+        let pending = self
+            .notification_chat(id, cx)
+            .is_some_and(|view| view.read(cx).needs_approval());
+        if pending {
+            self.notification_state.pending_input_sessions.insert(id);
+        } else if !self.notification_state.pending_input_sessions.remove(&id) {
+            return;
+        }
+        self.process_notification_inputs(cx);
+    }
+
+    pub(super) fn bind_notices(&mut self, cx: &mut Context<Self>) {
+        self.observations.push(cx.subscribe(
+            &self.notification_state.harness,
+            |this, _, event, cx| {
+                if let HarnessUpdatesEvent::Updated(kind) = event {
+                    for view in this.notification_chats(cx) {
+                        if Kind::from_id(&view.read(cx).summary.provider) == *kind {
+                            view.update(cx, |view, cx| {
+                                view.refresh_models_after_harness_update(cx)
+                            });
+                        }
+                    }
+                    this.sync_settings(cx);
+                }
+                cx.notify();
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &self.notification_state.approvals,
+            |this, _, event, cx| match event {
+                approvals::Action::OpenSession { session_id } => {
+                    if let Ok(id) = session_id.parse() {
+                        this.open_notice_target(Target(id), cx);
+                    }
+                }
+                approvals::Action::Decide {
+                    session_id,
+                    request_id,
+                    decision,
+                } => {
+                    if let Ok(id) = session_id.parse()
+                        && let Some(view) = this.notification_chat(id, cx)
+                    {
+                        view.update(cx, |view, cx| {
+                            view.decide_notification_request(request_id, (**decision).clone(), cx);
+                        });
+                    }
+                    cx.notify();
+                }
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &self.notification_state.installed,
+            |this, _, event, cx| match event {
+                AppUpdateEvent::Open(version) => this.open_whats_new(version.clone(), cx),
+                AppUpdateEvent::Dismiss => {
+                    this.notification_state
+                        .installed
+                        .update(cx, |notice, cx| notice.set_version(None, cx));
+                    this.invalidate_chrome(cx);
+                    cx.notify();
+                }
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &self.notification_state.file_error,
+            |this, _, _: &FileActionErrorEvent, cx| {
+                this.notification_state
+                    .file_error
+                    .update(cx, |notice, cx| notice.set_message(None, cx));
+                cx.notify();
+            },
+        ));
+        if let Some(bots) = self.bots.clone() {
+            self.observations.push(cx.subscribe(
+                &bots,
+                |this, _, event: &crate::bots::NotificationChanged, cx| {
+                    this.notification_input_changed(event.0, cx);
+                    cx.notify()
+                },
+            ));
+            self.observations.push(cx.subscribe(
+                &bots,
+                |this, _, event: &crate::bots::NotificationFinished, cx| {
+                    if !event.was_cancelled && !event.habit && !event.summary.archived {
+                        this.deliver_session_notice(
+                            &event.summary,
+                            "agentFinished",
+                            &event.body,
+                            Some(crate::sound::Cue::Finished),
+                            cx,
+                        );
+                    }
+                },
+            ));
+        }
+        let store = self.store.clone();
+        let work = cx.background_executor().spawn(async move {
+            locked(&store).and_then(|store| app_update::consume_installed_update(&store))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Some(version)) = work.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.notification_state
+                        .installed
+                        .update(cx, |notice, cx| notice.set_version(Some(version), cx));
+                    this.invalidate_chrome(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn start_native_notifications(&mut self, cx: &mut Context<Self>) {
+        crate::notifications::platform::set_dock_badge(0);
+        if let Some(core) = &self.app_core {
+            core.update(cx, |core, cx| core.start_native_notifications(cx));
+        }
+        self.notification_state.badge = 0;
+        self.notification_state.pending_input_sessions = self
+            .notification_chats(cx)
+            .iter()
+            .map(|view| view.read(cx))
+            .filter(|chat| chat.needs_approval())
+            .map(|chat| chat.summary.id)
+            .collect();
+        self.process_notification_inputs(cx);
+    }
+
+    pub(super) fn notification_chats(&self, cx: &App) -> Vec<Entity<Conversation>> {
+        let mut views: Vec<_> = self.sessions.values().cloned().collect();
+        if let Some(bots) = &self.bots {
+            views.extend(bots.read(cx).all_notification_chats(cx));
+        }
+        let mut seen = HashSet::new();
+        views.retain(|view| seen.insert(view.read(cx).summary.id));
+        views.sort_by_key(|view| view.read(cx).summary.id);
+        views
+    }
+
+    fn notification_chat(&self, id: i64, cx: &App) -> Option<Entity<Conversation>> {
+        self.sessions
+            .get(&id)
+            .cloned()
+            .or_else(|| self.bots.as_ref()?.read(cx).notification_entity(id, cx))
+    }
+
+    fn announce(&mut self, message: String) {
+        #[cfg(test)]
+        self.notification_state.spoken.push(message.clone());
+        vorkspace_macos::accessibility::announce(&message);
+    }
+
+    fn announce_input(&mut self, title: &str, label: &str) {
+        self.announce(format!("{title} needs your input: {label}"));
+    }
+
+    /// Advance banners and the Dock badge while an occluded window skips render.
+    fn process_notification_inputs(&mut self, cx: &mut Context<Self>) {
+        let snapshots: Vec<_> = self
+            .notification_state
+            .pending_input_sessions
+            .iter()
+            .filter_map(|&id| self.notification_chat(id, cx))
+            .filter_map(|view| self.input_snapshot(view.read(cx), false, cx))
+            .collect();
+        self.notification_state.approvals.update(cx, |notices, _| {
+            notices.track_pending(&snapshots);
+        });
+        self.publish_pending_inputs(&snapshots, cx);
+    }
+
+    fn input_snapshot(
+        &self,
+        chat: &Conversation,
+        check_visibility: bool,
+        cx: &App,
+    ) -> Option<SessionInputs> {
+        let pending = chat.pending_notification_inputs(cx);
+        if pending.is_empty() {
+            return None;
+        }
+        let id = chat.summary.id;
+        Some(SessionInputs {
+            session_id: id.to_string(),
+            title: chat.display_title().to_owned(),
+            provider: chat.summary.provider.clone(),
+            harness: Kind::display_label(&chat.summary.provider).to_owned(),
+            pending,
+            // An on-screen conversation already shows its request inline.
+            conversation_focused: check_visibility && self.notice_session_visible(id, cx),
+        })
+    }
+
+    fn publish_pending_inputs(&mut self, snapshots: &[SessionInputs], cx: &mut Context<Self>) {
+        let badge = delivery::dock_badge_count(
+            snapshots
+                .iter()
+                .filter_map(|s| Some((s.session_id.parse().ok()?, !s.pending.is_empty()))),
+        );
+        if badge != self.notification_state.badge {
+            self.notification_state.badge = badge;
+            crate::notifications::platform::set_dock_badge(badge);
+        }
+        for (session, input) in self.notification_state.announcements.reconcile(snapshots) {
+            if let Ok(id) = session.session_id.parse()
+                && let Some(view) = self.notification_chat(id, cx)
+            {
+                let summary = view.read(cx).summary.clone();
+                self.announce_input(&summary.title, &input.label);
+                let body = if input.kind == approvals::InputKind::Approval {
+                    format!("Approve: {}", input.label)
+                } else {
+                    input.label
+                };
+                self.deliver_session_notice(
+                    &summary,
+                    "agentInput",
+                    &body,
+                    Some(crate::sound::Cue::Input),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
+        if self.pages.settings.is_some() {
+            return false;
+        }
+        self.workspace.active_tab().is_some_and(|tab| {
+            let layout = self.workspace.layout(tab);
+            let split = layout.is_split();
+            layout.leaves().into_iter().any(|leaf| {
+                // A split can be scrolled or clipped. Only suppress a
+                // toast when the whole pane can show the inline request.
+                if split {
+                    let Some((canvas, viewport)) =
+                        self.panes.bounds.get().zip(self.panes.viewport.get())
+                    else {
+                        return false;
+                    };
+                    let rect = leaf.rect;
+                    let top_left = viewport.origin
+                        + self.panes.scroll.offset()
+                        + vorkui::point(canvas.size.width * rect.x, canvas.size.height * rect.y);
+                    let bottom_right = top_left
+                        + vorkui::point(canvas.size.width * rect.w, canvas.size.height * rect.h);
+                    let tolerance = px(0.5);
+                    if top_left.x < viewport.left() - tolerance
+                        || top_left.y < viewport.top() - tolerance
+                        || bottom_right.x > viewport.right() + tolerance
+                        || bottom_right.y > viewport.bottom() + tolerance
+                    {
+                        return false;
+                    }
+                }
+                let pane = leaf.id;
+                if self.workspace.session_for_pane(pane) == Some(id)
+                    && !self.workspace.file_owners.contains_key(&pane)
+                {
+                    return !self.file_covers_chat(pane, cx);
+                }
+                let Some(crate::workspace::AppPane::Bot(bot)) = self.workspace.app_panes.get(&pane)
+                else {
+                    return false;
+                };
+                self.workspace.preferences.bots
+                    && self.bots.as_ref().is_some_and(|manager| {
+                        manager.read(cx).pane_notification_session(bot, cx) == Some(id)
+                    })
+            })
+        })
+    }
+
+    pub(super) fn sync_notices(&mut self, cx: &mut Context<Self>) {
+        let now = vorkspace_core::time::now_ms();
+        let sounds = self.workspace.preferences.sounds;
+        if self.notification_state.sounds_enabled != sounds {
+            self.notification_state.sounds_enabled = sounds;
+            if sounds {
+                self.notification_state.sounds_enabled_at = now;
+            }
+        }
+        let mut snapshots = Vec::new();
+        let mut directories = HashMap::new();
+        for view in self
+            .notification_state
+            .pending_input_sessions
+            .iter()
+            .filter_map(|&id| self.notification_chat(id, cx))
+        {
+            let chat = view.read(cx);
+            if let Some(snapshot) = self.input_snapshot(chat, self.window.active, cx) {
+                directories.insert(snapshot.session_id.clone(), chat.summary.cwd.clone());
+                snapshots.push(snapshot);
+            }
+        }
+        self.publish_pending_inputs(&snapshots, cx);
+        self.schedule_mute_expiry(now, cx);
+        let prefs = &self.workspace.preferences;
+        self.notification_state.approvals.update(cx, |notices, cx| {
+            notices.sync(
+                &snapshots,
+                |session, at| {
+                    let occurred = at
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis()
+                        .min(u64::MAX as u128) as u64;
+                    directories.get(&session.session_id).is_some_and(|cwd| {
+                        prefs.allows_project_notification(cwd, "agentInput", Some(occurred), now)
+                    })
+                },
+                cx,
+            )
+        });
+    }
+
+    fn schedule_mute_expiry(&mut self, now: u64, cx: &mut Context<Self>) {
+        let expiry =
+            delivery::next_mute_expiry(&self.workspace.preferences.project_notifications, now);
+        if self
+            .notification_state
+            .mute_expiry
+            .as_ref()
+            .map(|(at, _)| *at)
+            == expiry
+        {
+            return;
+        }
+        self.notification_state.mute_expiry = expiry.map(|at| {
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(at - now))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.notification_state.mute_expiry = None;
+                    cx.notify();
+                });
+            });
+            (at, task)
+        });
+    }
+
+    pub(super) fn deliver_session_notice(
+        &mut self,
+        summary: &Session,
+        category: &str,
+        body: &str,
+        cue: Option<crate::sound::Cue>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = vorkspace_core::time::now_ms();
+        let occurred = now;
+        let prefs = &self.workspace.preferences;
+        if !prefs.allows_project_notification(&summary.cwd, category, Some(occurred), now) {
+            return;
+        }
+        let notify = delivery::should_notify(
+            prefs.notifications,
+            self.app_core
+                .as_ref()
+                .map_or(Permission::Unsupported, |core| {
+                    core.read(cx).notification_permission
+                }),
+            self.window.active,
+            self.notice_session_visible(summary.id, cx),
+        );
+        if !notify {
+            if prefs.sounds
+                && occurred >= self.notification_state.sounds_enabled_at
+                && let Some(cue) = cue
+            {
+                crate::sound::play(cue, self.store.clone());
+            }
+            return;
+        }
+        self.notification_state.sequence = self.notification_state.sequence.wrapping_add(1);
+        let body = if body.trim().is_empty() && category == "agentFinished" {
+            format!("{} finished", Kind::display_label(&summary.provider))
+        } else {
+            body.to_owned()
+        };
+        let receiver = platform::show(platform::Notification {
+            tag: Target(summary.id).tag(self.notification_state.sequence),
+            subtitle: summary.title.clone(),
+            body: delivery::clip_body(&body),
+            sound: prefs.sounds,
+        });
+        let directory = summary.cwd.clone();
+        let category = category.to_owned();
+        let work = cx.background_executor().spawn(async move {
+            receiver
+                .recv_timeout(Duration::from_secs(5))
+                .ok()
+                .is_some_and(|result| result.is_ok())
+        });
+        cx.spawn(async move |this, cx| {
+            let accepted = work.await;
+            let _ = this.update(cx, |this, _| {
+                let now = vorkspace_core::time::now_ms();
+                let prefs = &this.workspace.preferences;
+                if !accepted
+                    && prefs.sounds
+                    && occurred >= this.notification_state.sounds_enabled_at
+                    && prefs.allows_project_notification(&directory, &category, Some(occurred), now)
+                    && let Some(cue) = cue
+                {
+                    crate::sound::play(cue, this.store.clone());
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_notice_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let _ = this.update_in(cx, |shell, window, cx| {
+                shell.show_notice_target(target, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn show_notice_target(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Target(id) = target;
+        self.close_settings(window, cx);
+        self.leave_app_search(cx);
+        if let Some(bots) = self.bots.clone()
+            && bots.update(cx, |m, cx| m.open_notification_session(id, window, cx))
+        {
+            window.activate_window();
+            return true;
+        }
+        // Habit runs share their live Conversation with the Bot
+        // manager. Adopt that entity so controls answer the running
+        // provider, rather than constructing a disconnected history.
+        if !self.sessions.contains_key(&id)
+            && let Some(view) = self.notification_chat(id, cx)
+        {
+            let summary = view.read(cx).summary.clone();
+            self.session_marks.insert(
+                id,
+                cx.new_entity(|_| SessionMark::new(summary.provider.clone())),
+            );
+            self.tab_marks.insert(
+                id,
+                cx.new_entity(|_| SessionMark::tab(summary.provider.clone())),
+            );
+            self.observations.push(cx.subscribe(
+                &view,
+                move |this, _, change: &SessionChanged, cx| {
+                    this.refresh_session_mark(id, cx);
+                    if change.affects_attention() {
+                        this.notification_session_changed(id, cx);
+                    }
+                    this.invalidate_chrome(cx);
+                    cx.notify();
+                },
+            ));
+            self.sessions.insert(id, view);
+            if !self.order.contains(&id) {
+                self.order.push(id);
+            }
+        }
+        if !self.has_session(id, cx) {
+            return false;
+        }
+        let revision = self.navigation_revision;
+        self.open(id, window, cx);
+        if self.navigation_revision == revision || self.workspace.active != Some(id) {
+            return false;
+        }
+        window.activate_window();
+        true
+    }
+
+    pub(super) fn open_whats_new(&mut self, version: String, cx: &mut Context<Self>) {
+        let view = cx.new_entity(|cx| WhatsNew::new(version, cx));
+        let events = cx.subscribe(&view, |this, _, _: &WhatsNewEvent, cx| {
+            this.notification_state.whats_new = None;
+            cx.notify();
+        });
+        self.notification_state.whats_new = Some((view, events, cx.focus_handle()));
+        cx.notify();
+    }
+
+    pub(super) fn notices_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let state = &mut self.notification_state;
+        let bot_error = self.bots.as_ref().and_then(|bots| {
+            bots.read(cx)
+                .error
+                .clone()
+                .map(|message| (bots.clone(), message))
+        });
+        let file_error = state.file_error.read(cx).is_visible();
+        let cli_update = state.harness.read(cx).is_visible();
+        let approvals = !state.approvals.read(cx).is_empty();
+        let visible =
+            self.error.is_some() || bot_error.is_some() || file_error || cli_update || approvals;
+        let was_visible = std::mem::replace(&mut state.html_notice_visible, visible);
+        let stack = div()
+            .id("notification-stack")
+            .absolute()
+            .top(px(12.))
+            .right(px(12.))
+            .w(px(360.))
+            .max_w(px((self.window.viewport_width - 24.).max(0.)))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.))
+            .child(state.region.probe())
+            .when(visible || was_visible, |stack| {
+                stack.child(
+                    vorkui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            crate::native_view::html::cover_notifications(
+                                window,
+                                if visible { bounds } else { Bounds::default() },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .when_some(self.error.clone(), |stack, message| {
+                stack.child(errors::card(
+                    "app-error",
+                    message,
+                    icon_button("dismiss-error", "Dismiss error", "close")
+                        .debug_selector(|| "dismiss-error".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        })),
+                ))
+            })
+            .when_some(bot_error, |stack, (bots, message)| {
+                stack.child(errors::card(
+                    "bot-error",
+                    message,
+                    icon_button("bot-error-close", "Dismiss Bot error", "close")
+                        .debug_selector(|| "bot-error-close".into())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            bots.update(cx, |bots, cx| bots.dismiss_error(cx));
+                        })),
+                ))
+            })
+            .when(file_error, |stack| stack.child(state.file_error.clone()))
+            .when(cli_update, |d| {
+                d.child(div().w(px(340.)).max_w_full().child(state.harness.clone()))
+            })
+            .when(approvals, |d| {
+                d.child(
+                    div()
+                        .w(px(360.))
+                        .max_w_full()
+                        .child(state.approvals.clone()),
+                )
+            });
+        // Toasts remain actionable above dialogs, including Bot settings.
+        vorkui::deferred(stack)
+            .with_priority(110)
+            .into_any_element()
+    }
+
+    pub(super) fn notice_modals(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut elements = Vec::new();
+        if let Some((view, _, focus)) = &self.notification_state.whats_new {
+            let view = view.clone();
+            let focus = focus.clone();
+            if !focus.contains_focused(window, cx) {
+                window.focus(&focus, cx);
+            }
+            elements.push(
+                div()
+                    .id("whats-new-overlay")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(vorkui::rgba(0x00000066))
+                    .track_focus(&focus)
+                    .on_action(cx.listener(
+                        |this, _: &vorkspace_ui::actions::DismissMenu, _, cx| {
+                            this.notification_state.whats_new = None;
+                            cx.notify();
+                        },
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.notification_state.whats_new = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(view),
+                    )
+                    .into_any_element(),
+            );
+        }
+        elements
+    }
+}
+
+#[cfg(test)]
+mod announcement_tests;
+#[cfg(test)]
+mod error_tests;

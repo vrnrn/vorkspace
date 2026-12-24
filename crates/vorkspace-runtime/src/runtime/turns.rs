@@ -1,5 +1,7 @@
 //! Runtime admission and exact Stop capabilities outlive optional view projection.
-use super::{Database, TurnInput, TurnOutcome, TurnTransition, Update, manual_compaction};
+use super::{Database, TurnInput, Update, manual_compaction};
+#[cfg(any(test, feature = "test-support"))]
+use super::{TurnOutcome, TurnTransition};
 use std::{
     collections::{HashMap, hash_map::Entry},
     sync::{
@@ -8,11 +10,7 @@ use std::{
         mpsc::Receiver,
     },
 };
-use vorkspace_core::{
-    agent::{Control, Settings},
-    process::TurnToken,
-    store::Session,
-};
+use vorkspace_core::{agent::Control, process::TurnToken};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionKey {
@@ -62,7 +60,7 @@ impl Runs {
         slot.insert(cancel.clone());
         Some(Admission {
             owner: self.clone(),
-            key,
+            session,
             database: database.clone(),
             cancel,
         })
@@ -86,14 +84,18 @@ impl Runs {
 /// return or unwind releases it through this guard.
 pub struct Admission {
     owner: Runs,
-    key: SessionKey,
+    session: i64,
+    // Pin the allocation whose address scopes the session key.
     database: Database,
     cancel: Arc<AtomicBool>,
 }
 
 impl Admission {
+    pub fn session(&self) -> i64 {
+        self.session
+    }
     pub fn key(&self) -> SessionKey {
-        self.key
+        SessionKey::new(&self.database, self.session)
     }
 
     pub fn token(&self) -> TurnToken {
@@ -104,13 +106,15 @@ impl Admission {
         self.cancel.clone()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn run(
         self,
         input: TurnInput,
         controls: Receiver<Control>,
         updates: async_channel::Sender<Update>,
+        resolve: impl FnOnce(super::Kind) -> Option<std::path::PathBuf>,
     ) {
-        if input.summary.id != self.key.session {
+        if input.summary.id != self.session {
             let _ = updates.send_blocking(Update {
                 transition: TurnTransition::settled(TurnOutcome::Failed),
                 status: "The turn admission belongs to another conversation.".into(),
@@ -118,36 +122,29 @@ impl Admission {
             });
             return;
         }
-        super::run_turn(
+        run(
             input,
             controls,
             self.database.clone(),
             self.cancel.clone(),
             updates,
+            resolve,
         );
     }
+}
 
-    pub fn compact(
-        self,
-        summary: Session,
-        settings: Settings,
-        started: impl FnOnce(manual_compaction::Started),
-    ) -> manual_compaction::Finished {
-        if summary.id != self.key.session {
-            return manual_compaction::Finished {
-                result: Err("The turn admission belongs to another conversation.".into()),
-                row: None,
-                context: None,
-                commands: None,
-            };
-        }
-        manual_compaction::run(
-            summary,
-            settings,
-            self.database.clone(),
-            self.cancel.clone(),
-            started,
-        )
+pub(super) fn run(
+    input: TurnInput,
+    controls: Receiver<Control>,
+    store: Database,
+    cancel: Arc<AtomicBool>,
+    updates: async_channel::Sender<Update>,
+    resolve: impl FnOnce(super::Kind) -> Option<std::path::PathBuf>,
+) {
+    if input.compact {
+        manual_compaction::run(input, store, cancel, updates, resolve);
+    } else {
+        super::run_turn_using(input, controls, store, cancel, updates, resolve);
     }
 }
 
@@ -155,10 +152,10 @@ impl Drop for Admission {
     fn drop(&mut self) {
         let mut active = self.owner.active();
         if active
-            .get(&self.key)
+            .get(&self.key())
             .is_some_and(|cancel| Arc::ptr_eq(cancel, &self.cancel))
         {
-            active.remove(&self.key);
+            active.remove(&self.key());
         }
     }
 }
@@ -166,6 +163,7 @@ impl Drop for Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vorkspace_core::{agent::Settings, store::Session};
 
     fn database() -> (Database, Session) {
         let store = vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap();
@@ -252,29 +250,27 @@ mod tests {
             .create("codex", "/other")
             .unwrap();
         let runs = Runs::default();
-        let admission = runs.admit(&database, source.id).unwrap();
-        let (_, controls) = std::sync::mpsc::channel();
-        let (updates, result) = async_channel::bounded(1);
-        admission.run(
-            TurnInput {
-                summary: target.clone(),
-                prompt: "Never dispatched".into(),
-                settings: Settings::default(),
-                composer_origin: None,
-            },
-            controls,
-            updates,
-        );
-        let update = result.recv_blocking().unwrap();
-        assert_eq!(update.settlement().unwrap().outcome, TurnOutcome::Failed);
-        assert!(update.status.contains("admission belongs"));
-        assert!(runs.available(&database, source.id));
-        let admission = runs.admit(&database, source.id).unwrap();
-        let compact = admission.compact(target.clone(), Settings::default(), |_| {
-            panic!("must not start")
-        });
-        assert!(compact.result.unwrap_err().contains("admission belongs"));
-        assert!(runs.available(&database, source.id));
+        for compact in [false, true] {
+            let admission = runs.admit(&database, source.id).unwrap();
+            let (_, controls) = std::sync::mpsc::channel();
+            let (updates, result) = async_channel::bounded(1);
+            admission.run(
+                TurnInput {
+                    compact,
+                    summary: target.clone(),
+                    prompt: "Never dispatched".into(),
+                    settings: Settings::default(),
+                    message_id: vorkspace_core::session::new_id(),
+                },
+                controls,
+                updates,
+                |_| panic!("a mismatched session cannot launch a provider"),
+            );
+            let update = result.recv_blocking().unwrap();
+            assert_eq!(update.settlement().unwrap().outcome, TurnOutcome::Failed);
+            assert!(update.status.contains("admission belongs"));
+            assert!(runs.available(&database, source.id));
+        }
         assert!(
             super::super::locked(&database)
                 .unwrap()

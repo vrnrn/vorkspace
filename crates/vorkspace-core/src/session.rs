@@ -7,48 +7,56 @@ pub struct Session {
     pub cwd: String,
     pub provider_id: Option<String>,
     pub has_messages: bool,
-    /// Unix milliseconds; zero means an older session has no recorded time.
+    /// Unix milliseconds.
     pub updated_at: u64,
     pub archived: bool,
     pub pinned: bool,
-}
-
-pub fn native_model(model: &str, provider: &str) -> Option<String> {
-    let model = model.trim();
-    let model = model.strip_prefix(&format!("{provider}:")).unwrap_or(model);
-    let model = model.split('[').next().unwrap_or(model);
-    if model.is_empty() || model == "default" {
-        return None;
-    }
-    let model = if provider == "claude"
-        && !model.starts_with("claude-")
-        && model.chars().any(|c| c.is_ascii_digit())
-    {
-        format!("claude-{}", model.replace('.', "-"))
-    } else {
-        model.into()
-    };
-    Some(model)
 }
 
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
 
-pub(crate) fn session_handle(id: &str) -> i64 {
-    let bytes = <sha2::Sha256 as sha2::Digest>::digest(id.as_bytes());
-    (i64::from_le_bytes(bytes[..8].try_into().unwrap()) & ((1_i64 << 53) - 1)).max(1)
+/// Vorkspace session IDs cross the JSON boundary to JavaScript.
+pub fn valid_id(id: i64) -> bool {
+    (1..=9_007_199_254_740_991).contains(&id)
 }
 
-/// The title shown for a session; persistence retains its canonical provider prefix.
-pub fn display_title<'a>(title: &'a str, provider: &str) -> &'a str {
-    let prefix = format!("{provider} · ");
-    if let Some(title) = title.strip_prefix(&prefix) {
-        return title;
+pub fn id(value: &serde_json::Value) -> Option<i64> {
+    value.as_i64().filter(|&id| valid_id(id))
+}
+
+impl Session {
+    pub fn has_default_title(&self) -> bool {
+        self.title
+            == format!(
+                "New {} session",
+                crate::kind::Kind::display_label(&self.provider)
+            )
     }
-    if title == provider
-        || title == crate::kind::Kind::display_label(provider)
-        || title == format!("New {} session", crate::kind::Kind::display_label(provider))
+    pub fn first_prompt_title(&self, prompt: &str) -> Option<String> {
+        if !self.has_default_title() {
+            return None;
+        }
+        let mut text = prompt
+            .split_whitespace()
+            .enumerate()
+            .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()));
+        let mut title: String = text.by_ref().take(42).collect();
+        if let Some(next) = text.next() {
+            if let Some(space) = title.rfind(' ').filter(|_| next != ' ') {
+                title.truncate(space);
+            }
+            title.push('…');
+        }
+        (!title.is_empty()).then_some(title)
+    }
+}
+
+/// Keep user-written titles intact, including names that begin with the provider.
+pub fn display_title<'a>(title: &'a str, provider: &str) -> &'a str {
+    if title.starts_with("New ")
+        && title == format!("New {} session", crate::kind::Kind::display_label(provider))
     {
         return "New session";
     }

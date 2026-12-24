@@ -1,0 +1,419 @@
+#import "Host.h"
+
+@interface VKApplicationDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation VKApplicationDelegate
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    vk_launch();
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    vk_reopen();
+    return NO;
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    vk_terminate();
+    return NSTerminateCancel;
+}
+
+- (void)invoke:(NSMenuItem *)item {
+    NSResponder *responder = NSApp.keyWindow.firstResponder;
+    if ([item.representedObject isKindOfClass:NSString.class] && responder &&
+        responder != NSApp.keyWindow.contentView &&
+        [responder tryToPerform:NSSelectorFromString(item.representedObject) with:item])
+        return;
+    vk_command(item.tag);
+}
+
+@end
+
+void vk_run(void) {
+    @autoreleasepool {
+        NSApplication *app = NSApplication.sharedApplication;
+        VKApplicationDelegate *delegate __attribute__((objc_precise_lifetime)) =
+            VKApplicationDelegate.new;
+        app.delegate = delegate;
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSWindow setAllowsAutomaticWindowTabbing:NO];
+        [app run];
+        app.delegate = nil;
+    }
+}
+
+void vk_end(void) {
+    [NSApp stop:nil];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:0
+                                         context:nil
+                                         subtype:0
+                                           data1:0
+                                           data2:0]
+             atStart:YES];
+}
+
+void vk_activate(bool all) {
+    if (all)
+        [NSApp activateIgnoringOtherApps:YES];
+    else
+        [NSApp activate];
+}
+
+void vk_hide(void) {
+    [NSApp hide:nil];
+}
+
+void vk_hide_others(void) {
+    [NSApp hideOtherApplications:nil];
+}
+
+void vk_show_others(void) {
+    [NSApp unhideAllApplications:nil];
+}
+
+void vk_url(const char *url) {
+    NSURL *target = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    if (target) [NSWorkspace.sharedWorkspace openURL:target];
+}
+
+void vk_reveal(const char *path) {
+    NSURL *target = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ target ]];
+}
+
+bool vk_screen(VKRect *visible) {
+    NSScreen *screen = NSScreen.mainScreen;
+    if (!screen) return false;
+    NSRect frame = screen.visibleFrame;
+    *visible = (VKRect){frame.origin.x, frame.origin.y, frame.size.width, frame.size.height};
+    return true;
+}
+
+bool vk_light(void) {
+    NSString *name = [NSApp.effectiveAppearance
+        bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+    return [name isEqualToString:NSAppearanceNameAqua];
+}
+
+static NSMenu *VKMenu(NSString *name, NSArray *entries) {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:name];
+    for (NSDictionary *entry in entries) {
+        NSString *title = entry[@"name"];
+        if (!title) {
+            [menu addItem:NSMenuItem.separatorItem];
+        } else if (entry[@"children"]) {
+            NSMenuItem *item = [menu addItemWithTitle:title action:NULL keyEquivalent:@""];
+            item.submenu = VKMenu(title, entry[@"children"]);
+            if ([entry[@"services"] boolValue]) NSApp.servicesMenu = item.submenu;
+            if ([title isEqualToString:@"Window"]) NSApp.windowsMenu = item.submenu;
+            if ([title isEqualToString:@"Help"]) NSApp.helpMenu = item.submenu;
+        } else {
+            NSMenuItem *item = [menu addItemWithTitle:title
+                                               action:@selector(invoke:)
+                                        keyEquivalent:entry[@"key"]];
+            NSUInteger flags = [entry[@"modifiers"] unsignedIntegerValue];
+            item.keyEquivalentModifierMask = ((flags & 1) ? NSEventModifierFlagCommand : 0) |
+                                             ((flags & 2) ? NSEventModifierFlagOption : 0) |
+                                             ((flags & 4) ? NSEventModifierFlagControl : 0) |
+                                             ((flags & 8) ? NSEventModifierFlagShift : 0);
+            item.tag = [entry[@"index"] integerValue];
+            item.target = NSApp.delegate;
+            item.representedObject = entry[@"edit"];
+            item.state = [entry[@"checked"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+    }
+    return menu;
+}
+
+void vk_menu(const char *json) {
+    NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+    NSArray *entries = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSApp.mainMenu = VKMenu(@"", entries);
+}
+
+@interface VKHost : NSObject <NSWindowDelegate>
+@property(nonatomic, strong) NSWindow *window;
+@property(nonatomic, strong) VKSurface *surface;
+@property(nonatomic, strong) NSVisualEffectView *blur;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic) CGFloat lightY;
+@property(nonatomic) BOOL statePending;
+@property(nonatomic) BOOL dirty;
+@property(nonatomic) BOOL closing;
+@end
+
+@implementation VKHost
+
+- (void)pin {
+    if (_lightY <= 0 || (_window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    NSView *bar = [_window standardWindowButton:NSWindowCloseButton].superview;
+    NSView *container = bar.superview;
+    if (!container || !container.superview) return;
+    CGFloat target =
+        _lightY * 2.0 + [_window standardWindowButton:NSWindowCloseButton].frame.size.height;
+    NSRect frame = container.frame;
+    CGFloat delta = target - frame.size.height;
+    if (fabs(delta) > 0.01) {
+        if (!container.superview.isFlipped) frame.origin.y -= delta;
+        frame.size.height = target;
+        container.frame = frame;
+    }
+}
+
+- (void)reportState {
+    if (_statePending || _closing) return;
+    _statePending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.statePending = NO;
+        if (self.closing) return;
+        NSWindow *window = self.window;
+        NSSize extent = self.surface.bounds.size;
+        BOOL visible = window.isVisible && !window.isMiniaturized &&
+                       (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+        vk_state(self.surface.identity, extent.width, extent.height, window.backingScaleFactor,
+                 window.keyWindow, visible);
+    });
+}
+
+- (void)drawSoon {
+    if (_closing || _dirty) return;
+    _dirty = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.closing) return;
+        self.dirty = NO;
+        vk_frame(self.surface.identity);
+    });
+}
+
+- (void)tick:(CADisplayLink *)link {
+    link.paused = YES;
+    if (!_closing && !_dirty) vk_frame(_surface.identity);
+}
+
+- (void)animate {
+    if (!_link) {
+        _link = [_surface displayLinkWithTarget:self selector:@selector(tick:)];
+        [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+    _link.paused = NO;
+}
+
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    vk_request_close(_surface.identity);
+    return NO;
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    [self pin];
+    [self reportState];
+}
+
+- (void)windowDidResignKey:(NSNotification *)n {
+    [self reportState];
+}
+
+- (void)windowDidResize:(NSNotification *)n {
+    [self pin];
+    [self reportState];
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+    [self reportState];
+}
+
+- (void)windowDidChangeScreen:(NSNotification *)n {
+    [self reportState];
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
+    [self reportState];
+}
+
+- (void)windowDidMiniaturize:(NSNotification *)n {
+    [self reportState];
+}
+
+- (void)windowDidDeminiaturize:(NSNotification *)n {
+    [self reportState];
+}
+
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+    [self pin];
+    [self reportState];
+}
+
+- (void)windowDidEnterFullScreen:(NSNotification *)n {
+    [self reportState];
+}
+
+@end
+
+static VKHost *VK(void *host) {
+    return (__bridge VKHost *)host;
+}
+
+void vk_background(void *host, uint8_t appearance) {
+    VKHost *state = VK(host);
+    state.blur.hidden = appearance != 2;
+    state.window.opaque = appearance == 0;
+    state.window.backgroundColor =
+        state.window.opaque ? NSColor.windowBackgroundColor : NSColor.clearColor;
+}
+
+void *vk_new_window(uint64_t identity, VKRect frame, double minWidth, double minHeight,
+                    const char *title, bool custom, bool ownsDrag, uint8_t appearance, double lightY) {
+    VKHost *host = VKHost.new;
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                              NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
+    if (custom) style |= NSWindowStyleMaskFullSizeContentView;
+    NSRect rect = NSMakeRect(frame.x, frame.y, frame.width, frame.height);
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:rect
+                                                   styleMask:style
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.releasedWhenClosed = NO;
+    window.title = [NSString stringWithUTF8String:title];
+    window.titleVisibility = custom ? NSWindowTitleHidden : NSWindowTitleVisible;
+    window.titlebarAppearsTransparent = custom;
+    window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    window.minSize = NSMakeSize(minWidth, minHeight);
+    window.movableByWindowBackground = !ownsDrag;
+    window.tabbingMode = NSWindowTabbingModeDisallowed;
+    window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    [window setFrame:rect display:NO];
+    NSView *root = [[NSView alloc] initWithFrame:window.contentView.bounds];
+    root.wantsLayer = YES;
+    host.blur = [[NSVisualEffectView alloc] initWithFrame:root.bounds];
+    host.blur.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    host.blur.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    host.blur.material = NSVisualEffectMaterialUnderWindowBackground;
+    host.blur.state = NSVisualEffectStateActive;
+    [root addSubview:host.blur];
+    VKSurface *surface = [[VKSurface alloc] initWithFrame:root.bounds];
+    surface.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    surface.identity = identity;
+    surface.wantsLayer = YES;
+    [surface registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+    [root addSubview:surface];
+    window.contentView = root;
+    [window makeFirstResponder:surface];
+    host.window = window;
+    host.surface = surface;
+    host.lightY = lightY;
+    window.delegate = host;
+    [host pin];
+    vk_background((__bridge void *)host, appearance);
+    return (__bridge_retained void *)host;
+}
+
+void vk_destroy(void *host) {
+    VKHost *state = (__bridge_transfer VKHost *)host;
+    state.closing = YES;
+    state.window.delegate = nil;
+    [state.link invalidate];
+    state.link = nil;
+    [state.window close];
+}
+
+void *vk_view(void *host) {
+    return (__bridge void *)VK(host).surface;
+}
+
+void *vk_layer(void *host) {
+    return (__bridge void *)VK(host).surface.layer;
+}
+
+double vk_scale(void *host) {
+    return VK(host).window.backingScaleFactor;
+}
+
+bool vk_fullscreen(void *host) {
+    return (VK(host).window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+}
+
+void vk_show(void *host) {
+    NSWindow *window = VK(host).window;
+    if (window.isMiniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
+    [VK(host) reportState];
+}
+
+void vk_toggle_fullscreen(void *host) {
+    [VK(host).window toggleFullScreen:nil];
+}
+
+void vk_zoom(void *host) {
+    [VK(host).window performZoom:nil];
+}
+
+void vk_minimize(void *host) {
+    [VK(host).window miniaturize:nil];
+}
+
+void vk_double_click(void *host) {
+    NSString *mode = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+    if ([mode isEqualToString:@"Minimize"])
+        vk_minimize(host);
+    else if (![mode isEqualToString:@"None"])
+        vk_zoom(host);
+}
+
+void vk_drag(void *host) {
+    NSEvent *event = NSApp.currentEvent;
+    if (event.type == NSEventTypeLeftMouseDown) {
+        NSWindow *window = VK(host).window;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [window performWindowDragWithEvent:event];
+        });
+    }
+}
+
+void vk_lights(void *host, double y) {
+    VK(host).lightY = y;
+    [VK(host) pin];
+}
+
+void vk_cursor(void *host, uint8_t kind) {
+    NSCursor *cursor;
+    switch (kind) {
+        case 1:
+            cursor = NSCursor.pointingHandCursor;
+            break;
+        case 2:
+            cursor = NSCursor.IBeamCursor;
+            break;
+        case 3:
+            cursor = NSCursor.crosshairCursor;
+            break;
+        case 4:
+            cursor = NSCursor.openHandCursor;
+            break;
+        case 5:
+            cursor = NSCursor.closedHandCursor;
+            break;
+        case 6:
+            cursor = NSCursor.resizeLeftRightCursor;
+            break;
+        case 7:
+            cursor = NSCursor.resizeUpDownCursor;
+            break;
+        default:
+            cursor = NSCursor.arrowCursor;
+            break;
+    }
+    VK(host).surface.pointer = cursor;
+    [cursor set];
+}
+
+void vk_invalidate(void *host) {
+    [VK(host) drawSoon];
+}
+
+void vk_animate(void *host) {
+    [VK(host) animate];
+}

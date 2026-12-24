@@ -7,17 +7,7 @@ The native application and its build tools include source by Nick (hardbeat920).
 Copyright (c) 2026 Nick. Licensed under MIT; the original license is retained
 in licenses/LICENSE-UPSTREAM-MIT.
 
-The native UI uses Zed Industries' GPUI framework through gpui-pre and
-gpui-pre-macos 0.3.9 (Zed snapshot
-93d745668805029476e6d7fbb19652116fed51de), licensed under Apache-2.0.
-Copyright 2022 - 2025 Zed Industries, Inc.
-The native composer in crates/vorkspace-gpui/src/input.rs adapts text input
-plumbing from that snapshot's GPUI examples/input.rs.
-Source: https://github.com/zed-industries/zed/blob/93d745668805029476e6d7fbb19652116fed51de/crates/gpui/examples/input.rs
-License: https://www.apache.org/licenses/LICENSE-2.0
-License text: licenses/LICENSE-GPUI-APACHE
-
-Mermaid diagrams are rendered by Pele 1.12.0 (crates/vorkspace-gpui/assets/pele.global.js),
+Mermaid diagrams are rendered by Pele 1.12.0 (crates/vorkspace-desktop/assets/pele.global.js),
 copyright (c) 2026 kepano, licensed under MIT.
 Source: https://github.com/obsidianmd/pele
 License text: licenses/LICENSE-PELE-MIT
@@ -31,51 +21,19 @@ Native window and sidebar glyphs reuse the Hugeicons Stroke Rounded set
 from @hugeicons/core-free-icons 4.3.0, copyright Hugeicons, licensed under MIT.
 Source: https://github.com/hugeicons/hugeicons
 
-vendor/gpui-pre-apple contains gpui-pre-apple 0.3.9 (Zed snapshot
-93d745668805029476e6d7fbb19652116fed51de), copyright Zed Industries,
-licensed under Apache-2.0 (license included). Local modifications include
-source-over alpha blending, backdrop blur, edge fades, text reveal, rounded
-clipping, project-background compositing, shadow clipping, font-weight
-matching, and bidirectional glyph-offset traversal.
-Source: https://github.com/zed-industries/zed/tree/93d745668805029476e6d7fbb19652116fed51de/crates/gpui_apple
-License text: vendor/gpui-pre-apple/LICENSE-APACHE
-
-vendor/block contains block 0.1.6, copyright Steven Sheldon, licensed under MIT.
-It is patched so that its opaque class type is no longer uninhabited.
-Source: https://github.com/SSheldon/rust-block
-
-vendor/gpui-pre and vendor/gpui-pre-macos contain gpui-pre 0.3.9 components from
-the same Zed snapshot, copyright Zed Industries, licensed under Apache-2.0
-(LICENSE-APACHE included in each directory). Paths for platforms other than macOS
-are removed.
-The local macOS cursor bridge publishes hit-test requests synchronously while the
-GPUI view owns the pointer, and restores the stored style through AppKit cursor
-rectangles.
-The local text-input bridge honors AppKit's optional actual range and returned
-substring ownership. Pasteboard images reuse the bytes already copied from Cocoa.
-The AppKit delegate reports reopen handling and releases menu state before
-dispatching actions and validation callbacks.
-The vendored manifests omit the unused zed-scap dependency and its feature links,
-and the macOS ScreenCaptureKit source is removed.
-The gpui-pre build script rejects screen-capture builds pending license review.
-Unused benchmark support, the randomized element tree, spring animations,
-default colors, container queries, the CoreVideo surface element and style
-reflection are removed.
-Font fallback and text tests use the underlying Lilex family directly.
-The retained framework code remains Apache-2.0.
-Unused upstream examples and their demo assets are omitted, together with four
-upstream SVG tests requiring font fixtures absent from the published crate.
-The small EXIF image regression fixture is retained under tests/assets.
+The bundled Obel Mono faces are distributed under the SIL Open Font License.
+See crates/vorkspace-ui/fonts/obel-mono/OFL.txt and AUTHORS.txt.
 
 Native chat file icons and the Dark+ token palette include
 react-material-icon-theme 1.2.0 and @shikijs/themes assets. Their MIT license
-notices are included alongside the assets in crates/vorkspace-gpui/assets.
+notices are included alongside the assets in crates/vorkspace-desktop/assets.
 
-The native editor's analysis and formatting bundles reuse CodeMirror, Lezer,
-the Replit Svelte grammar and Prettier under their MIT licenses. Package versions and complete license notices are included in
-crates/vorkspace-editor/assets/native-editor.LICENSE.txt. The bundle is generated
-from embedded/editor. Prettier dependency notices are
-included alongside the package licenses.
+Chat and visualization source highlighting use Syntect, rust-onig and the
+bundled Oniguruma engine. Their license terms appear in licenses/LICENSE-SYNTAX.
+
+The native file viewer bundles CodeMirror, Lezer and the Replit Svelte grammar
+for source highlighting, folding and text search. Package versions and license
+notices are included in crates/vorkspace-editor/assets/native-editor.LICENSE.txt.
 
 Cuelume sound recipes
 ---------------------
@@ -96,10 +54,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-libghostty-vt
-Source: https://github.com/ghostty-org/ghostty
-The terminal dock and terminal tabs use Ghostty's public VT engine, linked
-statically. Source revision and dependency provenance are recorded in
-vendor/libghostty-vt/README.md. Ghostty, uucode, Unicode data and UTF-8 decoder
-license notices are in vendor/libghostty-vt/ and copied into app bundles.

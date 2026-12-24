@@ -1,7 +1,5 @@
 pub mod accessibility;
-#[cfg(target_os = "macos")]
-pub mod filesystem_events;
-pub mod global_hotkey;
+pub mod events;
 pub mod hang_diagnostics;
 pub mod restart;
 pub mod updater;

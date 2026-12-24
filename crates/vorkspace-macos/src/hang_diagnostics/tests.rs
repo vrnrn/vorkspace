@@ -1,14 +1,4 @@
 use super::*;
-use gpui::{
-    TestAppContext,
-    profiler::{
-        ActionTiming, SerializedLocation,
-        journal::{
-            ForegroundEvent, ForegroundJournalEntry, FrameSnapshot, IntervalBoundary,
-            IntervalSealer,
-        },
-    },
-};
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
@@ -32,50 +22,38 @@ fn private_file(path: &Path, data: &[u8]) {
 fn log_path(root: &tempfile::TempDir) -> PathBuf {
     root.path().join("diagnostics")
 }
-fn snapshot(cx: &TestAppContext, millis: u64) -> FrameSnapshot {
-    let start = cx.executor().now();
-    let end = start + Duration::from_millis(millis);
-    let mut sealer = IntervalSealer::new(start);
-    // Real GPUI event -> interval sealer -> detector -> serializer; no sleeping.
-    sealer
-        .push_entries([
-            ForegroundJournalEntry::Event(ForegroundEvent::Action(ActionTiming {
-                name: "diagnostic_fixture::ForegroundWork",
-                start,
-                end,
-            })),
-            ForegroundJournalEntry::Boundary(IntervalBoundary::Idle { ended_at: end }),
-        ])
-        .pop()
-        .unwrap()
-}
-fn incident(cx: &TestAppContext, millis: u64) -> HangIncident {
-    HangIncident::detect(snapshot(cx, millis), THRESHOLD, FRAME_BUDGET).unwrap()
+fn incident(now: Instant, millis: u64) -> Option<Incident> {
+    let mut activity = Activity {
+        presented: true,
+        ..Default::default()
+    };
+    activity.begin(Work::Action("diagnostic_fixture::ForegroundWork"), now);
+    activity.end(now + Duration::from_millis(millis))
 }
 
-#[gpui::test]
-fn threshold_filters_frame_budget_noise_and_includes_exact_boundary(cx: &mut TestAppContext) {
-    assert!(HangIncident::detect(snapshot(cx, 31), THRESHOLD, FRAME_BUDGET).is_none());
-    assert!(!qualifies(&incident(cx, 32)));
-    assert!(!qualifies(&incident(cx, 499)));
-    assert!(qualifies(&incident(cx, 500)));
-    assert!(qualifies(&incident(cx, 10_000)));
-    let mut wrong_trigger = incident(cx, 10_000);
-    wrong_trigger.trigger = HangTrigger::LateFrame;
-    assert!(!qualifies(&wrong_trigger));
+#[test]
+fn threshold_filters_frame_budget_noise_and_includes_exact_boundary() {
+    let t = Instant::now();
+    for millis in [0, 31, 32, 499] {
+        assert!(incident(t, millis).is_none());
+    }
+    for millis in [500, 10_000] {
+        assert!(incident(t, millis).is_some());
+    }
 }
 
-#[gpui::test]
-fn synthetic_ten_second_foreground_stall_persists_attribution(cx: &mut TestAppContext) {
+#[test]
+fn synthetic_ten_second_foreground_stall_persists_attribution() {
     let root = temporary();
     let path = log_path(&root);
-    let startup = cx.executor().now();
-    let incident = incident(cx, 10_000);
-    let timing =
-        SerializedHangIncident::convert(startup, &incident, MAX_CONTRIBUTORS, Some(startup));
+    let startup = Instant::now();
     let run = Run::new();
     let mut sink = Sink::new(path.clone());
-    sink.record(&Record::new(&run, timing, 0));
+    sink.record(&Record::new(
+        &run,
+        startup,
+        incident(startup, 10_000).unwrap(),
+    ));
     sink.flush();
     assert!(!sink.disabled);
     drop(sink);
@@ -90,61 +68,53 @@ fn synthetic_ten_second_foreground_stall_persists_attribution(cx: &mut TestAppCo
         "diagnostic_fixture::ForegroundWork"
     );
     assert_eq!(record["contributors"][0]["duration_ms"], 10_000.0);
-    println!(
-        "synthetic foreground event -> GPUI sealer/detector -> persisted JSONL: stall_ms=10000, kind=action, type=diagnostic_fixture::ForegroundWork, phase=steady, bytes={}",
-        data.len()
-    );
     assert_eq!(
         fs::metadata(path.join("hang-0.jsonl")).unwrap().mode() & 0o777,
         0o600
     );
 }
 
-#[gpui::test]
-fn startup_power_boundary_and_discontinuity_remain_explicit(cx: &mut TestAppContext) {
-    let startup = cx.executor().now();
-    let mut incident = incident(cx, 700);
-    incident.snapshot.boundary = IntervalBoundary::PowerTransition {
-        ended_at: startup + Duration::from_millis(700),
-    };
-    incident.snapshot.dropped_events = 17;
-    incident.snapshot.journal_discontinuous = true;
-    let timing = SerializedHangIncident::convert(startup, &incident, MAX_CONTRIBUTORS, None);
-    let run = Run::new();
-    let record = Record::new(&run, timing, 0);
-    assert_eq!(record.phase, "startup");
-    assert_eq!(record.sealed_by, "power_transition");
-    assert!(!record.during_active_use);
-    assert_eq!(record.dropped_events, 17);
-    assert!(record.journal_discontinuous);
+#[test]
+fn first_presentation_and_recent_deliberate_input_label_the_correct_work() {
+    let start = Instant::now();
+    let mut activity = Activity::default();
+    activity.begin(Work::Input("mouse_move"), start);
+    activity.presented = true;
+    let report = activity.end(start + THRESHOLD).unwrap();
+    assert!(!report.steady && !report.in_use);
+    let second = start + Duration::from_secs(1);
+    activity.begin(Work::Input("key_down"), second);
+    let report = activity.end(second + THRESHOLD).unwrap();
+    assert!(report.steady && report.in_use);
+    let later = second + Duration::from_secs(61);
+    activity.begin(Work::Frame, later);
+    assert!(!activity.end(later + THRESHOLD).unwrap().in_use);
 }
 
-#[gpui::test]
-fn record_is_allowlisted_and_bounded_even_with_escaped_type_names(cx: &mut TestAppContext) {
-    let startup = cx.executor().now();
-    let mut timing =
-        SerializedHangIncident::convert(startup, &incident(cx, 900), MAX_CONTRIBUTORS, None);
+#[test]
+fn record_is_allowlisted_and_bounded_even_with_escaped_type_names() {
+    let startup = Instant::now();
     const LONG_NAME: &str = concat!(
         "\u{0001}\u{0001}\u{0001}\u{0001}long_static_fixture_name_abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz_",
         "long_static_fixture_name_abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz_"
     );
-    timing.contributors = (0..100)
-        .map(|_| SerializedHangContributor::View {
-            name: LONG_NAME,
-            phase: "paint",
-            start_ms: 0.0,
-            duration_ms: 900.0,
-            self_ms: 900.0,
-            depth: 0,
-        })
-        .collect();
+    let mut activity = Activity::default();
+    activity.begin(Work::View(LONG_NAME), startup);
+    for n in 1..100 {
+        let start = startup + Duration::from_millis((n - 1) * 100);
+        activity.begin(Work::View(LONG_NAME), start);
+        assert!(activity.end(start + Duration::from_millis(n)).is_none());
+        assert!(activity.longest.len() <= MAX_CONTRIBUTORS);
+    }
+    let timing = activity.end(startup + Duration::from_secs(10)).unwrap();
     let run = Run::new();
-    let record = Record::new(&run, timing, 92);
+    let record = Record::new(&run, startup, timing);
+    assert_eq!(record.contributors[0].depth, 0);
+    assert_eq!(record.contributors[1].duration_ms, 99.);
     let bytes = encode(&record).unwrap();
     assert!(bytes.len() <= MAX_RECORD_BYTES);
     assert_eq!(record.contributors.len(), MAX_CONTRIBUTORS);
     assert_eq!(record.contributors_elided, 92);
-    assert_eq!(record.incidents_elided_in_poll, 92);
     assert!(
         record
             .contributors
@@ -159,18 +129,7 @@ fn record_is_allowlisted_and_bounded_even_with_escaped_type_names(cx: &mut TestA
         .map(String::as_str)
         .collect();
     keys.sort_unstable();
-    assert_eq!(
-        keys,
-        [
-            "depth",
-            "duration_ms",
-            "kind",
-            "name",
-            "phase",
-            "self_ms",
-            "start_ms"
-        ]
-    );
+    assert_eq!(keys, ["depth", "duration_ms", "kind", "name", "start_ms"]);
     assert_eq!(bounded(&"🙂".repeat(100)).len(), MAX_STRING_BYTES);
     let mut buffer = BoundedBuffer(Vec::new());
     assert!(buffer.write_all(&vec![b'x'; MAX_RECORD_BYTES]).is_err());
@@ -179,26 +138,43 @@ fn record_is_allowlisted_and_bounded_even_with_escaped_type_names(cx: &mut TestA
 
 #[test]
 fn contributor_sources_remove_build_prefix_and_inputs_are_only_variants() {
-    let contributor = Contributor::from(SerializedHangContributor::TaskPoll {
-        location: SerializedLocation {
-            file: "/build-machine/private/crates/vorkspace-gpui/src/fixture.rs".into(),
-            line: 42,
-            column: 9,
-        },
-        start_ms: 0.0,
-        duration_ms: 600.0,
-        depth: 2,
-    });
-    let source = contributor.source.unwrap();
-    assert_eq!(source.file, "vorkspace-gpui/src/fixture.rs");
-    assert_eq!((source.line, source.column), (42, 9));
+    let now = Instant::now();
+    let loc = std::panic::Location::caller();
+    let task = Span {
+        start: now,
+        elapsed: Duration::from_secs(10),
+        work: Work::Task(loc),
+        depth: 0,
+    };
+    let source = Contributor::new(now, task).source.unwrap();
+    assert!(source.file.ends_with("hang_diagnostics/tests.rs"));
+    assert_eq!((source.line, source.column), (loc.line(), loc.column()));
+    let run = Run::new();
+    let active = Active::new(&run, now, task);
+    let root = temporary();
+    let path = log_path(&root);
+    let mut sink = Sink::new(path.clone());
+    sink.record(&active);
+    sink.flush();
+    let bytes = fs::read(path.join("hang-0.jsonl")).unwrap();
+    assert!(bytes.len() <= MAX_RECORD_BYTES);
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["record_kind"], "active_task");
+    assert_eq!(value["elapsed_ms"], 10_000.);
+    assert_eq!(value["threshold_ms"], 5000);
+    assert_eq!(value["work"]["source"]["file"], source.file);
+    assert!(value.get("phase").is_none());
     assert_eq!(
-        source_file("crates/vorkspace-gpui/src/fixture.rs"),
-        "vorkspace-gpui/src/fixture.rs"
+        source_file("/private/root/crates/vorkspace-desktop/src/fixture.rs"),
+        "vorkspace-desktop/src/fixture.rs"
     );
     assert_eq!(
-        source_file("vendor/gpui-pre/src/fixture.rs"),
-        "gpui-pre/src/fixture.rs"
+        source_file("crates/vorkspace-desktop/src/fixture.rs"),
+        "vorkspace-desktop/src/fixture.rs"
+    );
+    assert_eq!(
+        source_file("vendor/example/src/fixture.rs"),
+        "example/src/fixture.rs"
     );
     assert_eq!(
         source_file("/other-build-root/src/fixture.rs"),
@@ -351,18 +327,14 @@ fn hard_links_special_files_oversize_and_shared_permissions_are_rejected() {
     }
 }
 
-#[gpui::test]
-fn failure_disables_until_next_run_and_recovery_preserves_files(cx: &mut TestAppContext) {
+#[test]
+fn failure_disables_until_next_run_and_recovery_preserves_files() {
     let root = temporary();
     let path = log_path(&root);
     private_file(&path, b"fixture sentinel");
-    let startup = cx.executor().now();
+    let startup = Instant::now();
     let run = Run::new();
-    let record = Record::new(
-        &run,
-        SerializedHangIncident::convert(startup, &incident(cx, 800), MAX_CONTRIBUTORS, None),
-        0,
-    );
+    let record = Record::new(&run, startup, incident(startup, 800).unwrap());
     let mut sink = Sink::new(path.clone());
     sink.record(&record);
     assert!(sink.disabled);
@@ -394,67 +366,38 @@ fn unwritable_parent_and_directory_permissions_fail_without_cleanup() {
     assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
 }
 
-#[gpui::test]
-fn setup_and_shutdown_keep_empty_capture_lazy(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
+#[test]
+fn setup_and_shutdown_keep_empty_capture_lazy() {
     let root = temporary();
     let path = log_path(&root);
+    let mut cx = vorkui::TestAppContext::new();
     cx.update(|app| start(app, path.clone()));
-    cx.update(|app| app.shutdown());
+    cx.update(|app| app.spawn(async |_: &mut vorkui::AsyncApp| {}).detach());
+    cx.run_until_parked();
+    drop(cx);
     assert!(!path.exists());
-    let config = config();
-    assert_eq!(config.threshold, Duration::from_millis(500));
-    assert_eq!(config.interval, Duration::from_secs(1));
 }
 
-#[gpui::test]
-fn callback_filters_caps_and_preserves_background_boundary_clues(cx: &mut TestAppContext) {
-    use gpui::profiler::journal::{FrameSkipReason, FrameSkipped};
+#[test]
+fn writer_flushes_completed_work_and_releases_its_lock_on_shutdown() {
     let root = temporary();
     let path = log_path(&root);
-    let mut callback = cx.update(|app| callback(app, path.clone()));
-    let startup = cx.executor().now();
-    let poll = |incidents| HangMonitorPoll {
-        incidents,
-        first_present_at: Some(startup),
-        active_time: Duration::ZERO,
-        reason: HangMonitorPollReason::Interval,
-    };
-    callback(poll(vec![]));
-    callback(poll(vec![incident(cx, 32), incident(cx, 499)]));
+    let now = Instant::now();
+    let mut writer = watch::Writer::open(path.clone(), now).unwrap();
+    writer.begin(Work::Paint, now);
+    writer.finish(incident(now, 499));
     assert!(!path.exists());
-    let mut inactive = incident(cx, 10_000);
-    inactive.snapshot.boundary = IntervalBoundary::FrameSkipped(FrameSkipped {
-        window_id: gpui::WindowId::from(1),
-        at: startup + Duration::from_secs(10),
-        reason: FrameSkipReason::InactiveFrameRateLimit,
-    });
-    callback(poll(vec![inactive; MAX_RECORDS_PER_POLL + 3]));
-    let before = fs::read_to_string(path.join("hang-0.jsonl")).unwrap();
-    assert_eq!(before.lines().count(), MAX_RECORDS_PER_POLL);
-    for line in before.lines() {
-        let record: serde_json::Value = serde_json::from_str(line).unwrap();
-        assert_eq!(record["frame_skip_reason"], "inactive_frame_rate_limit");
-        assert_eq!(record["incidents_elided_in_poll"], 3);
-        assert_eq!(record["stall_ms"], 10_000.0);
-    }
-    for _ in 0..100 {
-        callback(poll(vec![]));
-    }
-    callback(HangMonitorPoll {
-        reason: HangMonitorPollReason::Flush,
-        ..poll(vec![])
-    });
-    assert_eq!(
-        fs::read_to_string(path.join("hang-0.jsonl")).unwrap(),
-        before
-    );
-    drop(callback);
+    writer.begin(Work::Paint, now);
+    writer.finish(incident(now, 900));
+    drop(writer);
+    let data = fs::read_to_string(path.join("hang-0.jsonl")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(data.trim()).unwrap();
+    assert_eq!(value["stall_ms"], 900.);
     assert!(storage::Log::open(&path).is_ok());
 }
 
-#[gpui::test]
-fn rotation_failure_disables_capture_and_leaves_unrelated_files(cx: &mut TestAppContext) {
+#[test]
+fn rotation_failure_disables_capture_and_leaves_unrelated_files() {
     let root = temporary();
     let path = log_path(&root);
     let log = storage::Log::open(&path).unwrap();
@@ -466,13 +409,9 @@ fn rotation_failure_disables_capture_and_leaves_unrelated_files(cx: &mut TestApp
         .set_len(storage::FILE_BYTES)
         .unwrap();
     private_file(&path.join("unrelated.fixture"), b"fixture sentinel");
-    let startup = cx.executor().now();
+    let startup = Instant::now();
     let run = Run::new();
-    let record = Record::new(
-        &run,
-        SerializedHangIncident::convert(startup, &incident(cx, 800), MAX_CONTRIBUTORS, None),
-        0,
-    );
+    let record = Record::new(&run, startup, incident(startup, 800).unwrap());
     let mut sink = Sink::new(path.clone());
     sink.writer = Some(log);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
