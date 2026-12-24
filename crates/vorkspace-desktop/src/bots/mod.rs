@@ -461,7 +461,7 @@ impl Bots {
         self.sync_shared_roster(cx);
     }
 
-    pub(crate) fn window_activated(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_external_changes(&mut self, cx: &mut Context<Self>) {
         let loaded = self
             .chats
             .values()

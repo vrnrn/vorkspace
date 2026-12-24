@@ -174,7 +174,7 @@ impl SharedRoster {
         Some(receive)
     }
 
-    /// On focus, skip even the metadata read unless another connection has
+    /// On focus or reveal, skip the metadata read unless another connection has
     /// committed. Publish in order with this window's own writes.
     pub(super) fn check_external_changes(
         &mut self,

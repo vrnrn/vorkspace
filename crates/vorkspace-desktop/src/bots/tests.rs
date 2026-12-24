@@ -1368,6 +1368,9 @@ fn replay_returns_the_original_document_while_reads_see_the_latest_and_cards_pos
     // returned. The revision, not the receipt, must refresh the open chat.
     let other = Store::open_existing(db.database_path()).unwrap();
     drop(db);
+    let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.deactivate_window();
+    visual.simulate_window_visibility(false);
     let input = report("External");
     other
         .admit_app_command(s.session, "v3", "artifacts.write", &input)
@@ -1378,8 +1381,8 @@ fn replay_returns_the_original_document_while_reads_see_the_latest_and_cards_pos
     other.append_pending_cards(&s.id, s.session).unwrap();
     assert!(!other.has_pending_cards(s.session).unwrap());
     let revision = other.session_history_revision(s.session).unwrap();
-    s.manager.update(cx, |bots, cx| bots.window_activated(cx));
-    cx.run_until_parked();
+    // An unhidden window can become readable before it gets keyboard focus.
+    visual.simulate_window_visibility(true);
     chat.read_with(cx, |chat, cx| {
         let labels = &chat.transcript.read(cx).card_labels;
         assert_eq!(labels.document(&cards[0], cx).unwrap().title, "External");

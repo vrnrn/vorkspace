@@ -1714,6 +1714,46 @@ impl Shell {
         self.docked_sidebar_width()
     }
 
+    // The two notifications can describe one transition. Read both flags
+    // together so restoring a background window also picks up external work.
+    fn window_state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = window.is_visible();
+        let active = window.is_window_active();
+        let visibility_changed = self.window.visible != visible;
+        let focus_changed = self.window.active != active;
+        if !visibility_changed && !focus_changed {
+            return;
+        }
+        self.window.visible = visible;
+        self.window.active = active;
+        if visibility_changed {
+            self.refresh_pane_visibility(cx);
+            self.sync_explorer(window, cx);
+        }
+        if focus_changed {
+            cx.set_reduce_motion(vorkspace_macos::accessibility::reduce_motion());
+            if active {
+                self.refresh_files(cx);
+                for id in self.session_history.selected() {
+                    if let Some(view) = self.sessions.get(id) {
+                        view.update(cx, |v, cx| v.refresh_if_stale(cx));
+                    }
+                }
+                self.refresh_notification_permission(cx);
+                self.refresh_rail_times(cx);
+            } else {
+                self.rail.time_refresh = None;
+            }
+        }
+        if visible
+            && (visibility_changed || active)
+            && let Some(bots) = &self.bots
+        {
+            bots.update(cx, |bots, cx| bots.refresh_external_changes(cx));
+        }
+        cx.notify();
+    }
+
     fn observe_shell_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.window.observed {
             self.window.observed = true;
@@ -1737,33 +1777,9 @@ impl Shell {
                 self.refresh_pane_visibility(cx);
             }
             self.observations
-                .push(cx.observe_window_visibility(window, |this, window, cx| {
-                    this.window.visible = window.is_visible();
-                    this.refresh_pane_visibility(cx);
-                    this.sync_explorer(window, cx);
-                    cx.notify();
-                }));
+                .push(cx.observe_window_visibility(window, Self::window_state_changed));
             self.observations
-                .push(cx.observe_window_activation(window, |this, window, cx| {
-                    cx.set_reduce_motion(vorkspace_macos::accessibility::reduce_motion());
-                    this.window.active = window.is_window_active();
-                    if this.window.active {
-                        this.refresh_files(cx);
-                        for id in this.session_history.selected() {
-                            if let Some(view) = this.sessions.get(id) {
-                                view.update(cx, |v, cx| v.refresh_if_stale(cx));
-                            }
-                        }
-                        this.refresh_notification_permission(cx);
-                        if let Some(bots) = &this.bots {
-                            bots.update(cx, |bots, cx| bots.window_activated(cx));
-                        }
-                        this.refresh_rail_times(cx);
-                    } else {
-                        this.rail.time_refresh = None;
-                    }
-                    cx.notify();
-                }));
+                .push(cx.observe_window_activation(window, Self::window_state_changed));
             self.start_native_notifications(cx);
             // Closing hides the surface. Quit owns shutdown.
             window.on_window_should_close(cx, |window, _| {
