@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 use vorkspace_core::{
     agent::LiveInput,
-    agent::{Approval, BotContext, ConfigurationPatch, Handoff, Question, TurnInfo, TurnMetrics},
+    agent::{Approval, ConfigurationPatch, Handoff, Question, TurnInfo, TurnMetrics},
     context::Usage,
     limit::Limit,
     tool::{ToolCall, ToolState},
@@ -512,7 +512,7 @@ impl RunningTurn {
                     // Folder assignments can change during a turn. Never restore
                     // an old --add-dir from the launch context on completion.
                     let roster = bot::Roster::load(&store)?;
-                    if let Some(current) = roster.get(&bot.bot.id)
+                    if let Some(current) = roster.get(&bot.id)
                         && current.session_id == Some(self.input.summary.id)
                     {
                         bot::home::refresh_session(&bot.root, current, &session)?;

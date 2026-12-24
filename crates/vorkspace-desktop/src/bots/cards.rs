@@ -27,6 +27,9 @@ impl Bots {
             }
             return;
         }
+        if !chat.read(cx).bot_history_writable(cx) {
+            return;
+        }
         // Only mutable cards need a snapshot; never clone the conversation's
         // prose or tool output while refreshing a few card states.
         let cards = chat
@@ -60,8 +63,8 @@ impl Bots {
                         .any(|h| h.id.strip_prefix("card-") == Some(id.as_str()))
                 );
             } else if value["type"] == "document"
-                && let Some(document) = bot
-                    .documents
+                && let Some(document) = self
+                    .documents(&bot.id, cx)
                     .iter()
                     .find(|d| Some(d.id.as_str()) == value["documentId"].as_str())
             {
@@ -73,16 +76,6 @@ impl Bots {
                 v.bot_patch_card(index, &id, generation, original, value, cx)
             });
         }
-    }
-
-    pub(super) fn hold_card(&mut self, session: i64, bot: &str, value: Value) -> Option<Value> {
-        if self.running.contains_key(&session) {
-            return Some(value);
-        }
-        if let Some(bot) = self.roster.get_mut(bot) {
-            bot.pending_reports.push(format!("bot-card:{value}"));
-        }
-        None
     }
 
     pub(super) fn card_action(&mut self, bot: &str, value: &Value, cx: &mut Context<Self>) {

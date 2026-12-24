@@ -205,9 +205,16 @@ impl ConfigurationPatch {
         }
     }
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+/// The Bot identity and file locations needed to launch a provider turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotContext {
-    pub bot: crate::bot_model::Bot,
+    pub id: String,
+    pub name: String,
+    /// The first assigned project is the default for project actions.
+    pub projects: Vec<String>,
+    /// Used only if SOUL.md has not been created yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initial_soul: Option<String>,
     pub root: std::path::PathBuf,
     pub executable: std::path::PathBuf,
 }

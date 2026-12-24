@@ -4,64 +4,90 @@ use crate::bot::{merge_roster_value, new_id, Roster};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 impl Roster {
     pub fn load(store: &Store) -> Result<Self, String> {
         let raw = store.setting("bot-roster")?;
-        let roster: Self = raw
-            .as_ref()
-            .map(|text| {
-                serde_json::from_str(text).map_err(|e| format!("Cannot read Bot roster: {e}"))
-            })
-            .transpose()?
-            .unwrap_or_default();
-        *roster.storage_baseline.lock().map_err(|e| e.to_string())? = raw;
+        let roster = Self::decode(raw.as_deref())?;
         let mut ids = HashSet::new();
         for bot in &roster.bots {
             if !crate::bot::files::valid_id(&bot.id) || !ids.insert(&bot.id) {
                 return Err("Cannot read Bot roster: invalid or duplicate Bot ID".into());
             }
         }
-        Ok(roster)
+        Ok(roster.with_baseline(raw.map(Arc::new)))
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn save(&self, store: &Store) -> Result<(), String> {
-        self.save_snapshot(store).map(|_| ())
+        self.clone().save_snapshot(store).map(|_| ())
     }
 
     /// Returns the roster actually committed, including concurrent edits from
     /// other writers. The caller's queued snapshots keep their local baseline.
-    pub fn save_snapshot(&self, store: &Store) -> Result<Self, String> {
-        let value = serde_json::to_string(self).map_err(|e| e.to_string())?;
-        let mut baseline = self.storage_baseline.lock().map_err(|e| e.to_string())?;
+    pub fn save_snapshot(self, store: &Store) -> Result<Self, String> {
+        let value = Arc::new(serde_json::to_string(&self).map_err(|e| e.to_string())?);
+        let lineage = Arc::clone(&self.storage_baseline);
+        let mut baseline = lineage.lock().map_err(|e| e.to_string())?;
         let tx = store.write_transaction()?;
         let current = store.setting("bot-roster")?;
-        let previous: Self = current
-            .as_deref()
+
+        let (snapshot, encoded, previous) = if current.as_ref() == Some(value.as_ref()) {
+            (self, Arc::clone(&value), None)
+        } else {
+            let previous = Self::decode(current.as_deref())?;
+            // Ordered saves only need the previous roster for deletions and
+            // the derived homes. Reconcile when another writer changed it.
+            let merged = if current.as_ref() == baseline.as_deref() {
+                None
+            } else {
+                self.merge(baseline.as_deref().map(String::as_str), &previous)?
+            };
+            let (snapshot, encoded) = if let Some(merged) = merged {
+                let encoded = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
+                (merged, Arc::new(encoded))
+            } else {
+                (self, Arc::clone(&value))
+            };
+            let previous = if current.as_ref() == Some(encoded.as_ref()) {
+                None
+            } else {
+                for removed in previous
+                    .bots
+                    .iter()
+                    .filter(|old| snapshot.get(&old.id).is_none())
+                {
+                    tx.execute("DELETE FROM bot_documents WHERE bot_id=?1", [&removed.id])
+                        .map_err(|e| e.to_string())?;
+                }
+                store.save_setting("bot-roster", &encoded)?;
+                Some(previous)
+            };
+            (snapshot, encoded, previous)
+        };
+        tx.commit().map_err(|e| e.to_string())?;
+        *baseline = Some(value);
+        drop(baseline);
+        let snapshot = snapshot.with_baseline(Some(encoded));
+        if let Some(previous) = previous {
+            snapshot.refresh_changed_homes(store, &previous);
+        }
+        Ok(snapshot)
+    }
+
+    fn decode(raw: Option<&str>) -> Result<Self, String> {
+        let roster = raw
             .map(serde_json::from_str)
             .transpose()
             .map_err(|e| format!("Cannot read Bot roster: {e}"))?
             .unwrap_or_default();
+        Ok(roster)
+    }
 
-        // Ordered saves normally have no competing writer. Reconcile only
-        // if the stored roster changed since this editor's last publication.
-        let (mut snapshot, encoded) = if current == *baseline {
-            (self.clone(), value.clone())
-        } else {
-            let merged = self
-                .merge(baseline.as_deref(), &previous)?
-                .unwrap_or_else(|| self.clone());
-            let encoded = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
-            (merged, encoded)
-        };
-        store.save_setting("bot-roster", &encoded)?;
-        tx.commit().map_err(|e| e.to_string())?;
-        *baseline = Some(value);
-        drop(baseline);
-        snapshot.storage_baseline = std::sync::Arc::new(std::sync::Mutex::new(Some(encoded)));
-        snapshot.refresh_changed_homes(store, &previous);
-        Ok(snapshot)
+    fn with_baseline(mut self, raw: Option<Arc<String>>) -> Self {
+        self.storage_baseline = Arc::new(Mutex::new(raw));
+        self
     }
 
     fn merge(&self, base: Option<&str>, remote: &Self) -> Result<Option<Self>, String> {
@@ -112,29 +138,31 @@ impl Roster {
     /// Start a new editor with its own save lineage. Ordinary clones keep the
     /// same lineage for the editor's ordered in-flight saves.
     pub fn fork(&self) -> Self {
-        let mut roster = self.clone();
-        roster.storage_baseline = std::sync::Arc::new(std::sync::Mutex::new(
-            self.storage_baseline.lock().unwrap().clone(),
-        ));
-        roster
+        self.clone()
+            .with_baseline(self.storage_baseline.lock().unwrap().clone())
     }
 
     /// Incorporates committed changes while preserving this editor's local
-    /// edits. Use this after all saves of this lineage have completed.
+    /// edits. Use the published snapshot directly, after all saves of this
+    /// editor's lineage have completed.
     pub fn rebase_onto(&mut self, committed: &Self) -> Result<bool, String> {
-        let remote = serde_json::to_string(committed).map_err(|e| e.to_string())?;
+        let remote = committed
+            .storage_baseline
+            .lock()
+            .map_err(|e| e.to_string())?
+            .clone();
         let merged = {
             let base = self.storage_baseline.lock().map_err(|e| e.to_string())?;
-            if base.as_deref() == Some(&remote) {
+            if *base == remote {
                 return Ok(false);
             }
-            self.merge(base.as_deref(), committed)?
+            self.merge(base.as_deref().map(String::as_str), committed)?
         };
         let changed = merged.is_some();
         if let Some(next) = merged {
             *self = next;
         }
-        *self.storage_baseline.lock().map_err(|e| e.to_string())? = Some(remote);
+        *self.storage_baseline.lock().map_err(|e| e.to_string())? = remote;
         Ok(changed)
     }
 }

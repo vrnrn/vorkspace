@@ -7,6 +7,7 @@ pub use agent_configuration::ProviderSource;
 mod app_commands;
 pub use app_commands::AppCommandAdmission;
 mod attachments;
+mod bot_documents;
 pub(crate) mod bot_state;
 
 pub use bot_state::root as bot_root;

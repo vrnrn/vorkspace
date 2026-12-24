@@ -265,7 +265,7 @@ fn compact_bot_composer_keeps_queue_and_bot_settings_separate() {
     window
         .update(cx, |view, _, cx| {
             view.configure_bot(
-                vorkspace_core::bot::Bot {
+                &vorkspace_core::bot::Bot {
                     name: "Sam".into(),
                     ..Default::default()
                 },
@@ -392,7 +392,7 @@ fn native_narrow_composer_capture() {
                 let conversation = root.downcast::<Capture>().unwrap().read(cx).0.clone();
                 conversation.update(cx, |view, cx| {
                     view.configure_bot(
-                        vorkspace_core::bot::Bot {
+                        &vorkspace_core::bot::Bot {
                             name: "Sam".into(),
                             ..Default::default()
                         },

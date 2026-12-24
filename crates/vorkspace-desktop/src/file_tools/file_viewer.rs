@@ -310,7 +310,21 @@ impl FileViewer {
                 ImageFormat::Svg,
                 source.as_bytes().to_vec(),
             )));
-        } else if self.is_markdown() && self.markdown.is_none() {
+        } else if self.is_markdown() {
+            if let Some(markdown) = &self.markdown {
+                // The retained preview may have missed file writes while Source was shown.
+                if markdown
+                    .read(cx)
+                    .source_rows()
+                    .first()
+                    .is_none_or(|row| row.text != source.as_str())
+                {
+                    markdown.update(cx, |view, cx| {
+                        view.set_document_text(source.to_string(), cx)
+                    });
+                }
+                return;
+            }
             let base = files::parent_path(&self.path);
             self.markdown = Some(cx.new_entity(|cx| {
                 let mut view = TranscriptView::document(source.to_string(), cx);

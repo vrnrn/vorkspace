@@ -110,11 +110,12 @@ fn empty_root_shows_saved_topics_without_changing_prompt_memory() {
         let files = m.files.as_ref().unwrap();
         assert!(files.memory.is_empty());
         assert_eq!(m.memory_topics.len(), 3);
-        let context = bot::context(
-            m.roster.get(&s.id).unwrap(),
-            files,
-            std::path::Path::new("vorkspace"),
-        );
+        let launch = m
+            .roster
+            .get(&s.id)
+            .unwrap()
+            .launch_context(s.root.clone(), "vorkspace".into());
+        let context = launch.prompt_context().unwrap();
         assert!(!context.contains("Keep ownership explicit"));
     });
     assert!(read(&s, None).is_empty());

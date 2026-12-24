@@ -194,17 +194,19 @@ fn native_bot_island_capture() {
             let id = m.active.clone().unwrap();
             let bot = m.roster.get_mut(&id).unwrap();
             bot.name = "Atlas".into();
-            bot.documents = (0..18)
+            let documents = (0..18)
                 .map(|i| bot::Document {
                     id: format!("doc-{i}"),
                     title: ["Release plan", "Design decisions", "Weekly summary"][i % 3].into(),
                     kind: "document".into(),
                     summary: "Notes and next steps".into(),
-                    body: "# Notes\n\nReady for review.".into(),
                     created_at: 0,
                     updated_at: 0,
                 })
                 .collect();
+            m.shared_roster.update(cx, |shared, _| {
+                shared.documents.insert(id.clone(), documents);
+            });
             if let Some(name) = m.fields.get("bot-name") {
                 name.update(cx, |field, cx| field.set_text("Atlas".into(), cx));
             }

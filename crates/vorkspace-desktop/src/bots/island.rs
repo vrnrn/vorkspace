@@ -44,6 +44,7 @@ impl Bots {
         let settings_id = bot.id.clone();
         let close_id = bot.id.clone();
         let expanded = self.expanded_islands.contains(&bot.id);
+        let count = self.documents(&bot.id, cx).len();
         let body = div()
             .id(if expanded {
                 "bot-island-documents"
@@ -57,7 +58,7 @@ impl Bots {
             .px_2()
             .pb_2()
             .when(expanded, |d| d.flex_1())
-            .when(bot.documents.is_empty(), |d| {
+            .when(count == 0, |d| {
                 d.child(
                     div()
                         .id("bot-island-fresh")
@@ -70,10 +71,10 @@ impl Bots {
                         .child("Documents it writes appear here."),
                 )
             })
-            .when(!bot.documents.is_empty(), |d| {
+            .when(count > 0, |d| {
                 d.child(self.document_list(bot, expanded, cx))
             })
-            .when(!expanded && bot.documents.len() > 3, |d| {
+            .when(!expanded && count > 3, |d| {
                 d.child(self.island_more(bot, false, cx))
             });
         div()

@@ -373,7 +373,12 @@ pub struct Channels {
 mod tests {
     use super::*;
     use crate::runtime::{TurnOutcome, TurnTransition};
-    use std::{fs::File, os::unix::net::UnixListener, time::Instant};
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        os::unix::net::UnixListener,
+        time::Instant,
+    };
     use vorkspace_core::agent::{Approval, Decision};
 
     const TIMEOUT: Duration = Duration::from_secs(8);
@@ -444,6 +449,17 @@ mod tests {
                 Err(error) => panic!("Fixture did not receive an update: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn incompatible_live_runner_receives_no_application_data() {
+        let (_dir, endpoint, _lock, listener) = listener();
+        let task = std::thread::spawn(move || endpoint.connect());
+        let mut socket = incoming(&listener);
+        socket.write_all(b"VKR1").unwrap();
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        let error = task.join().unwrap().unwrap_err();
+        assert!(error.contains("Incompatible Vorkspace runner"));
     }
 
     #[test]

@@ -51,11 +51,8 @@ fn only_interactive_bots_receive_operator_credentials() {
         }
     };
     verify(&p, true, None);
-    p.request.settings.bot = Some(crate::agent::BotContext {
-        bot: crate::bot::Roster::default().draft(vec![]),
-        root: "/bot".into(),
-        executable: "/vorkspace".into(),
-    });
+    p.request.settings.bot =
+        Some(crate::bot::Bot::default().launch_context("/bot".into(), "/vorkspace".into()));
     verify(&p, false, None);
     verify(&p, true, Some("scoped"));
 }
@@ -236,15 +233,11 @@ fn bot_home_keeps_assigned_projects_inside_the_selected_codex_policy() {
         let mut p = protocol(Kind::Codex);
         p.request.cwd = "/bot-home".into();
         p.request.settings.access = access;
-        p.request.settings.bot = Some(crate::agent::BotContext {
-            bot: crate::bot::Roster::default().draft(vec![
-                "/project-a".into(),
-                "/project-b".into(),
-                "relative".into(),
-            ]),
-            root: "/bot-data".into(),
-            executable: "/vorkspace".into(),
-        });
+        let bot = crate::bot::Bot {
+            projects: vec!["/project-a".into(), "/project-b".into(), "relative".into()],
+            ..Default::default()
+        };
+        p.request.settings.bot = Some(bot.launch_context("/bot-data".into(), "/vorkspace".into()));
         let mut out = Vec::new();
         p.frame(json!({"id":1,"result":{}}), &mut out).unwrap();
         p.frame(

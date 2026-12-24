@@ -72,7 +72,7 @@ fn stale_history_refresh_preserves_chat_scroll() {
             chat.update(cx, |chat, cx| {
                 if bot {
                     chat.configure_bot(
-                        vorkspace_core::bot::Bot::default(),
+                        &vorkspace_core::bot::Bot::default(),
                         dir.path().to_owned(),
                         cx,
                     );
@@ -222,7 +222,7 @@ fn partial_history_allows_settings_and_send_without_expanding_the_transcript() {
     chat.update(cx, |chat, cx| {
         chat.allow_storage_paging = true;
         chat.configure_bot(
-            vorkspace_core::bot::Bot::default(),
+            &vorkspace_core::bot::Bot::default(),
             dir.path().to_owned(),
             cx,
         );
@@ -300,7 +300,7 @@ fn partial_history_allows_settings_and_send_without_expanding_the_transcript() {
     second.update(cx, |chat, cx| {
         chat.allow_storage_paging = true;
         chat.configure_bot(
-            vorkspace_core::bot::Bot::default(),
+            &vorkspace_core::bot::Bot::default(),
             dir.path().to_owned(),
             cx,
         );

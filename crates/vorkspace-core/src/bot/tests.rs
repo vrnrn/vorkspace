@@ -284,7 +284,7 @@ fn settings_and_roster_merge_stale_writes_without_erasing_other_settings() {
     a.hidden_sessions.push(10);
     b.hidden_sessions.push(20);
     a.save(&first).unwrap();
-    let committed = b.save_snapshot(&second).unwrap();
+    let committed = b.clone().save_snapshot(&second).unwrap();
     assert_eq!(committed.hidden_sessions, [10, 20]);
     assert_eq!(committed.get("bot").unwrap().shape, "hex");
     assert_eq!(committed.get("bot").unwrap().color, 0x3366cc);
@@ -307,6 +307,77 @@ fn settings_and_roster_merge_stale_writes_without_erasing_other_settings() {
     assert_eq!(saved.get("bot").unwrap().color, 0x3366cc);
     assert_eq!(saved.get("bot").unwrap().name, "Renamed");
     assert_eq!(saved.hidden_sessions, [10, 20]);
+}
+
+#[test]
+fn queued_roster_snapshots_preserve_remote_commits_and_unsaved_edits() {
+    let db = Store::test(Path::new(":memory:")).unwrap();
+    let mut initial = Roster::default();
+    let id = initial
+        .create(named(&initial, "Bot", vec![]))
+        .unwrap()
+        .id
+        .clone();
+    let mut local = initial.save_snapshot(&db).unwrap();
+    let mut remote = local.fork();
+
+    local.get_mut(&id).unwrap().shape = "hex".into();
+    let first = local.clone();
+    local.get_mut(&id).unwrap().color = 0x3366cc;
+    let second = local.clone();
+    local.get_mut(&id).unwrap().projects.push("/unsaved".into());
+
+    remote.get_mut(&id).unwrap().name = "Shared name".into();
+    remote.save_snapshot(&db).unwrap();
+    let first = first.save_snapshot(&db).unwrap();
+    assert_eq!(first.get(&id).unwrap().name, "Shared name");
+    assert_eq!(first.get(&id).unwrap().shape, "hex");
+    let second = second.save_snapshot(&db).unwrap();
+    assert_eq!(second.get(&id).unwrap().name, "Shared name");
+    assert_eq!(second.get(&id).unwrap().color, 0x3366cc);
+    assert!(second.get(&id).unwrap().projects.is_empty());
+
+    assert!(local.rebase_onto(&second).unwrap());
+    assert_eq!(local.get(&id).unwrap().name, "Shared name");
+    assert_eq!(local.get(&id).unwrap().shape, "hex");
+    assert_eq!(local.get(&id).unwrap().projects, ["/unsaved"]);
+    assert!(!local.rebase_onto(&second).unwrap());
+    assert_eq!(local.get(&id).unwrap().projects, ["/unsaved"]);
+}
+
+#[test]
+fn unchanged_and_converged_roster_saves_skip_the_upsert() {
+    let db = Store::test(Path::new(":memory:")).unwrap();
+    let mut initial = Roster::default();
+    let id = initial
+        .create(named(&initial, "Bot", vec![]))
+        .unwrap()
+        .id
+        .clone();
+    let stale = initial.save_snapshot(&db).unwrap();
+    let mut remote = stale.fork();
+    remote.get_mut(&id).unwrap().name = "Shared name".into();
+    let current = remote.save_snapshot(&db).unwrap();
+
+    let witness = rusqlite::Connection::open(db.database_path()).unwrap();
+    witness
+        .execute_batch(
+            "CREATE TRIGGER reject_roster_upsert BEFORE INSERT ON settings
+             WHEN NEW.key = 'bot-roster'
+             BEGIN SELECT RAISE(ABORT, 'unexpected roster write'); END;",
+        )
+        .unwrap();
+    let unchanged = current.save_snapshot(&db).unwrap();
+    let converged = stale.save_snapshot(&db).unwrap();
+    assert_eq!(unchanged.get(&id).unwrap().name, "Shared name");
+    assert_eq!(converged.get(&id).unwrap().name, "Shared name");
+
+    let mut changed = converged;
+    changed.get_mut(&id).unwrap().name = "Requires a write".into();
+    assert!(changed
+        .save_snapshot(&db)
+        .unwrap_err()
+        .contains("unexpected roster write"));
 }
 
 fn release_process_race(gate: &Path, one: &Path, two: &Path) {
@@ -407,15 +478,23 @@ fn concurrent_edits_to_the_same_bot_setting_are_rejected() {
 
 #[test]
 fn bot_prompt_explains_memory_file_reads_without_discovery() {
-    let files = files::AgentFiles {
-        topics: vec!["release-notes".into()],
-        ..Default::default()
-    };
-    let context = context(
-        &Bot::default(),
-        &files,
-        Path::new("/Applications/Vork Space/vorkspace-desktop"),
-    );
+    let root = tempfile::tempdir().unwrap();
+    let bot = Bot::default();
+    files::save(
+        root.path(),
+        &bot.id,
+        "memory/release-notes.md",
+        "Example",
+        None,
+    )
+    .unwrap();
+    let context = bot
+        .launch_context(
+            root.path().to_owned(),
+            "/Applications/Vork Space/vorkspace-desktop".into(),
+        )
+        .prompt_context()
+        .unwrap();
     assert!(context.contains("'/Applications/Vork Space/vorkspace-desktop' app ACTION --json JSON"));
     assert!(context.contains("soul.read {} returns SOUL.md in result.text"));
     assert!(context.contains("memory.read {} returns MEMORY.md in result.text"));

@@ -283,9 +283,6 @@ impl FileViewer {
             });
             self.preview = true;
         }
-        if changed && let Some(markdown) = &self.markdown {
-            markdown.update(cx, |view, cx| view.set_document_text(text.to_string(), cx));
-        }
         self.apply_navigation(cx);
         self.update_preview(cx);
         self.sync_markdown_visibility(cx);

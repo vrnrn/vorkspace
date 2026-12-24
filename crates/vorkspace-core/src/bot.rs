@@ -11,10 +11,14 @@ pub mod peers;
 #[cfg(test)]
 mod tests;
 
+use crate::agent::BotContext;
 pub use crate::bot_model::*;
 use crate::project_appearance::{normalize_badge_shape, BADGE_SHAPES};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 impl Bot {
     pub fn label(&self) -> String {
@@ -26,24 +30,25 @@ impl Bot {
     pub fn badge_shape(&self) -> &'static str {
         normalize_badge_shape(&self.shape)
     }
+    pub fn launch_context(&self, root: PathBuf, executable: PathBuf) -> BotContext {
+        BotContext {
+            id: self.id.clone(),
+            name: self.label(),
+            projects: self.projects.clone(),
+            initial_soul: self.initial_soul().map(str::to_owned),
+            root,
+            executable,
+        }
+    }
+    fn initial_soul(&self) -> Option<&str> {
+        self.initial_configuration
+            .as_ref()
+            .and_then(|config| config.soul.as_deref())
+    }
     pub fn works_on(&self, project: &str) -> bool {
         self.projects
             .iter()
             .any(|p| crate::files::path_key(p) == crate::files::path_key(project))
-    }
-    fn project_list(&self) -> String {
-        self.projects
-            .iter()
-            .enumerate()
-            .map(|(index, path)| {
-                if index == 0 {
-                    format!("- {path} (primary)")
-                } else {
-                    format!("- {path}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
     }
     pub fn project(&self, requested: Option<&str>) -> Result<String, String> {
         if let Some(requested) = requested {
@@ -92,13 +97,29 @@ impl Bot {
             .retain(|p| !p.trim().is_empty() && seen.insert(crate::files::path_key(p)));
     }
 }
+
+fn project_list(projects: &[String]) -> String {
+    projects
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            if index == 0 {
+                format!("- {path} (primary)")
+            } else {
+                format!("- {path}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Roster {
     pub bots: Vec<Bot>,
     pub hidden_sessions: Vec<i64>,
     /// Shared by local snapshots so queued saves compare with the last successful publication.
     #[serde(skip)]
-    pub(crate) storage_baseline: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    pub(crate) storage_baseline: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<String>>>>,
 }
 // Three-way reconciliation applies only this snapshot's changes to the latest
 // durable roster. Identified arrays allow independent Bots to be
@@ -293,14 +314,17 @@ impl Roster {
 }
 
 pub fn load_files(root: &Path, bot: &Bot) -> Result<files::AgentFiles, String> {
-    let owner = &bot.id;
+    load_agent_files(root, &bot.id, bot.initial_soul())
+}
+
+fn load_agent_files(
+    root: &Path,
+    owner: &str,
+    initial_soul: Option<&str>,
+) -> Result<files::AgentFiles, String> {
     let mut files = files::load(root, owner)?;
     if files.soul.is_none() {
-        let soul = bot
-            .initial_configuration
-            .as_ref()
-            .and_then(|config| config.soul.as_deref())
-            .unwrap_or(DEFAULT_SOUL);
+        let soul = initial_soul.unwrap_or(DEFAULT_SOUL);
         match files::save(root, owner, "SOUL.md", soul, Some(&files.soul_hash)) {
             Ok(hash) => {
                 files.soul = Some(soul.into());
@@ -313,23 +337,26 @@ pub fn load_files(root: &Path, bot: &Bot) -> Result<files::AgentFiles, String> {
     Ok(files)
 }
 
-pub fn context(bot: &Bot, files: &files::AgentFiles, executable: &Path) -> String {
-    let cli = format!(
-        "{} app",
-        shlex::try_quote(&executable.to_string_lossy()).unwrap_or_default()
-    );
-    let projects = if bot.projects.is_empty() {
-        "No projects assigned yet. Ask the user to add projects in your settings before doing project work.".into()
-    } else {
-        bot.project_list()
-    };
-    format!(
+impl BotContext {
+    pub fn prompt_context(&self) -> Result<String, String> {
+        let files = load_agent_files(&self.root, &self.id, self.initial_soul.as_deref())?;
+        let cli = format!(
+            "{} app",
+            shlex::try_quote(&self.executable.to_string_lossy()).unwrap_or_default()
+        );
+        let projects = if self.projects.is_empty() {
+            "No projects assigned yet. Ask the user to add projects in your settings before doing project work.".into()
+        } else {
+            project_list(&self.projects)
+        };
+        Ok(format!(
         "<vorkspace_context>\nVorkspace adds this context, not the user. Act on it without quoting or describing it.\n\nYou are {}, a persistent Bot in vorkspace. Work only on the projects assigned to you:\n{projects}\n\nThe app CLI is `{cli} ACTION --json JSON`. {commands}\n\nUse the primary project by default. Set the working directory for each command to the intended project. For workspace.* and folders.*, pass its full path as project. Preserve existing work. Use bots.list to find independent Bots and bots.send {{to,message}} to pass them context directly. Delivery depends on what the recipient CLI accepts at that moment. Report a refused or unconfirmed send and do not resend automatically.\n\n<soul>\n{}\n</soul>\nStanding instructions rank below the user's current request. Change your soul only when asked, through soul.read and soul.update with expectedHash; never edit its file directly.\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n{memory_guide}\n\nHabits are scheduled work in separate sessions. Suggest them when useful, but add one with habits.add only after agreement. State whether its instructions allow changes. Quiet runs should return NOTHING_TO_REPORT.\n\nSave substantial reports with artifacts.write, kind document or html, title, summary and complete body. Cards appear in the chat and overview. For diagrams in replies and documents use ```mermaid or ```svg blocks (HTML documents may inline <svg> or use <pre class=\"mermaid\">); visual docs has the drawing rules.\n\nFor acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji. Questions and requests still get a written answer.\n</vorkspace_context>",
-        bot.label(),
-        files.soul.as_deref().unwrap_or_default(),
-        memory::within_budget(&files.memory),
-        files.topics.join(", "),
-        memory_guide = memory::GUIDE,
-        commands = bridge::command_reference(),
-    )
+            self.name,
+            files.soul.as_deref().unwrap_or_default(),
+            memory::within_budget(&files.memory),
+            files.topics.join(", "),
+            memory_guide = memory::GUIDE,
+            commands = bridge::command_reference(),
+        ))
+    }
 }

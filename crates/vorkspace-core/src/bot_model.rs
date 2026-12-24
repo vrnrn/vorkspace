@@ -1,5 +1,4 @@
-//! The Bot records, without behavior. `agent::Settings` and these records refer
-//! to each other, so they sit together below everything that acts on them.
+//! Persistent Bot identity and report metadata. Document bodies live in the Store.
 use crate::project_appearance::COLORS;
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +34,6 @@ pub struct Bot {
     pub color: u32,
     /// Ordered project roots. The first one is the default for project actions.
     pub projects: Vec<String>,
-    pub documents: Vec<Document>,
     pub pending_reports: Vec<String>,
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
@@ -50,7 +48,6 @@ impl Default for Bot {
             shape: "squircle".into(),
             color: COLORS_BOT[0],
             projects: Vec::new(),
-            documents: Vec::new(),
             pending_reports: Vec::new(),
             habit_sessions: Vec::new(),
             seen_rows: 0,
@@ -71,7 +68,6 @@ pub struct Document {
     pub kind: String,
     pub title: String,
     pub summary: String,
-    pub body: String,
     pub created_at: u64,
     pub updated_at: u64,
 }

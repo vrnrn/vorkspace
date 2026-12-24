@@ -237,16 +237,14 @@ fn markdown_retains_its_preview_and_analyzes_source_only_when_shown() {
             viewer.markdown.clone().unwrap()
         })
         .unwrap();
-    std::fs::write(&path, "# Updated heading\n\nRead the source.\n").unwrap();
+    let preview_text = "# Updated heading\n\nRead the source.\n";
+    std::fs::write(&path, preview_text).unwrap();
     window.update(cx, |viewer, _, _| viewer.refresh()).unwrap();
     cx.run_until_parked();
     window
         .update(cx, |viewer, _, cx| {
             assert_eq!(viewer.markdown.as_ref(), Some(&markdown));
-            assert_eq!(
-                markdown.read(cx).source_rows()[0].text,
-                "# Updated heading\n\nRead the source.\n"
-            );
+            assert_eq!(markdown.read(cx).source_rows()[0].text, preview_text);
             assert!(viewer.analysis.is_none());
             assert!(!markdown.read(cx).can_suspend_history());
             viewer.set_visible(false, cx);
@@ -259,11 +257,26 @@ fn markdown_retains_its_preview_and_analyzes_source_only_when_shown() {
         })
         .unwrap();
     cx.run_until_parked();
+    let latest = "# Latest heading\n\nKeep the newest saved Markdown.\n";
+    for edited in ["# Changed again\n\nEdit in source mode.\n", latest] {
+        std::fs::write(&path, edited).unwrap();
+        window.update(cx, |viewer, _, _| viewer.refresh()).unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |viewer, _, cx| {
+                assert!(!viewer.preview);
+                assert_eq!(viewer.input.read(cx).content, edited);
+                assert_eq!(markdown.read(cx).source_rows()[0].text, preview_text);
+            })
+            .unwrap();
+    }
     window
         .update(cx, |viewer, _, cx| {
             assert!(viewer.analysis.as_ref().is_some_and(Task::is_finished));
             assert!(markdown.read(cx).can_suspend_history());
             viewer.show_preview(true, cx);
+            assert_eq!(viewer.markdown.as_ref(), Some(&markdown));
+            assert_eq!(markdown.read(cx).source_rows()[0].text, latest);
             assert!(!markdown.read(cx).can_suspend_history());
         })
         .unwrap();

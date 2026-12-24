@@ -9,7 +9,7 @@ impl Bots {
         expanded: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut documents: Vec<_> = bot.documents.iter().rev().collect();
+        let mut documents: Vec<_> = self.documents(&bot.id, cx).iter().rev().collect();
         documents.sort_by_key(|doc| std::cmp::Reverse(doc.updated_at));
         if !expanded {
             documents.truncate(3);

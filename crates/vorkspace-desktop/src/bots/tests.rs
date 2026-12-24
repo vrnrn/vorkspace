@@ -140,24 +140,28 @@ fn bot_document_requests_leave_the_island_as_a_browser() {
             events.borrow_mut().push(event.clone());
         });
         manager.observations.push(subscription);
-        manager
-            .roster
-            .get_mut(&s.id)
-            .unwrap()
-            .documents
-            .push(bot::Document {
-                id: "document-one".into(),
-                kind: "document".into(),
-                title: "Plan".into(),
-                summary: String::new(),
-                body: "A Bot plan".into(),
-                created_at: 0,
-                updated_at: 0,
-            });
-        assert!(manager.document_for_pane(&s.id, "document-one").is_some());
+        manager.shared_roster.update(cx, |shared, _| {
+            shared
+                .documents
+                .entry(s.id.clone())
+                .or_default()
+                .push(bot::Document {
+                    id: "document-one".into(),
+                    kind: "document".into(),
+                    title: "Plan".into(),
+                    summary: String::new(),
+                    created_at: 0,
+                    updated_at: 0,
+                });
+        });
         assert!(
             manager
-                .document_for_pane("another-bot", "document-one")
+                .document_for_pane(&s.id, "document-one", cx)
+                .is_some()
+        );
+        assert!(
+            manager
+                .document_for_pane("another-bot", "document-one", cx)
                 .is_none()
         );
         manager.open_document_workspace_pane("document-one", cx);
@@ -174,6 +178,9 @@ fn bot_document_requests_leave_the_island_as_a_browser() {
 fn workspace_context_tracks_a_bot_without_opening_a_tab() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
+    let before = s
+        .manager
+        .read_with(cx, |m, cx| m.shared_roster.read(cx).revision);
     let opened = std::rc::Rc::new(std::cell::Cell::new(0));
     s.manager.update(cx, |manager, cx| {
         let events = opened.clone();
@@ -188,6 +195,9 @@ fn workspace_context_tracks_a_bot_without_opening_a_tab() {
     });
     cx.run_until_parked();
     assert_eq!(opened.get(), 0);
+    s.manager.read_with(cx, |m, cx| {
+        assert_eq!(m.shared_roster.read(cx).revision, before)
+    });
 }
 
 // Install a real indexed, partially loaded Bot conversation into the manager.
@@ -214,7 +224,7 @@ fn paged_chat(s: &Setup, cx: &mut TestAppContext, card: bool) -> Database {
     let chat = cx.new_entity(|cx| Conversation::new(summary, store.clone(), cx));
     chat.update(cx, |v, cx| {
         v.allow_storage_paging = true;
-        v.configure_bot(bot, s.root.clone(), cx);
+        v.configure_bot(&bot, s.root.clone(), cx);
         v.load(cx);
     });
     cx.run_until_parked();
@@ -541,6 +551,32 @@ fn bot_named_home_survives_reopening_without_replacing_its_session() {
         std::fs::read_to_string(home.join("SESSION.md")).unwrap(),
         pointer
     );
+}
+
+#[test]
+fn a_missing_backing_session_does_not_reload_on_every_redraw() {
+    let cx = &mut TestAppContext::new();
+    let s = setup_bot(cx);
+    close_bot_pane(&s, cx);
+    locked(&s.store).unwrap().delete(s.session).unwrap();
+    s.window
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |bots, cx| {
+                bots.stop_chat(&s.id, cx);
+                bots.open(&s.id, window, cx);
+            })
+        })
+        .unwrap();
+    // The window must settle even while the failed Bot stays visible.
+    cx.run_until_parked();
+    s.manager.read_with(cx, |bots, _| {
+        assert!(
+            bots.error
+                .as_deref()
+                .is_some_and(|e| e.contains("unavailable"))
+        );
+        assert!(!bots.loading_chats.contains(&s.id));
+    });
 }
 
 fn setup_bot(cx: &mut TestAppContext) -> Setup {
@@ -898,16 +934,7 @@ fn bot_folder_edits_preserve_the_chat_and_only_publish_saved_assignments() {
             assert_eq!(m.chats[&s.id], chat);
             let view = chat.read(cx);
             assert_eq!(view.summary.id, s.session);
-            assert_eq!(
-                view.settings
-                    .bot
-                    .as_ref()
-                    .unwrap()
-                    .bot
-                    .project(None)
-                    .unwrap(),
-                secondary
-            );
+            assert_eq!(view.settings.bot.as_ref().unwrap().projects[0], secondary);
         });
     }
     let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();

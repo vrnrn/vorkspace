@@ -101,6 +101,26 @@ impl TurnProjection {
         {
             this.rename(title, cx);
         }
+        let new_requests = !update.approvals.is_empty() || !update.questions.is_empty();
+        let inputs_changed = update.reconnected
+            || (!stopping && new_requests)
+            || !update.approvals_resolved.is_empty()
+            || !update.questions_resolved.is_empty();
+        let refresh_chrome = accepted
+            || finished
+            || inputs_changed
+            || new_requests
+            || update.input_result.is_some()
+            || update.commands.is_some()
+            || update.provider_turn_id.is_some()
+            || !matches!(update.binding, ProviderBinding::Unchanged)
+            || update.model.is_some()
+            || update.configuration.is_some()
+            || update
+                .context
+                .is_some_and(|context| this.context != Some(context))
+            || update.metrics.is_some()
+            || update.handoff_retired;
         if let Some(commands) = update.commands.take().filter(|_| source_selected)
             && let Some(completion) = &this.completion
         {
@@ -108,10 +128,6 @@ impl TurnProjection {
                 completion.set_native_commands(commands, cx)
             });
         }
-        let inputs_changed = update.reconnected
-            || (!stopping && (!update.approvals.is_empty() || !update.questions.is_empty()))
-            || !update.approvals_resolved.is_empty()
-            || !update.questions_resolved.is_empty();
         let patch = std::mem::take(&mut update.transcript);
         Self::apply_transcript(
             this,
@@ -122,6 +138,8 @@ impl TurnProjection {
         );
         self.apply_provider(this, &mut update, source_selected, cx);
         // Retain incoming requests until we know whether Stop succeeded.
+        let input_was_ready = this.input_ready;
+        let previous_status = std::mem::take(&mut this.status);
         Self::apply_inputs(
             this,
             update,
@@ -137,7 +155,10 @@ impl TurnProjection {
         } else if inputs_changed {
             cx.emit(SessionChanged::Attention);
         }
-        cx.notify();
+        // Transcript patches already notify their own visible surface.
+        if refresh_chrome || this.input_ready != input_was_ready || this.status != previous_status {
+            cx.notify();
+        }
     }
 
     fn apply_transcript(

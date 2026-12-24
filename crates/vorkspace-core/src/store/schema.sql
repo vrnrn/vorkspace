@@ -51,6 +51,12 @@ CREATE TRIGGER block_deleted AFTER DELETE ON session_blocks BEGIN
  UPDATE session_history_revisions SET revision=revision+1 WHERE session_id=OLD.session_id;
 END;
 
+-- Keep report text out of Bot edits, session preparation and listings.
+CREATE TABLE bot_documents (
+ bot_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+ summary TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ body TEXT NOT NULL, PRIMARY KEY(bot_id,id)
+);
 CREATE TABLE app_command_receipts (
  caller_session_id INTEGER NOT NULL, request_id TEXT NOT NULL,
  fingerprint TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('admitted','settled')),
@@ -92,6 +98,9 @@ CREATE INDEX submission_attachments ON local_submissions(session_id)
 CREATE VIEW attachment_sources(payload) AS
  SELECT payload_json FROM composer_drafts
  UNION ALL SELECT value FROM settings
+ UNION ALL SELECT body FROM bot_documents WHERE instr(body, 'composer-attachments') > 0
+ UNION ALL SELECT summary FROM bot_documents WHERE instr(summary, 'composer-attachments') > 0
+ UNION ALL SELECT title FROM bot_documents WHERE instr(title, 'composer-attachments') > 0
  UNION ALL SELECT preferences FROM sessions
  UNION ALL SELECT result_json FROM app_command_receipts WHERE result_json IS NOT NULL
  UNION ALL SELECT user_turn_json FROM local_submissions WHERE instr(user_turn_json, 'composer-attachments') > 0

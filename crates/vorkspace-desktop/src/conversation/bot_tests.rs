@@ -14,7 +14,7 @@ fn chat(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
                 let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
                 view.loaded = true;
                 view.configure_bot(
-                    Bot {
+                    &Bot {
                         name: "Sam".into(),
                         ..Default::default()
                     },

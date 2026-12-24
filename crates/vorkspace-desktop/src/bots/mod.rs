@@ -28,6 +28,44 @@ mod search;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+fn test_document(
+    store: &Database,
+    owner: &str,
+    id: &str,
+    kind: &str,
+    body: &str,
+) -> BotDocumentSource {
+    use serde_json::json;
+    let db = locked(store).unwrap();
+    let mut roster = Roster::load(&db).unwrap();
+    let session = match roster.get(owner).and_then(|bot| bot.session_id) {
+        Some(id) => id,
+        None => {
+            let id = db.create("codex", "/test").unwrap().id;
+            roster.bots.push(Bot {
+                id: owner.into(),
+                session_id: Some(id),
+                ..Bot::default()
+            });
+            roster.save(&db).unwrap();
+            id
+        }
+    };
+    let request = bot::new_id();
+    let input = json!({"id":id,"kind":kind,"title":id,"body":body});
+    db.admit_app_command(session, &request, "artifacts.write", &input)
+        .unwrap();
+    let (_, doc, _) = db
+        .publish_bot_output(owner, session, &request, "artifacts.write", &input)
+        .unwrap();
+    BotDocumentSource {
+        bot: owner.into(),
+        document: doc.unwrap(),
+        store: store.clone(),
+    }
+}
+
 use crate::{
     conversation::{Conversation, SessionChanged},
     input::{self, Input},
@@ -55,15 +93,25 @@ use vorkui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable, MouseButton, Role, SharedString,
     Subscription, WeakEntity, Window, div, prelude::*, px, rgb,
 };
-pub(crate) struct Changed;
+pub(crate) enum Changed {
+    Display,
+    Conversation(i64),
+}
+pub(crate) struct DocumentSaved {
+    pub bot: String,
+    pub id: String,
+}
+impl EventEmitter<DocumentSaved> for SharedRoster {}
+
 pub(crate) struct TabOpened(pub String);
 #[derive(Clone, Debug)]
 pub(crate) struct OpenWorkspacePane {
     pub(crate) bot: String,
     pub(crate) document: String,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct BotDocumentSource {
+    pub store: Database,
     pub bot: String,
     pub document: bot::Document,
 }
@@ -165,7 +213,11 @@ impl Bots {
         let Some(bot) = self.current() else {
             return;
         };
-        if !bot.documents.iter().any(|document| document.id == id) {
+        if !self
+            .documents(&bot.id, cx)
+            .iter()
+            .any(|document| document.id == id)
+        {
             return;
         }
         let bot = bot.id.clone();
@@ -177,14 +229,25 @@ impl Bots {
         cx.notify();
     }
 
-    pub(crate) fn document_for_pane(&self, bot: &str, id: &str) -> Option<BotDocumentSource> {
-        let actor = self.roster.get(bot)?;
-        let listed = actor.documents.iter().find(|document| document.id == id)?;
+    pub(crate) fn documents<'a>(&self, bot: &str, cx: &'a App) -> &'a [bot::Document] {
+        self.shared_roster
+            .read(cx)
+            .documents
+            .get(bot)
+            .map_or(&[], Vec::as_slice)
+    }
+    pub(crate) fn document_for_pane(
+        &self,
+        bot: &str,
+        id: &str,
+        cx: &App,
+    ) -> Option<BotDocumentSource> {
+        self.roster.get(bot)?;
+        let document = self.documents(bot, cx).iter().find(|doc| doc.id == id)?;
         Some(BotDocumentSource {
             bot: bot.into(),
-            // Resolve through this Bot's roster so a document ID alone never
-            // grants access to another Bot's output.
-            document: listed.clone(),
+            document: document.clone(),
+            store: self.store.clone(),
         })
     }
     pub(crate) fn move_rail_drag(
@@ -225,6 +288,15 @@ impl Bots {
         };
         let roster_subscription =
             cx.observe(&shared_roster, |this, _, cx| this.sync_shared_roster(cx));
+        let document_subscription =
+            cx.subscribe(&shared_roster, |this, _, event: &DocumentSaved, cx| {
+                if this.active.as_ref() == Some(&event.bot)
+                    || this.visible_panes.contains(&event.bot)
+                {
+                    this.refresh_chat_cards(&event.bot, cx);
+                    cx.notify();
+                }
+            });
         let (send, calls) = async_channel::bounded(32);
         crate::conversation::turn_driver::set_bot_sender(send, cx);
         let bridge_task = cx.spawn(async move |this, cx| {
@@ -254,7 +326,7 @@ impl Bots {
             chats: attachments::Chats::default(),
             visible_panes: HashSet::new(),
             visible_session_views: HashSet::new(),
-            observations: vec![roster_subscription],
+            observations: vec![roster_subscription, document_subscription],
             _bridge_task: bridge_task,
             clock: None,
             next_habit_check: 0,
@@ -376,10 +448,17 @@ impl Bots {
         visible_chats: HashSet<vorkui::EntityId>,
         cx: &mut Context<Self>,
     ) -> HashSet<vorkui::EntityId> {
-        for id in &visible {
-            self.ensure_chat(id, cx);
+        // Loading belongs to visibility transitions and explicit opens. Repainting
+        // a failed load must never retry the same disk read every frame.
+        let previous = std::mem::replace(&mut self.visible_panes, visible);
+        for id in self
+            .visible_panes
+            .difference(&previous)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            self.ensure_chat(&id, cx);
         }
-        self.visible_panes = visible;
         self.visible_session_views = visible_chats;
         self.chats
             .iter()
@@ -407,7 +486,7 @@ impl Bots {
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.sync_clock(cx);
-        cx.emit(Changed);
+        cx.emit(Changed::Display);
         cx.notify();
     }
     pub(crate) fn confirmed_missing(&self, id: &str, cx: &App) -> bool {
@@ -420,15 +499,13 @@ impl Bots {
                 .is_some_and(|roster| roster.get(id).is_none())
     }
 
-    fn persist_roster<T: Send + 'static>(
+    fn persist_roster(
         &mut self,
-        finalize: impl FnOnce(&vorkspace_core::store::Store) -> Result<T, String> + Send + 'static,
         cx: &mut Context<Self>,
-    ) -> async_channel::Receiver<Result<T, String>> {
+    ) -> async_channel::Receiver<Result<(), String>> {
         self.pending_roster_writes += 1;
-        self.shared_roster.update(cx, |shared, cx| {
-            shared.save(self.roster.clone(), finalize, cx)
-        })
+        self.shared_roster
+            .update(cx, |shared, cx| shared.save(self.roster.clone(), cx))
     }
 
     fn roster_write_finished(&mut self, cx: &mut Context<Self>) {
@@ -484,7 +561,7 @@ impl Bots {
             Ok(changed) => changed,
             Err(error) => {
                 self.error = Some(error);
-                cx.emit(Changed);
+                cx.emit(Changed::Display);
                 cx.notify();
                 return;
             }
@@ -513,7 +590,7 @@ impl Bots {
     fn save(&mut self, cx: &mut Context<Self>) {
         self.sync_peer_looks(cx);
         let recipients = self.awaiting_creation.iter().cloned().collect::<Vec<_>>();
-        let saved = self.persist_roster(|_| Ok(()), cx);
+        let saved = self.persist_roster(cx);
         cx.spawn(async move |this, cx| {
             let result = saved
                 .recv()
@@ -609,7 +686,6 @@ impl Bots {
                 };
                 bot.session_id = Some(summary.id);
                 bot.initial_configuration = None;
-                let bot = bot.clone();
                 let page_chat = this.active.as_deref() == Some(id.as_str()) || ready.is_some();
                 let view = cx.new_entity(|cx| Conversation::new(summary, this.store.clone(), cx));
                 this.conversation_views
@@ -644,7 +720,8 @@ impl Bots {
                         });
                     });
                 }
-                this.save(cx);
+                // prepare_chat already committed the backing identity and its configuration.
+                this.changed(cx);
                 this.publish_reports(&id, cx);
                 if prepared_new_chat {
                     this.recheck_habits(cx);
@@ -654,7 +731,7 @@ impl Bots {
         .detach();
     }
     fn configure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let (Some(bot), Some(view)) = (self.presentation_bot(id), self.chats.get(id).cloned()) {
+        if let (Some(bot), Some(view)) = (self.roster.get(id), self.chats.get(id)) {
             let root = self.root.clone();
             view.update(cx, |view, cx| view.configure_bot(bot, root, cx));
         }
@@ -728,6 +805,9 @@ impl Bots {
         self.save(cx);
     }
     fn chat_changed(&mut self, id: &str, event: &SessionChanged, cx: &mut Context<Self>) {
+        if matches!(event, SessionChanged::Draft) {
+            return;
+        }
         let Some(view) = self.chats.get(id) else {
             return;
         };
@@ -754,7 +834,10 @@ impl Bots {
             habit: false,
             was_cancelled: view.notification_was_cancelled(),
         });
-        cx.emit(NotificationChanged(view.summary.id));
+        let session = view.summary.id;
+        if event.affects_attention() {
+            cx.emit(NotificationChanged(session));
+        }
         if let Some(completion) = completion {
             cx.emit(completion);
         }
@@ -769,9 +852,22 @@ impl Bots {
                 self.refresh_habit_chat(id, cx);
             }
         }
-        self.publish_reports(id, cx);
-        self.refresh_chat_cards(id, cx);
-        self.changed(cx);
+        if matches!(
+            event,
+            SessionChanged::Loaded | SessionChanged::Settled | SessionChanged::History
+        ) {
+            self.publish_reports(id, cx);
+            self.refresh_chat_cards(id, cx);
+        }
+        if matches!(
+            event,
+            SessionChanged::Attention | SessionChanged::Configuration
+        ) {
+            cx.emit(Changed::Display);
+        } else {
+            cx.emit(Changed::Conversation(session));
+        }
+        cx.notify();
     }
     pub(crate) fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_workspace_pane(id, window, cx) {
@@ -797,13 +893,7 @@ impl Bots {
         if already_active {
             self.ensure_chat(id, cx);
             self.reload_files(id, cx);
-            if let Some(view) = self.chats.get(id) {
-                let count = view.read(cx).bot_row_count(cx);
-                if let Some(bot) = self.roster.get_mut(id) {
-                    bot.seen_rows = count;
-                }
-            }
-            self.save(cx);
+            self.remember_seen(Some(id), cx);
         }
         self.focus_active(window, cx);
         true
@@ -835,15 +925,32 @@ impl Bots {
         self.active = Some(id.clone());
         self.ensure_chat(&id, cx);
         self.reload_files(&id, cx);
-        if let Some(view) = self.chats.get(&id) {
-            let count = view.read(cx).bot_row_count(cx);
-            if let Some(bot) = self.roster.get_mut(&id) {
-                bot.seen_rows = count;
-            }
-        }
-        self.save(cx);
+        self.remember_seen(Some(&id), cx);
         cx.notify();
     }
+
+    // A pane switch alone is not a roster edit. Persist the last active chat's
+    // progress too, including rows it received while the user was reading it.
+    fn remember_seen(&mut self, visible: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(id) = visible
+            && let Some(chat) = self.chats.get(id).map(|view| view.read(cx))
+            && !chat.bot_history_loading()
+            && let Some(bot) = self.roster.get_mut(id)
+        {
+            bot.seen_rows = chat.bot_row_count(cx);
+        }
+        let saved = self.shared_roster.read(cx).committed();
+        if saved.is_some_and(|roster| {
+            self.roster.bots.iter().any(|bot| {
+                roster
+                    .get(&bot.id)
+                    .is_some_and(|old| old.seen_rows != bot.seen_rows)
+            })
+        }) {
+            self.save(cx);
+        }
+    }
+
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_creation(window, cx) {
             return;
@@ -871,7 +978,7 @@ impl Bots {
             self.habit_panel.update(cx, |panel, cx| panel.reset(cx));
             self.settings = None;
             self.picker = None;
-            self.save(cx);
+            self.remember_seen(None, cx);
         }
         cx.notify();
     }
@@ -942,6 +1049,7 @@ impl Bots {
                         Ok((files, habits, topics)) => {
                             this.files = Some(files);
                             this.habits = habits;
+                            this.refresh_chat_cards(&id, cx);
                             if let Some(topics) = topics {
                                 this.publish_memory_topics(topics);
                             }
@@ -976,9 +1084,9 @@ impl Bots {
         if !self.prefs.bots {
             return div().into_any_element();
         }
-        let roster = self.roster.bots.to_vec();
+        let roster = &self.roster.bots;
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
-        for bot in &roster {
+        for bot in roster {
             self.rail_bounds.entry(bot.id.clone()).or_default();
         }
         let has = !roster.is_empty();
@@ -1022,12 +1130,13 @@ impl Bots {
                         ),
                 )
             })
-            .children(roster.into_iter().map(|bot| {
+            .children(roster.iter().map(|bot| {
                 let active = self.active.as_deref() == Some(&bot.id);
                 let state = self.activity(&bot.id, cx);
                 let unread = self
                     .chats
                     .get(&bot.id)
+                    .filter(|_| !active)
                     .map(|v| {
                         v.read(cx)
                             .bot_rows(cx)
@@ -1039,7 +1148,6 @@ impl Bots {
                             .count()
                     })
                     .unwrap_or(0);
-                let unread = if active { 0 } else { unread };
                 let label = if unread == 0 {
                     format!("{}, {state}", bot.label())
                 } else {
@@ -1074,7 +1182,7 @@ impl Bots {
                     .opacity(if active { 1. } else { 0.65 })
                     .when(active, |d| d.bg(content(0.1)))
                     .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)).opacity(1.))
-                    .child(avatar::bot_avatar(&bot, state, 16.))
+                    .child(avatar::bot_avatar(bot, state, 16.))
                     .child(
                         div()
                             .flex_1()
@@ -1170,7 +1278,7 @@ impl Bots {
         let Some(bot) = self.presentation_bot(id) else {
             return div().into_any_element();
         };
-        let chat = self.chat_for_action(id, cx);
+        let chat = self.chats.get(id).cloned();
         let empty = chat
             .as_ref()
             .is_none_or(|view| !view.read(cx).summary.has_messages);

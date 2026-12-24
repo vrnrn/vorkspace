@@ -177,11 +177,10 @@ for line in sys.stdin:
         thread::sleep(Duration::from_millis(5));
     }
     assert!(remaining().is_none());
-    request.settings.bot = Some(crate::agent::BotContext {
-        bot: crate::bot::Bot::default(),
-        root: dir.path().to_owned(),
-        executable: PathBuf::from("/test/app"),
-    });
+    request.settings.bot = Some(
+        crate::bot::Bot::default()
+            .launch_context(dir.path().to_owned(), PathBuf::from("/test/app")),
+    );
     run(&request);
     run(&request);
     assert_eq!(traces(), 7);

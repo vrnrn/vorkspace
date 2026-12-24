@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use vorkspace_core::agent::{Control, Settings};
+use vorkspace_core::agent::{BotContext, Control, Settings};
 use vorkspace_core::{
     provider::{self, Event, Kind, Request},
     store::{Session, Store},
@@ -100,16 +100,11 @@ fn turn_prompt(
     bot_context: &mut Option<BotContextReceipt>,
     store: &Database,
 ) -> Result<String, String> {
-    let added = if let Some(bot) = &settings.bot {
-        let files = vorkspace_core::bot::load_files(&bot.root, &bot.bot)?;
-        Some(vorkspace_core::bot::context(
-            &bot.bot,
-            &files,
-            &bot.executable,
-        ))
-    } else {
-        None
-    };
+    let added = settings
+        .bot
+        .as_ref()
+        .map(BotContext::prompt_context)
+        .transpose()?;
     let prompt = if let Some(handoff) = &settings.handoff {
         vorkspace_core::response::wrap_handoff_prompt(&handoff.from, &handoff.brief, &prompt)
     } else {

@@ -57,7 +57,7 @@ impl Start {
                 .and_then(|t| t.model_id.clone())
                 .or_else(|| settings.model.clone()),
             model_label: settings.turn_model.as_ref().map(|t| t.model.clone()),
-            bot: settings.bot.as_ref().map(|ctx| ctx.bot.id.clone()),
+            bot: settings.bot.as_ref().map(|ctx| ctx.id.clone()),
             habit_run_id: settings.habit_run_id.clone(),
             access: if settings.plan {
                 AccessMode::ReadOnly
@@ -134,4 +134,82 @@ pub(super) struct Root {
     pub run: String,
     pub pid: u32,
     pub identity: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use vorkspace_core::{
+        agent::Settings,
+        bot::{Bot, InitialConfiguration},
+        store::Store,
+    };
+
+    #[test]
+    fn bot_turn_and_compaction_wire_carry_only_the_launch_context() {
+        let store = Store::test(Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/bot/home").unwrap();
+        let bot = Bot {
+            id: "compass".into(),
+            name: "Compass".into(),
+            projects: vec!["/primary".into(), "/secondary".into()],
+            initial_configuration: Some(Box::new(InitialConfiguration {
+                provider: "claude".into(),
+                settings: Settings {
+                    model: Some("setup-only".into()),
+                    ..Default::default()
+                },
+                soul: Some("Keep careful notes.".into()),
+            })),
+            ..Default::default()
+        };
+        let launch = bot.launch_context("/bot/data".into(), "/Applications/Vorkspace App".into());
+        for compact in [false, true] {
+            let input = TurnInput {
+                compact,
+                summary: summary.clone(),
+                prompt: "Work.".into(),
+                message_id: "message-id".into(),
+                settings: Settings {
+                    bot: Some(launch.clone()),
+                    access: AccessMode::AutoAcceptEdits,
+                    environment: [("VORKSPACE_APP_TOKEN".to_owned(), "gui-token".to_owned())]
+                        .into(),
+                    native_prompt_id: Some("gui-prompt-id".into()),
+                    ..Default::default()
+                },
+            };
+            let start = Start::new("run-id".into(), input, Idle::default());
+            let frame = wire::encode(&Request::Start(Box::new(start))).unwrap();
+            let payload = std::str::from_utf8(&frame[4..]).unwrap();
+            assert!(!payload.contains("gui-token"));
+            assert!(!payload.contains("gui-prompt-id"));
+            let value: Value = serde_json::from_str(payload).unwrap();
+            assert_eq!(
+                value["Start"]["bot"],
+                json!({
+                    "id": "compass",
+                    "name": "Compass",
+                    "projects": ["/primary", "/secondary"],
+                    "initial_soul": "Keep careful notes.",
+                    "root": "/bot/data",
+                    "executable": "/Applications/Vorkspace App",
+                })
+            );
+            assert!(value["Start"]["input"]["settings"].get("bot").is_none());
+            let Request::Start(decoded) = serde_json::from_str(payload).unwrap() else {
+                panic!("Expected a Start request")
+            };
+            let (active, input, _) = decoded.unpack();
+            assert_eq!(active.bot.as_deref(), Some("compass"));
+            assert_eq!(active.id, "run-id");
+            assert_eq!(active.message_id, "message-id");
+            assert_eq!(active.access, AccessMode::AutoAcceptEdits);
+            assert_eq!(input.compact, compact);
+            assert_eq!(input.settings.bot, Some(launch.clone()));
+            assert!(input.settings.environment.is_empty());
+            assert!(input.settings.native_prompt_id.is_none());
+        }
+    }
 }

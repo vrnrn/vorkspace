@@ -486,7 +486,7 @@ impl Bots {
                         .expect("validated Bot")
                         .habit_sessions
                         .push(session);
-                    Some(this.persist_roster(|_| Ok(()), cx))
+                    Some(this.persist_roster(cx))
                 })
                 .ok()
                 .flatten();
@@ -617,7 +617,7 @@ impl Bots {
         let root = self.root.clone();
         view.update(cx, |view, cx| {
             view.install_transfer(settings, cx);
-            view.configure_bot(bot, root, cx);
+            view.configure_bot(&bot, root, cx);
         });
         let launched = habit.running_since.unwrap_or_else(now_ms);
         self.attach_habit(&view, target, habit.id.clone(), launched, cx);
@@ -646,7 +646,17 @@ impl Bots {
         cx: &mut Context<Self>,
     ) {
         let session = view.read(cx).summary.id;
-        let changed = cx.subscribe(view, move |this, _, _: &SessionChanged, cx| {
+        let changed = cx.subscribe(view, move |this, _, event: &SessionChanged, cx| {
+            if matches!(
+                event,
+                SessionChanged::Catalog
+                    | SessionChanged::History
+                    | SessionChanged::Turn
+                    | SessionChanged::Settled
+                    | SessionChanged::Loaded
+            ) {
+                cx.emit(Changed::Conversation(session));
+            }
             this.habit_changed(session, cx);
         });
         self.conversation_views

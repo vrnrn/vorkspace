@@ -178,7 +178,6 @@ impl Bots {
         // session becomes authoritative; ensure_chat publishes its ID last.
         self.save(cx);
         self.open(&id, window, cx);
-        self.changed(cx);
     }
 
     pub(super) fn cancel_creation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

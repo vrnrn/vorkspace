@@ -207,26 +207,28 @@ impl Bots {
             return;
         };
         let prefix = format!("{id}:");
-        for (key, (old, hash)) in self.file_versions.clone() {
-            let Some(path) = key.strip_prefix(&prefix).map(str::to_owned) else {
+        for (key, (old, hash)) in &self.file_versions {
+            let Some(path) = key.strip_prefix(&prefix) else {
                 continue;
             };
             let Some(field) = self.fields.get(&format!("file:{key}")) else {
                 continue;
             };
-            let text = field.read(cx).content.to_string();
-            if text == old || hash.is_empty() || !self.saving_files.insert(key.clone()) {
+            let text = &field.read(cx).content;
+            if text.as_str() == old || hash.is_empty() || !self.saving_files.insert(key.clone()) {
                 continue;
             }
             let root = self.root.clone();
             let id = id.clone();
             let target = id.clone();
-            let content = text.clone();
-            let work = cx
-                .background_executor()
-                .spawn(async move { files::save(&root, &target, &path, &content, Some(&hash)) });
+            let (key, path, text, hash) =
+                (key.clone(), path.to_owned(), text.to_string(), hash.clone());
+            let work = cx.background_executor().spawn(async move {
+                let result = files::save(&root, &target, &path, &text, Some(&hash));
+                (text, result)
+            });
             cx.spawn(async move |this, cx| {
-                let result = work.await;
+                let (text, result) = work.await;
                 let _ = this.update(cx, |this, cx| {
                     this.saving_files.remove(&key);
                     match result {

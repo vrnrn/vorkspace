@@ -1,6 +1,5 @@
 //! Fixed chat identity, outside the transcript's scroll and input ownership.
 use crate::avatar;
-use vorkspace_core::bot::Bot;
 use vorkspace_ui::theme::*;
 use vorkui::{AnyElement, App, FontWeight, canvas, div, prelude::*, px};
 
@@ -16,24 +15,7 @@ pub(crate) type Activate = std::rc::Rc<dyn Fn(&mut vorkui::Window, &mut App)>;
 /// controls. This is the shared clipping and pass-through contract for identity.
 pub(crate) fn chat_surface(
     body: AnyElement,
-    bot: &Bot,
-    status: &str,
-    visible: bool,
-    activate: Option<Activate>,
-) -> AnyElement {
-    chat_surface_with_look(
-        body,
-        bot,
-        avatar::BotLookConfig::from_bot(bot),
-        status,
-        visible,
-        activate,
-    )
-}
-
-pub(crate) fn chat_surface_with_look(
-    body: AnyElement,
-    bot: &Bot,
+    name: &str,
     look: avatar::BotLookConfig,
     status: &str,
     visible: bool,
@@ -51,7 +33,7 @@ pub(crate) fn chat_surface_with_look(
         .child(body)
         .when(visible, |d| d.child(backdrop_mask(false)))
         .when(visible, |d| {
-            d.child(heading(look, bot.label(), status, activate))
+            d.child(heading(look, name.to_owned(), status, activate))
         })
         .into_any_element()
 }

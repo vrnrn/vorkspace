@@ -1,4 +1,11 @@
 use serde_json::Value;
+pub fn text(v: &Value, key: &str, max: usize) -> Result<String, String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= max)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("Provide {key} (up to {max} bytes)"))
+}
 /// Reject misspelled fields and ambiguous types before any app mutation.
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let fields = match action {

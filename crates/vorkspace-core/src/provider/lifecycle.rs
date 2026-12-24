@@ -149,7 +149,7 @@ impl Protocol {
                 // A Bot works from its own home, rather than the user's home.
                 // Assigned projects remain writable under the selected policy.
                 let mut roots = vec![self.request.cwd.clone()];
-                for project in &bot.bot.projects {
+                for project in &bot.projects {
                     let project = std::path::PathBuf::from(project);
                     if project.is_absolute() && !roots.contains(&project) {
                         roots.push(project);

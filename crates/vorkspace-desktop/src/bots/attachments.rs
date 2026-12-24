@@ -97,11 +97,18 @@ impl Bots {
                 });
             }
             let next = view.read(cx).bot_status_label();
-            if this.active.as_ref() == Some(&source) || status != next {
+            if status != next || (this.settings.is_some() && this.active.as_ref() == Some(&source))
+            {
                 cx.notify();
             }
             status = next;
-            this.publish_reports(&source, cx);
+            if this
+                .roster
+                .get(&source)
+                .is_some_and(|bot| !bot.pending_reports.is_empty())
+            {
+                this.publish_reports(&source, cx);
+            }
         }));
         let transcript = view.read(cx).transcript.clone();
         let target = view.entity_id();

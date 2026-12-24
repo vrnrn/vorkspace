@@ -18,6 +18,7 @@ The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require de
 | Data | Owner |
 | --- | --- |
 | Workspace layout, preferences, projects, conversation folders and Bot roster | SQLite in the selected data folder. |
+| Bot documents | SQLite stores reports by Bot and document ID, separately from the roster. The app loads metadata for lists, then fetches one body when a reader becomes visible or Operator calls `artifacts.read`. |
 | Conversation display history and provider binding | SQLite stores the provider and model selection, the native session reference and the transcript recorded in Vorkspace. Transcript blocks have indexed positions and revision checks. |
 | Native conversation context, history and credentials | The provider CLI keeps these in its own configuration and storage. Development data uses the same CLI sign-ins as the desktop. Project files stay in their original folders. |
 | Bot files | `bots/<id>/` holds `SOUL.md`, `MEMORY.md`, topic notes and `habits.json`. A named entry in `bot-workspaces/` points to the same files. `SESSION.md` records the provider reference and resume command when available. |

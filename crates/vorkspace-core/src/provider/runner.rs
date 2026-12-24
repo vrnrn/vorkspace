@@ -359,7 +359,7 @@ fn claude_arguments(command: &mut Command, request: &Request) {
         ]);
     }
     if let Some(bot) = &settings.bot {
-        for project in &bot.bot.projects {
+        for project in &bot.projects {
             if std::path::Path::new(project).is_absolute() {
                 command.args(["--add-dir", project]);
             }

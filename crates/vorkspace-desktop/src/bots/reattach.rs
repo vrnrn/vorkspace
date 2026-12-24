@@ -99,7 +99,7 @@ impl Bots {
             .expect("tracked habit")
             .reattach = Some(attach);
         view.update(cx, |view, cx| {
-            view.configure_bot(owner, self.root.clone(), cx);
+            view.configure_bot(&owner, self.root.clone(), cx);
             view.load(cx);
         });
     }

@@ -73,14 +73,23 @@ impl Shell {
         });
         Some(view.clone().into_any_element())
     }
-    pub(super) fn refresh_bot_document_panes(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_bot_document(
+        &mut self,
+        saved: &crate::bots::DocumentSaved,
+        cx: &mut Context<Self>,
+    ) {
         let Some(manager) = &self.bots else {
             return;
         };
         for view in self.pages.bot_document_tabs.values() {
             let (bot, document) = view.read(cx).reference();
-            if let Some(source) = manager.read(cx).document_for_pane(bot, document) {
+            if bot != saved.bot || document != saved.id {
+                continue;
+            }
+            if let Some(source) = manager.read(cx).document_for_pane(bot, document, cx) {
                 view.update(cx, |view, cx| view.set_document(source, cx));
+            } else {
+                view.update(cx, |view, cx| view.clear_document(cx));
             }
         }
     }
@@ -465,7 +474,7 @@ impl Shell {
             let initial = self
                 .bots
                 .as_ref()
-                .and_then(|m| m.read(cx).document_for_pane(&bot, &document));
+                .and_then(|m| m.read(cx).document_for_pane(&bot, &document, cx));
             let view =
                 cx.new_entity(|cx| crate::bots::BotDocumentPane::new(bot, document, initial, cx));
             // VorkUI removes this weak observer when the document pane is released.

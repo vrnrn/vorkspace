@@ -32,7 +32,7 @@ workspace.reorder {tabId,index,project?}
 workspace.resize {tabId,sashPath,index,ratio,project?}
 folders.list {project?}
 folders.move {sessionId,folderId?,newFolderName?,project?}
-artifacts.list {kind?,limit?,offset?}
+artifacts.list {kind?,limit?,offset?}  (metadata only, use artifacts.read for the body)
 artifacts.read {id}
 artifacts.write {id?,kind,title,body,summary?}
 soul.read {}

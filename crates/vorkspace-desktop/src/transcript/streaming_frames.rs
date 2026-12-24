@@ -31,9 +31,8 @@ impl TranscriptView {
                     .saturating_add(row.text.capacity());
             }
         }
-        self.streaming(false, cx);
+        self.set_streaming_state(false, cx);
         self.rebuild(start, cx);
-        cx.notify();
     }
 
     pub(super) fn sync_streaming_clock(&mut self, cx: &mut Context<Self>) {
@@ -77,8 +76,26 @@ impl TranscriptView {
     }
 
     pub(crate) fn streaming(&mut self, streaming: bool, cx: &mut Context<Self>) {
-        if self.streaming == streaming {
+        if !self.set_streaming_state(streaming, cx) {
             return;
+        }
+        // Starting a normal turn must not re-open the previous turn's work or
+        // rebuild it as live while the new prompt is still in transit.
+        if (!streaming || self.bot) && !self.messages.is_empty() {
+            let start = self
+                .source
+                .iter()
+                .rposition(|r| r.is_prompt())
+                .map_or(0, |i| i + 1);
+            self.rebuild(start, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn set_streaming_state(&mut self, streaming: bool, cx: &mut Context<Self>) -> bool {
+        if self.streaming == streaming {
+            return false;
         }
         self.streaming = streaming;
         if !streaming {
@@ -117,18 +134,7 @@ impl TranscriptView {
                 info.completed_at = started_at.and_then(|at| at.checked_add(elapsed));
             }
         }
-        // Starting a normal turn must not re-open the previous turn's work or
-        // rebuild it as live while the new prompt is still in transit.
-        if (!streaming || self.bot) && !self.messages.is_empty() {
-            let start = self
-                .source
-                .iter()
-                .rposition(|r| r.is_prompt())
-                .map_or(0, |i| i + 1);
-            self.rebuild(start, cx);
-        } else {
-            cx.notify();
-        }
+        true
     }
     pub(super) fn schedule_frame(
         &mut self,
@@ -218,5 +224,51 @@ impl TranscriptView {
                 .remeasure_items(self.footer_ix()..self.footer_ix() + 1);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_rebuilds_the_cancelled_tools_and_pending_reply_once() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let transcript = cx.new_entity(|_| TranscriptView::new());
+        transcript.update(cx, |view, cx| {
+            let row = |role: &str, text: String| Row {
+                role: role.into(),
+                text,
+                first: true,
+                sent_at: None,
+            };
+            view.streaming(true, cx);
+            view.patch(
+                0,
+                vec![
+                    row("user", "Read the file".into()),
+                    row("tool", serde_json::to_string(&ToolCall::new("read", "Read")).unwrap()),
+                ],
+                cx,
+            );
+            view.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(3.) });
+            let anchor = view.list.logical_scroll_top();
+            let rebuilds = view.rebuild_passes;
+
+            view.patch_live(2, [row("assistant", "Partial reply".into())].into_iter(), cx);
+            view.stop_streaming(cx);
+
+            assert_eq!(view.rebuild_passes, rebuilds + 1);
+            assert!(!view.streaming);
+            assert!(view.pending_live_rebuild.is_none());
+            assert_eq!(view.list.logical_scroll_top(), anchor);
+            let tool: ToolCall = serde_json::from_str(&view.source_rows()[1].text).unwrap();
+            assert_eq!(tool.state, ToolState::Cancelled);
+            assert_eq!(tool.output, "Cancelled");
+            assert!(view.rows.iter().any(|row| matches!(
+                &row.body,
+                Body::Markdown(markdown) if crate::markdown::selection_text(markdown) == "Partial reply"
+            )));
+        });
     }
 }

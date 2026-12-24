@@ -255,7 +255,7 @@ impl Shell {
         .detach();
     }
 
-    pub(super) fn sync_bot_search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_bot_search(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(search) = self
             .pages
             .search
@@ -267,19 +267,20 @@ impl Shell {
         if !search.view.read(cx).is_visible() {
             return;
         }
-        let views = self
-            .bots
-            .as_ref()
-            .map(|m| m.read(cx).search_conversations())
-            .unwrap_or_default();
-        for view in views {
-            let session = view.read(cx);
-            let summary = session.summary.clone();
-            let transcript = Self::search_transcript(session);
-            search
-                .view
-                .update(cx, |v, cx| v.update_session(summary, transcript, cx));
-        }
+        let Some(view) = self
+            .bot_conversations
+            .borrow()
+            .get(&id)
+            .and_then(|weak| weak.upgrade())
+        else {
+            return;
+        };
+        let session = view.read(cx);
+        let summary = session.summary.clone();
+        let transcript = Self::search_transcript(session);
+        search
+            .view
+            .update(cx, |v, cx| v.update_session(summary, transcript, cx));
     }
     pub(super) fn sync_search_session(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(search) = self

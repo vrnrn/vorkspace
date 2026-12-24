@@ -2,13 +2,12 @@ use super::*;
 use serde_json::json;
 use std::{os::unix::fs::PermissionsExt, path::Path};
 use vorkspace_core::{
-    agent::BotContext,
-    bot::{self, Roster},
+    bot::{self, Bot, Roster},
     context::Usage,
     tool::{ToolCall, ToolState},
 };
 
-fn fixture(root: &Path) -> (Database, Session, Settings) {
+fn fixture(root: &Path) -> (Database, Session, Settings, Bot) {
     let store = Store::open_vorkspace(&root.join("sessions.db")).unwrap();
     let mut summary = store.create("codex", root.to_str().unwrap()).unwrap();
     store.provider_id(summary.id, "durable-bot-thread").unwrap();
@@ -24,21 +23,17 @@ fn fixture(root: &Path) -> (Database, Session, Settings) {
     .unwrap();
     bot::files::save(root, &bot.id, "MEMORY.md", "Prefer small patches.", None).unwrap();
     let settings = Settings {
-        bot: Some(BotContext {
-            bot,
-            root: root.into(),
-            executable: root.join("vorkspace"),
-        }),
+        bot: Some(bot.launch_context(root.to_owned(), root.join("vorkspace"))),
         ..Default::default()
     };
-    (Arc::new(Mutex::new(store)), summary, settings)
+    (Arc::new(Mutex::new(store)), summary, settings, bot)
 }
 
 #[test]
 fn manual_compaction_does_not_publish_usage_after_its_binding_changes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let (store, summary, settings) = fixture(root);
+    let (store, summary, settings, bot) = fixture(root);
     let replacement_usage = Usage {
         used: 50_000,
         window: Some(100_000),
@@ -63,7 +58,12 @@ fn manual_compaction_does_not_publish_usage_after_its_binding_changes() {
         Arc::new(AtomicBool::new(false)),
         |_| {},
         |_| Some("mock-provider".into()),
-        |_, _, emit| {
+        |request, _, emit| {
+            let launch = request.settings.bot.as_ref().unwrap();
+            assert_eq!(launch.id, bot.id);
+            assert_eq!(launch.projects, bot.projects);
+            assert_eq!(request.provider_id.as_deref(), Some("durable-bot-thread"));
+            assert!(request.prompt.is_empty());
             emit(provider::SessionStep::Claim)?;
             emit(provider::SessionStep::Written)?;
             let other = Store::open_vorkspace(&root.join("sessions.db")).unwrap();
@@ -123,10 +123,9 @@ fn remember(store: &Database, summary: &Session, receipt: &BotContextReceipt) {
 fn native_compaction_preserves_the_thread_and_refreshes_context_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let (store, summary, settings) = fixture(root);
-    let bot_context = settings.bot.as_ref().unwrap();
+    let (store, summary, settings, bot) = fixture(root);
     // Finish with an old launch context and a newer, committed folder list.
-    let mut current = bot_context.bot.clone();
+    let mut current = bot.clone();
     current.name = "Compass".into();
     current.session_id = Some(summary.id);
     let primary = root.join("current").to_string_lossy().into_owned();
@@ -136,7 +135,7 @@ fn native_compaction_preserves_the_thread_and_refreshes_context_after_restart() 
     roster.save(&locked(&store).unwrap()).unwrap();
     let mut initial_pointer = summary.clone();
     initial_pointer.provider_id = None;
-    bot::home::write_session(root, &bot_context.bot, &initial_pointer).unwrap();
+    bot::home::write_session(root, &bot, &initial_pointer).unwrap();
     locked(&store)
         .unwrap()
         .save_context_usage(
@@ -182,7 +181,7 @@ for line in sys.stdin:
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut saved_rows = Vec::new();
     for turn in 0..4 {
-        let pointer_path = root.join(&bot_context.bot.id).join("SESSION.md");
+        let pointer_path = root.join(&bot.id).join("SESSION.md");
         if turn == 2 {
             // A session-pointer write failure must not turn successful work
             // into a failed Bot delivery that could be retried.
@@ -196,7 +195,7 @@ for line in sys.stdin:
         if turn == 3 {
             bot::files::save(
                 root,
-                &settings.bot.as_ref().unwrap().bot.id,
+                &bot.id,
                 "MEMORY.md",
                 "Use the new release branch. Source: project decision.",
                 None,
@@ -254,6 +253,8 @@ for line in sys.stdin:
     );
     assert!(text(1).contains("Respect the assigned scope."));
     assert!(text(1).contains("Prefer small patches."));
+    assert!(text(1).contains("You are Bot, a persistent Bot"));
+    assert!(text(1).contains(&format!("- {} (primary)", summary.cwd)));
     assert!(
         !text(2).contains("<soul>"),
         "Unchanged context should not repeat on every turn"
@@ -279,7 +280,7 @@ fn manual_and_uncertain_compactions_refresh_bot_context_without_consuming_input(
         ToolState::Running,
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let (store, summary, settings) = fixture(directory.path());
+        let (store, summary, settings, _) = fixture(directory.path());
         let (_, receipt) = prepare(&store, &summary, &settings);
         remember(&store, &summary, &receipt);
         let draft = json!({"text":"Unsent text","cwd":summary.cwd,"selectionStart":0,"selectionEnd":0,"attachments":[]});

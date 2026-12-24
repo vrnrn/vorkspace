@@ -694,24 +694,31 @@ impl Shell {
         this.include_bot_projects(roster.read(cx));
         this.observations
             .push(cx.observe(&roster, |this, roster, cx| {
-                if this.include_bot_projects(roster.read(cx)) {
+                let roster = roster.read(cx);
+                let included = this.include_bot_projects(roster);
+                let pruned = roster.deleted_bot() && this.prune_deleted_bot_tabs(cx);
+                if included || pruned {
                     this.invalidate_chrome(cx);
                     this.persist(cx);
                     cx.notify();
                 }
             }));
+        this.observations.push(cx.subscribe(
+            &roster,
+            |this, _, saved: &crate::bots::DocumentSaved, cx| {
+                this.refresh_bot_document(saved, cx);
+            },
+        ));
         this.bot_conversations = bots.read(cx).conversation_views.clone();
-        this.observations
-            .push(cx.subscribe(bots, |this, _, _: &crate::bots::Changed, cx| {
-                if this.prune_deleted_bot_tabs(cx) {
-                    this.persist(cx);
+        this.observations.push(
+            cx.subscribe(bots, |this, _, event: &crate::bots::Changed, cx| {
+                if let crate::bots::Changed::Conversation(session) = event {
+                    this.sync_bot_search(*session, cx);
                 }
-                this.sync_bot_search(cx);
-                this.keep_visible_idle_agents(cx);
-                this.refresh_bot_document_panes(cx);
                 this.invalidate_chrome(cx);
                 cx.notify();
-            }));
+            }),
+        );
         this.observations.push(cx.subscribe(
             bots,
             |this, _, opened: &crate::bots::TabOpened, cx| {

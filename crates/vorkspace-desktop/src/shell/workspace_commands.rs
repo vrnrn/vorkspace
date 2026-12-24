@@ -21,7 +21,7 @@ impl Shell {
                                 .roster
                                 .get(bot)
                                 .is_some_and(|entry| entry.works_on(project))
-                                && manager.document_for_pane(bot, document).is_some()
+                                && manager.document_for_pane(bot, document, cx).is_some()
                         })
                 }
                 AppPane::Bot(bot) => {
@@ -113,7 +113,7 @@ impl Shell {
                     let bots = manager.roster.bots.iter().filter(|bot| bot.works_on(project)).collect::<Vec<_>>();
                     let bots_truncated = bots.len() > 100;
                     let names = bots.iter().take(100).map(|bot| json!({"bot":bot.id,"name":bot.label()})).collect::<Vec<_>>();
-                    let documents = bots.iter().flat_map(|bot| bot.documents.iter().map(move |document| json!({"bot":bot.id,"document":document.id,"title":document.title}))).take(201).collect::<Vec<_>>();
+                    let documents = bots.iter().flat_map(|bot| manager.documents(&bot.id,cx).iter().map(move |document| json!({"bot":bot.id,"document":document.id,"title":document.title}))).take(201).collect::<Vec<_>>();
                     let documents_truncated = documents.len() > 200;
                     (names, bots_truncated, documents.into_iter().take(200).collect(), documents_truncated)
                 }).unwrap_or_default()
@@ -538,7 +538,7 @@ impl Shell {
                     let document = workspace_text(input, "document", 256)?;
                     if manager
                         .read(cx)
-                        .document_for_pane(&bot, &document)
+                        .document_for_pane(&bot, &document, cx)
                         .is_none()
                     {
                         return Err("Bot document is unavailable".into());

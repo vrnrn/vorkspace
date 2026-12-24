@@ -180,7 +180,7 @@ fn publish_session(
         kind.label(),
         session.cwd,
         context.dir,
-        bot.project_list()
+        super::project_list(&bot.projects)
     );
     if previous.as_deref() == Some(&text) {
         return Ok(());

@@ -35,6 +35,14 @@ fn bot_header_updates_from_chat_status_and_preserves_composer_and_layout() {
             }),
         )
         .unwrap();
+    let mut roster = Roster::default();
+    roster.bots.push(Bot {
+        id: "header-fixture".into(),
+        name: "Sam".into(),
+        session_id: Some(session),
+        ..Default::default()
+    });
+    roster.save(&locked(&store).unwrap()).unwrap();
     let window = cx.update(|cx| {
         vorkspace_ui::clock::use_test_clock(cx);
         input::bind(cx);
@@ -51,12 +59,6 @@ fn bot_header_updates_from_chat_status_and_preserves_composer_and_layout() {
             shell.workspace.sidebar_visible = false;
             let manager = shell.bot_manager();
             manager.update(cx, |bots, cx| {
-                bots.roster.bots.push(Bot {
-                    id: "header-fixture".into(),
-                    name: "Sam".into(),
-                    session_id: Some(session),
-                    ..Default::default()
-                });
                 bots.open("header-fixture", window, cx);
                 cx.notify();
             });
@@ -205,7 +207,8 @@ fn bot_header_passes_selection_clicks_and_scroll_to_overlapped_chat() {
                                 ),
                         )
                         .into_any_element(),
-                    &Bot::default(),
+                    "Bot",
+                    crate::avatar::BotLookConfig::from_bot(&Bot::default()),
                     "idle",
                     self.decoration,
                     None,
@@ -359,7 +362,8 @@ fn native_bot_header_three_state_capture() {
                         .min_h_0()
                         .child(self.transcript.clone())
                         .into_any_element(),
-                    &self.bot,
+                    &self.bot.label(),
+                    crate::avatar::BotLookConfig::from_bot(&self.bot),
                     self.status,
                     true,
                     None,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::avatar::BotLookConfig;
 use std::path::PathBuf;
 use vorkspace_core::bot::Bot;
 use vorkui::App;
@@ -7,6 +8,7 @@ use vorkui::App;
 mod tests;
 #[derive(Default)]
 pub(super) struct ChatState {
+    look: Option<BotLookConfig>,
     pub(super) show_header: bool,
     pub(super) header_action: Option<crate::bot_header::Activate>,
     pub(super) peer_delivery: Option<PeerDelivery>,
@@ -73,26 +75,20 @@ impl Conversation {
             )
             .into_any_element()
     }
-    pub(crate) fn configure_bot(&mut self, bot: Bot, root: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn configure_bot(&mut self, bot: &Bot, root: PathBuf, cx: &mut Context<Self>) {
+        let launch = bot.launch_context(root, std::env::current_exe().unwrap_or_default());
         self.input
-            .update(cx, |input, cx| input.bot_composer(&bot.label(), cx));
+            .update(cx, |input, cx| input.bot_composer(&launch.name, cx));
         // A Bot renders the plain field. Drop the unused completion observer
         // so an @ or / in Bot text cannot walk folders or launch a CLI probe.
         self.completion = None;
-        let name = bot.label();
-        let look = crate::avatar::BotLookConfig::from_bot(&bot);
+        let look = BotLookConfig::from_bot(bot);
         self.transcript.update(cx, |t, _| {
-            t.file_source = Some(crate::file_link::Source::bot(
-                &bot,
-                self.summary.cwd.clone(),
-            ));
-            t.bot_mode_with_look(look, &name)
+            t.file_source = Some(crate::file_link::Source::bot(bot, self.summary.cwd.clone()));
+            t.bot_mode_with_look(look, &launch.name)
         });
-        self.settings.bot = Some(vorkspace_core::agent::BotContext {
-            bot,
-            root,
-            executable: std::env::current_exe().unwrap_or_default(),
-        });
+        self.bot_ui.look = Some(look);
+        self.settings.bot = Some(launch);
         cx.notify();
     }
     pub(crate) fn bot_history_loading(&self) -> bool {
@@ -445,7 +441,7 @@ impl Conversation {
         self.input
             .update(cx, |input, cx| input.selected_command(command, cx));
         let target = self.attachment_drop_target("bot-chat", cx);
-        let bot = &self.settings.bot.as_ref().unwrap().bot;
+        let bot = self.settings.bot.as_ref().unwrap();
         // The fixed Bot header owns identity; the empty state only offers help.
         let body = if !self.summary.has_messages {
             let project = bot
@@ -545,7 +541,8 @@ impl Conversation {
                 // draft or attention control makes the composer grow.
                 crate::bot_header::chat_surface(
                     body,
-                    bot,
+                    &bot.name,
+                    self.bot_ui.look.unwrap(),
                     self.bot_status(),
                     self.bot_ui.show_header,
                     self.bot_ui.header_action.clone(),

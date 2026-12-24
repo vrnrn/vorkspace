@@ -335,6 +335,91 @@ pub(super) fn settle_turn(window: WindowHandle<Conversation>, cx: &mut TestAppCo
 }
 
 #[test]
+fn transcript_progress_only_notifies_the_visible_transcript_when_controls_stay_the_same() {
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    let mut projection = window
+        .update(cx, |view, _, cx| {
+            view.begin_turn(cx);
+            view.status = "Streaming…".into();
+            cx.notify();
+            turn_projection::TurnProjection::new(
+                view.submission_generation,
+                view.summary.provider.clone(),
+                view.summary.provider_id.clone(),
+                None,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let conversation = window.root(cx).unwrap();
+    let transcript = conversation.read_with(cx, |view, _| view.transcript.clone());
+    let conversation_changes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let transcript_changes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observers = cx.update(|cx| {
+        let conversation_changes = conversation_changes.clone();
+        let transcript_changes = transcript_changes.clone();
+        (
+            cx.observe(&conversation, move |_, _| {
+                conversation_changes.set(conversation_changes.get() + 1);
+            }),
+            cx.observe(&transcript, move |_, _| {
+                transcript_changes.set(transcript_changes.get() + 1);
+            }),
+        )
+    });
+    let mut apply = |cx: &mut TestAppContext, index, status: &str| {
+        window
+            .update(cx, |view, _, cx| {
+                let mut progress = update(index, false);
+                progress.status = status.into();
+                progress.turn_ready = true;
+                projection.apply(view, progress, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+
+    apply(cx, 0, "Streaming…");
+    assert_eq!(
+        conversation_changes.get(),
+        1,
+        "first readiness changes controls"
+    );
+    assert!(conversation.read_with(cx, |view, _| view.input_ready));
+
+    let visible_notices = transcript_changes.get();
+    apply(cx, 1, "Streaming…");
+    assert_eq!(conversation_changes.get(), 1);
+    assert!(transcript_changes.get() > visible_notices);
+
+    transcript.update(cx, |view, cx| view.visible(false, cx));
+    cx.run_until_parked();
+    let hidden_notices = transcript_changes.get();
+    apply(cx, 2, "Streaming…");
+    assert_eq!(conversation_changes.get(), 1);
+    assert_eq!(transcript_changes.get(), hidden_notices);
+    transcript.read_with(cx, |view, _| {
+        assert_eq!(
+            view.source_rows(),
+            [synthetic_row(0), synthetic_row(1), synthetic_row(2)]
+        );
+    });
+
+    apply(cx, 3, "Waiting for the provider");
+    assert_eq!(
+        conversation_changes.get(),
+        2,
+        "status changes still refresh controls"
+    );
+    assert_eq!(
+        conversation.read_with(cx, |view, _| view.status.clone()),
+        "Waiting for the provider"
+    );
+}
+
+#[test]
 fn ready_turn_updates_return_to_the_executor_before_draining_the_queue() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = conversation(cx);
