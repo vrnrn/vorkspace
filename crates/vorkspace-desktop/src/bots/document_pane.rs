@@ -159,12 +159,10 @@ impl BotDocumentPane {
         let source = source.clone();
         self.load_failed = false;
         self.load = Some(cx.spawn(async move |this, cx| {
-            let (document, result) = cx
+            let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = locked(&source.store)
-                        .and_then(|store| store.bot_document_body(&source.bot, &source.document));
-                    (source.document, result)
+                    locked(&source.store)?.bot_document(&source.bot, &source.document.id)
                 })
                 .await;
             let _ = this.update(cx, |pane, cx| {
@@ -179,8 +177,13 @@ impl BotDocumentPane {
                 }
                 pane.load = None;
                 match result {
-                    Ok(body) => pane.install(document, body, cx),
-                    Err(_) => pane.load_failed = true,
+                    Ok((document, body)) if document.updated_at >= revision => {
+                        if let Some(source) = &mut pane.source {
+                            source.document = document.clone();
+                        }
+                        pane.install(document, body, cx);
+                    }
+                    _ => pane.load_failed = true,
                 }
                 cx.notify();
             });
@@ -447,13 +450,16 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_releases_its_task_and_allows_a_retry() {
+    fn retry_reads_the_current_row_when_another_connection_saved_the_report() {
         let cx = &mut TestAppContext::new();
-        let db = database();
-        let old = test_document(&db, "bot", "report", "document", "Old body");
-        let newest = test_document(&db, "bot", "report", "document", "Newest body");
-        let pane =
-            cx.new_entity(|cx| BotDocumentPane::new("bot".into(), "report".into(), Some(old), cx));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reports.db");
+        let db = Arc::new(Mutex::new(Store::open_vorkspace(&path).unwrap()));
+        let other = Arc::new(Mutex::new(Store::open_existing(&path).unwrap()));
+        let mut source = test_document(&db, "bot", "other", "document", "Other");
+        source.document.id = "report".into();
+        let pane = cx
+            .new_entity(|cx| BotDocumentPane::new("bot".into(), "report".into(), Some(source), cx));
         pane.update(cx, |pane, cx| pane.set_active(true, cx));
         cx.run_until_parked();
         pane.update(cx, |pane, cx| {
@@ -464,16 +470,15 @@ mod tests {
             assert!(pane.load.is_some());
             assert!(!pane.load_failed);
         });
-        cx.run_until_parked();
-        pane.update(cx, |pane, cx| {
-            assert!(pane.load_failed);
-            assert!(pane.load.is_none());
-            pane.set_document(newest, cx);
-        });
+        test_document(&other, "bot", "report", "document", "First body");
+        let latest = test_document(&other, "bot", "report", "html", "Newest body");
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
             assert!(!pane.load_failed);
-            assert_eq!(pane.loaded.as_ref().unwrap().body, "Newest body");
+            assert_eq!(pane.source.as_ref().unwrap().document, latest.document);
+            let loaded = pane.loaded.as_ref().unwrap();
+            assert_eq!(loaded.body, "Newest body");
+            assert!(matches!(loaded.reader, DocumentReader::Html(_)));
         });
     }
 }

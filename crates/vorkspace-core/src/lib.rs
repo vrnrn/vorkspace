@@ -17,6 +17,7 @@ pub mod project_appearance;
 pub mod provider;
 pub mod resources;
 pub mod response;
+pub mod schedule;
 pub mod session;
 pub mod session_filters;
 pub mod session_groups;

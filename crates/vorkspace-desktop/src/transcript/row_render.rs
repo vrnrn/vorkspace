@@ -341,7 +341,7 @@ impl TranscriptView {
         let body = match row.body {
             Body::Visual(document) => self.visual_row(message_start, document, cx),
             Body::Interjection(ref note) => self.interjection_row(note, message_start, cx),
-            Body::BotCard(ref value) => self.bot_card_row(value, cx),
+            Body::BotCard(ref value) => bot_cards::render(value, &self.card_labels, cx),
             Body::OlderHistory => div().into_any_element(),
             Body::Actions { turn, complete } => self.response_actions(turn, run, complete, cx),
             Body::BotHeader { turn } => self.bot_turn_header(turn),
@@ -563,14 +563,6 @@ impl TranscriptView {
             .opacity(opacity)
             .child(body)
             .into_any_element()
-    }
-
-    fn bot_card_row(
-        &self,
-        value: &serde_json::Value,
-        cx: &mut Context<Self>,
-    ) -> vorkui::AnyElement {
-        bot_cards::render(value, cx)
     }
 
     fn tool_row(

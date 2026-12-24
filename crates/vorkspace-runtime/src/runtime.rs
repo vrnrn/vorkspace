@@ -11,7 +11,6 @@ use vorkspace_core::{
     store::{Session, Store},
     transcript::{Row, Transcript},
 };
-pub mod card_persistence;
 #[cfg(test)]
 mod compaction_tests;
 pub mod manual_compaction;

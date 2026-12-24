@@ -5,7 +5,6 @@ mod assets;
 mod avatar;
 mod bot_header;
 mod bots;
-mod card_saves;
 mod chat_background;
 mod color_picker;
 mod composer;

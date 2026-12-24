@@ -1,5 +1,5 @@
 //! Private composer attachment ownership and conservative cold-start collection.
-use super::{local_submissions::pid_alive, Store};
+use super::{data_version, local_submissions::pid_alive, Store};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::io::Write;
 use std::{
@@ -101,10 +101,6 @@ fn cache_attachment(root: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, St
         return Err(error.to_string());
     }
     Ok(path)
-}
-
-fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
-    conn.query_row("PRAGMA data_version", [], |row| row.get(0))
 }
 
 fn register_attachment_process(

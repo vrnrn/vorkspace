@@ -1,12 +1,15 @@
 //! Read schedules and reconcile completed provider work before claiming another occurrence.
 //! This runs off the UI thread. Only the open application's timer can initiate a scan.
-use super::{
+use crate::agent::Settings;
+use crate::bot::{
     habits::{self, Habit, Run},
     Bot,
 };
-use crate::agent::Settings;
 use crate::store::{locked, Database, Session};
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 const RECONCILE_MS: u64 = 5 * 60 * 1000;
 pub const RETRY_PENDING_WRITE_MS: u64 = 1000;
@@ -70,7 +73,7 @@ fn publish_habit_report(
         .ok_or("The habit report has no recorded occurrence.")?;
     let occurrence = habit.submission_id(session, run.at);
     let db = locked(store)?;
-    let cards = db.habit_app_cards(session)?;
+    let cards = db.app_cards(session)?;
     Ok(db
         .append_habit_report(
             bot,
@@ -108,6 +111,7 @@ impl Run {
 }
 
 pub struct Scan {
+    pub started_cards: HashMap<String, HashSet<String>>,
     pub claim: Option<(String, Habit)>,
     pub deadline: u64,
     pub recovered: Vec<(String, Option<Session>, Run)>,
@@ -122,6 +126,7 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
     let mut due = Vec::new();
     let mut recovered = Vec::new();
     let mut open_chats = Vec::new();
+    let mut started_cards = HashMap::new();
     for id in ids {
         let mut needs_chat = false;
         match habits::check_schedule(root, &id, now, |habit, at| {
@@ -136,6 +141,7 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
             }
         }) {
             Ok(check) => {
+                started_cards.insert(id.clone(), check.started_cards);
                 running |= check.running;
                 if let Some(at) = check.next_at {
                     deadline = deadline.min(at);
@@ -183,6 +189,7 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
     }
 
     Scan {
+        started_cards,
         claim,
         deadline,
         recovered,
@@ -223,7 +230,7 @@ pub fn create_session(
                     .map(|c| (c.provider.clone(), c.settings.clone()))
             })
             .unwrap_or_else(|| ("codex".into(), Settings::default()));
-        let home = super::home::ensure(root, bot)?
+        let home = crate::bot::home::ensure(root, bot)?
             .to_string_lossy()
             .into_owned();
         db = locked(store)?;

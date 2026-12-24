@@ -1,7 +1,31 @@
 use super::*;
 use serde_json::{Value, json};
+use vorkspace_core::bot::Document;
 use vorkspace_ui::radius;
-use vorkui::{AnyElement, Div, ElementId, EventEmitter};
+use vorkui::{AnyElement, App, Div, ElementId, EventEmitter};
+
+type DocumentLookup = Box<dyn for<'a> Fn(&str, &'a App) -> Option<&'a Document>>;
+
+/// Cards keep the original message. Only visible rows need the latest labels.
+#[derive(Default)]
+pub(crate) struct Labels {
+    pub(crate) document: Option<DocumentLookup>,
+    pub(crate) habits: Option<HashSet<String>>,
+}
+
+impl Labels {
+    pub(crate) fn document<'a>(&self, value: &Value, cx: &'a App) -> Option<&'a Document> {
+        self.document.as_ref()?(value["documentId"].as_str()?, cx)
+    }
+
+    pub(crate) fn started(&self, value: &Value) -> bool {
+        match (&self.habits, value["id"].as_str()) {
+            (Some(ids), Some(id)) => ids.contains(id),
+            _ => value["started"] == true,
+        }
+    }
+}
+
 pub(crate) struct CardAction(pub Value);
 impl EventEmitter<CardAction> for crate::transcript::TranscriptView {}
 /// The chat's one-line cards: a 12px-round outline that brightens on hover.
@@ -25,10 +49,15 @@ fn line_card(id: impl Into<ElementId>) -> Div {
         })
 }
 /// ArtifactCard: the document's icon and title, opening it in the reader.
-fn artifact(value: &Value, cx: &mut Context<crate::transcript::TranscriptView>) -> AnyElement {
-    let html = value["kind"] == "html";
+fn artifact(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> AnyElement {
+    let (title, html) = match labels.document(value, cx) {
+        Some(doc) => (doc.title.clone(), doc.kind == "html"),
+        None => (
+            value["title"].as_str().unwrap_or("Document").to_owned(),
+            value["kind"] == "html",
+        ),
+    };
     let label = if html { "visual" } else { "document" };
-    let title = value["title"].as_str().unwrap_or("Document").to_string();
     let card = value.clone();
     div()
         .flex()
@@ -56,13 +85,14 @@ fn artifact(value: &Value, cx: &mut Context<crate::transcript::TranscriptView>) 
         )
         .into_any_element()
 }
-pub(crate) fn render(
+pub(super) fn render(
     value: &Value,
+    labels: &Labels,
     cx: &mut Context<crate::transcript::TranscriptView>,
 ) -> AnyElement {
     let kind = value["type"].as_str().unwrap_or_default();
     if kind == "document" {
-        return artifact(value, cx);
+        return artifact(value, labels, cx);
     }
     let title = value["title"]
         .as_str()
@@ -72,7 +102,6 @@ pub(crate) fn render(
             _ => "",
         })
         .to_string();
-    let card = value.clone();
     let glyph = match kind {
         "habit" => "clock",
         _ => "file",
@@ -142,14 +171,13 @@ pub(crate) fn render(
             )
         })
         .when(kind == "habit", |d| {
+            let started = labels.started(value);
+            let mut card = value.clone();
+            card["started"] = json!(started);
             d.child(
                 crate::controls::bot_button(
                     "bot-card-open",
-                    if value["started"] != true {
-                        "Start habit"
-                    } else {
-                        "Open"
-                    },
+                    if started { "Open" } else { "Start habit" },
                 )
                 .bg(content(0.08))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone())))),

@@ -167,6 +167,7 @@ pub(crate) struct Bots {
     rail: rail::Rail,
     backgrounds: HashMap<String, Entity<crate::chat_background::ChatBackground>>,
     failed_reports: HashSet<String>,
+    report_reloads: HashSet<String>,
 }
 impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
@@ -208,6 +209,7 @@ impl Bots {
     pub(crate) fn documents<'a>(&self, bot: &str, cx: &'a App) -> &'a [bot::Document] {
         self.shared_roster
             .read(cx)
+            .catalog
             .documents
             .get(bot)
             .map_or(&[], Vec::as_slice)
@@ -249,7 +251,10 @@ impl Bots {
                 if this.active.as_ref() == Some(&event.bot)
                     || this.visible_panes.contains(&event.bot)
                 {
-                    this.refresh_chat_cards(&event.bot, cx);
+                    if let Some(chat) = this.chats.get(&event.bot) {
+                        let transcript = chat.read(cx).transcript.entity_id();
+                        App::notify(cx, transcript);
+                    }
                     cx.notify();
                 }
             });
@@ -316,6 +321,7 @@ impl Bots {
             rail: rail::Rail::default(),
             backgrounds: HashMap::new(),
             failed_reports: HashSet::new(),
+            report_reloads: HashSet::new(),
         };
         this.restore_active(cx);
         this.scheduler.arm(!this.roster.bots.is_empty(), cx);
@@ -455,6 +461,42 @@ impl Bots {
         self.sync_shared_roster(cx);
     }
 
+    pub(crate) fn window_activated(&mut self, cx: &mut Context<Self>) {
+        let loaded = self
+            .chats
+            .values()
+            .filter_map(|view| view.read(cx).loaded_bot_history())
+            .collect();
+        let checked = self
+            .shared_roster
+            .update(cx, |shared, cx| shared.check_external_changes(loaded, cx));
+        // The schedule should see the latest Bot list. Checking sooner also
+        // mistakes the catalog read for an unfinished write and defers it.
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = checked.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(stale) => {
+                        for session in stale {
+                            if let Some(bot) = this.roster.of_session(session) {
+                                let id = bot.id.clone();
+                                this.refresh_report_chat(&id, cx);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        this.error = Some(error);
+                        cx.notify();
+                    }
+                }
+                this.recheck_habits(cx);
+            });
+        })
+        .detach();
+    }
+
     fn sync_shared_roster(&mut self, cx: &mut Context<Self>) {
         let shared = self.shared_roster.read(cx);
         if self.roster_revision == shared.revision {
@@ -526,8 +568,10 @@ impl Bots {
                     self.close(cx);
                 }
             }
-            self.open_report_chats(cx);
             self.changed(cx);
+        }
+        if !self.shared_roster.read(cx).catalog.pending_cards.is_empty() {
+            self.open_report_chats(cx);
         }
     }
 
@@ -552,7 +596,6 @@ impl Bots {
                                 this.ensure_chat(&id, cx);
                             }
                         }
-                        this.open_report_chats(cx);
                     }
                 }
                 this.roster_write_finished(cx);
@@ -680,74 +723,6 @@ impl Bots {
             view.update(cx, |view, cx| view.configure_bot(bot, root, cx));
         }
     }
-    fn open_report_chats(&mut self, cx: &mut Context<Self>) {
-        let ids = self
-            .roster
-            .bots
-            .iter()
-            .filter(|bot| !bot.pending_reports.is_empty())
-            .map(|bot| bot.id.clone())
-            .collect::<Vec<_>>();
-        for id in ids {
-            self.ensure_chat(&id, cx);
-            self.publish_reports(&id, cx);
-        }
-    }
-
-    /// Append pending chat cards when the conversation is idle.
-    fn publish_reports(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.failed_reports.contains(id) || self.shared_roster.read(cx).removed.contains_key(id)
-        {
-            return;
-        }
-        let Some(bot) = self
-            .roster
-            .get(id)
-            .filter(|bot| !bot.pending_reports.is_empty())
-        else {
-            return;
-        };
-        // Keep unsaved reports with their original writer until their batch is durable.
-        if self
-            .shared_roster
-            .read(cx)
-            .committed()
-            .and_then(|saved| saved.get(id))
-            .is_none_or(|saved| saved.pending_reports != bot.pending_reports)
-        {
-            return;
-        }
-        let Some(view) = self.chats.get(id).cloned() else {
-            return;
-        };
-        if view.read(cx).needs_history_restore() {
-            view.update(cx, |view, cx| view.load_complete(cx));
-            return;
-        }
-        if !view.read(cx).bot_history_writable(cx) {
-            return;
-        }
-        let reports = &bot.pending_reports;
-        let rows = reports
-            .iter()
-            .filter_map(|card| {
-                card.strip_prefix("bot-card:")
-                    .map(|value| ("bot-card", value))
-            })
-            .collect::<Vec<_>>();
-        if !rows.is_empty()
-            && let Err(error) = view.update(cx, |view, cx| view.bot_post_reports(&rows, cx))
-        {
-            self.error = Some(error);
-            self.failed_reports.insert(id.into());
-            cx.notify();
-            return;
-        }
-        if let Some(bot) = self.roster.get_mut(id) {
-            bot.pending_reports.clear();
-        }
-        self.save(cx);
-    }
     fn chat_changed(&mut self, id: &str, event: &SessionChanged, cx: &mut Context<Self>) {
         if matches!(event, SessionChanged::Draft) {
             return;
@@ -792,8 +767,8 @@ impl Bots {
         }
         if finished {
             self.reload_files(id, cx);
-            if self.scheduler.report_reloads.remove(id) {
-                self.refresh_habit_chat(id, cx);
+            if self.report_reloads.remove(id) {
+                self.refresh_report_chat(id, cx);
             }
         }
         if matches!(
@@ -801,7 +776,6 @@ impl Bots {
             SessionChanged::Loaded | SessionChanged::Settled | SessionChanged::History
         ) {
             self.publish_reports(id, cx);
-            self.refresh_chat_cards(id, cx);
         }
         if matches!(
             event,
@@ -989,7 +963,7 @@ impl Bots {
                         Ok((files, habits, topics)) => {
                             this.files = Some(files);
                             this.habits = habits;
-                            this.refresh_chat_cards(&id, cx);
+                            this.sync_habit_labels(&id, habits::started_cards(&this.habits), cx);
                             this.memory.finish_loading(topics);
                         }
                         Err(error) => {

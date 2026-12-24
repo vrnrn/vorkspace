@@ -2,7 +2,7 @@
 use super::files;
 use chrono::{DateTime, Datelike, Duration, Local, Timelike};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 pub(crate) const MAX: usize = 20;
 const MAX_NAME_CHARS: usize = 120;
 const MAX_INSTRUCTIONS_BYTES: usize = 32000;
@@ -341,7 +341,15 @@ fn read_history<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<Run>,
         .take(20)
         .collect())
 }
+pub fn started_cards(habits: &[Habit]) -> HashSet<String> {
+    habits
+        .iter()
+        .filter_map(|h| h.id.strip_prefix("card-").map(str::to_owned))
+        .collect()
+}
+
 pub struct ScheduleCheck {
+    pub started_cards: HashSet<String>,
     pub due: bool,
     pub running: bool,
     pub next_at: Option<u64>,
@@ -359,6 +367,7 @@ pub fn submission_occurrence(session: i64, key: &str) -> Option<(&str, u64)> {
 impl ScheduleCheck {
     fn from(habits: &[Habit], now: u64, recovered: Vec<(i64, Run)>) -> Self {
         Self {
+            started_cards: started_cards(habits),
             due: habits.iter().any(|habit| habit.due(now)),
             running: habits.iter().any(|habit| habit.running_since.is_some()),
             next_at: habits

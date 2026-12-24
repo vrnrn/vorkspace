@@ -425,7 +425,11 @@ impl Bots {
                             .p_4()
                             .text_size(px(12.))
                             .text_color(content(0.45))
-                            .child("This habit is no longer available."),
+                            .child(if self.files.is_none() && self.error.is_none() {
+                                "Loading habit…"
+                            } else {
+                                "This habit is no longer available."
+                            }),
                     )
                     .into_any_element();
             };

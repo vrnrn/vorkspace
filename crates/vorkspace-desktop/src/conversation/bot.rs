@@ -12,7 +12,6 @@ pub(super) struct ChatState {
     pub(super) show_header: bool,
     pub(super) header_action: Option<crate::bot_header::Activate>,
     pub(super) peer_delivery: Option<PeerDelivery>,
-    pub(super) card_versions: std::collections::HashMap<String, u64>,
     /// ModelPicker with `hideSettings`: the model list opens on its own.
     pub(super) models: Option<(Entity<ModelList>, Vec<Subscription>)>,
     pub(super) effort_anchor: AnchorSlot,
@@ -21,25 +20,6 @@ pub(super) struct ChatState {
 pub(super) struct PeerDelivery {
     pub(super) live_id: Option<String>,
     pub(super) receipt: async_channel::Sender<Result<(), String>>,
-}
-
-fn card_at(
-    rows: &[vorkspace_core::transcript::Row],
-    hint: usize,
-    id: &str,
-) -> Option<(usize, serde_json::Value)> {
-    let parse = |row: &vorkspace_core::transcript::Row| {
-        (row.role == "bot-card")
-            .then(|| serde_json::from_str::<serde_json::Value>(&row.text).ok())
-            .flatten()
-            .filter(|card| card["id"].as_str() == Some(id))
-    };
-    if let Some(card) = rows.get(hint).and_then(parse) {
-        return Some((hint, card));
-    }
-    rows.iter()
-        .enumerate()
-        .find_map(|(index, row)| parse(row).map(|card| (index, card)))
 }
 
 impl Conversation {
@@ -179,91 +159,6 @@ impl Conversation {
         self.bot_row_origin(cx)
             .saturating_add(self.bot_rows(cx).len())
     }
-    pub(crate) fn bot_patch_card(
-        &mut self,
-        index: usize,
-        id: &str,
-        generation: u64,
-        expected: serde_json::Value,
-        value: serde_json::Value,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if self.submission_generation != generation {
-            return Ok(());
-        }
-        if !self.history_ready() || self.is_stopping() {
-            return Err("Conversation history is loading; retry the update when ready".into());
-        }
-        // The running turn owns the saved rows; the store would skip this
-        // refresh anyway. The next scheduler tick after it settles applies it.
-        if self.turn_in_flight() {
-            return Ok(());
-        }
-        if value == expected && !self.bot_ui.card_versions.contains_key(id) {
-            return Ok(());
-        }
-        // Row offsets are merely hints. Card IDs and the captured value own
-        // refresh identity when a newer edit arrives.
-        let current = card_at(self.transcript.read(cx).source_rows(), index, id);
-        if current.as_ref().map(|(_, card)| card) != Some(&expected)
-            || value["id"].as_str() != Some(id)
-        {
-            return Ok(());
-        }
-        let session = self.summary.id;
-        let Some(saved) = crate::card_saves::writer(cx)?.admit(
-            self.store.clone(),
-            session,
-            expected.clone(),
-            value,
-        )?
-        else {
-            return Ok(());
-        };
-        let version = saved.version;
-        self.bot_ui.card_versions.insert(id.to_owned(), version);
-        let id = id.to_owned();
-        // Only the weak UI observer is detached. The application owns the save
-        // worker and drains accepted writes at quit, independently of this view.
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = saved.recv().await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if this.bot_ui.card_versions.get(&id) != Some(&version) {
-                    return;
-                }
-                this.bot_ui.card_versions.remove(&id);
-                // Generation fences fetched metadata before admission. Once
-                // committed, the row belongs to the session across new turns;
-                // version and expected-value checks still protect newer cards.
-                if this.summary.id != session {
-                    return;
-                }
-                match result {
-                    Ok(Some(row)) if this.history_ready() => {
-                        if let Some((index, _)) =
-                            card_at(this.transcript.read(cx).source_rows(), index, &id)
-                                .filter(|(_, current)| *current == expected)
-                        {
-                            this.transcript
-                                .update(cx, |t, cx| t.patch(index, vec![row], cx));
-                            cx.notify();
-                        }
-                    }
-                    Err(_) => {
-                        // Refreshes are repeatable. Leave the old durable/UI
-                        // value and release admission so the next tick can retry.
-                        // Never log payloads or provider error strings.
-                        eprintln!("Bot card refresh could not be saved");
-                    }
-                    _ => {}
-                }
-            });
-        })
-        .detach();
-        Ok(())
-    }
     pub(crate) fn bot_status(&self) -> &'static str {
         if self.needs_approval() || self.settings.usage_limit.is_some() {
             "needs-you"
@@ -306,12 +201,52 @@ impl Conversation {
     pub(crate) fn bot_stop(&mut self, cx: &mut Context<Self>) {
         self.stop_if_busy(cx);
     }
+    #[cfg(test)]
     pub(crate) fn bot_history_writable(&self, cx: &App) -> bool {
         self.history_ready()
             && !self.turn_in_flight()
             && turn_driver::available(&self.store, self.summary.id, cx)
     }
 
+    pub(crate) fn loaded_bot_history(&self) -> Option<(i64, i64)> {
+        Some((self.summary.id, self.loaded_history_revision?))
+    }
+
+    pub(crate) fn can_receive_cards(&self, cx: &App) -> bool {
+        self.loaded
+            && !self.history_loading()
+            && !self.turn_in_flight()
+            && turn_driver::available(&self.store, self.summary.id, cx)
+    }
+
+    pub(crate) fn apply_cards(
+        &mut self,
+        appended: vorkspace_core::store::AppendedCards,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.loaded_history_revision != Some(appended.from)
+            || self.bot_row_count(cx) != appended.start
+            || !self.can_receive_cards(cx)
+        {
+            return false;
+        }
+        let Ok(store) = self.store.try_lock() else {
+            return false;
+        };
+        store.observe_turn_tail(self.summary.id, appended.from, appended.to);
+        drop(store);
+        self.loaded_history_revision = Some(appended.to);
+        self.transcript.update(cx, |view, cx| {
+            view.observe_turn_tail(appended.from, appended.to);
+            view.patch(view.source_rows().len(), appended.rows, cx);
+        });
+        self.summary.has_messages = true;
+        cx.emit(SessionChanged::History);
+        cx.notify();
+        true
+    }
+
+    #[cfg(test)]
     pub(crate) fn bot_post_reports(
         &mut self,
         reports: &[(&str, &str)],

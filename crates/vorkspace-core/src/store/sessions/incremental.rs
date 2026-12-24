@@ -5,6 +5,17 @@ use super::*;
 const CHANGED: &str =
     "This conversation changed elsewhere. Reopen it before saving. Its data was preserved.";
 
+fn bot_card_block(mut card: Value, posted_at: u64) -> Result<Value, String> {
+    let id = card
+        .as_object_mut()
+        .and_then(|object| object.remove("id"))
+        .filter(|id| id.as_str().is_some_and(|id| !id.is_empty()))
+        .ok_or("Bot card has no saved ID")?;
+    Ok(serde_json::json!({
+        "id": id, "role": "assistant", "text": "", "sentAt": posted_at, "botCard": card,
+    }))
+}
+
 impl Store {
     pub fn save_context_usage_if_owner(
         &self,
@@ -124,7 +135,6 @@ impl Store {
         if let Some(tx) = tx {
             sql(tx.commit())?;
         }
-        self.refreshed_cards.borrow_mut().remove(&id);
         self.loaded_revisions.borrow_mut().insert(id, revision);
         Ok(Transcript { rows })
     }
@@ -219,6 +229,67 @@ impl Store {
         .unwrap_or_default())
     }
 
+    /// Publish cards for the current primary chat. Their tool results remain
+    /// replayable after presentation, and an interrupted append is safe to retry.
+    pub fn append_pending_cards(
+        &self,
+        owner: &str,
+        session: i64,
+    ) -> Result<crate::store::CardDelivery, String> {
+        use crate::store::CardDelivery;
+        let tx = self.write_transaction()?;
+        let roster = crate::bot::Roster::load(self)?;
+        if roster.get(owner).and_then(|bot| bot.session_id) != Some(session) {
+            return Err("This session no longer belongs to the Bot".into());
+        }
+        if self.local_turn_active(session)? {
+            return Ok(CardDelivery::WaitingForTurn);
+        }
+        let cards = self.app_cards(session)?;
+        if cards.is_empty() {
+            return Ok(CardDelivery::Current);
+        }
+        let posted_at = crate::time::now_ms();
+        let mut blocks = Vec::new();
+        {
+            let mut exists = sql(tx.prepare(
+                "SELECT EXISTS(SELECT 1 FROM session_blocks WHERE session_id=?1 AND block_id=?2
+                 AND json_type(block_json,'$.botCard')='object')",
+            ))?;
+            for card in cards {
+                let block = bot_card_block(card, posted_at)?;
+                let id = block["id"].as_str().expect("validated Bot card ID");
+                if !sql(exists.query_row(params![session, id], |row| row.get::<_, bool>(0)))? {
+                    blocks.push(block);
+                }
+            }
+        }
+        let appended = if blocks.is_empty() {
+            CardDelivery::Current
+        } else {
+            let from = self.session_history_revision(session)?;
+            let (position, offset) = self.history_end(session)?;
+            self.save_suffix(session, position, offset, &[], &blocks, None)?;
+            sql(tx.execute(
+                "UPDATE sessions SET updated_at=MAX(updated_at,?2),has_messages=1 WHERE id=?1",
+                params![session, posted_at],
+            ))?;
+            CardDelivery::Posted(crate::store::AppendedCards {
+                from,
+                to: self.session_history_revision(session)?,
+                start: offset,
+                rows: blocks::project(&blocks)?,
+            })
+        };
+        sql(tx.execute(
+            "UPDATE app_command_receipts SET card_json=NULL
+             WHERE caller_session_id=?1 AND phase='settled' AND card_json IS NOT NULL",
+            [session],
+        ))?;
+        sql(tx.commit())?;
+        Ok(appended)
+    }
+
     /// Publish a habit result as an independent history tail. A recovered
     /// occurrence uses the same block ID, even if the Bot's chat was reset.
     pub fn append_habit_report(
@@ -254,22 +325,13 @@ impl Store {
             "sentAt": completed_at,
         })];
         for card in cards {
-            let mut card = card.clone();
-            let Some(id) = card
-                .as_object_mut()
-                .and_then(|object| object.remove("id"))
-                .filter(Value::is_string)
-            else {
-                return Err("Habit card has no saved ID".into());
-            };
-            blocks.push(serde_json::json!({
-                "id": id, "role": "assistant", "text": "", "sentAt": completed_at,
-                "botCard": card, "habitReport": block_id,
-            }));
+            let mut block = bot_card_block(card.clone(), completed_at)?;
+            block["habitReport"] = serde_json::json!(block_id);
+            blocks.push(block);
         }
         self.save_suffix(session, position, offset, &[], &blocks, None)?;
         sql(tx.execute(
-            "UPDATE sessions SET updated_at=MAX(updated_at,?2) WHERE id=?1",
+            "UPDATE sessions SET updated_at=MAX(updated_at,?2),has_messages=1 WHERE id=?1",
             params![session, completed_at],
         ))?;
         sql(tx.commit())?;
@@ -288,7 +350,7 @@ impl Store {
     #[cfg(any(test, feature = "test-support"))]
     fn refresh_message_status(&self, id: i64) -> Result<(), String> {
         sql(self.conn.execute(
-            "UPDATE sessions SET has_user_message=EXISTS(SELECT 1 FROM session_blocks WHERE session_id=?1 AND turn_key IS NOT NULL)
+            "UPDATE sessions SET has_messages=EXISTS(SELECT 1 FROM session_blocks WHERE session_id=?1 AND row_count>0)
              WHERE id=?1",
             [id],
         ))?;
@@ -464,7 +526,6 @@ impl Store {
                     self.check_history(id)?;
                     (start, rows)
                 };
-                self.card_rows_current(id, rows)?;
                 let (position, offset) = self.suffix_start(id, start, rows)?;
                 let previous = self.blocks_from(id, position as i64)?;
                 let next =
@@ -533,8 +594,8 @@ impl Store {
         }
         if !rows.is_empty() {
             sql(self.conn.execute(
-                "UPDATE sessions SET updated_at=?2,has_user_message=EXISTS(
-                    SELECT 1 FROM session_blocks WHERE session_id=?1 AND turn_key IS NOT NULL
+                "UPDATE sessions SET updated_at=?2,has_messages=EXISTS(
+                    SELECT 1 FROM session_blocks WHERE session_id=?1 AND row_count>0
                  ) WHERE id=?1",
                 params![id, crate::time::now_ms()],
             ))?;

@@ -1756,7 +1756,7 @@ impl Shell {
                         }
                         this.refresh_notification_permission(cx);
                         if let Some(bots) = &this.bots {
-                            bots.update(cx, |bots, cx| bots.recheck_habits(cx));
+                            bots.update(cx, |bots, cx| bots.window_activated(cx));
                         }
                         this.refresh_rail_times(cx);
                     } else {

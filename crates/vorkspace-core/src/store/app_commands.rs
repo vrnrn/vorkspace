@@ -131,7 +131,7 @@ impl Store {
         self.finish_app_command_with_card(caller, request, action, input, result, None)
     }
 
-    /// Settle the command and its optional Habit presentation in the same row.
+    /// Settle the command and its optional presentation in the same row.
     /// Repeating an exact command returns only its original tool result.
     pub fn finish_app_command_with_card(
         &self,
@@ -140,11 +140,11 @@ impl Store {
         action: &str,
         input: &Value,
         result: &Result<Value, String>,
-        habit_card: Option<&Value>,
+        card: Option<&Value>,
     ) -> Result<(), String> {
         validate(request, action, input)?;
         let raw = serde_json::to_string(result).map_err(|e| e.to_string())?;
-        let card = habit_card
+        let card = card
             .filter(|_| result.is_ok())
             .map(serde_json::to_string)
             .transpose()
@@ -153,7 +153,7 @@ impl Store {
             return Err("App command result exceeds its receipt limit; its effect is unconfirmed and must not be replayed".into());
         }
         let changed = self.conn.execute(
-            "UPDATE app_command_receipts SET phase='settled',result_json=?4,habit_card_json=?5,updated_at=?6
+            "UPDATE app_command_receipts SET phase='settled',result_json=?4,card_json=?5,updated_at=?6
              WHERE caller_session_id=?1 AND request_id=?2 AND fingerprint=?3 AND phase='admitted'",
             params![caller, request, fingerprint(action, input), raw, card, crate::time::now_ms().min(i64::MAX as u64) as i64],
         ).map_err(|e| format!("Could not save the app command result; it may have executed and must not be replayed: {e}"))?;
@@ -166,13 +166,26 @@ impl Store {
         Ok(())
     }
 
-    /// Each Habit occurrence has its own caller session.
-    pub fn habit_app_cards(&self, session: i64) -> Result<Vec<Value>, String> {
+    /// A primary chat can use this before loading the card batch.
+    pub fn has_pending_cards(&self, session: i64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM app_command_receipts
+                 WHERE caller_session_id=?1 AND phase='settled' AND card_json IS NOT NULL)",
+                [session],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// Direct cards are consumed when posted. A Habit caller retains its
+    /// cards until its report can be recovered as a whole.
+    pub(crate) fn app_cards(&self, session: i64) -> Result<Vec<Value>, String> {
         let mut query = self
             .conn
             .prepare(
-                "SELECT habit_card_json FROM app_command_receipts
-             WHERE caller_session_id=?1 AND phase='settled' AND habit_card_json IS NOT NULL
+                "SELECT card_json FROM app_command_receipts
+             WHERE caller_session_id=?1 AND phase='settled' AND card_json IS NOT NULL
              ORDER BY created_at,rowid",
             )
             .map_err(|e| e.to_string())?;

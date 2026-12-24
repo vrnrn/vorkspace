@@ -1,7 +1,6 @@
 //! Session identity, persistence, and transcript projection.
 mod agent;
 pub(super) mod blocks;
-mod card;
 mod history_window;
 mod incremental;
 pub use history_window::{IndexedHistoryCursor, IndexedHistoryPage};
@@ -29,7 +28,6 @@ use rusqlite::{params, OptionalExtension};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -116,7 +114,6 @@ impl Store {
             test_directory: None,
             schema_cookie: std::cell::Cell::new(cookie),
             loaded_revisions: Default::default(),
-            refreshed_cards: Default::default(),
             read_only,
             #[cfg(any(test, feature = "test-support"))]
             setting_write_failure: Default::default(),
@@ -180,7 +177,7 @@ impl Store {
 
     pub(super) fn read_sessions(&self) -> Result<Vec<Session>, String> {
         let mut query = sql(self.conn.prepare(
-            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_user_message,archived,pinned
+            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_messages,archived,pinned
              FROM sessions"
         ))?;
         let rows = sql(query.query_map([], read_session))?;
@@ -189,7 +186,7 @@ impl Store {
 
     pub fn session(&self, id: i64) -> Result<Option<Session>, String> {
         sql(self.conn.query_row(
-            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_user_message,archived,pinned
+            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_messages,archived,pinned
              FROM sessions WHERE id=?1", [id], read_session).optional())
     }
     pub fn create(&self, provider: &str, cwd: &str) -> Result<Session, String> {
@@ -308,7 +305,6 @@ impl Store {
         sql(tx.commit())?;
         for id in ids {
             self.loaded_revisions.borrow_mut().remove(id);
-            self.refreshed_cards.borrow_mut().remove(id);
         }
         Ok(())
     }

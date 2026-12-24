@@ -82,6 +82,16 @@ impl InitialRead {
 }
 
 impl Conversation {
+    pub(super) fn notify_history_loaded(&mut self, cx: &mut Context<Self>) {
+        // A Habit or report can be the first message, even in a chat that
+        // was already open when the report arrived.
+        if self.settings.bot.is_some() && self.bot_row_count(cx) > 0 {
+            self.summary.has_messages = true;
+        }
+        cx.emit(SessionChanged::Loaded);
+        cx.notify();
+    }
+
     pub(super) fn history_loading(&self) -> bool {
         self.history_read == ReadState::Reading
     }
@@ -185,8 +195,7 @@ impl Conversation {
                     }
                     Err(error) => this.history_load_failed(error, cx),
                 }
-                cx.emit(SessionChanged::Loaded);
-                cx.notify();
+                this.notify_history_loaded(cx);
             });
         })
         .detach();

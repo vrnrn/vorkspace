@@ -1,81 +1,128 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::Value;
+use vorkspace_core::store::CardDelivery;
 
 impl Bots {
-    pub(super) fn refresh_chat_cards(&self, id: &str, cx: &mut Context<Self>) {
-        let Some(chat) = self
-            .chats
-            .get(id)
-            .filter(|chat| self.chat_visible(id, chat))
+    pub(super) fn sync_habit_labels(
+        &mut self,
+        id: &str,
+        ids: HashSet<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.scheduler.started_cards.get(id) == Some(&ids) {
+            return false;
+        }
+        self.scheduler.started_cards.insert(id.to_owned(), ids);
+        self.update_habit_labels(id, cx);
+        true
+    }
+
+    pub(super) fn update_habit_labels(&self, id: &str, cx: &mut Context<Self>) {
+        let (Some(chat), Some(ids)) = (self.chats.get(id), self.scheduler.started_cards.get(id))
         else {
             return;
         };
-        let Some(bot) = self.roster.get(id) else {
+        let transcript = chat.read(cx).transcript.clone();
+        transcript.update(cx, |view, cx| {
+            if view.card_labels.habits.as_ref() != Some(ids) {
+                view.card_labels.habits = Some(ids.clone());
+                cx.notify();
+            }
+        });
+    }
+
+    pub(super) fn open_report_chats(&mut self, cx: &mut Context<Self>) {
+        let pending = &self.shared_roster.read(cx).catalog.pending_cards;
+        let ids = self
+            .roster
+            .bots
+            .iter()
+            .filter(|bot| bot.session_id.is_some_and(|id| pending.contains(&id)))
+            .map(|bot| bot.id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.ensure_chat(&id, cx);
+            self.publish_reports(&id, cx);
+        }
+    }
+
+    /// Card delivery uses the durable tail. A paged conversation need not
+    /// hydrate its entire history to append a result.
+    pub(super) fn publish_reports(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(view) = self.chats.get(id) else {
             return;
         };
-        if chat.read(cx).needs_history_restore() {
-            // Card writes require the complete history and their durable CAS.
-            // Restore only when this window actually contains cards to refresh;
-            // the next history update refreshes their state.
-            if chat
-                .read(cx)
-                .bot_rows(cx)
-                .iter()
-                .any(|row| row.role == "bot-card")
-            {
-                chat.update(cx, |view, cx| view.load_complete(cx));
-            }
+        let session = view.read(cx).summary.id;
+        let shared = self.shared_roster.read(cx);
+        if !shared.catalog.pending_cards.contains(&session)
+            || self.failed_reports.contains(id)
+            || shared
+                .committed()
+                .and_then(|roster| roster.get(id))
+                .and_then(|bot| bot.session_id)
+                != Some(session)
+            || !view.read(cx).can_receive_cards(cx)
+        {
             return;
         }
-        if !chat.read(cx).bot_history_writable(cx) {
-            return;
-        }
-        // Only mutable cards need a snapshot; never clone the conversation's
-        // prose or tool output while refreshing a few card states.
-        let cards = chat
-            .read(cx)
-            .bot_rows(cx)
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.role == "bot-card")
-            .map(|(index, row)| (index, row.text.clone()))
-            .collect::<Vec<_>>();
-        let generation = chat.read(cx).submission_generation;
-        for (index, text) in cards {
-            let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            if !matches!(value["type"].as_str(), Some("habit" | "document")) {
-                continue;
-            }
-            let original = value.clone();
-            let Some(id) = value["id"].as_str().map(str::to_owned) else {
-                continue;
-            };
-            if value["type"] == "habit" {
-                // The settings panel owns only its loaded Bot's habit data.
-                if self.active.as_ref() != Some(&bot.id) || self.files.is_none() {
-                    continue;
+        let owner = id.to_owned();
+        let posted = self.shared_roster.update(cx, |shared, cx| {
+            shared.post_cards(owner.clone(), session, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = posted
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Card delivery was interrupted".into()));
+            let _ = this.update(cx, |this, cx| {
+                if this.roster.get(&owner).and_then(|bot| bot.session_id) != Some(session) {
+                    return;
                 }
-                value["started"] = json!(
-                    self.habits
-                        .iter()
-                        .any(|h| h.id.strip_prefix("card-") == Some(id.as_str()))
-                );
-            } else if value["type"] == "document"
-                && let Some(document) = self
-                    .documents(&bot.id, cx)
-                    .iter()
-                    .find(|d| Some(d.id.as_str()) == value["documentId"].as_str())
-            {
-                value["title"] = json!(document.title);
-                value["kind"] = json!(document.kind);
-                value["summary"] = json!(document.summary);
-            }
-            let _ = chat.update(cx, |v, cx| {
-                v.bot_patch_card(index, &id, generation, original, value, cx)
+                match result {
+                    Ok(CardDelivery::Posted(cards)) => {
+                        let applied = this.chats.get(&owner).is_some_and(|view| {
+                            view.update(cx, |chat, cx| {
+                                chat.summary.id == session && chat.apply_cards(cards, cx)
+                            })
+                        });
+                        if !applied {
+                            this.refresh_report_chat(&owner, cx);
+                        }
+                    }
+                    Ok(CardDelivery::Current) => this.refresh_report_chat(&owner, cx),
+                    Ok(CardDelivery::WaitingForTurn) | Err(_) => {
+                        this.shared_roster.update(cx, |shared, _| {
+                            shared.catalog.pending_cards.insert(session);
+                        });
+                        if let Err(error) = result {
+                            this.failed_reports.insert(owner);
+                            this.error = Some(error);
+                            cx.notify();
+                        } else {
+                            this.scheduler.retry_cards(cx);
+                        }
+                    }
+                }
             });
+        })
+        .detach();
+    }
+    pub(super) fn refresh_report_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.ensure_chat(id, cx);
+        let Some(view) = self.chats.get(id) else {
+            return;
+        };
+        if !view.read(cx).bot_settled() {
+            self.report_reloads.insert(id.into());
+            return;
         }
+        view.update(cx, |view, cx| {
+            if view.needs_history_restore() {
+                view.load_complete(cx);
+            } else {
+                view.refresh_if_stale(cx);
+            }
+        });
     }
 
     pub(super) fn card_action(&mut self, bot: &str, value: &Value, cx: &mut Context<Self>) {

@@ -32,16 +32,45 @@ impl Store {
         Ok(index)
     }
 
-    pub fn bot_document_body(&self, bot: &str, document: &Document) -> Result<String, String> {
+    /// Read the body and its labels from the same SQLite row. The UI may
+    /// still be showing a previous revision after another app saved a report.
+    pub fn bot_document(&self, owner: &str, id: &str) -> Result<(Document, String), String> {
         self.conn
             .query_row(
-                "SELECT body FROM bot_documents WHERE bot_id=?1 AND id=?2 AND updated_at=?3",
-                params![bot, document.id, document.updated_at],
-                |row| row.get(0),
+                "SELECT id,kind,title,summary,created_at,updated_at,body
+             FROM bot_documents WHERE bot_id=?1 AND id=?2",
+                params![owner, id],
+                |row| Ok((metadata(row)?, row.get(6)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| "Document changed or was removed".into())
+            .ok_or_else(|| "Document not found".into())
+    }
+
+    pub fn list_bot_documents(
+        &self,
+        owner: &str,
+        kind: Option<&str>,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Vec<Document>, String> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT id,kind,title,summary,created_at,updated_at FROM bot_documents
+             WHERE bot_id=?1 AND (?2 IS NULL OR kind=?2)
+             ORDER BY rowid LIMIT ?3 OFFSET ?4",
+            )
+            .map_err(|e| e.to_string())?;
+        let entries = query
+            .query_map(
+                params![owner, kind, limit.min(200), offset.min(i64::MAX as u64)],
+                metadata,
+            )
+            .map_err(|e| e.to_string())?;
+        entries
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())
     }
 
     fn write_document(&self, bot: &str, input: &Value) -> Result<Document, String> {
@@ -89,8 +118,8 @@ impl Store {
         input: &Value,
     ) -> Result<(Roster, Option<Document>, Value), String> {
         let tx = self.write_transaction()?;
-        let mut roster = Roster::load(self)?;
-        let bot = roster.get_mut(owner).ok_or("Bot is unavailable")?;
+        let roster = Roster::load(self)?;
+        let bot = roster.get(owner).ok_or("Bot is unavailable")?;
         let habit = bot.habit_sessions.contains(&session);
         if bot.session_id != Some(session) && !habit {
             return Err("This session no longer belongs to the Bot".into());
@@ -98,7 +127,7 @@ impl Store {
         let (document, card, result) = match action {
             "artifacts.write" => {
                 let doc = self.write_document(owner, input)?;
-                let card = json!({"id":bot::new_id(),"type":"document","documentId":doc.id,
+                let card = json!({"id":bot::new_id(),"type":"document","documentId":doc.id,"kind":doc.kind,
                     "title":doc.title,"summary":doc.summary});
                 let result = json!(doc);
                 (Some(doc), card, result)
@@ -110,20 +139,13 @@ impl Store {
             }
             _ => return Err("Unknown Bot output".into()),
         };
-        if !habit {
-            bot.pending_reports.push(format!("bot-card:{card}"));
-            let encoded = serde_json::to_string(&roster).map_err(|e| e.to_string())?;
-            self.save_setting("bot-roster", &encoded)?;
-            *roster.storage_baseline.lock().map_err(|e| e.to_string())? =
-                Some(std::sync::Arc::new(encoded));
-        }
         self.finish_app_command_with_card(
             session,
             request,
             action,
             input,
             &Ok(result.clone()),
-            habit.then_some(&card),
+            Some(&card),
         )?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok((roster, document, result))
@@ -173,26 +195,40 @@ mod tests {
             .unwrap();
         let new = next.unwrap();
         assert_eq!(new.created_at, old.created_at);
-        assert!(new.updated_at > old.updated_at && db.bot_document_body("first", &old).is_err());
+        assert!(new.updated_at > old.updated_at);
         assert!(db
             .publish_bot_output("first", first, "b", write, &report("stale"))
             .is_err());
         drop(db);
 
         let db = Store::open_existing(&path).unwrap();
-        let docs = db.bot_documents().unwrap();
-        assert_eq!(db.bot_document_body("first", &new).unwrap(), "revised");
+        let docs = db
+            .list_bot_documents("first", Some("document"), 0, 50)
+            .unwrap();
+        assert_eq!(docs.as_slice(), std::slice::from_ref(&new));
+        assert!(db
+            .list_bot_documents("first", None, 1, 50)
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .list_bot_documents("first", Some("html"), 0, 50)
+            .unwrap()
+            .is_empty());
         assert_eq!(
-            db.bot_document_body("second", &docs["second"][0]).unwrap(),
+            db.bot_document("first", &new.id).unwrap(),
+            (new.clone(), "revised".into())
+        );
+        assert_eq!(
+            db.bot_document("second", &new.id).unwrap().1,
             "body for second"
         );
         let mut roster = Roster::load(&db).unwrap();
-        assert_eq!(roster.bots[0].pending_reports.len(), 2);
+        assert!(db.has_pending_cards(first).unwrap());
         assert!(!db
             .setting("bot-roster")
             .unwrap()
             .unwrap()
-            .contains("revised"));
+            .contains("same/key"));
         roster.bots.remove(0);
         roster.save(&db).unwrap();
         assert_eq!(

@@ -26,7 +26,7 @@ In the desktop, `launch.rs` selects the data source and loads saved state before
 
 In the core, `database.rs` validates and opens SQLite, `store/` owns persisted conversations and Bot state, and `provider/` handles provider transports. `shell_env.rs` controls the environment passed to child processes. `bot/bridge.rs` and `bot/api.rs` authenticate and validate app actions. The desktop checks the current project and active turn before applying an action.
 
-In the runtime, `runtime/runner/` connects the app to the separate runner, `runtime/running_turn/` applies provider events, and `runtime/submissions.rs` ties a send to its exact input revision. The runner can complete and save a reply after the window closes. The core’s `bot/habits.rs` validates and edits schedules. `bot/schedule.rs` reconciles saved outcomes and claims due work. The desktop’s `bots/scheduler.rs` owns the timer, active views and approval deadlines while the app is open.
+In the runtime, `runtime/runner/` connects the app to the separate runner, `runtime/running_turn/` applies provider events, and `runtime/submissions.rs` ties a send to its exact input revision. The runner can complete and save a reply after the window closes. The core’s `bot/habits.rs` validates and edits schedules. The top-level `schedule.rs` coordinates the Bot rules and the store to reconcile saved outcomes and claim due work. The desktop’s `bots/scheduler.rs` owns the timer, active views and approval deadlines while the app is open.
 
 ## Generated files and tests
 

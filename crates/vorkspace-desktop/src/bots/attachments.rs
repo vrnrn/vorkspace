@@ -57,14 +57,29 @@ impl Bots {
         cx: &mut Context<Self>,
     ) {
         self.apply_chat_visibility(&id, &view, cx);
+        let roster = self.shared_roster.clone();
+        let owner = id.clone();
+        let transcript = view.read(cx).transcript.clone();
+        transcript.update(cx, |view, _| {
+            view.card_labels.document = Some(Box::new(move |document, cx| {
+                roster
+                    .read(cx)
+                    .catalog
+                    .documents
+                    .get(&owner)?
+                    .iter()
+                    .find(|doc| doc.id == document)
+            }));
+        });
         let subscriptions = Self::observe_chat(&id, &view, cx);
         self.chats.0.insert(
-            id,
+            id.clone(),
             AttachedChat {
                 view,
                 _subscriptions: subscriptions,
             },
         );
+        self.update_habit_labels(&id, cx);
     }
 
     fn observe_chat(
@@ -103,9 +118,11 @@ impl Bots {
             }
             status = next;
             if this
-                .roster
-                .get(&source)
-                .is_some_and(|bot| !bot.pending_reports.is_empty())
+                .shared_roster
+                .read(cx)
+                .catalog
+                .pending_cards
+                .contains(&session)
             {
                 this.publish_reports(&source, cx);
             }

@@ -205,7 +205,7 @@ fn native_bot_island_capture() {
                 })
                 .collect();
             m.shared_roster.update(cx, |shared, _| {
-                shared.documents.insert(id.clone(), documents);
+                shared.catalog.documents.insert(id.clone(), documents);
             });
             if let Some(name) = m.fields.get("bot-name") {
                 name.update(cx, |field, cx| field.set_text("Atlas".into(), cx));

@@ -38,10 +38,6 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "archive" => include_bytes!("../assets/hugeicons/archive.svg"),
         "arrow-down" => glyph!("<path d='M12 5v14m-6-6 6 6 6-6'/>"),
         "arrow-left" => include_bytes!("../assets/hugeicons/arrow-left.svg"),
-        "bell" => glyph!(
-            "<path d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9'/><path d='M10.3 21a1.94 1.94 0 0 0 3.4 0'/>"
-        ),
-        "bell-off" => include_bytes!("../assets/hugeicons/bell-off.svg"),
         "bot" => include_bytes!("../assets/hugeicons/bot.svg"),
         "bot-island" => glyph!(
             "<rect x='3' y='3' width='18' height='18' rx='5'/><path d='M8 8h8M8 12h5M8 16h8'/>"
@@ -154,7 +150,6 @@ mod tests {
             "pencil-line",
             "wrench",
             "minus",
-            "bell",
             "x",
         ] {
             assert!(

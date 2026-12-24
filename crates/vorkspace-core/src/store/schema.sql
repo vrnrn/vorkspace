@@ -7,7 +7,7 @@ CREATE TABLE sessions (
  created_at INTEGER NOT NULL,
  updated_at INTEGER NOT NULL, context_used INTEGER, context_window INTEGER,
  archived INTEGER NOT NULL DEFAULT 0,
- has_user_message INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0
+ has_messages INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX sessions_cwd_updated_idx ON sessions(cwd,updated_at DESC);
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -60,9 +60,11 @@ CREATE TABLE bot_documents (
 CREATE TABLE app_command_receipts (
  caller_session_id INTEGER NOT NULL, request_id TEXT NOT NULL,
  fingerprint TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('admitted','settled')),
- result_json TEXT, habit_card_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+ result_json TEXT, card_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
  PRIMARY KEY(caller_session_id,request_id)
 );
+CREATE INDEX app_command_cards ON app_command_receipts(caller_session_id)
+ WHERE card_json IS NOT NULL;
 
 CREATE TABLE composer_attachment_processes (owner_instance TEXT PRIMARY KEY, owner_pid INTEGER NOT NULL);
 CREATE TABLE composer_drafts (
@@ -103,5 +105,7 @@ CREATE VIEW attachment_sources(payload) AS
  UNION ALL SELECT title FROM bot_documents WHERE instr(title, 'composer-attachments') > 0
  UNION ALL SELECT preferences FROM sessions
  UNION ALL SELECT result_json FROM app_command_receipts WHERE result_json IS NOT NULL
+ UNION ALL SELECT card_json FROM app_command_receipts
+ WHERE card_json IS NOT NULL AND instr(card_json, 'composer-attachments') > 0
  UNION ALL SELECT user_turn_json FROM local_submissions WHERE instr(user_turn_json, 'composer-attachments') > 0
  UNION ALL SELECT block_json FROM session_blocks WHERE instr(block_json, 'composer-attachments') > 0;

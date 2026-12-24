@@ -8,7 +8,6 @@ pub mod habits;
 pub mod home;
 pub mod memory;
 pub mod peers;
-pub mod schedule;
 #[cfg(test)]
 mod tests;
 

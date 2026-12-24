@@ -1,6 +1,9 @@
 //! Committed Bot state and ordered writes.
 use super::DocumentSaved;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 use vorkspace_core::store::{Database, locked};
 use vorkspace_core::{
     agent::{AccessMode, Settings},
@@ -17,19 +20,52 @@ type Documents = HashMap<String, Vec<Document>>;
 
 struct Publication {
     roster: Roster,
-    document: Option<(String, Document)>,
+    change: Change,
 }
+enum Change {
+    Roster,
+    Output {
+        owner: String,
+        session: i64,
+        document: Option<Document>,
+    },
+    Reload(Catalog),
+}
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    pub(super) documents: Documents,
+    pub(super) pending_cards: HashSet<i64>,
+    data_version: i64,
+}
+
+impl Catalog {
+    fn read(store: &Store, roster: &Roster, data_version: i64) -> Result<Self, String> {
+        let mut pending = HashSet::new();
+        for session in roster.bots.iter().filter_map(|bot| bot.session_id) {
+            if store.has_pending_cards(session)? {
+                pending.insert(session);
+            }
+        }
+        Ok(Self {
+            documents: store.bot_documents()?,
+            pending_cards: pending,
+            data_version,
+        })
+    }
+}
+
 impl From<Roster> for Publication {
     fn from(roster: Roster) -> Self {
         Self {
             roster,
-            document: None,
+            change: Change::Roster,
         }
     }
 }
 
 pub(crate) struct SharedRoster {
-    pub(super) documents: Documents,
+    pub(super) catalog: Catalog,
     pub(super) store: Database,
     pub(super) root: PathBuf,
     pub(super) snapshot: Result<Roster, String>,
@@ -41,14 +77,18 @@ pub(crate) struct SharedRoster {
 }
 
 pub(crate) struct PreparedRoster {
-    snapshot: Result<(Roster, Documents), String>,
+    snapshot: Result<(Roster, Catalog), String>,
     root: PathBuf,
 }
 
 impl PreparedRoster {
     pub(crate) fn read(store: &Store) -> Self {
         Self {
-            snapshot: Roster::load(store).and_then(|roster| Ok((roster, store.bot_documents()?))),
+            snapshot: store.data_version().and_then(|version| {
+                let roster = Roster::load(store)?;
+                let catalog = Catalog::read(store, &roster, version)?;
+                Ok((roster, catalog))
+            }),
             root: vorkspace_core::store::bot_root(store),
         }
     }
@@ -81,15 +121,15 @@ impl SharedRoster {
         prepared: PreparedRoster,
         cx: &mut App,
     ) -> Entity<Self> {
-        let (snapshot, documents) = match prepared.snapshot {
-            Ok((roster, documents)) => (Ok(roster), documents),
-            Err(error) => (Err(error), HashMap::new()),
+        let (snapshot, catalog) = match prepared.snapshot {
+            Ok((roster, catalog)) => (Ok(roster), catalog),
+            Err(error) => (Err(error), Catalog::default()),
         };
         let shared = cx.new_entity(|_| Self {
             store,
             root: prepared.root,
             snapshot,
-            documents,
+            catalog,
             revision: 0,
             removed: HashMap::new(),
             writes: None,
@@ -132,6 +172,53 @@ impl SharedRoster {
             let _ = send.try_send(());
         }));
         Some(receive)
+    }
+
+    /// On focus, skip even the metadata read unless another connection has
+    /// committed. Publish in order with this window's own writes.
+    pub(super) fn check_external_changes(
+        &mut self,
+        loaded: Vec<(i64, i64)>,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<Vec<i64>, String>> {
+        let known = self.catalog.data_version;
+        self.write(cx, move |db| {
+            let version = db.data_version()?;
+            if version == known {
+                return Ok((None, Vec::new()));
+            }
+            let roster = Roster::load(db)?;
+            let catalog = Catalog::read(db, &roster, version)?;
+            let mut stale = Vec::new();
+            for (session, revision) in loaded {
+                // Another app may have already posted the card and cleared its
+                // receipt. Only a newer history needs a refresh in this window.
+                if roster.of_session(session).is_some()
+                    && db.session_history_revision(session)? > revision
+                {
+                    stale.push(session);
+                }
+            }
+            Ok((
+                Some(Publication {
+                    roster,
+                    change: Change::Reload(catalog),
+                }),
+                stale,
+            ))
+        })
+    }
+
+    pub(super) fn post_cards(
+        &mut self,
+        owner: String,
+        session: i64,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<vorkspace_core::store::CardDelivery, String>> {
+        self.catalog.pending_cards.remove(&session);
+        self.write(cx, move |db| {
+            Ok((None, db.append_pending_cards(&owner, session)?))
+        })
     }
 
     pub(super) fn delete_bot(
@@ -181,7 +268,11 @@ impl SharedRoster {
                     Ok((
                         Some(Publication {
                             roster,
-                            document: document.map(|doc| (bot, doc)),
+                            change: Change::Output {
+                                owner: bot,
+                                session: call.session,
+                                document,
+                            },
                         }),
                         result,
                     ))
@@ -288,6 +379,52 @@ impl SharedRoster {
         self.enqueue(cx, move || Ok((None, work()?)))
     }
 
+    fn apply_change(&mut self, change: Change, roster: &Roster, cx: &mut Context<Self>) {
+        match change {
+            Change::Roster => {}
+            Change::Output {
+                owner,
+                session,
+                document,
+            } => {
+                if roster
+                    .get(&owner)
+                    .is_some_and(|bot| bot.session_id == Some(session))
+                {
+                    self.catalog.pending_cards.insert(session);
+                }
+                let Some(doc) = document else { return };
+                let saved = DocumentSaved {
+                    bot: owner.clone(),
+                    id: doc.id.clone(),
+                };
+                let docs = self.catalog.documents.entry(owner).or_default();
+                if let Some(old) = docs.iter_mut().find(|old| old.id == doc.id) {
+                    *old = doc;
+                } else {
+                    docs.push(doc);
+                }
+                cx.emit(saved);
+            }
+            Change::Reload(catalog) => {
+                // The catalog is ordered by creation. Only a Bot deletion
+                // removes documents, so unchanged entries keep their slot.
+                for (owner, docs) in &catalog.documents {
+                    let old = self.catalog.documents.get(owner);
+                    for (index, doc) in docs.iter().enumerate() {
+                        if old.and_then(|docs| docs.get(index)) != Some(doc) {
+                            cx.emit(DocumentSaved {
+                                bot: owner.clone(),
+                                id: doc.id.clone(),
+                            });
+                        }
+                    }
+                }
+                self.catalog = catalog;
+            }
+        }
+    }
+
     fn enqueue<T: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
@@ -304,7 +441,7 @@ impl SharedRoster {
                 Ok((
                     Some(Publication {
                         roster: snapshot,
-                        document,
+                        change,
                     }),
                     result,
                 )) => {
@@ -314,25 +451,16 @@ impl SharedRoster {
                             for bot in &previous.bots {
                                 if snapshot.get(&bot.id).is_none() {
                                     shared.removed.insert(bot.id.clone(), shared.revision);
-                                    shared.documents.remove(&bot.id);
+                                    shared.catalog.documents.remove(&bot.id);
+                                    if let Some(session) = bot.session_id {
+                                        shared.catalog.pending_cards.remove(&session);
+                                    }
                                 }
                             }
                             shared.removed.retain(|id, _| snapshot.get(id).is_none());
                         }
+                        shared.apply_change(change, &snapshot, cx);
                         shared.snapshot = Ok(snapshot);
-                        if let Some((owner, doc)) = document {
-                            let saved = DocumentSaved {
-                                bot: owner.clone(),
-                                id: doc.id.clone(),
-                            };
-                            let docs = shared.documents.entry(owner).or_default();
-                            if let Some(old) = docs.iter_mut().find(|old| old.id == doc.id) {
-                                *old = doc;
-                            } else {
-                                docs.push(doc);
-                            }
-                            cx.emit(saved);
-                        }
                         cx.notify();
                     });
                     Ok(result)

@@ -34,7 +34,6 @@ pub struct Bot {
     pub color: u32,
     /// Ordered project roots. The first one is the default for project actions.
     pub projects: Vec<String>,
-    pub pending_reports: Vec<String>,
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
 }
@@ -48,7 +47,6 @@ impl Default for Bot {
             shape: "squircle".into(),
             color: COLORS_BOT[0],
             projects: Vec::new(),
-            pending_reports: Vec::new(),
             habit_sessions: Vec::new(),
             seen_rows: 0,
         }

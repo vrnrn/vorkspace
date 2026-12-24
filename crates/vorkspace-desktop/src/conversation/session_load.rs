@@ -148,8 +148,7 @@ impl Conversation {
                 if !bot {
                     this.reattach_turn(cx);
                 }
-                cx.emit(SessionChanged::Loaded);
-                cx.notify();
+                this.notify_history_loaded(cx);
             });
         })
         .detach();
@@ -344,8 +343,7 @@ impl Conversation {
                     ) {
                         this.status = "Ready".into();
                     }
-                    cx.emit(SessionChanged::Loaded);
-                    cx.notify();
+                    this.notify_history_loaded(cx);
                 }
             });
         })

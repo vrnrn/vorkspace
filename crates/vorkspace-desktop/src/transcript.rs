@@ -382,6 +382,7 @@ pub(crate) struct TranscriptView {
     storage_history: Option<history::StorageHistory>,
     prepared_parsers: HashMap<usize, MarkdownParser>,
     bot: bool,
+    pub(crate) card_labels: bot_cards::Labels,
     bot_groups: std::cell::RefCell<HashMap<usize, usize>>,
     /// The Bot's look configuration and name, which sign its turns.
     bot_look: Option<(crate::avatar::BotLookConfig, SharedString)>,
@@ -690,6 +691,7 @@ impl TranscriptView {
             storage_history: None,
             prepared_parsers: HashMap::new(),
             bot: false,
+            card_labels: Default::default(),
             bot_groups: Default::default(),
             bot_look: None,
             peer_looks: HashMap::new(),

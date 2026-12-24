@@ -16,7 +16,9 @@ impl EventEmitter<NotificationFinished> for Bots {}
 impl Bots {
     pub(crate) fn dismiss_error(&mut self, cx: &mut Context<Self>) {
         self.error = None;
-        self.failed_reports.clear();
+        for id in std::mem::take(&mut self.failed_reports) {
+            self.publish_reports(&id, cx);
+        }
         cx.notify();
     }
 

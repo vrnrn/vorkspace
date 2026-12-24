@@ -333,7 +333,8 @@ impl Bots {
         .detach();
     }
     pub(super) fn stop_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.scheduler.report_reloads.remove(id);
+        self.report_reloads.remove(id);
+        self.failed_reports.remove(id);
         if let Some(view) = self.chats.remove(id) {
             let session = view.read(cx).summary.id;
             self.conversation_views.borrow_mut().remove(&session);
@@ -345,6 +346,7 @@ impl Bots {
     pub(super) fn stop_deleted_bot(&mut self, id: &str, cx: &mut Context<Self>) {
         crate::conversation::turn_driver::stop_rejoining_bot(id, cx);
         self.stop_chat(id, cx);
+        self.scheduler.started_cards.remove(id);
         self.open_islands.remove(id);
         self.expanded_islands.remove(id);
         for run in self

@@ -2,23 +2,32 @@
 use super::*;
 use crate::conversation::TurnState;
 use vorkspace_core::bot::habits::Run;
-use vorkspace_core::bot::schedule::{self, RETRY_PENDING_WRITE_MS};
+use vorkspace_core::schedule::{self, RETRY_PENDING_WRITE_MS};
 use vorkspace_core::time::now_ms;
 
 #[derive(Default)]
 pub(super) struct Scheduler {
     clock: Option<(u64, vorkui::Task<()>)>,
     next_check: u64,
+    retry_cards_at: Option<u64>,
     revision: u64,
     pub(super) busy: bool,
+    pub(super) started_cards: HashMap<String, HashSet<String>>,
     pub(super) running: HashMap<i64, RunningHabit>,
-    pub(super) report_reloads: HashSet<String>,
 }
 
 impl Scheduler {
     fn recheck(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.next_check = 0;
+    }
+
+    pub(super) fn retry_cards(&mut self, cx: &mut Context<Bots>) {
+        // A settle event can race the reply from the writer. One wakeup
+        // covers all deferred chats, including turns owned by another app.
+        self.retry_cards_at
+            .get_or_insert_with(|| now_ms().saturating_add(RETRY_PENDING_WRITE_MS));
+        self.arm(true, cx);
     }
 
     fn expired(&self, now: u64) -> Vec<i64> {
@@ -39,6 +48,7 @@ impl Scheduler {
             schedule
                 .into_iter()
                 .chain(self.running.values().filter_map(RunningHabit::timeout_at))
+                .chain(self.retry_cards_at)
                 .min()
         };
         if self.clock.as_ref().map(|(at, _)| *at) == deadline {
@@ -58,7 +68,14 @@ impl Scheduler {
                 }
                 let _ = this.update(cx, |this, cx| {
                     this.scheduler.clock = None;
-                    this.check_habits(now_ms(), cx);
+                    let now = now_ms();
+                    if this.scheduler.retry_cards_at.is_some_and(|at| at <= now) {
+                        this.scheduler.retry_cards_at = None;
+                        this.open_report_chats(cx);
+                        this.scheduler.arm(!this.roster.bots.is_empty(), cx);
+                    } else {
+                        this.check_habits(now, cx);
+                    }
                 });
             });
             (at, task)
@@ -137,6 +154,7 @@ impl Bots {
             .spawn(async move { schedule::scan(&store, &root, ids, now) });
         cx.spawn(async move |this, cx| {
             let schedule::Scan {
+                started_cards,
                 claim,
                 deadline,
                 recovered,
@@ -147,6 +165,14 @@ impl Bots {
                 this.scheduler.busy = false;
                 if revision == this.scheduler.revision {
                     this.scheduler.next_check = deadline;
+                    // The schedule already reads every Bot’s Habits. Reuse that
+                    // read for cards shown in unfocused splits.
+                    for (id, ids) in started_cards {
+                        if this.sync_habit_labels(&id, ids, cx) && this.files.is_some() {
+                            // The open Bot's detail view must agree with its cards.
+                            this.reload_files(&id, cx);
+                        }
+                    }
                 }
                 for (bot, summary, run) in recovered {
                     this.recovered_habit(&bot, summary, run, cx);
@@ -198,7 +224,7 @@ impl Bots {
     ) {
         self.reload_files(id, cx);
         if run.report.is_some() {
-            self.refresh_habit_chat(id, cx);
+            self.refresh_report_chat(id, cx);
         }
         if let Some(summary) = summary {
             cx.emit(NotificationFinished {
@@ -250,24 +276,6 @@ impl Bots {
             }
         })
         .detach();
-    }
-
-    pub(super) fn refresh_habit_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.ensure_chat(id, cx);
-        let Some(view) = self.chats.get(id) else {
-            return;
-        };
-        if !view.read(cx).bot_settled() {
-            self.scheduler.report_reloads.insert(id.into());
-            return;
-        }
-        view.update(cx, |view, cx| {
-            if view.needs_history_restore() {
-                view.load_complete(cx);
-            } else {
-                view.refresh_if_stale(cx);
-            }
-        });
     }
 
     pub(super) fn habit_bot(&self, id: &str, cx: &App) -> Option<Bot> {
@@ -433,7 +441,7 @@ impl Bots {
             move || schedule::finish(&store, &root, &bot, &habit, result),
             move |this, id, cx| {
                 if report {
-                    this.refresh_habit_chat(id, cx);
+                    this.refresh_report_chat(id, cx);
                 }
             },
             cx,

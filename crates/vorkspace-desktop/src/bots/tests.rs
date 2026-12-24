@@ -62,9 +62,10 @@ fn a_report_reaches_a_bot_when_its_tab_is_closed() {
         .unwrap();
     drop(db);
     s.manager
-        .update(cx, |bots, cx| bots.refresh_habit_chat(&s.id, cx));
+        .update(cx, |bots, cx| bots.refresh_report_chat(&s.id, cx));
     cx.run_until_parked();
     s.manager.read_with(cx, |bots, cx| {
+        assert!(bots.chats[&s.id].read(cx).summary.has_messages);
         assert!(
             bots.chats[&s.id]
                 .read(cx)
@@ -72,7 +73,14 @@ fn a_report_reaches_a_bot_when_its_tab_is_closed() {
                 .iter()
                 .any(|row| row.text == "**Habit report**\n\nWorker report")
         );
-        assert!(bots.roster.get(&s.id).unwrap().pending_reports.is_empty());
+        assert!(
+            !bots
+                .shared_roster
+                .read(cx)
+                .catalog
+                .pending_cards
+                .contains(&s.session)
+        );
     });
     let reopened = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
@@ -86,6 +94,7 @@ fn a_report_reaches_a_bot_when_its_tab_is_closed() {
             let bots = shell.bot_manager().read(cx);
             assert!(bots.active.is_none());
             let chat = bots.chats[&s.id].read(cx);
+            assert!(chat.summary.has_messages);
             assert!(
                 chat.bot_rows(cx)
                     .iter()
@@ -142,6 +151,7 @@ fn bot_document_requests_leave_the_island_as_a_browser() {
         manager.observations.push(subscription);
         manager.shared_roster.update(cx, |shared, _| {
             shared
+                .catalog
                 .documents
                 .entry(s.id.clone())
                 .or_default()
@@ -201,27 +211,27 @@ fn workspace_context_tracks_a_bot_without_opening_a_tab() {
 }
 
 // Install a real indexed, partially loaded Bot conversation into the manager.
-fn paged_chat(s: &Setup, cx: &mut TestAppContext, card: bool) -> Database {
-    let path = PathBuf::from(&s.project).join(format!("paged-{}.sqlite", bot::new_id()));
-    let store = Store::open_vorkspace(&path).unwrap();
-    let summary = store.create("codex", &s.project).unwrap();
+fn paged_chat(s: &Setup, cx: &mut TestAppContext) {
     let blocks = (0..50)
         .map(|i| {
             let role = if i % 2 == 0 { "user" } else { "assistant" };
             let mut block =
                 json!({"id":format!("block-{i}"),"role":role,"text":format!("message {i}")});
-            if card && i == 49 {
+            if i == 49 {
                 block["botCard"] = json!({"type":"habit","started":true});
             }
             block
         })
         .collect::<Vec<_>>();
-    store.seed_blocks(summary.id, &blocks).unwrap();
-    let store = Arc::new(Mutex::new(store));
+    let summary = {
+        let store = locked(&s.store).unwrap();
+        store.seed_blocks(s.session, &blocks).unwrap();
+        store.session(s.session).unwrap().unwrap()
+    };
     let bot = s
         .manager
         .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().clone());
-    let chat = cx.new_entity(|cx| Conversation::new(summary, store.clone(), cx));
+    let chat = cx.new_entity(|cx| Conversation::new(summary, s.store.clone(), cx));
     chat.update(cx, |v, cx| {
         v.allow_storage_paging = true;
         v.configure_bot(&bot, s.root.clone(), cx);
@@ -232,32 +242,74 @@ fn paged_chat(s: &Setup, cx: &mut TestAppContext, card: bool) -> Database {
     s.manager.update(cx, |m, cx| {
         m.attach_chat(s.id.clone(), chat, cx);
     });
-    store
 }
 
 #[test]
-fn paged_visible_card_restores_then_refreshes_without_losing_history() {
+fn habit_labels_follow_the_bot_without_loading_or_rewriting_older_messages() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
-    let store = paged_chat(&s, cx, true);
+    paged_chat(&s, cx);
+    let revision = || {
+        locked(&s.store)
+            .unwrap()
+            .session_history_revision(s.session)
+            .unwrap()
+    };
+    let initial = revision();
+    let started = |cx: &mut TestAppContext| {
+        s.manager.read_with(cx, |m, cx| {
+            let chat = m.chats[&s.id].read(cx);
+            assert!(chat.bot_row_origin(cx) > 0);
+            let row = chat
+                .bot_rows(cx)
+                .iter()
+                .find(|row| row.role == "bot-card")
+                .unwrap();
+            let card: Value = serde_json::from_str(&row.text).unwrap();
+            assert_eq!(card["started"], true);
+            chat.transcript.read(cx).card_labels.started(&card)
+        })
+    };
+    assert!(!started(cx));
+    s.manager.update(cx, |m, cx| {
+        let mut habit = Habit::new(
+            "Review".into(),
+            "Check release status".into(),
+            habits::Schedule::default(),
+            0,
+        )
+        .unwrap();
+        habit.id = "card-block-49".into();
+        // The schedule is authoritative even while another Bot has focus.
+        m.set_workspace_context(None, cx);
+        habit.enabled = false;
+        habits::update(&s.root, &s.id, |all| {
+            all.push(habit.clone());
+            Ok(())
+        })
+        .unwrap();
+        m.recheck_habits(cx);
+    });
+    cx.run_until_parked();
+    assert!(started(cx));
     s.manager
-        .update(cx, |m, cx| m.refresh_chat_cards(&s.id, cx));
+        .update(cx, |m, cx| m.set_workspace_context(Some(&s.id), cx));
     cx.run_until_parked();
     s.manager.update(cx, |m, cx| {
-        assert_eq!(m.chats[&s.id].read(cx).bot_row_origin(cx), 0);
-        m.refresh_chat_cards(&s.id, cx);
+        assert!(m.habits.iter().any(|h| h.id == "card-block-49"));
+        habits::update(&s.root, &s.id, |all| {
+            all.retain(|h| h.id != "card-block-49");
+            Ok(())
+        })
+        .unwrap();
+        m.recheck_habits(cx);
     });
-    cx.update(|cx| crate::card_saves::finish_for_test(cx));
     cx.run_until_parked();
-    let db = locked(&store).unwrap();
-    let session = db.sessions().unwrap()[0].id;
-    let rows = db.load(session).unwrap().rows;
-    assert_eq!(rows[0].text, "message 0");
-    let card = rows.iter().find(|row| row.role == "bot-card").unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&card.text).unwrap()["started"],
-        false
-    );
+    assert!(!started(cx));
+    s.manager.read_with(cx, |m, _| {
+        assert!(!m.habits.iter().any(|h| h.id == "card-block-49"));
+    });
+    assert_eq!(revision(), initial);
 }
 
 #[test]
@@ -528,10 +580,9 @@ fn a_missing_backing_session_does_not_reload_on_every_redraw() {
 }
 
 fn setup(cx: &mut TestAppContext) -> Setup {
-    let dir = std::env::temp_dir().join(format!("native-bots-{}", bot::new_id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let project = dir.to_string_lossy().to_string();
-    let store = Arc::new(Mutex::new(Store::test(&dir.join("native.sqlite")).unwrap()));
+    let db = Store::test(Path::new(":memory:")).unwrap();
+    let project = db.data_dir().unwrap().to_string_lossy().into_owned();
+    let store = Arc::new(Mutex::new(db));
     let db = store.clone();
     let cwd = project.clone();
     let saved: Option<String> = None;
@@ -1253,6 +1304,90 @@ fn identity_and_context_editors_survive_switches_and_save_to_their_own_files() {
         })
     });
 }
+#[test]
+fn replay_returns_the_original_document_while_reads_see_the_latest_and_cards_post_once() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let chat = s
+        .manager
+        .read_with(cx, |manager, _| manager.chats[&s.id].clone());
+    chat.update(cx, |view, _| view.set_running_for_test(true));
+    let report = |title: &str| json!({"id":"plan","title":title,"body":format!("Body {title}")});
+    let mut run = |request: &str, action: &str, input: Value| {
+        call(&s, request, action, input, cx)
+            .try_recv()
+            .unwrap()
+            .unwrap()
+    };
+    let first = run("v1", "artifacts.write", report("First"));
+    let revised = run("v2", "artifacts.write", report("Revised"));
+    assert_eq!(run("v1", "artifacts.write", report("First")), first);
+    assert_eq!(first["body"], "Body First");
+    assert_eq!(run("read", "artifacts.read", json!({"id":"plan"})), revised);
+    let list = run("list", "artifacts.list", json!({}));
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["title"], "Revised");
+    assert!(list[0].get("body").is_none());
+    assert!(
+        locked(&s.store)
+            .unwrap()
+            .has_pending_cards(s.session)
+            .unwrap()
+    );
+    chat.update(cx, |view, cx| {
+        view.set_running_for_test(false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let db = locked(&s.store).unwrap();
+    assert!(!db.has_pending_cards(s.session).unwrap());
+    assert!(db.session(s.session).unwrap().unwrap().has_messages);
+    let history = db.load(s.session).unwrap();
+    let cards = history
+        .rows
+        .iter()
+        .filter(|row| row.role == "bot-card")
+        .map(|row| serde_json::from_str::<Value>(&row.text).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[0]["title"], "First");
+    assert_eq!(cards[1]["title"], "Revised");
+    chat.read_with(cx, |chat, cx| {
+        assert_eq!(
+            chat.bot_rows(cx)
+                .iter()
+                .filter(|row| row.role == "bot-card")
+                .count(),
+            2
+        );
+        let labels = &chat.transcript.read(cx).card_labels;
+        assert_eq!(labels.document(&cards[0], cx).unwrap().title, "Revised");
+    });
+
+    // A second writer already consumed its pending card before this window
+    // returned. The revision, not the receipt, must refresh the open chat.
+    let other = Store::open_existing(db.database_path()).unwrap();
+    drop(db);
+    let input = report("External");
+    other
+        .admit_app_command(s.session, "v3", "artifacts.write", &input)
+        .unwrap();
+    other
+        .publish_bot_output(&s.id, s.session, "v3", "artifacts.write", &input)
+        .unwrap();
+    other.append_pending_cards(&s.id, s.session).unwrap();
+    assert!(!other.has_pending_cards(s.session).unwrap());
+    let revision = other.session_history_revision(s.session).unwrap();
+    s.manager.update(cx, |bots, cx| bots.window_activated(cx));
+    cx.run_until_parked();
+    chat.read_with(cx, |chat, cx| {
+        let labels = &chat.transcript.read(cx).card_labels;
+        assert_eq!(labels.document(&cards[0], cx).unwrap().title, "External");
+        assert_eq!(chat.bot_rows(cx).len(), 3);
+    });
+    assert_eq!(other.session_history_revision(s.session).unwrap(), revision);
+}
+
 #[test]
 fn app_actions_are_project_scoped_and_mutation_retries_are_idempotent() {
     let cx = &mut vorkui::TestAppContext::new();

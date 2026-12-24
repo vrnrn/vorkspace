@@ -1,5 +1,116 @@
 use super::*;
 use serde_json::json;
+
+#[test]
+fn pending_cards_recover_atomically_without_reposting_an_existing_card() {
+    use crate::{
+        bot::{Bot, Roster},
+        transcript::Row,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sessions.db");
+    let mut store = Store::open_vorkspace(&path).unwrap();
+    let primary = store.create("codex", "/project").unwrap().id;
+    let habit = store.create("codex", "/project").unwrap().id;
+    let mut roster = Roster::default();
+    roster.bots.push(Bot {
+        id: "owner".into(),
+        session_id: Some(primary),
+        habit_sessions: vec![habit],
+        ..Bot::default()
+    });
+    roster.save(&store).unwrap();
+
+    let input = json!({"type":"choices","options":["Continue"]});
+    let card = |id| json!({"id":id,"type":"choices","options":["Continue"]});
+    for (session, id) in [(primary, "first"), (primary, "next"), (habit, "habit")] {
+        store
+            .admit_app_command(session, id, "chat.card", &input)
+            .unwrap();
+        store
+            .finish_app_command_with_card(
+                session,
+                id,
+                "chat.card",
+                &input,
+                &Ok(card(id)),
+                Some(&card(id)),
+            )
+            .unwrap();
+    }
+    store
+        .write_rows(
+            primary,
+            0,
+            &[Row {
+                role: "bot-card".into(),
+                text: card("first").to_string(),
+                first: true,
+                sent_at: Some(1),
+            }],
+        )
+        .unwrap();
+    assert!(store.append_pending_cards("another", primary).is_err());
+    assert!(store.append_pending_cards("owner", habit).is_err());
+
+    // The desktop can return while the detached runner still owns the turn.
+    let runner = Store::open_existing(&path).unwrap();
+    runner
+        .reserve_local_submission(
+            primary,
+            crate::store::SubmissionInput {
+                attempt_id: "turn".into(),
+                user_turn_id: "prompt".into(),
+                payload_json: "{}".into(),
+                user_turn: None,
+            },
+        )
+        .unwrap();
+    assert!(runner.dispatch_local_submission("turn").unwrap().claimed);
+    assert!(matches!(
+        store.append_pending_cards("owner", primary).unwrap(),
+        crate::store::CardDelivery::WaitingForTurn
+    ));
+    assert_eq!(store.load(primary).unwrap().rows.len(), 1);
+    assert!(store.has_pending_cards(primary).unwrap());
+    runner
+        .settle_local_submission("turn", "completed", None)
+        .unwrap();
+    drop(runner);
+
+    store.conn.execute_batch(
+        "CREATE TEMP TRIGGER refuse_card_clear BEFORE UPDATE OF card_json ON app_command_receipts
+         WHEN NEW.card_json IS NULL BEGIN SELECT RAISE(ABORT,'card clear denied'); END;",
+    ).unwrap();
+    assert!(store
+        .append_pending_cards("owner", primary)
+        .unwrap_err()
+        .contains("card clear denied"));
+    drop(store);
+
+    let store = Store::open_existing(&path).unwrap();
+    assert_eq!(store.load(primary).unwrap().rows.len(), 1);
+    assert!(store.has_pending_cards(primary).unwrap());
+    store.append_pending_cards("owner", primary).unwrap();
+    store.append_pending_cards("owner", primary).unwrap();
+    let rows = store.load(primary).unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].sent_at, Some(1));
+    for (row, expected) in rows.iter().zip([card("first"), card("next")]) {
+        assert_eq!(row.role, "bot-card");
+        assert_eq!(serde_json::from_str::<Value>(&row.text).unwrap(), expected);
+    }
+    assert!(!store.has_pending_cards(primary).unwrap());
+    assert_eq!(store.app_cards(habit).unwrap(), [card("habit")]);
+    assert_eq!(
+        store
+            .admit_app_command(primary, "next", "chat.card", &input)
+            .unwrap(),
+        AppCommandAdmission::Completed(Ok(card("next")))
+    );
+}
+
 #[test]
 fn admission_survives_reopen_and_cannot_replay_an_unknown_effect_or_changed_payload() {
     let directory = tempfile::tempdir().unwrap();

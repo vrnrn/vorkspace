@@ -85,7 +85,6 @@ impl Store {
             before: start,
         });
         if before.is_none() && cursor.is_none() {
-            self.refreshed_cards.borrow_mut().remove(&id);
             self.loaded_revisions.borrow_mut().insert(id, revision);
         }
         Ok(IndexedHistoryPage {

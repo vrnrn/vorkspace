@@ -43,6 +43,27 @@ pub fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, Stri
         .map_err(|_| "Native session store unavailable".into())
 }
 
+fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+}
+
+/// Another process can still own the turn even when this window is idle.
+#[derive(Debug)]
+pub enum CardDelivery {
+    WaitingForTurn,
+    Current,
+    Posted(AppendedCards),
+}
+
+/// The committed suffix lets an up-to-date reader append without reloading a chat.
+#[derive(Debug)]
+pub struct AppendedCards {
+    pub from: i64,
+    pub to: i64,
+    pub start: usize,
+    pub rows: Vec<Row>,
+}
+
 /// Rows, historical turn metadata, and revision from one local read snapshot.
 pub struct LoadedHistory {
     pub transcript: Transcript,
@@ -67,7 +88,6 @@ pub struct Store {
     path: std::path::PathBuf,
     schema_cookie: std::cell::Cell<i64>,
     loaded_revisions: RefCell<HashMap<i64, i64>>,
-    refreshed_cards: RefCell<HashMap<i64, HashMap<String, [u8; 32]>>>,
     read_only: bool,
     #[cfg(any(test, feature = "test-support"))]
     setting_write_failure: RefCell<Option<(String, String)>>,
@@ -100,6 +120,11 @@ impl Store {
         }
         Ok(())
     }
+    /// SQLite changes this connection-local value when another connection commits.
+    pub fn data_version(&self) -> Result<i64, String> {
+        data_version(&self.conn).map_err(|e| e.to_string())
+    }
+
     /// The selected desktop or isolated-development database.
     pub fn database_path(&self) -> &Path {
         &self.path

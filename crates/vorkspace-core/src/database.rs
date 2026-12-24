@@ -9,7 +9,7 @@ use std::{
 
 // SQLite application_id occupies bytes 68..72 (big endian). Set it before
 // enabling WAL so we can reject other files without creating any side files.
-const FORMAT: i32 = 0x56534B09;
+const FORMAT: i32 = 0x56534B0A;
 const SCHEMA: &str = include_str!("store/schema.sql");
 
 pub(crate) enum Access {

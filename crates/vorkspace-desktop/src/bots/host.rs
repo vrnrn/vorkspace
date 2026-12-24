@@ -72,37 +72,6 @@ impl Bots {
         .detach();
     }
 
-    fn read_document(&self, bot: &str, view: TurnView, call: Call, cx: &mut Context<Self>) {
-        let Some(source) = call.input["id"]
-            .as_str()
-            .and_then(|id| self.document_for_pane(bot, id, cx))
-        else {
-            let _ = call.reply.send(Err("Document not found".into()));
-            return;
-        };
-        let work = cx.background_executor().spawn(async move {
-            let result = locked(&source.store)
-                .and_then(|db| db.bot_document_body(&source.bot, &source.document));
-            (source, result)
-        });
-        cx.spawn(async move |this, cx| {
-            let (source, body) = work.await;
-            let result = this
-                .update(cx, |this, cx| {
-                    this.matching_operator(&call, &source.bot, view, cx)?;
-                    if !this.documents(&source.bot, cx).contains(&source.document) {
-                        return Err("Document changed or was removed".to_string());
-                    }
-                    let mut result = json!(source.document);
-                    result["body"] = Value::String(body?);
-                    Ok(result)
-                })
-                .unwrap_or_else(|_| Err("Bot is unavailable".into()));
-            let _ = call.reply.send(result);
-        })
-        .detach();
-    }
-
     fn call_work(
         &mut self,
         call: Call,
@@ -243,8 +212,32 @@ impl Bots {
                 self.publish_output(bot.id, call, cx);
                 return;
             }
-            "artifacts.read" => {
-                self.read_document(&bot.id, view, call, cx);
+            "artifacts.read" | "artifacts.list" => {
+                self.call_work(
+                    call,
+                    bot.id,
+                    view,
+                    |call, owner, store| {
+                        let input = &call.input;
+                        let result = if call.action == "artifacts.read" {
+                            let id = input["id"].as_str().ok_or("Document not found")?;
+                            let (document, body) = locked(store)?.bot_document(owner, id)?;
+                            let mut result = json!(document);
+                            result["body"] = Value::String(body);
+                            result
+                        } else {
+                            let documents = locked(store)?.list_bot_documents(
+                                owner,
+                                input["kind"].as_str(),
+                                input["offset"].as_u64().unwrap_or(0),
+                                input["limit"].as_u64().unwrap_or(50),
+                            )?;
+                            json!(documents)
+                        };
+                        Ok((result, Effect::None))
+                    },
+                    cx,
+                );
                 return;
             }
             "bots.send" => {
@@ -316,24 +309,6 @@ impl Bots {
             "folders.move" => {
                 self.app_move_to_folder(call, project, bot.id, view, cx);
                 return;
-            }
-            "artifacts.list" => {
-                let input = &call.input;
-                let kind = input.get("kind").and_then(Value::as_str);
-                let offset = input.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let limit = input
-                    .get("limit")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(50)
-                    .min(200) as usize;
-                Ok(json!(
-                    self.documents(&bot.id, cx)
-                        .iter()
-                        .filter(|document| kind.is_none_or(|kind| document.kind == kind))
-                        .skip(offset)
-                        .take(limit)
-                        .collect::<Vec<_>>()
-                ))
             }
             "soul.read" | "soul.update" | "memory.read" | "memory.search" | "memory.add"
             | "memory.replace" | "memory.remove" | "habits.list" | "habits.add"

@@ -5,9 +5,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const crates = fileURLToPath(new URL("../../crates/", import.meta.url));
-// Bot records carry their settings and turn settings carry the Bot. That cycle
-// is in the data itself, so these two modules stay side by side.
-const allowed = ["agent,bot_model"];
 
 function sources(directory) {
   return readdirSync(directory).flatMap((name) => {
@@ -108,7 +105,7 @@ test("top-level modules depend on each other in one direction", () => {
     const root = join(crates, crate.name, "src");
     if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
     const found = cycles(moduleGraph(root));
-    assert.deepEqual(found.filter((cycle) => !allowed.includes(cycle)), [], crate.name);
+    assert.deepEqual(found, [], crate.name);
   }
 });
 
