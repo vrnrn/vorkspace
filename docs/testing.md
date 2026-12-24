@@ -22,6 +22,8 @@ List ignored tests with `cargo nextest list --locked --cargo-profile verify --wo
 
 `npm run benchmark:native` measures the offscreen shell in the `perf` profile against 300 synthetic sessions and a 4,000-row history. `scene_*` measures main-thread CPU frame work for redraw, composer input, and appending to settled history. `metal_render_readback` also includes Metal rendering and pixel readback. Results are medians over fresh processes. Save or compare a run with `-- --save <path>` and `-- --compare <path>`.
 
+`npm run load:native` streams six conversations through a separate turn runner, using local stand-ins for the provider CLI and disposable data. Halfway through, the app process exits without cleanup. A second process reattaches to the live turns and finishes. The test fails if any streamed text is lost, repeated or reordered, if the window disagrees with storage, or if the runner or a provider process stays behind. It prints memory, CPU, disk writes, tab switches and per-tick work for you to compare. It does not enforce limits on them. The app side runs offscreen and performs thread pool work inline, so its timings overstate the main thread. `VORKSPACE_LOAD_SECONDS` sets the length, 60 by default. `VORKSPACE_LOAD_PACE` speeds up the providers to build long conversations sooner.
+
 The `verify` profile keeps QuickJS optimized so file analysis, diagrams, and visual tests use representative interpreter timings.
 
 ## Bundles and updates

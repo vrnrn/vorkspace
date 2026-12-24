@@ -27,6 +27,8 @@ mod hover_cursor_tests;
 mod image_lightbox_tests;
 mod layout;
 mod live_agents;
+#[cfg(test)]
+mod load_tests;
 mod notifications;
 #[cfg(test)]
 mod perf_tests;

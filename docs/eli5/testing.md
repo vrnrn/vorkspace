@@ -8,4 +8,6 @@ To try the live process path with a signed-in provider, send a prompt and quit w
 
 Screenshots use a Metal-capable Mac and an output folder you choose. `npm run benchmark:native` measures a large pretend conversation in an invisible window. It measures how much CPU work a frame takes. The separate Metal measurement also includes drawing and reading back the pixels.
 
+`npm run load:native` keeps six pretend agents busy, cuts the app off in the middle and opens it again. Afterward every word must be saved exactly once. It also prints how much memory, processor time and disk writing the work took.
+
 Test installing updates with spare copies of the app and its data. A damaged update should be refused, and a good update should reopen with its saved settings and drafts.

@@ -10,6 +10,7 @@
     "dev": "node scripts/desktop/dev-native.mjs",
     "build": "node scripts/desktop/build-native.mjs",
     "benchmark:native": "node scripts/benchmarks/benchmark-native.mjs",
+    "load:native": "cargo test --locked -p vorkspace-desktop --profile perf shell::load_tests::sustained_load -- --ignored --exact --nocapture",
     "worktree:seed": "bash scripts/desktop/seed-worktree.sh",
     "check": "npm run test:tooling && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets --profile verify -- -D warnings && npm run test:rust",
     "check:fast": "npm run test:tooling && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets --profile verify -- -D warnings && cargo nextest run --locked --cargo-profile verify -p vorkspace-core && npm run target:prune",
