@@ -124,7 +124,10 @@ fn native_perf_sample() {
     })
     .unwrap();
     metrics.push(("session_open_large", ms(start)));
-    assert!(transcript.read_with(&cx, |view, _| view.source_rows().len()) >= HISTORY_ROWS / 2);
+    let end = transcript.read_with(&cx, |view, _| {
+        view.storage_origin().unwrap_or(0) + view.source_rows().len()
+    });
+    assert_eq!(end, HISTORY_ROWS, "the recent turns end the saved history");
     assert!(
         transcript.read_with(&cx, |view, _| view.rendered) > 0,
         "the benchmark must measure a drawn transcript"
