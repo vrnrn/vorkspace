@@ -29,6 +29,8 @@ mod layout;
 mod live_agents;
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod navigation_tests;
 mod notifications;
 #[cfg(test)]
 mod perf_tests;
@@ -617,7 +619,7 @@ impl Shell {
                 let pruned = roster.deleted_bot() && this.prune_deleted_bot_tabs(cx);
                 if included || pruned {
                     this.invalidate_chrome(cx);
-                    this.persist(cx);
+                    this.publish_layout(cx);
                     cx.notify();
                 }
             }));
@@ -685,7 +687,7 @@ impl Shell {
                         this.ensure_project_session(window, cx);
                     }
                 }
-                this.persist(cx);
+                this.publish_layout(cx);
             });
         })
         .detach();
@@ -1042,16 +1044,40 @@ impl Shell {
             explorer.read(cx).refresh();
         }
     }
-    fn persist(&mut self, cx: &mut Context<Self>) {
+    /// Bring marks, visible panes and chrome in line with the selected layout.
+    fn refresh_layout(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.workspace.active {
             self.refresh_session_mark(id, cx);
         }
         self.update_chat_visibility(cx);
         self.invalidate_chrome(cx);
+    }
+    /// Show a changed layout and save it. A change of size alone only saves.
+    fn publish_layout(&mut self, cx: &mut Context<Self>) {
+        self.refresh_layout(cx);
+        self.save_layout(cx);
+    }
+    fn save_layout(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = self.save_window_state(None, cx) {
             self.error = Some(format!("Could not save workspace: {error}"));
             cx.notify();
         }
+    }
+    /// Make `id` the selected pane, and the one its project returns to.
+    fn select_pane(&mut self, id: i64) {
+        self.workspace.open(id);
+        self.remember_active_title_tab();
+    }
+    /// Opening something ends here, once its pane is selected. A Bot that opens
+    /// itself and a new Search place their own focus and only publish.
+    /// Callers decide what they leave: only chats and files join Back and
+    /// Forward, and only app panes close Settings.
+    fn finish_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_active_tab(cx);
+        self.refresh_layout(cx);
+        self.focus_active(window, cx);
+        self.save_layout(cx);
+        cx.notify();
     }
     pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(bots) = self.bots.clone()
@@ -1172,10 +1198,6 @@ impl Shell {
         }
     }
     fn activate_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.file_owners.contains_key(&id) {
-            self.open_file_pane(id, window, cx);
-            return;
-        }
         let Some(view) = self.ensure_session(id, cx) else {
             return;
         };
@@ -1185,7 +1207,6 @@ impl Shell {
         }
         self.leave_app_search(cx);
         self.history.record(id);
-        self.workspace.open(id);
         self.workspace.project = project;
         self.workspace
             .project_focus
@@ -1193,16 +1214,13 @@ impl Shell {
         if self.session_history.selected().contains(&id) {
             view.update(cx, |v, cx| v.load(cx));
         }
-        self.remember_active_title_tab();
-        self.reveal_active_tab(cx);
         self.files.focused = self
             .workspace
             .file_panes
             .get(&id)
             .is_some_and(|file_pane| file_pane.chat_hidden);
-        self.focus_active(window, cx);
-        self.persist(cx);
-        cx.notify();
+        self.select_pane(id);
+        self.finish_navigation(window, cx);
     }
     pub(crate) fn close(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab_can_close(id, cx) {
@@ -1252,7 +1270,7 @@ impl Shell {
             self.focus_workspace(window, cx);
         }
         self.set_sidebar_visible(!self.workspace.sidebar_visible);
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
     fn set_sidebar_visible(&mut self, visible: bool) {
@@ -1355,7 +1373,7 @@ impl Shell {
             self.ensure_project_session(window, cx);
         }
         self.focus_active(window, cx);
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
     fn ensure_project_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {

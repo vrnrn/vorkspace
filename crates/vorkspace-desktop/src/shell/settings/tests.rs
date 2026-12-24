@@ -205,7 +205,7 @@ fn picker_edits_survive_a_layout_save_and_merge_with_settings_in_the_same_update
 
             crate::pickers::remember_model(Kind::Codex, Some("first-pick".into()), cx);
             shell.workspace.sidebar_visible = !shell.workspace.sidebar_visible;
-            shell.persist(cx);
+            shell.publish_layout(cx);
             assert_eq!(
                 cx.global::<Preferences>().recent_models[0].model.as_deref(),
                 Some("first-pick")

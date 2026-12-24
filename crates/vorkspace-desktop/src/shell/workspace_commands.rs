@@ -252,9 +252,7 @@ impl Shell {
                 }
                 let index = index.min(visible.len() - 1);
                 self.reorder_tabs(visible, &entry, index);
-                self.tabs_frame.update(cx, |_, cx| cx.notify());
-                self.persist(cx);
-                self.invalidate_chrome(cx);
+                self.publish_layout(cx);
                 cx.notify();
                 Ok(json!({"tabId":tab,"index":index,"reordered":true}))
             }
@@ -308,7 +306,7 @@ impl Shell {
                     .ok_or("Sash cannot be resized")?;
                 let ratio = ratio.clamp(min, max);
                 self.set_resize(&target, ratio);
-                self.persist(cx);
+                self.save_layout(cx);
                 cx.notify();
                 Ok(json!({"tabId":tab,"ratio":ratio,"resized":true}))
             }

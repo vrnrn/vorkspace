@@ -75,7 +75,7 @@ impl Shell {
                             return;
                         }
                         this.workspace.file_panes.insert(id, state);
-                        this.persist(cx);
+                        this.publish_layout(cx);
                     }
                     FilePaneEvent::Comment(comment) => {
                         let result = this.add_file_comment(id, comment, cx);
@@ -266,7 +266,7 @@ impl Shell {
         }
         if vorkspace_core::files::document::opens_externally(std::path::Path::new(path)) {
             let local_path = std::path::PathBuf::from(tab.file_path());
-            self.persist(cx);
+            self.publish_layout(cx);
             let work = cx.background_executor().spawn(async move {
                 if !local_path.is_file() {
                     return Err(format!("File unavailable: {}", local_path.display()));
@@ -386,14 +386,13 @@ impl Shell {
             return;
         };
         self.prepare_app_view(Some(id), window, cx);
-        self.workspace.open(id);
         self.history.record(id);
         self.files.focused = true;
         file_pane.update(cx, |file_pane, cx| {
             file_pane.set_visible(window.is_visible(), cx)
         });
-        self.remember_active_title_tab();
-        self.finish_app_pane_open(window, cx);
+        self.select_pane(id);
+        self.finish_navigation(window, cx);
     }
 
     /// The pane's last tab closed: it slides out, and a tab without its
@@ -424,7 +423,7 @@ impl Shell {
                     }
                     let Some(tab) = this.workspace.tab_of(id) else {
                         this.release_app_pane(id, cx);
-                        this.persist(cx);
+                        this.publish_layout(cx);
                         return;
                     };
                     if this.workspace.layout(tab).is_split() {
@@ -445,7 +444,7 @@ impl Shell {
             };
             self.files.slide = Some((id, slide, file_pane));
         }
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
     pub(super) fn resize_file_pane(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -454,7 +453,7 @@ impl Shell {
         }
         if event.pressed_button != Some(MouseButton::Left) {
             self.files.drag = false;
-            self.persist(cx);
+            self.save_layout(cx);
             return;
         }
         let bounds = self
@@ -577,19 +576,13 @@ impl Shell {
         }
         self.navigation_revision += 1;
         self.leave_app_search(cx);
-        self.workspace.open(id);
         self.workspace
             .project_focus
             .insert(self.workspace.project.clone(), id);
         self.history.record(id);
         self.files.focused = true;
-        if let Some(file_pane) = self.file_pane_for(id, cx) {
-            file_pane.update(cx, |r, cx| r.focus_active(window, cx));
-        }
-        self.remember_active_title_tab();
-        self.reveal_active_tab(cx);
-        self.persist(cx);
-        cx.notify();
+        self.select_pane(id);
+        self.finish_navigation(window, cx);
     }
 }
 

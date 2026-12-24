@@ -152,7 +152,7 @@ impl Shell {
                 }
                 self.pages.search = Some(search);
                 self.admit_app_pane(crate::workspace::AppPane::Search);
-                self.finish_app_pane_open(window, cx);
+                self.finish_navigation(window, cx);
                 return;
             }
             search.view.update(cx, |view, cx| view.set_active(None, cx));
@@ -239,9 +239,7 @@ impl Shell {
         });
         self.admit_app_pane(crate::workspace::AppPane::Search);
         self.reveal_active_tab(cx);
-        self.update_chat_visibility(cx);
-        self.persist(cx);
-        self.invalidate_chrome(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
     fn search_transcript(

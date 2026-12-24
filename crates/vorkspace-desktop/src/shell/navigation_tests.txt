@@ -1,0 +1,37 @@
+start: b in vorkspace | tabs a b | scope - | back  | forward  | focus elsewhere
+chat in another project: a in another-project | tabs a b | scope a | back b | forward  | focus a
+chat: b in vorkspace | tabs a b | scope b | back b a | forward  | focus b
+same chat: b in vorkspace | tabs a b | scope b | back b a | forward  | focus b
+new Bot: bot in vorkspace | tabs a b bot | scope bot | back b a | forward  | focus bot
+chat from Bot: b in vorkspace | tabs a b bot | scope b | back b a | forward  | focus b
+Bot: bot in vorkspace | tabs a b bot | scope bot | back b a | forward  | focus bot
+document: doc in vorkspace | tabs a b bot doc | scope doc | back b a | forward  | focus doc
+search: ? in vorkspace | tabs a b bot doc ? | scope ? | back b a | forward  | focus search
+chat from search: a in another-project | tabs a b bot doc find | scope a | back b a b | forward  | focus a
+search again: find in another-project | tabs a b bot doc find | scope find | back b a b | forward  | focus search
+document again: doc in another-project | tabs a b bot doc find | scope doc | back b a b | forward  | focus doc
+file beside chat: b in vorkspace | tabs a b bot doc find | scope b | back b a b a | forward  | focus elsewhere | file
+away from file: a in another-project | tabs a b bot doc find | scope a | back b a b a b | forward  | focus a
+tab with focused file: b in vorkspace | tabs a b bot doc find | scope b | back b a b a b a | forward  | focus elsewhere | file
+detached file: ? in vorkspace | tabs a b bot doc find ? | scope ? | back b a b a b a b | forward  | focus file in ? | file
+chat from file: b in vorkspace | tabs a b bot doc find detached | scope b | back b a b a b a b detached | forward  | focus b
+detached file again: detached in vorkspace | tabs a b bot doc find detached | scope detached | back b a b a b a b detached b | forward  | focus file in detached | file
+file from Bot: ? in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached | forward  | focus file in ? | file
+chat from standalone file: a in another-project | tabs a b bot doc find detached | scope a | back b a b a b a b detached b detached alone | forward  | focus a
+standalone file again: alone in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached alone a | forward  | focus file in alone | file
+back: a in another-project | tabs a b bot doc find detached | scope a | back b a b a b a b detached b detached alone | forward alone | focus a
+back twice: alone in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached | forward a alone | focus file in alone | file
+back three times: detached in vorkspace | tabs a b bot doc find detached | scope detached | back b a b a b a b detached b | forward alone a alone | focus file in detached | file
+forward: alone in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached | forward a alone | focus file in alone | file
+settings: alone in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached | forward a alone | focus settings | file | settings
+Bot closes settings: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached | forward a alone | focus bot
+settings over Bot: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached | forward a alone | focus settings | settings
+chat under settings: b in vorkspace | tabs a b bot doc find detached | scope b | back b a b a b a b detached b detached alone | forward  | focus b | settings
+close settings: b in vorkspace | tabs a b bot doc find detached | scope b | back b a b a b a b detached b detached alone | forward  | focus b
+project: a in another-project | tabs a b bot doc find detached | scope a | back b a b a b a b detached b detached alone b | forward  | focus a
+project with Bot last: b in vorkspace | tabs a b bot doc find detached | scope b | back b a b a b a b detached b detached alone b a | forward  | focus b
+cycle: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached alone b a | forward  | focus bot
+Bots turned off: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached alone b a | forward  | focus workspace
+unavailable Bot: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached alone b a | forward  | focus workspace
+close tab: find in vorkspace | tabs a b doc find detached | scope find | back b a b a b a b detached b detached b a | forward  | focus search
+close others: find in vorkspace | tabs doc find | scope find | back  | forward  | focus search

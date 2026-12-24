@@ -35,7 +35,7 @@ impl Shell {
                 self.open(active, window, cx);
             }
         } else {
-            self.persist(cx);
+            self.publish_layout(cx);
             cx.notify();
         }
     }
@@ -267,8 +267,7 @@ impl Shell {
             let active = self.workspace.active;
             self.workspace.open(id);
             self.workspace.active = active;
-            self.persist(cx);
-            self.invalidate_chrome(cx);
+            self.publish_layout(cx);
             cx.notify();
             return;
         }
@@ -724,20 +723,20 @@ impl Shell {
         .contains(&true);
         self.resize_pinned = false;
         if any {
-            self.persist_settled(cx);
+            self.save_settled_layout(cx);
             cx.notify();
         }
         any
     }
     /// Saves the layout with any bouncing resize at its resting size.
-    pub(super) fn persist_settled(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_settled_layout(&mut self, cx: &mut Context<Self>) {
         let Some((target, settle)) = self.resize_settle.take() else {
-            self.persist(cx);
+            self.save_layout(cx);
             return;
         };
         let shown = self.resize_extent(&target).map(|extent| extent.0);
         self.set_resize(&target, settle.target());
-        self.persist(cx);
+        self.save_layout(cx);
         if let Some(shown) = shown {
             self.set_resize(&target, shown);
         }

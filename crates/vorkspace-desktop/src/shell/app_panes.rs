@@ -248,8 +248,7 @@ impl Shell {
 
     pub(super) fn admit_app_pane(&mut self, content: AppPane) -> Option<i64> {
         let id = self.workspace.app_pane(content)?;
-        self.workspace.open(id);
-        self.remember_active_title_tab();
+        self.select_pane(id);
         Some(id)
     }
 
@@ -337,8 +336,9 @@ impl Shell {
         }
         if !self.app_pane_available(&pane, cx) {
             self.prepare_app_view(Some(id), window, cx);
+            // Its project returns to a pane that can be shown.
             self.workspace.open(id);
-            self.finish_app_pane_open(window, cx);
+            self.finish_navigation(window, cx);
             return;
         }
         match pane {
@@ -347,14 +347,13 @@ impl Shell {
             }
             AppPane::Bot(bot) => {
                 self.prepare_app_view(Some(id), window, cx);
-                self.workspace.open(id);
-                self.remember_active_title_tab();
+                self.select_pane(id);
                 if let Some(manager) = self.bots.clone() {
                     manager.update(cx, |manager, cx| {
                         manager.open_workspace_pane(&bot, window, cx)
                     });
                 }
-                self.finish_app_pane_open(window, cx);
+                self.finish_navigation(window, cx);
             }
             AppPane::Search => self.restore_app_search(window, cx),
             AppPane::Files { .. } => self.open_standalone_files(id, window, cx),
@@ -421,15 +420,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn finish_app_pane_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal_active_tab(cx);
-        self.update_chat_visibility(cx);
-        self.invalidate_chrome(cx);
-        self.focus_active(window, cx);
-        self.persist(cx);
-        cx.notify();
-    }
-
     pub(super) fn release_app_pane(&mut self, id: i64, cx: &mut Context<Self>) {
         if !self.workspace.file_panes.contains_key(&id) && !self.files.mounted.contains_key(&id) {
             self.workspace.file_owners.remove(&id);
@@ -485,7 +475,7 @@ impl Shell {
             .detach();
             self.pages.bot_document_tabs.insert(id, view);
         }
-        self.finish_app_pane_open(window, cx);
+        self.finish_navigation(window, cx);
     }
 
     pub(super) fn open_bot_workspace_pane(

@@ -430,7 +430,7 @@ impl Shell {
                 self.cancel_pane_drag(cx);
                 self.reorder_title_tab(&drag.id, drag.to, cx);
                 self.tabs.skip_tab_click = true;
-                self.persist(cx);
+                self.publish_layout(cx);
             }
             self.tabs_frame.update(cx, |_, cx| cx.notify());
         }

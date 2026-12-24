@@ -413,7 +413,7 @@ impl Shell {
             return;
         }
         self.forget_sessions(&[id], cx);
-        self.persist(cx);
+        self.publish_layout(cx);
     }
 
     pub(super) fn forget_sessions(&mut self, ids: &[i64], cx: &mut Context<Self>) {

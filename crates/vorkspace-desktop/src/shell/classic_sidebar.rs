@@ -68,8 +68,7 @@ impl Shell {
         if let Some(explorer) = &self.explorer {
             window.focus(&explorer.focus_handle(cx), cx);
         }
-        self.invalidate_chrome(cx);
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
 

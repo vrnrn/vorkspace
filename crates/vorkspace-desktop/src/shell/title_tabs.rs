@@ -134,9 +134,8 @@ impl Shell {
         let bot = crate::workspace::AppPane::Bot(id);
         self.prepare_app_selection(self.app_pane_id(&bot), cx);
         self.admit_app_pane(bot);
-        self.update_chat_visibility(cx);
         self.reveal_active_tab(cx);
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
 
@@ -289,7 +288,7 @@ impl Shell {
         if self.workspace.active.is_none() && !self.bot_active() {
             self.focus_active(window, cx);
         }
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
 

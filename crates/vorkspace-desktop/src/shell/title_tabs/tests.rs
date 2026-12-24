@@ -149,7 +149,7 @@ fn one_bot_tab_keeps_its_chat_and_order_across_projects_and_restart() {
         .update(cx, |shell, _, cx| {
             let bot = shell.workspace.active_tab().unwrap();
             shell.reorder_title_tab(&bot, 0, cx);
-            shell.persist(cx);
+            shell.publish_layout(cx);
             bot
         })
         .unwrap();

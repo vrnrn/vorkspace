@@ -139,8 +139,7 @@ impl Shell {
             .sidebar
             .selection_anchor
             .filter(|id| visible.contains(id));
-        self.invalidate_chrome(cx);
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
 }

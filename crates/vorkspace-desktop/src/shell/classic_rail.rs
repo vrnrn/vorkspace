@@ -60,8 +60,7 @@ impl Shell {
         self.workspace.project_rail_open = !self.workspace.project_rail_open;
         self.rail.drag = None;
         self.close_menu(cx);
-        self.invalidate_chrome(cx);
-        self.persist(cx);
+        self.publish_layout(cx);
         cx.notify();
     }
 

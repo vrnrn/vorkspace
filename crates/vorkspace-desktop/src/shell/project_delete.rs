@@ -250,7 +250,7 @@ impl Shell {
                         }
                     }
                 }
-                this.persist(cx);
+                this.publish_layout(cx);
                 this.sync_settings(cx);
                 cx.notify();
             });

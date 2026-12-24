@@ -1298,7 +1298,7 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
             shell.workspace.split(a, SplitDir::Right);
             shell.workspace.active = Some(b);
             shell.invalidate_chrome(cx);
-            shell.persist(cx);
+            shell.publish_layout(cx);
             shell.sessions[&b].entity_id()
         })
         .unwrap();

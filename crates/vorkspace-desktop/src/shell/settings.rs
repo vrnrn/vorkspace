@@ -226,7 +226,7 @@ impl Shell {
             self.backgrounds.clear();
         }
         self.apply_preference_changes(Some(&before), window, cx);
-        self.persist(cx);
+        self.publish_layout(cx);
         self.sync_settings_preferences(cx);
         cx.notify();
     }
