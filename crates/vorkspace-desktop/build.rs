@@ -20,7 +20,11 @@ fn main() {
          license has been reviewed. Do not suppress this check based on its MIT metadata."
     );
     let notes = lockfile.parent().unwrap().join("build/release-notes.md");
-    println!("cargo:rerun-if-changed={}", notes.display());
+    // Cargo reruns forever for a watched file that does not exist. Release builds
+    // set the variable below, which reruns this script once notes are written.
+    if notes.exists() {
+        println!("cargo:rerun-if-changed={}", notes.display());
+    }
     println!("cargo:rerun-if-env-changed=VORKSPACE_RELEASE_BUILD");
     let contents = fs::read_to_string(&notes).unwrap_or_default();
     let heading = format!("## [{}]", env::var("CARGO_PKG_VERSION").unwrap());

@@ -49,6 +49,7 @@ pub(crate) fn wait_and_relaunch(pid: u32, exe: &Path, args: &[OsString]) -> io::
     // would treat the helper's null stdin as a fresh request to quit immediately.
     command
         .env_remove("VORKSPACE_DEV_RELOAD")
+        .env_remove("VORKSPACE_DEV_STARTED")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

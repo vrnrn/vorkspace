@@ -2,7 +2,7 @@
 
 Use macOS 26 or newer. Install Rust through `rustup`, Node.js 24 or newer, Python 3, and Xcode with the macOS SDK and Metal Toolchain. The checkout chooses the Rust version. Install `cargo-nextest` with `cargo install --locked cargo-nextest` to run Rust tests. See the [technical build guide](../building.md) if the Metal compiler is missing.
 
-Run `npm run dev` to build the app and launch it from its build folder. Type **r** then Enter in the shell running npm to rebuild and reopen it. Add `--dev-data` to use practice data, and use `VORKSPACE_DEV_DATA_DIR` to choose its folder. The `--chat-fixture` flag adds a sample conversation in that mode.
+Run `npm run dev` to build the app and launch it from its build folder. Type **r** then Enter in the shell running npm to rebuild and reopen it. These builds favor a quick rebuild over top speed in the app. The shell shows how long the first frame took to appear. Add `--dev-data` to use practice data, and use `VORKSPACE_DEV_DATA_DIR` to choose its folder. The `--chat-fixture` flag adds a sample conversation in that mode.
 
 Run `npm run build` to make an optimized copy and install it in Applications when permitted. Run `VORKSPACE_NO_INSTALL=1 npm run build` to keep the copy in the build folder. **Restart vorkspace** reopens the same app bundle after a build.
 

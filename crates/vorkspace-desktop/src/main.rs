@@ -150,6 +150,7 @@ fn open_main_window(
                 shell.focus_active(window, cx);
             });
             window.activate_window();
+            dev_reload::report_first_frame(window);
             shell
         },
     )

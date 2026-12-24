@@ -24,7 +24,7 @@ export async function startDev({
   installBundle = installAppBundle,
   env = process.env,
   log = (message) => console.log(`[dev] ${message}`),
-  debounce = 300,
+  debounce = 50,
   profile = "native-dev",
 } = {}) {
   // Cargo's built-in dev profile writes to debug; named profiles keep their name.
@@ -105,13 +105,6 @@ export async function startDev({
         }
         // Another restart request during compilation gets a fresh build first.
         if (builtRevision !== revision) continue;
-        // Superseded binaries and incremental caches would otherwise pile up
-        // with every rebuild. Best effort: it never holds up a launch.
-        try {
-          pruneTarget(target);
-        } catch (error) {
-          log(`Skipped pruning old build output: ${error.message}`);
-        }
         const packaged = await run("bash", ["scripts/desktop/bundle-native-macos.sh", profileDirectory, target, pkg.version, dataMode]);
         if (closing) return;
         if (packaged.code !== 0) {
@@ -130,7 +123,7 @@ export async function startDev({
         if (closing) return;
         if (builtRevision !== revision) continue;
         const next = launch(executable, args, {
-          env: { ...buildEnv, VORKSPACE_DEV_RELOAD: "1" },
+          env: { ...buildEnv, VORKSPACE_DEV_RELOAD: "1", VORKSPACE_DEV_STARTED: String(started) },
           stdio: ["pipe", "inherit", "inherit"],
           // Ctrl+C reaches the runner, which lets the app run its quit hooks.
           detached: true,
@@ -143,7 +136,14 @@ export async function startDev({
           app = undefined;
           log(result.error ? result.error.message : `App exited (${result.signal ?? result.code}). Type r to rebuild and relaunch.`);
         });
-        log(`Ready in ${((Date.now() - started) / 1000).toFixed(1)}s. Type r then Enter to rebuild and restart.`);
+        log(`Launched in ${((Date.now() - started) / 1000).toFixed(1)}s. Type r then Enter to rebuild and restart.`);
+        // Superseded binaries and incremental caches would otherwise pile up
+        // with every rebuild. Best effort: it runs after the launch so it never holds one up.
+        try {
+          pruneTarget(target);
+        } catch (error) {
+          log(`Skipped pruning old build output: ${error.message}`);
+        }
       } while (!closing && builtRevision !== revision);
     })();
     try { await building; } finally { building = undefined; }

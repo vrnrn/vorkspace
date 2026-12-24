@@ -17,7 +17,7 @@ Check the Metal compiler with `xcrun --sdk macosx metal --version`. If it is mis
 npm run dev -- --cwd /path/to/project
 ```
 
-The development runner builds with the `native-dev` Cargo profile and opens `target/native-dev/vorkspace.app` using your normal desktop data. Type **r** then Enter in the shell running npm to rebuild and reopen the app. A failed build leaves the current app running. Ctrl+C stops the development runner and requests normal app shutdown.
+The development runner builds with the `native-dev` Cargo profile and opens `target/native-dev/vorkspace.app` using your normal desktop data. Type **r** then Enter in the shell running npm to rebuild and reopen the app. The runner reports when it launches the app, and the app reports when its first frame is drawn. A failed build leaves the current app running. Ctrl+C stops the development runner and requests normal app shutdown.
 
 | Option | Effect |
 | --- | --- |
@@ -40,7 +40,7 @@ This creates `target/release/vorkspace.app`. Run `npm run build` to also install
 
 Choose **Restart vorkspace** in the app menu or Command Palette to relaunch the same bundle after rebuilding. The default shortcut is ⌘⌥R. Restart runs the normal shutdown hooks and waits for the old app process to exit. Use the development runner’s **r** command to build and reopen in one step.
 
-Packaging verifies each executable slice targets macOS 26.0 before signing. It stages the executable and icon with copy-on-write clones where supported. Signing can still allocate a separate executable. The manually triggered **Mac release** workflow selects the version and prepares release notes, runs checks, builds the app, and verifies its signed update files and disk image before publishing. See [signed update packaging](updates.md) for release configuration.
+Packaging verifies that each executable slice targets macOS 26.0 before signing, then verifies the signature. `native-dev` bundles skip both checks. It stages the executable and icon with copy-on-write clones where supported. Signing can still allocate a separate executable. The manually triggered **Mac release** workflow selects the version and prepares release notes, runs checks, builds the app, and verifies its signed update files and disk image before publishing. See [signed update packaging](updates.md) for release configuration.
 
 ## Generated assets and checks
 
@@ -50,6 +50,6 @@ Packaging verifies each executable slice targets macOS 26.0 before signing. It s
 
 ## Build output
 
-Use the checkout’s shared Cargo output. `native-dev` uses incremental compilation and disables local link-time optimization. `verify` disables incremental compilation. `npm run dev`, `npm run test:rust`, and `npm run check:fast` prune older binaries and incremental caches after successful work. After running Cargo directly, run `npm run target:prune`.
+Use the checkout’s shared Cargo output. `native-dev` uses incremental compilation and disables local link-time optimization. It leaves the desktop crate unoptimized because that crate is recompiled on nearly every edit, and optimizes VorkUI and the other shared crates. `verify` disables incremental compilation. `npm run dev`, `npm run test:rust`, and `npm run check:fast` prune older binaries and incremental caches after successful work. After running Cargo directly, run `npm run target:prune`.
 
 If you use a new linked worktree, run `npm run worktree:seed` before its first build. It copies existing Cargo output from the main checkout using APFS copy-on-write. Native CI and Mac release cache compatible compiled dependencies and still rebuild application source and run the checks.

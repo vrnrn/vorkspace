@@ -37,10 +37,11 @@ edition = "2024"
 [workspace]
 `;
   await writeFile(join(root, "Cargo.toml"), manifest);
+  const env = { ...nativeEnv, CARGO_TARGET_DIR: join(root, "target"), CARGO_TERM_COLOR: "never" };
   const cargo = (...args) => {
     const result = spawnSync("cargo", [...args, "--offline"], {
       cwd: root,
-      env: { ...nativeEnv, CARGO_TARGET_DIR: join(root, "target"), CARGO_TERM_COLOR: "never" },
+      env,
       encoding: "utf8",
       timeout: cargoTimeout,
     });
@@ -62,7 +63,7 @@ edition = "2024"
 capture = { package = "zed-scap", path = "capture", optional = ${optional} }
 `);
   };
-  return { root, manifest, cargo, addDependency };
+  return { root, manifest, env, cargo, addDependency };
 }
 
 test("native build rejects even an unused optional dependency and recovers after removal", async (t) => {
@@ -87,4 +88,16 @@ test("native build rejects a renamed active dependency at a different version", 
   const result = f.cargo("build");
   assert.notEqual(result.status, 0, result.output);
   assert.match(result.output, /zed-scap is prohibited/);
+});
+
+test("a checkout without release notes does not rebuild when nothing changed", async (t) => {
+  const f = await fixture(t);
+  await rm(join(f.root, "build"), { recursive: true });
+  // Release CI requires notes, so this checkout must not look like one.
+  delete f.env.VORKSPACE_RELEASE_BUILD;
+  const first = f.cargo("build");
+  assert.equal(first.status, 0, first.output);
+  const second = f.cargo("build");
+  assert.equal(second.status, 0, second.output);
+  assert.doesNotMatch(second.output, /Compiling/);
 });

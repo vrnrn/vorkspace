@@ -22,7 +22,10 @@ if [ ! -f "$native_binary" ]; then
   echo 'Build it with cargo first, or use npm run build.' >&2
   exit 1
 fi
-python3 scripts/desktop/verify-macos-target.py "$native_binary"
+# Day-to-day builds never leave this Mac, so they skip the distribution checks.
+if [ "$native_profile" != native-dev ]; then
+  python3 scripts/desktop/verify-macos-target.py "$native_binary"
+fi
 
 # Build from a clean directory. Older helpers and plug-ins must never carry
 # over, and the current app must survive a failed signing or packaging step.
@@ -75,6 +78,8 @@ else
   # Sparkle contains nested executables; sign from the leaves toward the root.
   python3 scripts/desktop/sign-native-bundle.py "$native_bundle" "$native_identity"
 fi
-codesign --verify --deep --strict "$native_bundle"
+if [ "$native_profile" != native-dev ]; then
+  codesign --verify --deep --strict "$native_bundle"
+fi
 python3 scripts/desktop/publish-native-bundle.py "$native_bundle" "$native_target/vorkspace.app"
 printf 'App: %s\n' "$native_target/vorkspace.app"

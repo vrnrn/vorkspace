@@ -1,6 +1,6 @@
 //! The development runner owns stdin; a command or EOF requests normal shutdown.
 //! Enabled only by VORKSPACE_DEV_RELOAD=1, independently of the build profile.
-use vorkui::App;
+use vorkui::{App, Window};
 
 pub(crate) fn enabled() -> bool {
     std::env::var("VORKSPACE_DEV_RELOAD").as_deref() == Ok("1")
@@ -17,6 +17,24 @@ pub fn install(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Launching a process says nothing about when its window appears. The second
+/// callback runs once the first frame has been drawn.
+pub fn report_first_frame(window: &mut Window) {
+    let started = std::env::var("VORKSPACE_DEV_STARTED")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok());
+    let Some(started) = started.filter(|_| enabled()) else {
+        return;
+    };
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, _| {
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+            let elapsed = now.as_secs_f64() - started as f64 / 1000.;
+            println!("[dev] First frame after {elapsed:.1}s.");
+        });
+    });
 }
 
 fn shutdown_request(
