@@ -22,7 +22,7 @@ mod snapshot;
 pub use server::serve_database;
 mod wire;
 pub use client::{Channels, ObserveError};
-pub use protocol::{ActiveRun, Idle};
+pub use protocol::ActiveRun;
 use protocol::{Input, Output, Request, Root, Start};
 use wire::{failure, read, write};
 

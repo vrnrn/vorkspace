@@ -50,11 +50,6 @@ pub(crate) struct WindowState {
     pub(crate) render_passes: usize,
 }
 
-pub(super) struct ProjectSettingsState {
-    pub(super) path: String,
-    pub(super) focus: FocusHandle,
-}
-
 pub(super) struct ProjectRailState {
     pub(super) time_refresh: Option<(u64, vorkui::Task<()>)>,
     pub(super) drag: Option<(Pixels, f32)>,

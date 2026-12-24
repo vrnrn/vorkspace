@@ -93,22 +93,6 @@ impl Keystroke {
             key_char,
         })
     }
-    pub fn unparse(&self) -> String {
-        let mut out = String::new();
-        let m = self.modifiers;
-        for (on, prefix) in [
-            (m.control, "ctrl-"),
-            (m.alt, "alt-"),
-            (m.platform, "cmd-"),
-            (m.shift, "shift-"),
-        ] {
-            if on {
-                out.push_str(prefix)
-            }
-        }
-        out.push_str(&self.key);
-        out
-    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct KeyDownEvent {
@@ -309,49 +293,23 @@ impl KeyContext {
 }
 #[derive(Clone, Debug)]
 pub struct KeyBinding {
-    keys: Vec<Keystroke>,
+    stroke: Keystroke,
     action: Box<dyn Action>,
     context: Option<KeyContext>,
 }
 impl KeyBinding {
-    pub fn new(keys: &str, action: impl Action, scope: Option<&str>) -> Self {
-        let context = scope.map(|s| KeyContext::parse(s).expect("invalid keyboard context"));
-        Self::parse(keys, Box::new(action), context).expect("invalid keyboard shortcut")
-    }
-    fn parse(spec: &str, action: Box<dyn Action>, context: Option<KeyContext>) -> Result<Self> {
-        let keys = spec
-            .split_whitespace()
-            .map(Keystroke::parse)
-            .collect::<Result<Vec<_>>>()?;
-        if keys.is_empty() {
-            bail!("empty keyboard shortcut")
+    pub fn new(key: &str, action: impl Action, scope: Option<&str>) -> Self {
+        Self {
+            stroke: Keystroke::parse(key).expect("invalid keyboard shortcut"),
+            action: Box::new(action),
+            context: scope.map(|s| KeyContext::parse(s).expect("invalid keyboard context")),
         }
-        Ok(Self {
-            keys,
-            action,
-            context,
-        })
     }
-    pub fn rebind(&self, spec: &str) -> Result<Self> {
-        Self::parse(spec, self.action.clone(), self.context.clone())
-    }
-    pub fn keystrokes(&self) -> &[Keystroke] {
-        &self.keys
-    }
-    pub fn context(&self) -> Option<&str> {
-        self.context.as_ref().map(|context| context.0.as_ref())
+    pub fn keystroke(&self) -> &Keystroke {
+        &self.stroke
     }
     pub fn action(&self) -> &dyn Action {
         &*self.action
-    }
-    fn match_keystrokes(&self, seq: &[Keystroke]) -> Option<bool> {
-        (seq.len() <= self.keys.len()
-            && self
-                .keys
-                .iter()
-                .zip(seq)
-                .all(|(a, b)| a.key == b.key && a.modifiers == b.modifiers))
-        .then_some(seq.len() < self.keys.len())
     }
     fn specificity(&self, contexts: &[KeyContext]) -> Option<usize> {
         let Some(condition) = &self.context else {
@@ -387,36 +345,27 @@ impl Keymap {
     /// Prefer the deepest context, then the latest registration at that depth.
     pub fn actions_for_input(
         &self,
-        keys: &[Keystroke],
+        key: &Keystroke,
         contexts: &[KeyContext],
         allowed: impl Fn(&dyn Action) -> bool,
-    ) -> (Vec<Box<dyn Action>>, bool) {
-        let mut complete = Vec::new();
-        let mut pending = false;
+    ) -> Vec<Box<dyn Action>> {
+        let mut matches = Vec::new();
         for binding in self.0.iter().rev() {
-            let Some(partial) = binding.match_keystrokes(keys) else {
+            if binding.stroke.key != key.key || binding.stroke.modifiers != key.modifiers {
                 continue;
-            };
+            }
             let Some(depth) = binding.specificity(contexts) else {
                 continue;
             };
-            if !allowed(binding.action()) {
-                continue;
-            }
-            if partial {
-                pending = true;
-            } else {
-                complete.push((std::cmp::Reverse(depth), binding.action()));
+            if allowed(binding.action()) {
+                matches.push((std::cmp::Reverse(depth), binding.action()));
             }
         }
-        complete.sort_by_key(|(order, _)| *order);
-        (
-            complete
-                .into_iter()
-                .map(|(_, action)| action.boxed_clone())
-                .collect(),
-            pending,
-        )
+        matches.sort_by_key(|(order, _)| *order);
+        matches
+            .into_iter()
+            .map(|(_, action)| action.boxed_clone())
+            .collect()
     }
 }
 

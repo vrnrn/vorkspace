@@ -3050,7 +3050,7 @@ fn native_workspace_menu_retains_its_root_fallback_for_a_retired_focus() {
 }
 
 #[test]
-fn native_find_menu_uses_retained_viewer_focus_and_respects_a_management_modal() {
+fn native_find_menu_uses_retained_viewer_focus() {
     let cx = &mut vorkui::TestAppContext::new();
     cx.update(|cx| {
         vorkspace_ui::clock::use_test_clock(cx);
@@ -3099,22 +3099,9 @@ fn native_find_menu_uses_retained_viewer_focus_and_respects_a_management_modal()
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
     assert!(visual.debug_bounds("file-find-status").is_none());
-    window
-        .update(visual, |shell, window, cx| {
-            shell.open_project_settings(shell.workspace.project.clone(), window, cx);
-            assert!(shell.management_modal_focus(cx).is_some());
-        })
-        .unwrap();
-    visual.run_until_parked();
-    visual.deactivate_window();
-    visual
-        .cx
-        .update(|cx| cx.dispatch_action(&crate::file_tools::file_viewer::Find));
-    visual.run_until_parked();
     editor.read_with(visual, |editor, cx| {
         assert_eq!(editor.input.read(cx).content.as_str(), source)
     });
-    assert!(visual.debug_bounds("file-find-status").is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 }
 

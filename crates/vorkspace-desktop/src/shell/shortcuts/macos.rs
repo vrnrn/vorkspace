@@ -10,7 +10,7 @@ use vorkui::Window;
 
 /// A window-local monitor reaches VorkUI even when WKWebView is
 /// AppKit's first responder. VorkUI still translates the original NSEvent, so
-/// keyboard layouts and configured shortcuts use its normal matching rules.
+/// keyboard layouts and shortcuts use its normal matching rules.
 pub(super) struct NativeKeys {
     monitor: Retained<AnyObject>,
 }
@@ -33,18 +33,12 @@ impl NativeKeys {
             {
                 return original;
             }
-            let in_chord = forwarding
-                .chord_deadline
-                .get()
-                .is_some_and(|until| std::time::Instant::now() < until);
-            if !in_chord
-                && !event.modifierFlags().intersects(
-                    NSEventModifierFlags::Command
-                        | NSEventModifierFlags::Control
-                        | NSEventModifierFlags::Option
-                        | NSEventModifierFlags::Function,
-                )
-            {
+            if !event.modifierFlags().intersects(
+                NSEventModifierFlags::Command
+                    | NSEventModifierFlags::Control
+                    | NSEventModifierFlags::Option
+                    | NSEventModifierFlags::Function,
+            ) {
                 return original;
             }
             let responder = native_window.firstResponder();

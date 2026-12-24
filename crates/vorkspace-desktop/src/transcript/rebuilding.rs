@@ -348,7 +348,6 @@ impl TranscriptView {
                 self.entrances.insert(ix, now);
             }
         }
-        self.outline.patched(&self.source, start);
         true
     }
 

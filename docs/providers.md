@@ -12,7 +12,7 @@ Install and sign in to a supported local CLI. Select a project and model in Vork
 
 Click **Send** to start a turn or add a message to the active turn when the provider is ready. The CLI decides how to handle input during a turn. If startup, an approval, a question, or an outstanding delivery blocks a send, the draft stays in the composer for you to send when ready. **Stop** requests cancellation of the active turn.
 
-`/plan` applies a planning instruction to a new turn. `/compact` asks the selected CLI to compact an idle session where supported. Configure provider tools, including MCP servers, through the CLI or its configuration. Vorkspace discovers skills for preview and use.
+`/plan` applies a planning instruction to a new turn. `/compact` asks the selected CLI to compact an idle session where supported. Manage skills and tools such as MCP servers in the provider CLI. The composer can show commands the CLI advertises. It passes unrecognized slash commands through as text.
 
 In omp, **Supervised** asks before writes and commands. **Read-only** and Plan restrict the available tools to reading and searching files. **Full access** selects omp’s automatic approval mode, subject to its own rules. Choosing omp from a chat using Auto or Auto-accept edits selects Supervised because omp offers different permissions.
 
@@ -30,7 +30,7 @@ Each provider uses the same signed-in identity across projects. The CLI owns its
 
 When a CLI reports a rate limit, the conversation shows the reset time if supplied. If the refused prompt is in the composer, use **Send** to try it again. When the composer is empty and the provider session is still available, **Retry now** asks the agent to continue. Vorkspace does not schedule a retry.
 
-By default a finished turn releases its provider process. **Keep Codex ready** in **Settings → Providers** can retain up to five idle Codex processes for three minutes each. An ordinary chat can reuse a healthy process when its executable, project, native session, launch environment and settings match. A Bot gets a fresh process and scoped permission for each turn. Claude Code and omp also start a new process on each turn. Starting a new process can resume the same native conversation.
+A finished turn releases its provider process. The next turn starts a fresh process and can resume the same native conversation. Bot permissions are scoped to the active turn.
 
 ## CLI updates
 

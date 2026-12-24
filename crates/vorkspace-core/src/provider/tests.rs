@@ -21,6 +21,104 @@ fn invalid_provider_never_resolves_or_starts_a_cli() {
     .unwrap_err();
     assert!(error.contains("Unknown provider"), "{error}");
 }
+
+#[test]
+fn codex_continues_the_native_thread_in_a_new_reaped_process() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = tempfile::tempdir().unwrap();
+    let binary = project.path().join("codex-fixture");
+    std::fs::write(
+        &binary,
+        r#"#!/usr/bin/env python3
+import json, signal, sys
+
+signal.alarm(8)
+def reply(value):
+    print(json.dumps(value), flush=True)
+
+method = None
+for line in sys.stdin:
+    request = json.loads(line)
+    message = request.get('method')
+    if message == 'initialize':
+        reply({'id': request['id'], 'result': {}})
+    elif message in ('thread/start', 'thread/resume'):
+        assert method is None
+        method = message
+        if method == 'thread/resume':
+            assert request['params']['threadId'] == 'durable-thread'
+            assert request['params']['excludeTurns'] is True
+        with open('provider-starts', 'a') as trace:
+            trace.write(method + '\n')
+        reply({'id': request['id'], 'result': {'thread': {'id': 'durable-thread'}}})
+    elif message == 'turn/start':
+        assert request['params']['threadId'] == 'durable-thread'
+        expected = 'First turn' if method == 'thread/start' else 'Next turn'
+        assert request['params']['input'][0]['text'] == expected
+        reply({'id': request['id'], 'result': {'turn': {'id': 'turn'}}})
+        reply({'method': 'item/agentMessage/delta', 'params': {'turnId': 'turn', 'itemId': 'reply', 'delta': expected}})
+        reply({'method': 'turn/completed', 'params': {'turn': {'id': 'turn', 'status': 'completed'}}})
+    else:
+        assert message == 'initialized', message
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut provider_id = None;
+    for expected in ["First turn", "Next turn"] {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut agent = None;
+        let mut output = String::new();
+        process::owned_turn(42, &cancel, || {
+            run(
+                Request {
+                    kind: Kind::Codex,
+                    binary: binary.clone(),
+                    cwd: project.path().to_owned(),
+                    prompt: expected.into(),
+                    provider_id: provider_id.take(),
+                    model: None,
+                    settings: Settings::default(),
+                },
+                cancel.clone(),
+                |events| {
+                    if agent.is_none() {
+                        agent = process::agents()
+                            .into_iter()
+                            .find(|agent| agent.turn.matches(&cancel));
+                    }
+                    for event in events {
+                        match event {
+                            Event::SessionId(id) => provider_id = Some(id),
+                            Event::Text(text) => output.push_str(&text),
+                            _ => (),
+                        }
+                    }
+                    Ok(())
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!(provider_id.as_deref(), Some("durable-thread"));
+        assert_eq!(output, expected);
+        let agent = agent.expect("active provider during event delivery");
+        let stamp = agent.identity.expect("provider birth stamp");
+        assert_ne!(
+            process::identity(agent.pid).as_deref(),
+            Some(stamp.as_str())
+        );
+        assert!(process::agents()
+            .iter()
+            .all(|agent| !agent.turn.matches(&cancel)));
+    }
+    assert_eq!(
+        std::fs::read_to_string(project.path().join("provider-starts")).unwrap(),
+        "thread/start\nthread/resume\n",
+    );
+}
+
 fn protocol(kind: Kind) -> Protocol {
     Protocol::new(Request {
         kind,

@@ -357,6 +357,40 @@ impl Shell {
     }
     /// The pane tree: absolutely placed panes, sashes on shared edges and a
     /// drop hint on the pane under a drag.
+    pub(super) fn chat_with_background(
+        &mut self,
+        id: i64,
+        chat: Option<Entity<Conversation>>,
+        cx: &mut Context<Self>,
+    ) -> vorkui::Div {
+        let Some(chat) = chat else {
+            return div().flex_1().min_h_0();
+        };
+        let empty = !chat.read(cx).summary.has_messages;
+        chat.update(cx, |session, cx| session.set_classic_layout(cx));
+        let background = crate::chat_background::for_chat(
+            &mut self.backgrounds,
+            &id,
+            &self.workspace.preferences,
+            empty,
+            cx,
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .when_some(background, |d, background| {
+                d.child(background.cached(StyleRefinement::default().absolute().size_full()))
+            })
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(chat.cached(StyleRefinement::default().size_full())),
+            )
+    }
+
     pub(super) fn pane_tree(
         &mut self,
         tab: i64,

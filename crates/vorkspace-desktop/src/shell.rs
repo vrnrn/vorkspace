@@ -1,7 +1,6 @@
 mod state;
 use state::{
-    AppPages, FilePanes, PaneState, ProjectRailState, ProjectSettingsState, SidebarState,
-    TabStripState, WindowState,
+    AppPages, FilePanes, PaneState, ProjectRailState, SidebarState, TabStripState, WindowState,
 };
 mod app_commands;
 mod app_core;
@@ -24,7 +23,6 @@ mod fluid_capture_tests;
 mod glide_tests;
 #[cfg(test)]
 mod hover_cursor_tests;
-mod idle_agents;
 #[cfg(test)]
 mod image_lightbox_tests;
 mod layout;
@@ -33,7 +31,6 @@ mod notifications;
 #[cfg(test)]
 mod perf_tests;
 mod project_delete;
-mod project_settings;
 mod quick_open;
 mod search;
 mod session_directory;
@@ -156,86 +153,7 @@ vorkui::action_type!(workspace, ActivateTab);
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ActivateTab(pub isize);
 
-/// The workspace's keys, after TitleBar/App's `tabCommand` and the settings
-/// keybinding table: tabs, history, sessions, projects and the sidebar.
-pub(crate) fn bind_keys(cx: &mut App) {
-    session_groups::bind(cx);
-    let modifier = "cmd";
-    // Scoped to the shell, so the focused composer, menus and pickers outrank
-    // these: VorkUI ranks an unscoped binding above every context.
-    let context = Some("Workspace");
-    let window_context = Some("Workspace || ProjectSettings");
-    cx.bind_keys([
-        KeyBinding::new(
-            &format!("{modifier}-="),
-            crate::image_lightbox::ZoomIn,
-            window_context,
-        ),
-        KeyBinding::new(
-            &format!("{modifier}-+"),
-            crate::image_lightbox::ZoomIn,
-            window_context,
-        ),
-        KeyBinding::new(
-            &format!("{modifier}--"),
-            crate::image_lightbox::ZoomOut,
-            window_context,
-        ),
-        KeyBinding::new(
-            &format!("{modifier}-0"),
-            crate::image_lightbox::ResetZoom,
-            window_context,
-        ),
-        KeyBinding::new(&format!("{modifier}-m"), MinimizeWindow, context),
-        KeyBinding::new(&format!("{modifier}-n"), NewCodex, context),
-        KeyBinding::new(&format!("{modifier}-t"), NewCodex, context),
-        KeyBinding::new(&format!("{modifier}-alt-n"), NewClaude, context),
-        KeyBinding::new(&format!("{modifier}-o"), OpenProject, context),
-        KeyBinding::new(&format!("{modifier}-p"), GoToFile, context),
-        KeyBinding::new(&format!("{modifier}-shift-p"), OpenCommandPalette, context),
-        KeyBinding::new(&format!("{modifier}-,"), OpenSettings, context),
-        KeyBinding::new(&format!("{modifier}-w"), CloseTab, context),
-        KeyBinding::new(&format!("{modifier}-alt-w"), CloseAllTabs, context),
-        KeyBinding::new(&format!("{modifier}-["), VisitBack, context),
-        KeyBinding::new(&format!("{modifier}-]"), VisitForward, context),
-        KeyBinding::new("escape", vorkspace_ui::actions::DismissMenu, window_context),
-        KeyBinding::new(&format!("{modifier}-b"), ToggleSidebar, context),
-        KeyBinding::new(&format!("{modifier}-k"), FocusSearch, context),
-        KeyBinding::new(&format!("{modifier}-shift-f"), SearchFiles, context),
-        KeyBinding::new(&format!("{modifier}-alt-t"), CloseOtherTabs, context),
-        KeyBinding::new(&format!("{modifier}-shift-]"), NextTab, context),
-        KeyBinding::new(&format!("{modifier}-}}"), NextTab, context),
-        KeyBinding::new(&format!("{modifier}-shift-["), PreviousTab, context),
-        KeyBinding::new(&format!("{modifier}-{{"), PreviousTab, context),
-        KeyBinding::new(&format!("{modifier}-1"), ActivateTab(0), context),
-        KeyBinding::new(&format!("{modifier}-2"), ActivateTab(1), context),
-        KeyBinding::new(&format!("{modifier}-3"), ActivateTab(2), context),
-        KeyBinding::new(&format!("{modifier}-4"), ActivateTab(3), context),
-        KeyBinding::new(&format!("{modifier}-5"), ActivateTab(4), context),
-        KeyBinding::new(&format!("{modifier}-6"), ActivateTab(5), context),
-        KeyBinding::new(&format!("{modifier}-7"), ActivateTab(6), context),
-        KeyBinding::new(&format!("{modifier}-8"), ActivateTab(7), context),
-        KeyBinding::new(&format!("{modifier}-9"), ActivateTab(-1), context),
-        KeyBinding::new(&format!("{modifier}-shift-up"), PreviousSession, context),
-        KeyBinding::new(&format!("{modifier}-shift-down"), NextSession, context),
-        KeyBinding::new(&format!("{modifier}-up"), PreviousSessionInTab, context),
-        KeyBinding::new(&format!("{modifier}-down"), NextSessionInTab, context),
-        KeyBinding::new(&format!("{modifier}-shift-left"), PreviousProject, context),
-        KeyBinding::new(&format!("{modifier}-shift-right"), NextProject, context),
-        KeyBinding::new(&format!("{modifier}-."), SwitchModel, context),
-        KeyBinding::new(&format!("{modifier}-shift-b"), ToggleRightPanel, context),
-        KeyBinding::new(&format!("{modifier}-d"), SplitRight, context),
-        KeyBinding::new(&format!("{modifier}-shift-d"), SplitDown, context),
-        KeyBinding::new(&format!("{modifier}-alt-left"), FocusPaneLeft, context),
-        KeyBinding::new(&format!("{modifier}-alt-right"), FocusPaneRight, context),
-        KeyBinding::new(&format!("{modifier}-alt-up"), FocusPaneUp, context),
-        KeyBinding::new(&format!("{modifier}-alt-down"), FocusPaneDown, context),
-        KeyBinding::new("ctrl-tab", NextTab, context),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
-        KeyBinding::new("tab", FocusNext, window_context),
-        KeyBinding::new("shift-tab", FocusPrevious, window_context),
-    ]);
-}
+pub(crate) use shortcuts::bind_keys;
 
 /// The next or previous item, wrapping; from
 /// outside the list, the first or last.
@@ -425,7 +343,6 @@ pub(crate) struct Shell {
     sidebar_focus: FocusHandle,
     pub(crate) window: WindowState,
     pub(crate) menu: Option<ShellMenu>,
-    project_settings: Option<ProjectSettingsState>,
     app_core: Entity<AppCore>,
     rail: ProjectRailState,
     backgrounds: HashMap<i64, Entity<crate::chat_background::ChatBackground>>,
@@ -599,7 +516,6 @@ impl Shell {
                 render_passes: 0,
             },
             menu: None,
-            project_settings: None,
             app_core,
             rail: ProjectRailState {
                 time_refresh: None,
@@ -866,7 +782,6 @@ impl Shell {
             self.window.visible,
             cx,
         );
-        self.keep_visible_idle_agents(cx);
         self.session_history.trim(&self.sessions, cx);
     }
     fn refresh_session_mark(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -1127,13 +1042,6 @@ impl Shell {
         }
     }
     pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(scope) = self.management_modal_focus(cx) {
-            if !scope.contains_focused(window, cx) {
-                window.focus(&scope, cx);
-            }
-            return;
-        }
-        self.keep_visible_idle_agents(cx);
         if let Some(bots) = self.bots.clone()
             && bots.update(cx, |bots, cx| bots.focus_creation(window, cx))
         {
@@ -1314,12 +1222,6 @@ impl Shell {
         self.open_title_tab(&tabs[next], window, cx);
     }
     fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(scope) = self.management_modal_focus(cx) {
-            if !scope.contains_focused(window, cx) {
-                window.focus(&scope, cx);
-            }
-            return;
-        }
         if let Some(settings) = &self.pages.settings {
             window.focus(&settings.focus_handle(cx), cx);
             return;
@@ -1513,6 +1415,10 @@ impl Shell {
         .detach();
     }
 
+    fn project_label(&self, path: &str) -> String {
+        project_name(path)
+    }
+
     /// Access from history and search must not silently unarchive a folder.
     fn route_project(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
         if path.is_empty() {
@@ -1531,9 +1437,6 @@ impl Shell {
     }
 
     fn create(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        if self.management_modal_focus(cx).is_some() {
-            return;
-        }
         if self.workspace.project.is_empty() {
             self.open_project(cx);
         } else {
@@ -1712,9 +1615,7 @@ impl Render for Shell {
         let sidebar_width = self.prepare_shell_sidebar(window, cx);
         self.observe_shell_window(window, cx);
         self.sync_shell_panels(window, cx);
-        let management_open = self.management_modal_focus(cx).is_some();
-        let covers_html = management_open
-            || self.menu.is_some()
+        let covers_html = self.menu.is_some()
             || self.quick_open.is_some()
             || self.resources.read(cx).is_open()
             || self.notification_state.whats_new.is_some()
@@ -1725,7 +1626,7 @@ impl Render for Shell {
         for pane in self.pages.bot_document_tabs.values() {
             pane.update(cx, |pane, cx| pane.cover_html(covers_html, cx));
         }
-        let workspace = self.shell_workspace_root(management_open, cx);
+        let workspace = self.shell_workspace_root(cx);
         let workspace = self.shell_file_and_page_actions(workspace, cx);
         let workspace = self.shell_window_and_create_actions(workspace, cx);
         let workspace = self.shell_tab_actions(workspace, cx);
@@ -1735,7 +1636,7 @@ impl Render for Shell {
         let workspace = self.shell_pane_actions(workspace, cx);
         let workspace = self.shell_drag_handlers(workspace, cx);
         let workspace = self.shell_workspace_surfaces(workspace, sidebar_width, window, cx);
-        self.shell_management_surface(workspace, management_open, window, cx)
+        self.shell_window_surface(workspace, cx)
     }
 }
 
@@ -1747,8 +1648,7 @@ impl Shell {
             self.invalidate_chrome(cx);
         }
         self.tick_resize_settle(window);
-        if self.management_modal_focus(cx).is_none()
-            && let Some(id) = self.pending_composer_focus.take()
+        if let Some(id) = self.pending_composer_focus.take()
             && self
                 .workspace
                 .active
@@ -1897,12 +1797,12 @@ impl Shell {
         self.sync_notices(cx);
     }
 
-    fn shell_workspace_root(&mut self, management_open: bool, cx: &Context<Self>) -> vorkui::Div {
+    fn shell_workspace_root(&mut self, cx: &Context<Self>) -> vorkui::Div {
         div()
             .id("vorkspace-workspace")
             .role(Role::Application)
             .aria_label("vorkspace Native")
-            .when(!management_open, |d| d.key_context("Workspace"))
+            .key_context("Workspace")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_image))
             .on_action(
@@ -2055,10 +1955,6 @@ impl Shell {
                 }
                 if this.pages.search.is_some() {
                     this.close_app_search(window, cx);
-                    return;
-                }
-                if this.project_settings.is_some() {
-                    this.close_project_settings(window, cx);
                     return;
                 }
                 if let Some(settings) = this.pages.settings.clone() {
@@ -2220,25 +2116,10 @@ impl Shell {
             )
     }
 
-    fn shell_management_surface(
-        &mut self,
-        workspace: vorkui::Div,
-        management_open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> vorkui::Div {
-        // Management is a sibling of the workspace so native menu actions
-        // and custom shortcuts cannot bubble into the obscured workspace.
+    fn shell_window_surface(&self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
         div()
             .relative()
             .size_full()
-            .when(management_open, |d| {
-                d.key_context("ProjectSettings").on_action(cx.listener(
-                    |this, _: &vorkspace_ui::actions::DismissMenu, window, cx| {
-                        this.close_project_settings(window, cx);
-                    },
-                ))
-            })
             .on_action(|_: &crate::Quit, _, cx| crate::quit(cx))
             .on_action(|_: &crate::Restart, _, cx| crate::restart(cx))
             .on_action(
@@ -2256,22 +2137,9 @@ impl Shell {
                     this.scale_interface(0, window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
-                if let Some(scope) = this.management_modal_focus(cx) {
-                    window.focus_tab_within(&scope, false, cx);
-                } else {
-                    window.focus_next(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| {
-                if let Some(scope) = this.management_modal_focus(cx) {
-                    window.focus_tab_within(&scope, true, cx);
-                } else {
-                    window.focus_prev(cx);
-                }
-            }))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .child(workspace)
-            .children(self.project_settings_modal(window, cx))
     }
 }
 

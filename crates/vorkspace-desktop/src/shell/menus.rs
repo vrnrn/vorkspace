@@ -181,7 +181,7 @@ impl Shell {
                 if !self.workspace.project.is_empty() {
                     items.push(MenuItem::Separator);
                     items.push(
-                        MenuAction::new("project-settings", "Project actions…")
+                        MenuAction::new("project-actions", "Project actions…")
                             .icon("more-horizontal")
                             .into(),
                     );
@@ -190,15 +190,9 @@ impl Shell {
             }
             MenuTarget::Project(path) => {
                 let items = vec![
-                    MenuAction::new("project-settings", "Project settings…")
-                        .icon("settings")
-                        .into(),
-                    MenuItem::Separator,
                     MenuAction::new("reveal", REVEAL_LABEL)
                         .icon("folder-open")
                         .into(),
-                    MenuItem::Separator,
-                    self.project_notification_menu(path).into(),
                     MenuItem::Separator,
                     MenuAction::new("archive", "Archive").icon("archive").into(),
                     MenuAction::new("delete", "Delete")
@@ -252,7 +246,7 @@ impl Shell {
             }
             MenuTarget::Session(id) => self.run_session_menu(id, action, window, cx),
             MenuTarget::Header => {
-                if action == "project-settings" {
+                if action == "project-actions" {
                     let at = row
                         .map_or_else(Point::default, |r| Point::new(r.right(), r.top() - px(8.)));
                     let target = MenuTarget::Project(self.workspace.project.clone());
@@ -266,10 +260,6 @@ impl Shell {
                     self.confirm_delete_project(path, window, cx);
                 } else if action == "reveal" {
                     cx.reveal_path(std::path::Path::new(&path));
-                } else if action == "project-settings" {
-                    self.open_project_settings(path, window, cx);
-                } else if action.starts_with("mute:") {
-                    self.run_project_notification_menu(&path, action, window, cx);
                 }
             }
         }

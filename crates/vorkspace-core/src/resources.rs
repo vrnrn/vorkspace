@@ -547,23 +547,21 @@ mod tests {
     }
 
     #[test]
-    fn owned_children_are_listed_under_their_exact_turn_even_when_the_pid_stays_warm() {
+    fn owned_children_are_listed_and_actionable_under_their_exact_turn() {
         let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        let before = Arc::new(AtomicBool::new(false));
-        let after = Arc::new(AtomicBool::new(false));
-        let registration = process::owned_turn(42, &before, || process::register(child.id()));
+        let turn = Arc::new(AtomicBool::new(false));
+        let other = Arc::new(AtomicBool::new(false));
+        let registration = process::owned_turn(42, &turn, || process::register(child.id()));
         let agents = process::agents();
         let mine = agents.iter().find(|a| a.pid == child.id()).unwrap();
         assert_eq!(mine.session, 42);
-        assert!(mine.turn.matches(&before));
-        registration.mark_idle(true);
-        assert!(process::agents().iter().all(|a| a.pid != child.id()));
-        process::owned_turn(42, &after, || registration.mark_idle(false));
-        let agents = process::agents();
-        let successor = agents.iter().find(|a| a.pid == child.id()).unwrap();
-        assert_eq!(mine.identity, successor.identity);
-        assert_ne!(mine.turn, successor.turn);
-        assert!(successor.turn.matches(&after));
+        assert!(mine.turn.matches(&turn));
+        assert_eq!(process::with_agent(mine, || "matched"), Some("matched"));
+        let wrong_turn = Agent {
+            turn: (&other).into(),
+            ..mine.clone()
+        };
+        assert!(process::with_agent(&wrong_turn, || ()).is_none());
         drop(registration);
         assert!(process::agents().iter().all(|a| a.pid != child.id()));
         let _ = child.kill();

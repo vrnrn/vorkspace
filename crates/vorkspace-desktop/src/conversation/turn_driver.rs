@@ -1,7 +1,7 @@
 //! Optional view projection of turns whose admission belongs to the runtime.
 use super::{Conversation, turn_flow::Connection, turn_projection::TurnProjection};
 use runtime::{
-    runner::{ActiveRun, Channels, Endpoint, Idle, ObserveError},
+    runner::{ActiveRun, Channels, Endpoint, ObserveError},
     turns::{self, SessionKey},
 };
 use std::collections::HashMap;
@@ -28,8 +28,6 @@ struct RunViews {
     startup_error: Option<String>,
     rejoining: Vec<ActiveRun>,
     bot_sender: Option<async_channel::Sender<bridge::Call>>,
-    idle: Idle,
-    configuring_idle: bool,
     stops: Vec<async_channel::Receiver<()>>,
 }
 impl Global for RunViews {}
@@ -118,44 +116,6 @@ pub(crate) fn remote_tool(turn: &TurnToken, cx: &App) -> Option<(Endpoint, Strin
     let view = runs.views.values().find(|view| &view.token == turn)?;
     let (id, _) = view.remote.as_ref()?;
     Some((runs.endpoint.clone()?, id.clone()))
-}
-
-pub(crate) fn idle(limit: usize, visible: std::collections::HashSet<i64>, cx: &mut App) {
-    let runs = cx.default_global::<RunViews>();
-    let policy = Idle { limit, visible };
-    if policy == runs.idle {
-        return;
-    }
-    runs.idle = policy;
-    let Some(endpoint) = runs.endpoint.clone() else {
-        return;
-    };
-    if runs.configuring_idle {
-        return;
-    }
-    runs.configuring_idle = true;
-    let mut pending = runs.idle.clone();
-    cx.spawn(async move |cx| {
-        loop {
-            let runner = endpoint.clone();
-            let sent = cx
-                .background_executor()
-                .spawn(async move {
-                    let _ = runner.configure_idle(pending.clone());
-                    pending
-                })
-                .await;
-            let Some(next) = cx.update(|cx| {
-                let runs = cx.default_global::<RunViews>();
-                runs.configuring_idle = runs.idle != sent;
-                runs.configuring_idle.then(|| runs.idle.clone())
-            }) else {
-                break;
-            };
-            pending = next;
-        }
-    })
-    .detach();
 }
 
 impl RunViews {
@@ -365,7 +325,6 @@ impl Admission {
         let view = self.view.clone();
         let runs = cx.default_global::<RunViews>();
         let endpoint = runs.endpoint.clone();
-        let idle = runs.idle.clone();
         let bot_sender = runs.bot_sender.clone();
         let (tx, rx) = async_channel::bounded(8);
         if let Some(active) = runs.views.get_mut(&self.worker.key()) {
@@ -411,7 +370,7 @@ impl Admission {
                         .and_then(|endpoint| {
                             endpoint.observe(
                                 id,
-                                input.map(|input| (input, idle)),
+                                input,
                                 Channels {
                                     cancel,
                                     controls: control_rx,

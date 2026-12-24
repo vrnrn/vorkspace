@@ -10,7 +10,7 @@ Quitting the app leaves active turns running. Reopen to read the answer or respo
 
 With omp, choose **Supervised** to review writes and commands. **Read-only** and Plan give it just the tools to read and search files. If you switch from an Auto mode, Vorkspace selects Supervised.
 
-Finished chats normally release their agent programs. **Keep Codex ready** can keep a few Codex processes open for three minutes for faster follow-ups in ordinary chats. Bots always start a new process and can resume the same conversation.
+When a turn finishes, its agent program closes. Send another message to continue the same conversation. Manage skills in the agent’s own CLI.
 
 ## Accounts and tools
 

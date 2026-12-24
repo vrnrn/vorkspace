@@ -76,10 +76,6 @@ impl Endpoint {
             .collect())
     }
 
-    pub fn stop(&self, id: &str) -> Result<bool, String> {
-        Ok(self.query(Request::Stop(id.into()))?.unwrap_or(false))
-    }
-
     pub fn stop_tool(&self, run: String, pid: u32, identity: String) -> Result<(), String> {
         self.query(Request::StopTool { run, pid, identity })?
             .ok_or_else(|| "This turn has already ended.".into())
@@ -122,27 +118,13 @@ impl Endpoint {
         }
     }
 
-    pub fn configure_idle(&self, idle: Idle) -> Result<(), String> {
-        self.query::<()>(Request::Idle(idle)).map(|_| ())
-    }
-
     pub fn set_accepting(&self, accepting: bool) {
         self.accepting.store(accepting, Ordering::SeqCst);
     }
 
-    fn begin(
-        &self,
-        id: &str,
-        input: TurnInput,
-        idle: Idle,
-        cancel: &AtomicBool,
-    ) -> Result<UnixStream, String> {
+    fn begin(&self, id: &str, input: TurnInput, cancel: &AtomicBool) -> Result<UnixStream, String> {
         use std::io::Write;
-        let frame = wire::encode(&Request::Start(Box::new(Start::new(
-            id.into(),
-            input,
-            idle,
-        ))))?;
+        let frame = wire::encode(&Request::Start(Box::new(Start::new(id.into(), input))))?;
         let mut socket = self.start_if_needed()?;
         // Handoff begins here, after settings, binary lookup, encoding and startup.
         if cancel.load(Ordering::Acquire) || !self.accepting.load(Ordering::SeqCst) {
@@ -179,13 +161,13 @@ impl Endpoint {
     pub fn observe(
         &self,
         id: String,
-        start: Option<(TurnInput, Idle)>,
+        start: Option<TurnInput>,
         channels: Channels,
     ) -> Result<(), ObserveError> {
         let mut opening = start.is_some();
         let mut socket = match start {
-            Some((input, idle)) => self
-                .begin(&id, input, idle, &channels.cancel)
+            Some(input) => self
+                .begin(&id, input, &channels.cancel)
                 .map_err(ObserveError::Rejected)?,
             None => self.attach(&id, &channels.updates)?,
         };

@@ -69,11 +69,8 @@ fn discovery_is_scoped_to_the_visible_settings_page() {
     view.update(cx, |view, cx| {
         assert!(view.discovery_task.is_none());
         assert!(!view.discovery_loading);
-        view.select_section(Section::Skills, cx);
-        assert_eq!(
-            view.discovery_scope,
-            Some((data::DiscoveryPage::Skills, cwd.clone()))
-        );
+        view.select_section(Section::Providers, cx);
+        assert_eq!(view.discovery_scope, Some(cwd.clone()));
         assert!(view.discovery_loading);
         view.select_section(Section::General, cx);
         assert!(view.discovery_task.is_none());
@@ -83,152 +80,7 @@ fn discovery_is_scoped_to_the_visible_settings_page() {
     view.read_with(cx, |view, _| {
         assert!(!view.discovery_loading);
         assert!(view.discovery.binaries.is_empty());
-        assert!(view.discovery.skills.is_empty());
     });
-}
-
-#[test]
-fn skills_refresh_reloads_the_active_document_and_clears_a_removed_skill() {
-    let cx = &mut TestAppContext::new();
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("SKILL.md");
-    let original = "# Review\n\nOriginal instructions.\n";
-    let edited = "# Review\n\nUpdated instructions.\n";
-    std::fs::write(&path, original).unwrap();
-    let before = skill_document::DocumentData::new(original.into());
-    let view = cx.new_entity(|cx| {
-        SettingsView::new(
-            Section::General,
-            Preferences::default(),
-            SettingsContext::default(),
-            cx,
-        )
-    });
-    view.update(cx, |view, cx| {
-        view.section = Section::Skills;
-        view.discovery.skills = vec![data::Skill {
-            name: "review".into(),
-            description: String::new(),
-            path: path.clone(),
-            scope: "project".into(),
-            provider: "agents".into(),
-        }];
-        view.skill_preview = Some(path.clone());
-        view.skill_preview_text = Some(Ok(before.clone()));
-        for source in [false, true] {
-            let document =
-                cx.new_entity(|_| skill_document::SkillDocument::new(before.clone(), source));
-            view.skill_documents
-                .insert((path.clone(), source), document);
-        }
-        view.refresh_skill_preview(cx);
-    });
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        let current = view.skill_preview_text.as_ref().unwrap().as_ref().unwrap();
-        assert!(std::sync::Arc::ptr_eq(current, &before));
-        assert_eq!(view.skill_documents.len(), 2);
-    });
-
-    std::fs::write(&path, edited).unwrap();
-    view.update(cx, |view, cx| view.refresh_skill_preview(cx));
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        let current = view.skill_preview_text.as_ref().unwrap().as_ref().unwrap();
-        assert_eq!(current.source(), edited);
-        assert!(view.skill_documents.is_empty());
-    });
-
-    std::fs::remove_file(&path).unwrap();
-    view.update(cx, |view, cx| {
-        view.discovery.skills.clear();
-        view.refresh_skill_preview(cx);
-        assert!(view.skill_preview.is_none());
-        assert!(view.skill_preview_text.is_none());
-        assert!(view.skill_preview_task.is_none());
-    });
-}
-
-#[test]
-fn skills_document_has_its_own_full_height_pane_and_compact_actions() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = window(Section::Skills, cx);
-    window
-        .update(cx, |view, _, cx| {
-            let path = std::path::PathBuf::from("/project/.agents/skills/review/SKILL.md");
-            view.discovery.skills = vec![data::Skill {
-                name: "review".into(),
-                description: "Review changes".into(),
-                path: path.clone(),
-                scope: "project".into(),
-                provider: "agents".into(),
-            }];
-            view.skill_preview = Some(path);
-            view.skill_preview_text = Some(Ok(skill_document::DocumentData::new(format!(
-                "---\nname: review\n---\n# Review\n\n{}",
-                "Instructions.\n\n".repeat(150)
-            ))));
-            cx.notify();
-        })
-        .unwrap();
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    let left = visual.debug_bounds("skills-list-scroll").unwrap();
-    let right = visual.debug_bounds("skill-preview-pane").unwrap();
-    let body = visual.debug_bounds("skill-document").unwrap();
-    assert_eq!(left.size.height, px(800.));
-    assert_eq!(right.size.height, px(800.));
-    assert!(right.left() >= left.right());
-    assert!(body.bottom() <= right.bottom());
-    assert!(body.size.height > px(600.));
-    assert!(visual.debug_bounds("transcript").is_none());
-    for id in [
-        "skill-preview-action",
-        "skill-copy-action",
-        "skill-reveal-action",
-    ] {
-        assert_eq!(
-            visual.debug_bounds(id).unwrap().size,
-            size(px(20.), px(20.))
-        );
-    }
-    let source = visual
-        .debug_bounds("settings-skill-document-source")
-        .unwrap();
-    assert!(source.size.width < px(100.));
-    visual.simulate_click(source.center(), Default::default());
-    visual.run_until_parked();
-    window
-        .update(visual, |view, _, _| {
-            assert_eq!(view.prefs.skill_source_paths.len(), 1)
-        })
-        .unwrap();
-    visual.simulate_resize(size(px(700.), px(800.)));
-    visual.run_until_parked();
-    // Deliver the frame that applies the measured Skills container breakpoint.
-    visual.update(|window, cx| {
-        window.simulate_next_frame(cx);
-    });
-    visual.run_until_parked();
-    let left = visual.debug_bounds("skills-list-scroll").unwrap();
-    let right = visual.debug_bounds("skill-preview-pane").unwrap();
-    assert!(
-        right.top() >= left.bottom(),
-        "list={left:?}, preview={right:?}"
-    );
-    assert_eq!(left.size.width, px(700.));
-    assert_eq!(right.size.width, px(700.));
-    assert!(visual.debug_bounds("skill-document").unwrap().size.height > px(200.));
-    window
-        .update(visual, |view, window, cx| {
-            assert!(view.dismiss_transient(window, cx));
-            assert!(view.skill_preview.is_none());
-            assert!(view.skill_preview_text.is_none());
-            assert!(view.skill_documents.is_empty());
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("skill-preview-pane").is_none());
 }
 
 #[test]

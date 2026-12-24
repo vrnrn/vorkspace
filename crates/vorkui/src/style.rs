@@ -578,9 +578,6 @@ pub trait Styled: Sized {
     fn cursor_default(self) -> Self {
         self.cursor(CursorStyle::Arrow)
     }
-    fn cursor_grabbing(self) -> Self {
-        self.cursor(CursorStyle::ClosedHand)
-    }
     fn text_color(mut self, c: impl Into<Hsla>) -> Self {
         self.style().text.color = Some(c.into());
         self

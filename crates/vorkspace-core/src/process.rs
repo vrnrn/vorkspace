@@ -97,7 +97,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{atomic::AtomicBool, Arc, Mutex, OnceLock};
 
-/// Identifies the admitted turn even when its warm provider PID is reused.
+/// Identifies the admitted turn independently of its provider PID.
 #[derive(Clone, Debug)]
 pub struct TurnToken(Arc<AtomicBool>);
 
@@ -199,10 +199,6 @@ pub(crate) fn signal_verified(targets: &[(u32, String)], signal: i32) {
     }
 }
 
-pub(crate) fn owner() -> Option<i64> {
-    OWNER.with_borrow(|owner| owner.as_ref().map(|owner| owner.session))
-}
-
 pub(crate) struct Registration {
     pid: u32,
     identity: Option<String>,
@@ -216,20 +212,6 @@ impl Registration {
 
     pub(crate) fn birth_stamp(&self) -> Option<&str> {
         self.identity.as_deref()
-    }
-
-    pub(crate) fn mark_idle(&self, idle: bool) {
-        let mut processes = active().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = processes
-            .get_mut(&self.pid)
-            .filter(|entry| entry.identity == self.identity)
-        {
-            entry.owner = if idle {
-                None
-            } else {
-                OWNER.with_borrow(Clone::clone)
-            };
-        }
     }
 }
 pub(crate) fn register(pid: u32) -> Registration {
@@ -308,13 +290,12 @@ mod tests {
     use std::os::unix::process::ExitStatusExt;
 
     #[test]
-    fn parked_child_signals_and_registry_removal_require_its_birth_stamp() {
+    fn child_signals_and_registry_removal_require_its_birth_stamp() {
         let mut command = Command::new("/bin/sleep");
         command.arg("30");
         isolate(&mut command);
         let mut child = command.spawn().unwrap();
         let registration = register(child.id());
-        registration.mark_idle(true);
 
         let stale = Registration {
             pid: child.id(),

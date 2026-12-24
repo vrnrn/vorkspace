@@ -4,17 +4,13 @@ use crate::{
     input,
     popover::{Anchor, AnchorSlot, Side, popover},
 };
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use vorkspace_core::{
     composer::{self, Token, Trigger},
     files::ProjectFile,
-    skills::DiscoveredSkill,
 };
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
@@ -44,20 +40,18 @@ pub(crate) struct Completion {
     cwd: String,
     token: Option<Token>,
     dismissed: Option<Token>,
-    skills: Vec<DiscoveredSkill>,
     provider: vorkspace_core::provider::Kind,
     native_commands: Vec<vorkspace_core::provider::NativeCommand>,
     native_loading: bool,
     native_revision: usize,
-    disabled_paths: Vec<String>,
     known: std::collections::HashSet<String>,
     files: Option<Arc<Vec<ProjectFile>>>,
     file_matches: Option<vorkui::Task<()>>,
     choices: Vec<Choice>,
     active: usize,
+    navigated: bool,
     scroll: vorkui::ScrollHandle,
     loading: bool,
-    loaded: Option<Instant>,
     error: Option<String>,
     generation: usize,
     cancel: Arc<AtomicBool>,
@@ -83,12 +77,10 @@ impl Completion {
             cwd,
             token: None,
             dismissed: None,
-            skills: Vec::new(),
             provider: vorkspace_core::provider::Kind::Codex,
             native_commands: Vec::new(),
             native_loading: false,
             native_revision: 0,
-            disabled_paths: Vec::new(),
             known: ["/plan", "/compact"]
                 .map(str::to_owned)
                 .into_iter()
@@ -97,9 +89,9 @@ impl Completion {
             file_matches: None,
             choices: Vec::new(),
             active: 0,
+            navigated: false,
             scroll: vorkui::ScrollHandle::new(),
             loading: false,
-            loaded: None,
             error: None,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -126,7 +118,7 @@ impl Completion {
             self.native_commands.clear();
             self.native_loading = false;
             self.native_revision = self.native_revision.wrapping_add(1);
-            if self.trigger() == Some(Trigger::Skill) {
+            if self.trigger() == Some(Trigger::Command) {
                 self.load_native(cx);
                 self.rank(cx);
             }
@@ -153,7 +145,7 @@ impl Completion {
                 .map(|command| format!("/{}", command.invocation)),
         );
         self.highlight(cx);
-        if self.trigger() == Some(Trigger::Skill) {
+        if self.trigger() == Some(Trigger::Command) {
             self.rank(cx);
         }
         cx.notify();
@@ -187,30 +179,18 @@ impl Completion {
             return;
         }
         let trigger = token.as_ref().map(|t| t.trigger);
-        if self.trigger().is_some() && self.trigger() != trigger {
+        let previous_trigger = self.trigger();
+        if previous_trigger.is_some() && previous_trigger != trigger {
             self.close_picker();
         }
         self.token = token;
         self.active = 0;
         match trigger {
             Some(Trigger::Mention) if self.files.is_none() && !self.loading => self.load_files(cx),
-            Some(Trigger::Skill) => {
-                let disabled = cx
-                    .try_global::<vorkspace_ui::preferences::Preferences>()
-                    .map(|prefs| prefs.disabled_skill_paths.as_slice())
-                    .unwrap_or_default();
-                if self.disabled_paths != disabled {
-                    self.disabled_paths = disabled.to_vec();
-                    self.loaded = None;
-                    self.close_picker();
-                    self.skills.clear();
-                }
-                if !self.loading
-                    && self
-                        .loaded
-                        .is_none_or(|at| at.elapsed() > Duration::from_secs(30))
-                {
-                    self.load_skills(cx);
+            Some(Trigger::Command) if previous_trigger != trigger => {
+                self.cancel = Arc::new(AtomicBool::new(false));
+                if self.native_commands.is_empty() {
+                    self.load_native(cx);
                 }
             }
             _ => {}
@@ -295,42 +275,6 @@ impl Completion {
         })
         .detach();
     }
-    fn load_skills(&mut self, cx: &mut Context<Self>) {
-        self.loading = true;
-        self.error = None;
-        self.cancel = Arc::new(AtomicBool::new(false));
-        self.load_native(cx);
-        let cwd = self.cwd.clone();
-        let generation = self.generation;
-        let disabled = self.disabled_paths.clone();
-        let work = cx.background_executor().spawn(async move {
-            vorkspace_core::skills::list_skills(cwd, Some(disabled)).unwrap_or_default()
-        });
-        cx.spawn(async move |this, cx| {
-            let skills = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if generation != this.generation {
-                    return;
-                }
-                this.loading = false;
-                this.loaded = Some(Instant::now());
-                this.skills = skills;
-                this.known.retain(|token| token.starts_with('@'));
-                this.known.extend(["/plan".into(), "/compact".into()]);
-                this.known.extend(
-                    this.native_commands
-                        .iter()
-                        .map(|c| format!("/{}", c.invocation)),
-                );
-                this.known
-                    .extend(this.skills.iter().map(|s| format!("/{}", s.name)));
-                this.highlight(cx);
-                this.rank(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
     fn highlight(&self, cx: &mut Context<Self>) {
         let ranges = composer::highlight_ranges(&self.input.read(cx).content, &self.known);
         self.input
@@ -338,6 +282,7 @@ impl Completion {
     }
     fn rank(&mut self, cx: &mut Context<Self>) {
         self.choices.clear();
+        self.navigated = false;
         let Some(token) = &self.token else {
             return;
         };
@@ -441,40 +386,8 @@ impl Completion {
                     ));
                 }
             }
-            for skill in &self.skills {
-                if matches!(
-                    skill.name.as_str(),
-                    "plan" | "compact" | "bot" | "vorkspace"
-                ) {
-                    continue;
-                }
-                if let Some(score) = composer::score(
-                    &token.query,
-                    &format!("{} {}", skill.name, skill.description),
-                ) {
-                    choices.push((
-                        score,
-                        Choice {
-                            label: skill.name.trim_start_matches('/').into(),
-                            detail: if skill.description.is_empty() {
-                                format!("{} · {}", skill.scope, skill.source)
-                            } else {
-                                skill.description.clone()
-                            },
-                            insertion: format!("/{}", skill.name),
-                            plan: false,
-                            file: false,
-                        },
-                    ));
-                }
-            }
             choices.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.label.cmp(&y.label)));
-            let limit = if self.native_commands.is_empty() {
-                60
-            } else {
-                usize::MAX
-            };
-            self.choices = choices.into_iter().take(limit).map(|(_, c)| c).collect();
+            self.choices = choices.into_iter().map(|(_, c)| c).collect();
         }
         self.active = self.active.min(self.choices.len().saturating_sub(1));
         self.scroll.scroll_to_item(self.active);
@@ -483,9 +396,21 @@ impl Completion {
         if !self.choices.is_empty() {
             self.active =
                 (self.active as isize + delta).rem_euclid(self.choices.len() as isize) as usize;
+            self.navigated = true;
             self.scroll.scroll_to_item(self.active);
             cx.notify();
         }
+    }
+    fn submit_choice(&self, token: &Token, cx: &App) -> Option<usize> {
+        if token.trigger == Trigger::Mention || self.navigated {
+            return self.choices.get(self.active).map(|_| self.active);
+        }
+        // A suggestion must match the entire typed token, including text
+        // after the caret. Partial or fuzzy hits leave the prompt unchanged.
+        let typed = self.input.read(cx).content.get(token.range.clone())?;
+        self.choices
+            .iter()
+            .position(|choice| choice.insertion.eq_ignore_ascii_case(typed))
     }
     fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(choice) = self.choices.get(ix).cloned() else {
@@ -541,13 +466,19 @@ impl Render for Completion {
                 }
             }))
             .capture_action(cx.listener(|this, _: &input::Submit, window, cx| {
-                if this.token.is_some() && !this.input.read(cx).is_composing() {
-                    if !this.choices.is_empty() {
-                        this.pick(this.active, window, cx);
+                if let Some(token) = &this.token
+                    && !this.input.read(cx).is_composing()
+                {
+                    if let Some(choice) = this.submit_choice(token, cx) {
+                        this.pick(choice, window, cx);
+                        cx.stop_propagation();
                     } else {
+                        let command = token.trigger == Trigger::Command;
                         this.dismiss(cx);
+                        if !command {
+                            cx.stop_propagation();
+                        }
                     }
-                    cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &Accept, window, cx| {
@@ -640,7 +571,7 @@ impl Render for Completion {
             {
                 "FILES"
             } else {
-                "SKILLS & COMMANDS"
+                "COMMANDS"
             };
             let anchor = if self.composer_anchor.get().is_some() {
                 self.composer_anchor.clone()
@@ -702,7 +633,10 @@ impl Render for Completion {
                                         .text_size(px(12.))
                                         .text_color(content(0.45))
                                         .child(SharedString::from(
-                                            if self.loading || self.file_matches.is_some() {
+                                            if self.loading
+                                                || self.native_loading
+                                                || self.file_matches.is_some()
+                                            {
                                                 "Loading…".to_owned()
                                             } else {
                                                 self.error

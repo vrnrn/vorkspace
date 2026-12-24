@@ -1,18 +1,15 @@
 //! Settings pages, their navigation rail, and page-header actions.
 use vorkspace_ui::radius;
 mod data;
-mod keymap;
 #[cfg(test)]
 mod layout_tests;
 mod management;
 mod model;
 mod notification_preferences;
-pub(crate) use notification_preferences::{ProjectNotifications, notification_project_id};
+pub(crate) use notification_preferences::ProjectNotifications;
 mod pages;
-mod skill_document;
 pub(crate) mod widgets;
 
-pub(crate) use keymap::apply as apply_keybindings;
 pub(crate) use model::Section;
 pub(crate) use vorkspace_ui::preferences::Preferences;
 
@@ -164,26 +161,13 @@ pub(crate) struct SettingsView {
     search_anchor: AnchorSlot,
     keybinding_filter: Entity<Input>,
     keybinding_query: String,
-    /// The Keybindings row recording new keys.
-    recording: Option<String>,
-    recording_preview: String,
-    recorder_focus: FocusHandle,
-    recording_error: Option<String>,
     management: Option<management::Editor>,
     management_generation: u64,
     binary_anchors: RefCell<HashMap<vorkspace_core::provider::Kind, AnchorSlot>>,
     discovery: data::Discovery,
-    discovery_scope: Option<(data::DiscoveryPage, String)>,
+    discovery_scope: Option<String>,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
-    skill_preview: Option<std::path::PathBuf>,
-    skill_preview_text: Option<Result<std::sync::Arc<skill_document::DocumentData>, String>>,
-    skill_preview_generation: u64,
-    skill_preview_task: Option<Task<()>>,
-    skill_documents: HashMap<(std::path::PathBuf, bool), Entity<skill_document::SkillDocument>>,
-    skill_surface: AnchorSlot,
-    skill_filter: Entity<Input>,
-    skill_query: String,
     chat_background_preview: Entity<ChatBackground>,
     _subscriptions: Vec<Subscription>,
 }
@@ -199,7 +183,6 @@ struct SettingsInputs {
     keybinding_filter: Entity<Input>,
     chat_background_preview: Entity<ChatBackground>,
     model_filter: Entity<Input>,
-    skill_filter: Entity<Input>,
 }
 
 impl SettingsInputs {
@@ -210,7 +193,7 @@ impl SettingsInputs {
             input
         });
         let keybinding_filter = cx.new_entity(|cx| {
-            let mut input = Input::field("Filter keybindings", "Filter", content(0.35), cx);
+            let mut input = Input::field("Filter shortcuts", "Filter", content(0.35), cx);
             input.set_font_size(12.);
             input
         });
@@ -220,17 +203,11 @@ impl SettingsInputs {
             input.set_font_size(12.);
             input
         });
-        let skill_filter = cx.new_entity(|cx| {
-            let mut input = Input::field("Filter skills", "Filter", content(0.35), cx);
-            input.set_font_size(12.);
-            input
-        });
         Self {
             search,
             keybinding_filter,
             chat_background_preview,
             model_filter,
-            skill_filter,
         }
     }
     fn subscribe(&self, cx: &mut Context<SettingsView>) -> Vec<Subscription> {
@@ -238,17 +215,12 @@ impl SettingsInputs {
             search,
             keybinding_filter,
             model_filter,
-            skill_filter,
             ..
         } = self;
         let mut subscriptions = vec![
             cx.subscribe(model_filter, |this, _, _: &input::Changed, cx| {
                 this.model_active = None;
                 this.model_scroll.set_offset(vorkui::point(px(0.), px(0.)));
-                cx.notify();
-            }),
-            cx.subscribe(skill_filter, |this, input, _: &input::Changed, cx| {
-                this.skill_query = input.read(cx).content.to_string();
                 cx.notify();
             }),
             cx.subscribe(search, |this, input, _: &input::Changed, cx| {
@@ -275,17 +247,6 @@ impl SettingsInputs {
                 cx.notify();
             }));
         }
-        let recorder = cx.weak_entity();
-        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
-            let _ = recorder.update(cx, |this, cx| {
-                if this.recording.is_some() && this.recorder_focus.is_focused(window) {
-                    this.record_key(&event.keystroke, cx);
-                    if this.recording.is_none() {
-                        window.focus(&this.focus, cx);
-                    }
-                }
-            });
-        }));
         subscriptions
     }
 }
@@ -307,7 +268,6 @@ impl SettingsView {
             keybinding_filter,
             chat_background_preview,
             model_filter,
-            skill_filter,
         } = inputs;
         let mut this = Self {
             section,
@@ -340,10 +300,6 @@ impl SettingsView {
             search_anchor: AnchorSlot::default(),
             keybinding_filter,
             keybinding_query: String::new(),
-            recording: None,
-            recording_preview: String::new(),
-            recorder_focus: cx.focus_handle(),
-            recording_error: None,
             management: None,
             management_generation: 0,
             binary_anchors: RefCell::default(),
@@ -351,59 +307,36 @@ impl SettingsView {
             discovery_scope: None,
             discovery_loading: false,
             discovery_task: None,
-            skill_preview: None,
-            skill_preview_text: None,
-            skill_preview_generation: 0,
-            skill_preview_task: None,
-            skill_documents: HashMap::new(),
-            skill_surface: AnchorSlot::default(),
-            skill_filter,
-            skill_query: String::new(),
             chat_background_preview,
             _subscriptions: subscriptions,
         };
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
-        this.notification_deadline(cx);
         this.refresh(cx);
         this
     }
 
-    fn discovery_page(section: Section) -> Option<data::DiscoveryPage> {
-        use data::DiscoveryPage;
-        match section {
-            Section::Providers => Some(DiscoveryPage::Providers),
-            Section::Skills => Some(DiscoveryPage::Skills),
-            _ => None,
-        }
-    }
-
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.discovery_task = None;
-        let scope = Self::discovery_page(self.section).map(|page| (page, self.ctx.cwd.clone()));
+        let scope = (self.section == Section::Providers).then(|| self.ctx.cwd.clone());
         if self.discovery_scope != scope {
             self.discovery = data::Discovery::default();
             self.discovery_scope = scope.clone();
         }
-        let Some((page, cwd)) = scope else {
+        let Some(expected) = scope else {
             self.discovery_loading = false;
             return;
         };
-        if page == data::DiscoveryPage::Providers
-            && let Some(center) = crate::accounts::get(cx)
-        {
+        if let Some(center) = crate::accounts::get(cx) {
             center.update(cx, |center, cx| {
                 for kind in vorkspace_core::accounts::PROVIDERS {
                     center.load_provider(kind, true, cx);
                 }
             });
         }
-        let expected = (page, cwd.clone());
         self.discovery_loading = true;
-        let work = cx
-            .background_executor()
-            .spawn(async move { data::discover(page, &cwd) });
+        let work = cx.background_executor().spawn(async { data::discover() });
         self.discovery_task = Some(cx.spawn(async move |this, cx| {
             let data = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -412,10 +345,7 @@ impl SettingsView {
                 }
                 this.discovery = data;
                 this.discovery_loading = false;
-                match page {
-                    data::DiscoveryPage::Providers => this.load_catalogs(true, cx),
-                    data::DiscoveryPage::Skills => this.refresh_skill_preview(cx),
-                }
+                this.load_catalogs(true, cx);
                 cx.notify();
             });
         }));
@@ -466,7 +396,7 @@ impl SettingsView {
         if self.ctx != ctx {
             let project_changed = self.ctx.cwd != ctx.cwd;
             self.ctx = ctx;
-            if project_changed && Self::discovery_page(self.section).is_some() {
+            if project_changed && self.section == Section::Providers {
                 self.refresh(cx);
             }
             cx.notify();
@@ -475,7 +405,6 @@ impl SettingsView {
     pub(crate) fn set_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
         if &self.prefs != prefs {
             self.prefs = prefs.clone();
-            self.notification_deadline(cx);
             cx.notify();
         }
     }
@@ -488,19 +417,18 @@ impl SettingsView {
 
     pub(crate) fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
-            let previous_discovery = Self::discovery_page(self.section);
+            let was_providers = self.section == Section::Providers;
             if let Some(center) = crate::accounts::get(cx) {
                 center.update(cx, |center, _| center.hide_emails());
             }
             self.management = None;
             self.management_generation += 1;
             self.section = section;
-            if Self::discovery_page(section) != previous_discovery {
+            if (section == Section::Providers) != was_providers {
                 self.refresh(cx);
             }
             self.select_open = None;
             self.models_open = None;
-            self.recording = None;
             self.scroll.set_offset(vorkui::point(px(0.), px(0.)));
             cx.notify();
         }
@@ -511,15 +439,6 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.dismiss_notification_transient(window, cx) {
-            return true;
-        }
-        if self.recording.take().is_some() {
-            self.recording_preview.clear();
-            window.focus(&self.focus, cx);
-            cx.notify();
-            return true;
-        }
         if self.models_open.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
@@ -542,13 +461,12 @@ impl SettingsView {
             self.close_management(window, cx);
             return true;
         }
-        self.dismiss_skill_preview(window, cx)
+        false
     }
     fn update(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Preferences)) {
         let before = self.prefs.clone();
         change(&mut self.prefs);
         self.search_active = 0;
-        self.notification_deadline(cx);
         if before != self.prefs {
             cx.emit(SettingsEvent::Changed {
                 before: Box::new(before),
@@ -1037,11 +955,7 @@ impl Render for SettingsView {
             .debug_selector(|| "settings-view".into())
             .role(Role::Region)
             .aria_label("Settings")
-            .track_focus(if self.recording.is_some() {
-                &self.recorder_focus
-            } else {
-                &self.focus
-            })
+            .track_focus(&self.focus)
             .key_context("SettingsView")
             .size_full()
             .min_w_0()
@@ -1062,38 +976,32 @@ impl Render for SettingsView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.slider_drag = None),
             )
-            .children(if self.section == Section::Skills {
-                page
-            } else {
-                vec![
-                    div()
-                        .id("settings-scroll")
-                        .min_h_0()
-                        .flex_1()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .child(
-                            div()
-                                .mx_auto()
-                                .w_full()
-                                .max_w(px(1024.))
-                                .map(|d| {
-                                    if narrow {
-                                        d.px_5().pt_6().pb_16()
-                                    } else {
-                                        d.px_8().pt_8().pb_16()
-                                    }
-                                })
-                                .child(widgets::page_header(
-                                    self.section.label(),
-                                    self.section.description(),
-                                ))
-                                .children(page),
-                        )
-                        .into_any_element(),
-                ]
-            })
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        div()
+                            .mx_auto()
+                            .w_full()
+                            .max_w(px(1024.))
+                            .map(|d| {
+                                if narrow {
+                                    d.px_5().pt_6().pb_16()
+                                } else {
+                                    d.px_8().pt_8().pb_16()
+                                }
+                            })
+                            .child(widgets::page_header(
+                                self.section.label(),
+                                self.section.description(),
+                            ))
+                            .children(page),
+                    ),
+            )
             .children(self.management_overlay(window, cx))
-            .children(self.notification_overlay(cx))
     }
 }

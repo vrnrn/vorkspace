@@ -11,7 +11,6 @@ pub(crate) enum Section {
     Keybindings,
     Chat,
     Providers,
-    Skills,
     Bots,
     Archive,
 }
@@ -28,23 +27,17 @@ pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
     ),
     (
         "Agents",
-        &[
-            Section::Chat,
-            Section::Providers,
-            Section::Skills,
-            Section::Bots,
-        ],
+        &[Section::Chat, Section::Providers, Section::Bots],
     ),
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 8] = [
+    pub(crate) const ALL: [Section; 7] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
         Section::Providers,
-        Section::Skills,
         Section::Bots,
         Section::Archive,
     ];
@@ -56,7 +49,6 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
             Section::Providers => "providers",
-            Section::Skills => "skills",
             Section::Bots => "bots",
 
             Section::Archive => "archive",
@@ -67,10 +59,9 @@ impl Section {
             Section::General => "General",
 
             Section::Appearance => "Appearance",
-            Section::Keybindings => "Keybindings",
+            Section::Keybindings => "Shortcuts",
             Section::Chat => "Chat",
             Section::Providers => "Providers",
-            Section::Skills => "Skills",
             Section::Bots => "Bots",
 
             Section::Archive => "Archive",
@@ -80,12 +71,13 @@ impl Section {
         match self {
             Section::General => "App behavior, notifications, and updates.",
             Section::Appearance => "Translucency, chat background, and interface layout.",
-            Section::Keybindings => "Customize keyboard shortcuts.",
+            Section::Keybindings => {
+                "Find the built-in keyboard shortcuts for each part of Vorkspace."
+            }
             Section::Chat => "Conversation layout and composer behavior.",
             Section::Providers => {
                 "Provider accounts, agent CLIs vorkspace can drive, and the model new sessions start with."
             }
-            Section::Skills => "Instructions available to your agents.",
             Section::Bots => "Persistent agents for your projects.",
 
             Section::Archive => "Projects and conversations you have archived.",
@@ -101,7 +93,6 @@ impl Section {
             Section::Providers => {
                 "account sign in login model harness claude codex omp cli default hooks"
             }
-            Section::Skills => "skill instructions prompt",
             Section::Bots => "bot resident agent mascot claim project title bar",
 
             Section::Archive => "archived restore delete hidden",
@@ -116,7 +107,6 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
             Section::Providers => "bot",
-            Section::Skills => "sparkles",
             Section::Bots => "ghost",
 
             Section::Archive => "archive",
@@ -253,16 +243,10 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "upgrade install latest version launch",
     ),
     (
-        "idle-agents",
-        Section::Providers,
-        "Keep Codex ready",
-        "idle agents memory ram cpu performance process warm park background",
-    ),
-    (
         "project-notifications",
         Section::General,
         "Project notifications",
-        "mute resume sounds banners categories",
+        "sounds banners categories approvals questions agent",
     ),
     (
         "show-archived",

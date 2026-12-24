@@ -125,7 +125,7 @@ impl ApprovalNotices {
         }
     }
     /// `allows` must apply known-project + agentInput project policy using the
-    /// original occurrence timestamp, so resuming cannot revive muted requests.
+    /// original occurrence timestamp, so reenabling a category cannot revive old requests.
     pub(crate) fn sync(
         &mut self,
         sessions: &[SessionInputs],

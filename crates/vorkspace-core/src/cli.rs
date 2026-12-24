@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-// Shared with detached runners. A warm CLI still has a live process.
+// Shared with detached runners so an update waits for active CLI processes.
 pub(crate) fn install_lock(kind: Kind) -> io::Result<File> {
     let dir = crate::shell_env::home()
         .ok_or_else(|| io::Error::other("No home directory"))?

@@ -43,7 +43,6 @@ nodes flat.
 | `ring_track(color)` | A gauge's unfilled ring, dotted in 1pt cells |
 | `area(color)` / `bar(color)` | Chart fills: solid under the line fading to nothing; bars full at the top printing down to three-quarter tone, never the half-tone checkerboard |
 | `plate()`, `empty_mark(icon, side)` | An empty state's mark: the icon on clean paper standing above a dotted ground that fades from quarter tone to paper (`page::empty` and the Bot empty states use it) |
-| `slider_parts(fraction)` | A compact slider: dotted track, solid fill up to the value, and the upright thumb (project and Bot grid scales) |
 | `field(id)` | Static, scattered ink in 2pt cells above an empty session |
 | `hint(weight)`, `hint_in(color, weight)` | Dotted washes for drop targets and split landing zones |
 | `scrim(weight)` | A flat black dim behind dialogs; a printed scrim garbles the text it covers |
@@ -51,7 +50,6 @@ nodes flat.
 | `badge(label, tone)` | A status label with a square tone cell, label at full contrast |
 | `kbd(keys)` | A shortcut chip in Obel Mono on a soft pill (menu shortcuts); chips with macOS key symbols use the system font, which has them |
 | `key_hints(&[(keys, what)])` | A picker's or field's keyboard hints: each key as a `kbd` chip beside what it does (Quick Open and completions) |
-| `step_mark(step, color, slot)` | A step's mark with solid square done, outlined with dots active, empty outline waiting, a dash skipped (task lists) |
 | `thumb(color)` | A slider's upright rounded-bar thumb, 8 by 16 |
 | `knob(on)`, `switch_off()` | A switch: a white 3pt-rounded square knob (black on a pale accent) on a solid accent track when on, a flat `content(0.16)` track when off |
 | `on_ink()` | Text and icons on a solid ink fill: primary buttons and the neutral composer submit |

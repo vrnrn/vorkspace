@@ -126,7 +126,6 @@ fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session() {
         "settings-nav-keybindings",
         "settings-nav-chat",
         "settings-nav-providers",
-        "settings-nav-skills",
         "settings-nav-bots",
         "settings-nav-archive",
     ];
@@ -248,94 +247,6 @@ fn changing_or_clearing_wallpaper_releases_retained_background_views() {
                 shell.edit_preferences(Some(window), cx, |prefs| prefs.chat_background = path);
                 assert!(shell.backgrounds.is_empty());
             }
-        })
-        .unwrap();
-}
-
-#[test]
-fn shortcut_recording_rebinds_native_settings_and_reset_restores_it() {
-    let cx = &mut vorkui::TestAppContext::new();
-    cx.update(crate::input::bind);
-    cx.update(super::super::bind_keys);
-    let (window, _, _) = window(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            shell.open_settings(Section::Keybindings, w, cx)
-        })
-        .unwrap();
-    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    let recorder = visual.debug_bounds("shortcut-App: Settings").unwrap();
-    visual.simulate_click(recorder.center(), Default::default());
-    visual.simulate_keystrokes("cmd-k");
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(
-                !shell
-                    .workspace
-                    .preferences
-                    .keybindings
-                    .contains_key("App: Settings"),
-                "a default shortcut cannot be claimed twice"
-            )
-        })
-        .unwrap();
-    visual.simulate_keystrokes("cmd-alt-y");
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(
-                shell.workspace.preferences.keybindings["App: Settings"]
-                    .as_ref()
-                    .unwrap()
-                    .ends_with('y')
-            )
-        })
-        .unwrap();
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(shell.pages.settings.is_none())
-        })
-        .unwrap();
-    visual.simulate_keystrokes("cmd-,");
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(shell.pages.settings.is_none(), "old chord is removed")
-        })
-        .unwrap();
-    visual.simulate_keystrokes("cmd-alt-y");
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(
-                shell.pages.settings.is_some(),
-                "the newly recorded chord dispatches the native action"
-            )
-        })
-        .unwrap();
-    window
-        .update(visual, |shell, _, cx| {
-            shell.select_settings(Section::Keybindings, cx)
-        })
-        .unwrap();
-    visual.run_until_parked();
-    let reset = visual.debug_bounds("reset-shortcut-App: Settings").unwrap();
-    visual.simulate_click(reset.center(), Default::default());
-    visual.run_until_parked();
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    visual.simulate_keystrokes("cmd-,");
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert!(
-                shell.pages.settings.is_some(),
-                "reset restores the native default shortcut"
-            )
         })
         .unwrap();
 }

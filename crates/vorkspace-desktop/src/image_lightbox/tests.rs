@@ -649,18 +649,7 @@ fn lightbox_handles_keyboard_pinch_wheel_drag_double_click_and_resize() {
     window
         .update(visual, |view, _, _| assert_eq!(view.view, View::IDENTITY))
         .unwrap();
-    visual.update(|_, cx| {
-        let mut prefs = vorkspace_ui::preferences::Preferences::default();
-        prefs
-            .keybindings
-            .insert("View: Zoom In".into(), Some("alt-z".into()));
-        crate::settings::apply_keybindings(&prefs, cx);
-    });
-    visual.simulate_keystrokes(&format!("{modifier}-="));
-    window
-        .update(visual, |view, _, _| assert_eq!(view.view, View::IDENTITY))
-        .unwrap();
-    visual.simulate_keystrokes("alt-z");
+    visual.simulate_keystrokes("cmd-=");
     window
         .update(visual, |view, _, _| {
             assert_eq!(view.view.scale, KEY_ZOOM_STEP)

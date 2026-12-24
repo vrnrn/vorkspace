@@ -621,10 +621,6 @@ pub(crate) fn configured(environment: &HashMap<String, String>) -> bool {
         .all(|key| environment.contains_key(*key))
 }
 
-pub(crate) fn reusable_environment(environment: &HashMap<String, String>) -> bool {
-    environment.is_empty() || (environment.len() == 4 && configured(environment))
-}
-
 /// Provider-specific adapters use this ephemeral stdio server definition.
 pub(crate) fn mcp_server(environment: &HashMap<String, String>) -> Option<Value> {
     configured(environment).then(|| {

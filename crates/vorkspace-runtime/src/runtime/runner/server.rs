@@ -209,12 +209,7 @@ struct Service {
 }
 
 impl Service {
-    fn configure(&mut self, policy: Idle) {
-        provider::configure_idle_agents(policy.limit, policy.visible);
-    }
-
     fn start(&mut self, socket: UnixStream, start: Start) {
-        self.configure(start.idle.clone());
         let (info, mut input, binary) = start.unpack();
         let session = info.session;
         if self.active.contains_key(&info.id)
@@ -423,10 +418,6 @@ impl Service {
                 }
                 reply(socket, Ok(roots));
             }
-            Request::Idle(policy) => {
-                self.configure(policy);
-                reply(socket, Ok(()));
-            }
         }
     }
 }
@@ -488,10 +479,7 @@ pub fn serve_database(path: &Path) -> Result<(), String> {
             && service.stopping_tools == 0
             && service.decoding.is_empty()
         {
-            let wait = provider::idle_agent_wait()
-                .unwrap_or_default()
-                .max(Duration::from_secs(3));
-            rx.recv_timeout(wait).ok()
+            rx.recv_timeout(Duration::from_secs(3)).ok()
         } else {
             rx.recv().ok()
         };

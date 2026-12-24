@@ -8,9 +8,7 @@ fn window(cx: &mut TestAppContext) -> WindowHandle<Completion> {
         cx.open_window(Default::default(), |_, cx| {
             cx.new_entity(|cx| {
                 let input = cx.new_entity(input::Input::new);
-                let mut completion = Completion::new(input, "/not-a-real-project".into(), cx);
-                completion.loaded = Some(Instant::now());
-                completion
+                Completion::new(input, "/not-a-real-project".into(), cx)
             })
         })
         .unwrap()
@@ -22,7 +20,7 @@ fn window(cx: &mut TestAppContext) -> WindowHandle<Completion> {
     window
 }
 #[test]
-fn slash_accept_keeps_input_focus_and_does_not_submit() {
+fn slash_tab_accept_keeps_input_focus_and_does_not_submit() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = window(cx);
     let submitted = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -40,7 +38,7 @@ fn slash_accept_keeps_input_focus_and_does_not_submit() {
         })
         .unwrap();
     cx.run_until_parked();
-    cx.simulate_keystrokes(window.into(), "enter");
+    cx.simulate_keystrokes(window.into(), "tab");
     cx.run_until_parked();
     window
         .update(cx, |v, w, cx| {
@@ -52,13 +50,85 @@ fn slash_accept_keeps_input_focus_and_does_not_submit() {
     assert_eq!(submitted.get(), 0);
 }
 #[test]
+fn non_exact_slash_commands_submit_unchanged_even_with_suggestions() {
+    let cx = &mut TestAppContext::new();
+    let window = window(cx);
+    let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = submitted.clone();
+    let _subscription = window
+        .update(cx, |view, _, cx| {
+            let subscription =
+                cx.subscribe(&view.input, move |_, input, _: &input::Submitted, cx| {
+                    observed
+                        .borrow_mut()
+                        .push(input.read(cx).content.to_string());
+                });
+            let invocation = "verify-native-command".to_owned();
+            view.set_native_commands(
+                vec![vorkspace_core::provider::NativeCommand {
+                    name: invocation.clone(),
+                    description: String::new(),
+                    invocation,
+                    source: vorkspace_core::provider::Kind::Codex,
+                    origin: None,
+                    aliases: Vec::new(),
+                    input_hint: None,
+                    subcommands: Vec::new(),
+                }],
+                cx,
+            );
+            view.input
+                .update(cx, |input, cx| input.set_text("/native-command".into(), cx));
+            subscription
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .read_with(cx, |view, _| {
+            assert_eq!(view.choices.len(), 1);
+            assert_eq!(view.choices[0].insertion, "/verify-native-command");
+        })
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.run_until_parked();
+    assert_eq!(&*submitted.borrow(), &["/native-command"]);
+
+    window
+        .update(cx, |view, _, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_text("/pla".into(), cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.run_until_parked();
+    assert_eq!(&*submitted.borrow(), &["/native-command", "/pla"]);
+
+    window
+        .update(cx, |view, _, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_text("/native-c".into(), cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window.into(), "down enter");
+    cx.run_until_parked();
+    window
+        .read_with(cx, |view, cx| {
+            assert_eq!(view.input.read(cx).content, "/verify-native-command ");
+        })
+        .unwrap();
+    assert_eq!(submitted.borrow().len(), 2);
+}
+
+#[test]
 fn compact_completion_inserts_a_local_command_without_mode_selection() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = window(cx);
     window
         .update(cx, |view, _, cx| {
             view.input
-                .update(cx, |input, cx| input.set_text("/comp".into(), cx));
+                .update(cx, |input, cx| input.set_text("/compact".into(), cx));
         })
         .unwrap();
     cx.run_until_parked();

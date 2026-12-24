@@ -25,7 +25,6 @@ mod live_phase;
 mod measurements;
 #[cfg(test)]
 mod metrics_tests;
-mod outline;
 mod peers;
 pub(crate) use peers::peer_looks;
 pub(crate) mod phases;
@@ -370,7 +369,7 @@ pub(crate) struct TranscriptView {
     history_start: usize,
     history_loading: bool,
     history_requested: bool,
-    history_jump: Option<(usize, history::Jump)>,
+    pending_search: Option<(usize, String)>,
     storage_history: Option<history::StorageHistory>,
     prepared_parsers: HashMap<usize, MarkdownParser>,
     bot: bool,
@@ -453,7 +452,6 @@ pub(crate) struct TranscriptView {
     active_provider_turn_id: Option<String>,
     started: Option<vorkspace_ui::clock::Instant>,
     elapsed: HashMap<usize, std::time::Duration>,
-    outline: outline::Outline,
     pub(crate) list: ListState,
     pub(crate) rendered: usize,
     pub(crate) render_passes: usize,
@@ -530,9 +528,9 @@ impl TranscriptView {
         self.scroll_bound = false;
     }
     pub(crate) fn reveal_search(&mut self, row: usize, query: &str, cx: &mut Context<Self>) {
-        self.history_jump = None;
+        self.pending_search = None;
         if row < self.history_start {
-            self.history_jump = Some((row, history::Jump::Search(query.into())));
+            self.pending_search = Some((row, query.into()));
             self.load_older_history(cx);
             return;
         }
@@ -679,7 +677,7 @@ impl TranscriptView {
             history_start: 0,
             history_loading: false,
             history_requested: false,
-            history_jump: None,
+            pending_search: None,
             storage_history: None,
             prepared_parsers: HashMap::new(),
             bot: false,
@@ -746,7 +744,6 @@ impl TranscriptView {
             active_provider_turn_id: None,
             started: None,
             elapsed: HashMap::new(),
-            outline: outline::Outline::default(),
             list: {
                 // The trailing item holds the viewport's bottom padding and,
                 // after a send, the unused part of the current turn's min-height.
@@ -1050,7 +1047,6 @@ impl Render for TranscriptView {
                             this.record_initial_tail(window);
                             this.selection.remember_reader(this.viewport, &this.list);
                             this.update_jump(cx);
-                            this.update_outline(cx);
                         });
                     },
                     |bounds, _, window, _| paint_edge_fade(bounds, false, window),
@@ -1060,7 +1056,6 @@ impl Render for TranscriptView {
                 .left_0()
                 .size_full(),
             )
-            .children(self.outline(window, cx))
             .children(self.selection_menu(cx))
             .child(self.link_overlays(cx))
             .when(self.show_jump, |d| {

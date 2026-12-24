@@ -368,18 +368,6 @@ impl Window {
             emoji,
         }));
     }
-    pub fn paint_image(
-        &mut self,
-        dest: Bounds<Pixels>,
-        clip: Bounds<Pixels>,
-        radius: Corners<Pixels>,
-        image: Arc<RenderImage>,
-        index: usize,
-    ) -> Result<()> {
-        ensure!(index < image.frame_count(), "no frame {index}");
-        self.sprite(dest, clip, radius, image, index, SpriteStyle::default());
-        Ok(())
-    }
     pub(crate) fn sprite(
         &mut self,
         dest: Bounds<Pixels>,

@@ -8,7 +8,7 @@ pub struct Preferences {
     // General
     pub sounds: bool,
     pub notifications: bool,
-    pub project_notifications: serde_json::Value,
+    pub project_notifications: HashMap<String, ProjectNotificationCategories>,
     pub file_word_wrap: bool,
     pub file_view_mode: String,
     pub working_agents: bool,
@@ -32,11 +32,8 @@ pub struct Preferences {
     // Providers
     pub mask_emails: bool,
     pub auto_update_clis: bool,
-    pub idle_agents: u32,
     pub claude_hooks: bool,
     pub binary_paths: HashMap<String, String>,
-    pub disabled_skill_paths: Vec<String>,
-    pub skill_source_paths: Vec<String>,
     pub default_provider: Option<String>,
     pub default_models: HashMap<String, String>,
     pub hidden_providers: Vec<String>,
@@ -52,8 +49,6 @@ pub struct Preferences {
     pub bots: bool,
     // Archive
     pub show_archived: bool,
-    // Keybindings: a changed shortcut, or `None` for a disabled one.
-    pub keybindings: HashMap<String, Option<String>>,
 }
 
 pub const UI_SCALE_PERCENTS: [u32; 11] = [
@@ -79,12 +74,19 @@ fn deserialize_ui_scale<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectNotificationCategories {
+    pub disabled: Vec<String>,
+    pub enabled_after: HashMap<String, u64>,
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             sounds: true,
             notifications: false,
-            project_notifications: serde_json::json!({}),
+            project_notifications: HashMap::new(),
             file_word_wrap: true,
             file_view_mode: "preview".into(),
             working_agents: true,
@@ -104,11 +106,8 @@ impl Default for Preferences {
             model_controls: "menu".into(),
             mask_emails: true,
             auto_update_clis: true,
-            idle_agents: 0,
             claude_hooks: true,
             binary_paths: HashMap::new(),
-            disabled_skill_paths: Vec::new(),
-            skill_source_paths: Vec::new(),
             default_provider: None,
             default_models: HashMap::new(),
             hidden_providers: Vec::new(),
@@ -119,7 +118,6 @@ impl Default for Preferences {
             provider_efforts: HashMap::new(),
             bots: true,
             show_archived: false,
-            keybindings: HashMap::new(),
         }
     }
 }

@@ -41,8 +41,8 @@ pub fn native_prompt(kind: Kind, text: &str) -> String {
     text.into()
 }
 
-/// OMP owns slash arguments, including @file-like text. Expanding a
-/// local skill or mention ahead of them would turn a command into normal text.
+/// OMP owns slash arguments, including @file-like text. Prepending mention
+/// context would turn a command into normal text.
 pub fn prepare_prompt(
     kind: Kind,
     text: &str,

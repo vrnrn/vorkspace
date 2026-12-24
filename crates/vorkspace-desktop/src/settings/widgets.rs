@@ -108,7 +108,7 @@ pub(super) fn empty_inline(
         )
 }
 
-/// Borderless, square icon actions used by SkillsPage and BotRow.
+/// Borderless, square icon actions.
 pub(super) fn icon_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

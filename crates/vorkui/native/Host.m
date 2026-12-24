@@ -94,12 +94,6 @@ bool vk_screen(VKRect *visible) {
     return true;
 }
 
-bool vk_light(void) {
-    NSString *name = [NSApp.effectiveAppearance
-        bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
-    return [name isEqualToString:NSAppearanceNameAqua];
-}
-
 static NSMenu *VKMenu(NSString *name, NSArray *entries) {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:name];
     for (NSDictionary *entry in entries) {

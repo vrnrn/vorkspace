@@ -29,7 +29,6 @@ pub(super) struct State {
     badge: usize,
     sounds_enabled: bool,
     sounds_enabled_at: u64,
-    mute_expiry: Option<(u64, vorkui::Task<()>)>,
 }
 
 impl State {
@@ -51,7 +50,6 @@ impl State {
             badge: 0,
             sounds_enabled: workspace.preferences.sounds,
             sounds_enabled_at: 0,
-            mute_expiry: None,
         }
     }
 }
@@ -401,7 +399,6 @@ impl Shell {
             }
         }
         self.publish_pending_inputs(&snapshots, cx);
-        self.schedule_mute_expiry(now, cx);
         let prefs = &self.workspace.preferences;
         self.notification_state.approvals.update(cx, |notices, cx| {
             notices.sync(
@@ -418,32 +415,6 @@ impl Shell {
                 },
                 cx,
             )
-        });
-    }
-
-    fn schedule_mute_expiry(&mut self, now: u64, cx: &mut Context<Self>) {
-        let expiry =
-            delivery::next_mute_expiry(&self.workspace.preferences.project_notifications, now);
-        if self
-            .notification_state
-            .mute_expiry
-            .as_ref()
-            .map(|(at, _)| *at)
-            == expiry
-        {
-            return;
-        }
-        self.notification_state.mute_expiry = expiry.map(|at| {
-            let task = cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(at - now))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.notification_state.mute_expiry = None;
-                    cx.notify();
-                });
-            });
-            (at, task)
         });
     }
 

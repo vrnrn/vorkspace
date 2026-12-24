@@ -69,7 +69,6 @@ unsafe extern "C" {
     fn vk_hide_others();
     fn vk_show_others();
     fn vk_screen(rect: *mut Rect) -> bool;
-    fn vk_light() -> bool;
     fn vk_url(text: *const c_char);
     fn vk_reveal(path: *const c_char);
     fn vk_menu(json: *const c_char);
@@ -162,9 +161,6 @@ pub(crate) fn show_others() {
         vk_show_others();
     }
 }
-pub(crate) fn light() -> bool {
-    unsafe { vk_light() }
-}
 pub(crate) fn open_url(s: &str) {
     if let Ok(text) = CString::new(s) {
         unsafe {
@@ -191,12 +187,13 @@ pub(crate) fn screen() -> Option<Screen> {
 fn menu_shortcut<'a>(keys: &'a Keymap, action: &dyn Action) -> (&'a str, u8) {
     // AppKit accepts a single key equivalent. Respect the last matching
     // shortcut, as we do when dispatching a key in the focused window.
-    let Some(binding) = keys.bindings().rfind(|binding| {
-        binding.keystrokes().len() == 1 && binding.action().name() == action.name()
-    }) else {
+    let Some(binding) = keys
+        .bindings()
+        .rfind(|binding| binding.action().name() == action.name())
+    else {
         return ("", 0);
     };
-    let stroke = &binding.keystrokes()[0];
+    let stroke = binding.keystroke();
     let name = match stroke.key.as_str() {
         "tab" => "\t",
         "enter" => "\r",

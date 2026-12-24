@@ -255,9 +255,6 @@ impl Shell {
                 });
             }
         }
-        if before.is_none_or(|old| old.idle_agents != prefs.idle_agents) {
-            self.keep_visible_idle_agents(cx);
-        }
         if before.is_none_or(|old| {
             old.transcript_layout != prefs.transcript_layout
                 || old.anchor_prompts != prefs.anchor_prompts

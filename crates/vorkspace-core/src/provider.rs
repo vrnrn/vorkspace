@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,21 +31,19 @@ mod lifecycle;
 mod limits;
 mod omp;
 mod output;
-mod parked;
-mod send;
-mod transport;
-pub fn configure_idle_agents(limit: usize, visible: std::collections::HashSet<i64>) {
-    parked::configure(limit, visible);
-}
 mod questions;
 mod runner;
+mod send;
+mod transport;
 pub use crate::cli::{resolve, resolve_auto};
 pub use crate::kind::Kind;
 pub(crate) use runner::catalog_for;
-pub use runner::{idle_agent_wait, run, run_session, run_with_controls, SessionStep};
+pub use runner::{run, run_session, run_with_controls, SessionStep};
 use runner::{run_operation, Operation};
 
 const TICK: Duration = Duration::from_millis(16);
+const CODEX_THREAD_RPC: u64 = 2;
+const CODEX_TURN_RPC: u64 = 3;
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -172,13 +170,11 @@ struct ApprovalDetails<'a> {
 /// State machine is deliberately testable without spawning a provider.
 struct Protocol {
     initialized: bool,
-    codex_thread_rpc: u64,
     prompted: bool,
     compact: bool,
     command_probe: bool,
     compact_confirmed: bool,
     active_turn: Option<String>,
-    previous_turn: Option<String>,
     interrupt_id: Option<String>,
     claude_prompt_sent: bool,
     claude_result_seen: bool,
@@ -218,13 +214,11 @@ impl Protocol {
         Self {
             request,
             initialized: false,
-            codex_thread_rpc: 2,
             prompted: false,
             compact: false,
             command_probe: false,
             compact_confirmed: false,
             active_turn: None,
-            previous_turn: None,
             interrupt_id: None,
             claude_prompt_sent: false,
             claude_result_seen: false,
@@ -310,7 +304,7 @@ impl Protocol {
         }
         let mut started_turn = None;
         if self.request.kind == Kind::Codex {
-            let start_reply = v["id"] == self.codex_thread_rpc + 1 && v.get("method").is_none();
+            let start_reply = v["id"] == CODEX_TURN_RPC && v.get("method").is_none();
             if v["method"] == "turn/started" || start_reply {
                 let turn = if start_reply {
                     &v["result"]["turn"]

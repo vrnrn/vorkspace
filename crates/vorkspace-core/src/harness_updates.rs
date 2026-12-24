@@ -488,18 +488,19 @@ mod tests {
 
     #[test]
     fn update_follows_the_selected_launcher_and_excludes_managed_copies() {
-        let home = std::env::temp_dir().join(crate::session::new_id());
+        let directory = tempfile::tempdir().unwrap();
+        // BinaryIdentity resolves symlinks, including the macOS /var prefix.
+        let home = directory.path().canonicalize().unwrap();
         let link = home.join(".local/bin/codex");
-        let actual = home.join(".codex/packages/standalone/releases/1.2.3/bin/codex");
+        let actual = codex_home(&home).join("packages/standalone/releases/1.2.3/bin/codex");
         let claude = home.join(".local/share/claude/versions/2.1.11");
         let bundle = home.join(".local/share/claude/versions/bundles/2.1.357@72a7498e.644d5962/claude.app/Contents/MacOS/claude");
         let managed = home.join("Library/Application Support/Tern/omp/versions/1.2.3");
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        for target in [&actual, &claude, &bundle, &managed] {
+        for target in [&claude, &bundle, &managed] {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, "").unwrap();
         }
-        std::os::unix::fs::symlink(&actual, &link).unwrap();
         assert_eq!(
             installer(Kind::Codex, &link, &actual, &home).unwrap(),
             Installer::Native
@@ -524,6 +525,5 @@ mod tests {
             installer(Kind::Claude, &launcher, &second.target, &home).unwrap(),
             Installer::Native
         );
-        std::fs::remove_dir_all(home).unwrap();
     }
 }

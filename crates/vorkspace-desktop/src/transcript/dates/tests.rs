@@ -97,7 +97,7 @@ fn bot_dates_survive_streaming_and_split_reactions_and_completion_runs() {
 }
 
 #[test]
-fn bot_renders_date_pills_and_removes_the_session_outline() {
+fn only_bot_chats_render_day_separators() {
     let cx = &mut vorkui::TestAppContext::new();
     vorkspace_ui::clock::use_test_clock(cx);
     let window = cx.update(|cx| {
@@ -151,7 +151,6 @@ fn bot_renders_date_pills_and_removes_the_session_outline() {
     });
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("prompt-outline").is_some());
     assert!(visual.debug_bounds("bot-day-separator").is_none());
     window
         .update(visual, |view, _, cx| {
@@ -160,6 +159,5 @@ fn bot_renders_date_pills_and_removes_the_session_outline() {
         })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds("prompt-outline").is_none());
     assert!(visual.debug_bounds("bot-day-separator").is_some());
 }

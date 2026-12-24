@@ -1,5 +1,5 @@
 //! One provider child and its three pipes. The turn owns input and receives
-//! complete frames. Parking transfers that entire lifetime to the idle pool.
+//! complete frames and reaps the process when the operation ends.
 use super::*;
 use std::{
     io::{self, PipeWriter},
@@ -16,7 +16,7 @@ pub(super) struct Wire {
     reader: Option<thread::JoinHandle<()>>,
     stderr_reader: Option<thread::JoinHandle<Vec<u8>>>,
     stop_targets: Option<Vec<(u32, String)>>,
-    pub(super) registration: process::Registration,
+    registration: process::Registration,
     _cli: Option<std::fs::File>,
 }
 impl Wire {

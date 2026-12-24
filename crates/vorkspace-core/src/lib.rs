@@ -30,7 +30,6 @@ pub mod visual;
 pub mod visual_bridge;
 
 pub mod composer;
-pub mod skills;
 
 pub mod search;
 

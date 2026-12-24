@@ -61,7 +61,7 @@ pub struct App {
     pub(crate) active: Option<AnyWindowHandle>,
     closed: Listeners<WindowClosed>,
     pub(crate) reopen: Option<Reopen>,
-    keys: Rc<RefCell<Keymap>>,
+    keys: Keymap,
     actions: HashMap<TypeId, ActionHandler>,
     pub(crate) menu: Vec<Box<dyn Action>>,
     pub(crate) intercept: Listeners<Interceptor>,
@@ -94,7 +94,7 @@ impl App {
                 active: None,
                 closed: Listeners::default(),
                 reopen: None,
-                keys: Rc::default(),
+                keys: Keymap::default(),
                 actions: HashMap::new(),
                 menu: vec![],
                 intercept: Listeners::default(),
@@ -288,13 +288,10 @@ impl App {
         self.intercept.add(Box::new(f))
     }
     pub fn bind_keys(&mut self, keys: impl IntoIterator<Item = KeyBinding>) {
-        self.keys.borrow_mut().0.extend(keys);
+        self.keys.0.extend(keys);
     }
-    pub fn key_bindings(&self) -> Rc<RefCell<Keymap>> {
-        self.keys.clone()
-    }
-    pub fn clear_key_bindings(&mut self) {
-        self.keys.borrow_mut().0.clear();
+    pub fn key_bindings(&self) -> &Keymap {
+        &self.keys
     }
     pub fn on_action<A: Action>(&mut self, f: impl Fn(&A, &mut App) + 'static) {
         self.actions.insert(
@@ -315,7 +312,7 @@ impl App {
     }
     pub fn set_menus(&mut self, menus: Vec<Menu>) {
         if !self.testing {
-            self.menu = platform::install_menu(menus, &self.keys.borrow());
+            self.menu = platform::install_menu(menus, &self.keys);
         }
     }
     pub fn activate(&mut self, ignore_others: bool) {

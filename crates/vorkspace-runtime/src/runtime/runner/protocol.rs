@@ -8,7 +8,6 @@ pub(super) struct Start {
     pub id: String,
     pub input: TurnInput,
     pub binary: Option<PathBuf>,
-    pub idle: Idle,
     turn_model: Option<TurnInfo>,
     disable_claude_hooks: bool,
     bot: Option<BotContext>,
@@ -19,12 +18,11 @@ pub(super) struct Start {
 }
 
 impl Start {
-    pub fn new(id: String, mut input: TurnInput, idle: Idle) -> Self {
+    pub fn new(id: String, mut input: TurnInput) -> Self {
         let settings = &mut input.settings;
         Self {
             id,
             binary: provider::resolve(provider::Kind::from_id(&input.summary.provider)),
-            idle,
             turn_model: settings.turn_model.take(),
             disable_claude_hooks: settings.disable_claude_hooks,
             bot: settings.bot.take(),
@@ -89,12 +87,6 @@ pub struct ActiveRun {
     pub access: AccessMode,
 }
 
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Idle {
-    pub limit: usize,
-    pub visible: std::collections::HashSet<i64>,
-}
-
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Start(Box<Start>),
@@ -107,7 +99,6 @@ pub(super) enum Request {
     },
     List,
     Agents,
-    Idle(Idle),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -180,12 +171,13 @@ mod tests {
                     ..Default::default()
                 },
             };
-            let start = Start::new("run-id".into(), input, Idle::default());
+            let start = Start::new("run-id".into(), input);
             let frame = wire::encode(&Request::Start(Box::new(start))).unwrap();
             let payload = std::str::from_utf8(&frame[4..]).unwrap();
             assert!(!payload.contains("gui-token"));
             assert!(!payload.contains("gui-prompt-id"));
             let value: Value = serde_json::from_str(payload).unwrap();
+            assert!(value["Start"].get("idle").is_none());
             assert_eq!(
                 value["Start"]["bot"],
                 json!({

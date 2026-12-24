@@ -147,7 +147,7 @@ fn opening_settled_history_builds_prose_and_preserves_scroll() {
         view.install_prepared_history(PreparedHistory::new(rows), cx);
         assert_eq!(view.source.len(), 400);
         assert_eq!(view.messages[0].start, 380);
-        view.jump_to_prompt(0, cx);
+        view.reveal_search(0, "Question", cx);
     });
     cx.run_until_parked();
     view.update(cx, |view, cx| {
@@ -161,7 +161,7 @@ fn opening_settled_history_builds_prose_and_preserves_scroll() {
             200
         );
         assert_eq!(view.rows[view.list.logical_scroll_top().item_ix].key.0, 0);
-        view.jump_to_prompt(40, cx);
+        view.reveal_search(40, "Question", cx);
         let saved = view.source_rows().to_vec();
         view.visible(false, cx);
         assert!(view.suspend_history(cx));

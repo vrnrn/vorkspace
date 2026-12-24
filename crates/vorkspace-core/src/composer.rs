@@ -1,5 +1,5 @@
 //! Composer tokens and turn preparation, independent of the UI.
-use crate::{files::ProjectFile, skills::DiscoveredSkill};
+use crate::files::ProjectFile;
 use std::{
     borrow::Cow,
     io::Read,
@@ -55,7 +55,7 @@ mod quote_tests {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
-    Skill,
+    Command,
     Mention,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,13 +78,13 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token> {
         .map_or(0, |(i, c)| i + c.len_utf8());
     let fragment = &text[start..cursor];
     let trigger = match fragment.chars().next()? {
-        '/' => Trigger::Skill,
+        '/' => Trigger::Command,
         '@' => Trigger::Mention,
         _ => return None,
     };
     let query = &fragment[1..];
     if query.contains(['@', '\n', '\r'])
-        || (trigger == Trigger::Skill && query.contains(['/', '.', '\\']))
+        || (trigger == Trigger::Command && query.contains(['/', '.', '\\']))
     {
         return None;
     }
@@ -216,27 +216,11 @@ pub fn decode_image_data(data: &str) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-/// Resolve only exact, boundary-delimited known skill invocations. The original
-/// draft remains the visible user message; these instructions travel on the wire.
+/// Add context for project-file mentions and explicit attachments.
 pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<String, String> {
     validate_attachments(attachments)?;
     let mut blocks = Vec::new();
     let mut context_bytes = 0;
-    if text.split_whitespace().any(|word| word.starts_with('/')) {
-        for skill in crate::skills::list_skills(cwd.to_owned(), None)? {
-            if invoked(text, &skill) {
-                let body = read_text(Path::new(&skill.path), 256 * 1024)?;
-                context_bytes += body.len();
-                if context_bytes > 512 * 1024 {
-                    return Err(
-                        "Selected skills and attachments exceed the 512 KB text context limit."
-                            .into(),
-                    );
-                }
-                blocks.push(format!("## /{}\nSkill location: {}\nFollow this skill's instructions; resolve its relative resources from its directory.\n\n{body}", skill.name, skill.path));
-            }
-        }
-    }
     // Mentions use full project-relative paths, including quoted paths with spaces.
     let mentions = mentions(text);
     if let Some(Ok(root)) = (!mentions.is_empty()).then(|| Path::new(cwd).canonicalize()) {
@@ -256,10 +240,7 @@ pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<
                 if !body.contains('\0') {
                     context_bytes += body.len();
                     if context_bytes > 512 * 1024 {
-                        return Err(
-                            "Selected skills and attachments exceed the 512 KB text context limit."
-                                .into(),
-                        );
+                        return Err("Attachments exceed the 512 KB text context limit.".into());
                     }
                     block.push_str(&format!("\n<attached_file>\n{body}\n</attached_file>"));
                 }
@@ -277,17 +258,6 @@ pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<
     } else {
         Ok(format!("{}\n\n---\n\n{text}", blocks.join("\n\n")))
     }
-}
-fn invoked(text: &str, skill: &DiscoveredSkill) -> bool {
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with('>'))
-        .any(|line| {
-            line.split_whitespace().any(|word| {
-                word.strip_prefix('/').is_some_and(|name| {
-                    name.trim_end_matches([',', '.', ';', '!', '?']) == skill.name
-                })
-            })
-        })
 }
 fn read_text(path: &Path, max: usize) -> Result<String, String> {
     let mut data = Vec::new();
@@ -424,21 +394,13 @@ mod tests {
         assert!(score("xyz", "src/composer.rs").is_none());
     }
     #[test]
-    fn skills_and_text_attachments_reach_the_prompt() {
+    fn text_attachments_reach_the_prompt() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        std::fs::create_dir_all(root.join(".agents/skills/native-test-skill")).unwrap();
-        std::fs::write(
-            root.join(".agents/skills/native-test-skill/SKILL.md"),
-            "---\nname: native-test-skill\n---\nInspect before edits.",
-        )
-        .unwrap();
         let file = root.join("context.txt");
         std::fs::write(&file, "useful context").unwrap();
-        let prompt =
-            prepare_prompt("/native-test-skill do it", root.to_str().unwrap(), &[file]).unwrap();
-        assert!(prompt.contains("Inspect before edits."));
+        let prompt = prepare_prompt("Read this file", root.to_str().unwrap(), &[file]).unwrap();
         assert!(prompt.contains("useful context"));
-        assert!(prompt.ends_with("/native-test-skill do it"));
+        assert!(prompt.ends_with("Read this file"));
     }
 }

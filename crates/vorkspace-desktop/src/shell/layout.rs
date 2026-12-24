@@ -276,10 +276,8 @@ impl Shell {
     }
 
     pub(crate) fn show_running_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.management_modal_focus(cx).is_none() {
-            self.resources
-                .update(cx, |resources, cx| resources.open(window, cx));
-        }
+        self.resources
+            .update(cx, |resources, cx| resources.open(window, cx));
     }
 
     pub(super) fn stop_resource_turn(&self, request: &StopSession, cx: &mut Context<Self>) {

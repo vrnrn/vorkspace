@@ -36,7 +36,6 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("settings-keybindings", None, (1390., 890.)),
     ("settings-providers", None, (1390., 890.)),
     ("settings-chat", None, (1390., 890.)),
-    ("settings-skills", None, (1390., 890.)),
     ("settings-bots", None, (1390., 890.)),
     ("settings-archive", None, (1390., 890.)),
     ("file", Some(0), (1390., 890.)),
@@ -347,7 +346,6 @@ fn fluid_capture() {
                 "settings-providers" => Section::Providers,
                 "settings-chat" => Section::Chat,
 
-                "settings-skills" => Section::Skills,
                 "settings-bots" => Section::Bots,
                 "settings-archive" => Section::Archive,
                 _ => Section::Appearance,
@@ -396,7 +394,9 @@ fn fluid_capture() {
                         cx.notify();
                     });
                 }
-                "project-notifications" => shell.open_project_settings(project.into(), window, cx),
+                "project-notifications" => {
+                    shell.open_settings(crate::settings::Section::General, window, cx)
+                }
                 "typed" => {
                     let view = shell.sessions[&sessions[0].id].clone();
                     view.update(cx, |view, cx| {

@@ -19,37 +19,18 @@ fn workspace_fallback<A: Action>(cx: &mut App) {
                     return;
                 };
                 let shell = shell.read(cx);
-                let modal = shell.management_modal_focus(cx);
-                if modal.is_some()
-                    && !matches!(
-                        action.name(),
-                        "application::Quit"
-                            | "application::Restart"
-                            | "image_lightbox::ZoomIn"
-                            | "image_lightbox::ZoomOut"
-                            | "image_lightbox::ResetZoom"
-                    )
-                {
-                    return;
-                }
                 // AppKit can deliver a menu action after deactivation. Keep
                 // the retained focus target used by ordinary key dispatch.
-                let focus = modal
-                    .clone()
-                    .or_else(|| {
-                        window
-                            .focused(cx)
-                            .filter(|focus| window.is_action_available_in(action.as_ref(), focus))
-                    })
+                let focus = window
+                    .focused(cx)
+                    .filter(|focus| window.is_action_available_in(action.as_ref(), focus))
                     .unwrap_or_else(|| shell.menu_focus());
                 if !window.is_action_available_in(action.as_ref(), &focus) {
                     return;
                 }
                 cx.activate(true);
                 window.activate_window();
-                if modal.is_none() {
-                    window.focus(&focus, cx);
-                }
+                window.focus(&focus, cx);
                 focus.dispatch_action(action.as_ref(), window, cx);
             });
         });

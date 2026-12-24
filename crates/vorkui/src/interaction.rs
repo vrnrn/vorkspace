@@ -174,7 +174,6 @@ pub(crate) struct Input {
     pub cursor: Option<CursorStyle>,
     pending_button: Option<(FocusHandle, String)>,
     pub down: Option<MouseDownEvent>,
-    chord: Vec<Keystroke>,
 }
 
 impl Window {
@@ -307,24 +306,9 @@ impl Window {
             .rev()
             .filter_map(|&i| self.frame.regions[i].rules.context.clone())
             .collect();
-        let chord = &mut self.input.chord;
-        let keys = if chord.is_empty() {
-            std::slice::from_ref(key)
-        } else {
-            chord.push(key.clone());
-            chord.as_slice()
-        };
-        let (actions, pending) =
-            cx.key_bindings()
-                .borrow()
-                .actions_for_input(keys, &contexts, |_| true);
-        if pending {
-            if chord.is_empty() {
-                chord.push(key.clone());
-            }
-            return true;
-        }
-        chord.clear();
+        let actions = cx
+            .key_bindings()
+            .actions_for_input(key, &contexts, |_| true);
         let focus = self.input.focus.clone();
         for action in actions {
             if self.action_in(action.as_ref(), focus.as_ref(), cx) {

@@ -30,6 +30,8 @@ Settings uses Providers as the layout reference. The navigation groups are **App
 
 `settings/widgets.rs` owns the card, group, row and selector styles: 12 px card corners, 16 px horizontal and 14 px vertical row padding, 13 px labels, 12 px supporting text, and 32 px between groups. Content is centered at up to 1024 px wide. Labels sit left of controls. Rows stack in narrow panes while simple switches remain beside their labels.
 
+**Shortcuts** filters the built-in keyboard reference by command, group or key. **General → Project notifications** controls categories within a project. Reenabling a category applies to new requests.
+
 Appearance settings adjust sidebar opacity, blur and main pane glass. One wallpaper applies to regular and Bot chats. The preview and chat panes share prepared images for the current wallpaper. Changing opacity, scope or pane size reuses the same image. Replacing or clearing it releases the cached effects.
 
 ## Layout and continuity

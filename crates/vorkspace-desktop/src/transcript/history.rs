@@ -3,11 +3,6 @@ use super::*;
 
 const PAGE_TURNS: usize = 10;
 
-pub(super) enum Jump {
-    Prompt,
-    Search(String),
-}
-
 pub(super) struct StorageHistory {
     store: vorkspace_core::store::Database,
     session: i64,
@@ -338,7 +333,7 @@ impl TranscriptView {
         self.list.pause_following_tail();
         let previous = self.history_start;
         let before = self
-            .history_jump
+            .pending_search
             .as_ref()
             .map_or(previous, |(row, _)| row.saturating_add(1).min(previous));
         let start = page_start(&self.source, before);
@@ -359,10 +354,8 @@ impl TranscriptView {
                 this.history_start = start;
                 this.prepared_parsers.extend(parsers);
                 this.rebuild(start, cx);
-                match this.history_jump.take() {
-                    Some((row, Jump::Search(query))) => this.reveal_search(row, &query, cx),
-                    Some((row, Jump::Prompt)) => this.jump_to_prompt(row, cx),
-                    None => {}
+                if let Some((row, query)) = this.pending_search.take() {
+                    this.reveal_search(row, &query, cx);
                 }
             });
         })
@@ -495,7 +488,7 @@ impl TranscriptView {
         self.history_position = None;
         self.history_loading = false;
         self.history_requested = false;
-        self.history_jump = None;
+        self.pending_search = None;
         self.prepared_parsers.clear();
         self.bot_groups.get_mut().clear();
         self.active_provider_turn_id = None;
@@ -517,7 +510,6 @@ impl TranscriptView {
         self.hovered_turn = None;
         self.hovered_prompt = None;
         self.hovered_prompt_actions = None;
-        self.outline = Default::default();
         self.reflow = Default::default();
         self.follow = Default::default();
         self.reset_source_cache();
@@ -570,7 +562,7 @@ impl TranscriptView {
         self.history_start = 0;
         self.history_loading = false;
         self.history_requested = false;
-        self.history_jump = None;
+        self.pending_search = None;
         self.prepared_parsers = HashMap::new();
         self.bot_groups = Default::default();
         self.attachment_images = HashMap::new();
@@ -587,7 +579,6 @@ impl TranscriptView {
         self.hovered_prompt = None;
         self.hovered_prompt_actions = None;
         self.action_anchors = HashMap::new();
-        self.outline = Default::default();
         self.reflow = Default::default();
         self.follow = Default::default();
         self.reset_source_cache();

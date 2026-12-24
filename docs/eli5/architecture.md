@@ -10,12 +10,12 @@ The message box saves text and attachments as you type. Send offers that draft t
 
 You can switch tabs while work continues. A separate local process can keep an accepted turn running after you quit. Reopen Vorkspace to return to it or read the saved result. If delivery is uncertain, the app asks you to check before sending the message again.
 
-Vorkspace saves the conversations you have in the app. Your provider keeps the sign-in and conversation context that let it resume. Bots can send messages through each other’s chats. The app starts scheduled Habits while it is open and saves reports in the Bot’s chat. [Where your work lives](data-storage.md) · [Bot access](agent-access.md)
+Vorkspace saves the conversations you have in the app. Your provider keeps the sign-in and conversation context that let it resume. A finished turn can release its program and still pick up the conversation on the next Send. Bots can send messages through each other’s chats. The app starts scheduled Habits while it is open and saves reports in the Bot’s chat. [Where your work lives](data-storage.md) · [Bot access](agent-access.md)
 
 ## Reading and navigating
 
-Chats load recent messages first and fetch older ones as you scroll, search or use the prompt outline. Explorer follows changes in expanded folders while you are using it. Files open for reading and previewing.
+Chats load recent messages first and fetch older ones as you scroll or open a search result. Explorer follows changes in expanded folders while you are using it. Files open for reading and previewing.
 
-Use Tab to reach common controls such as tabs and Send. VoiceOver can read the conversation and activate links. It can also announce when a turn finishes or needs your input. Vorkspace follows the Mac’s Reduce Motion setting.
+Find built-in keyboard shortcuts in **Settings → Shortcuts**. Use Tab to reach common controls such as tabs and Send. VoiceOver can read the conversation and activate links. It can also announce when a turn finishes or needs your input. Vorkspace follows the Mac’s Reduce Motion setting.
 
 [Technical guide](../architecture.md)

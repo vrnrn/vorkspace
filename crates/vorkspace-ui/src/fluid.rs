@@ -226,41 +226,6 @@ pub fn badge(label: impl Into<vorkui::SharedString>, tone: vorkui::Hsla) -> vork
         .child(label.into())
 }
 
-/// Where a step of a longer job stands, for `step_mark`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    Done,
-    Active,
-    Waiting,
-    Skipped,
-}
-
-/// A step's mark, as `Steps`: an 8pt square, solid when done,
-/// outlined with printed dots while active, an empty outline while waiting,
-/// and a dash when skipped. Centered in a `slot`-point square so it lines up
-/// with icons of that size.
-pub fn step_mark(step: Step, color: vorkui::Hsla, slot: f32) -> vorkui::Div {
-    use vorkui::{ParentElement, Styled, px};
-    let mark = vorkui::div().flex_none();
-    let mark = match step {
-        Step::Done => mark.size(px(8.)).bg(color),
-        Step::Active => mark
-            .size(px(8.))
-            .border_1()
-            .border_color(color)
-            .bg(vorkui::dither(color, 0.25, 1.)),
-        Step::Waiting => mark.size(px(8.)).border_1().border_color(color),
-        Step::Skipped => mark.w(px(8.)).h(px(1.5)).bg(color),
-    };
-    vorkui::div()
-        .flex_none()
-        .size(px(slot))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(mark)
-}
-
 /// Whether a table cell reads as a number (`42`, `-3.5`, `1,204`, `85%`,
 /// `$12`), so it can be set in Obel Mono with tabular digits, as
 /// tables set their numeric columns.
@@ -288,33 +253,6 @@ pub fn thumb(color: vorkui::Hsla) -> vorkui::Div {
         .h(px(THUMB_HEIGHT))
         .rounded(px(3.))
         .bg(color)
-}
-
-/// A compact slider's rail, track, fill and thumb, for a `relative` row
-/// 14pt tall that centres its children: the dotted track, solid ink up to
-/// `fraction`, and the upright thumb, kept inside the rail at both ends.
-pub fn slider_parts(fraction: f32) -> [vorkui::Div; 3] {
-    use vorkui::{Styled, px, relative};
-    let fraction = fraction.clamp(0., 1.);
-    [
-        vorkui::div()
-            .w_full()
-            .h(px(4.))
-            .rounded_full()
-            .bg(track(0.15)),
-        vorkui::div()
-            .absolute()
-            .left_0()
-            .top(px(5.))
-            .h(px(4.))
-            .w(relative(fraction))
-            .rounded_full()
-            .bg(content(0.85)),
-        thumb(content(1.))
-            .top(px(-1.))
-            .left(relative(fraction))
-            .ml(px(-THUMB_WIDTH * fraction)),
-    ]
 }
 
 pub(crate) const THUMB_WIDTH: f32 = 8.;

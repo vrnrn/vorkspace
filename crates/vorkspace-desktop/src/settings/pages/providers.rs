@@ -39,24 +39,6 @@ impl SettingsView {
                     |this, on, cx| this.update(cx, |p| p.auto_update_clis = on),
                 )],
             ),
-            self.row(
-                Some("idle-agents"),
-                false,
-                "Keep Codex ready",
-                Some("Keep up to this many idle Codex chats in memory for three minutes. Bot processes close after each turn.".into()),
-                vec![self.segmented(
-                    "idle-agents",
-                    "Keep Codex ready",
-                    &p.idle_agents.to_string(),
-                    &[("0", "None"), ("1", "1"), ("2", "2"), ("3", "3"), ("5", "5")],
-                    cx,
-                    |this, value, cx| {
-                        if let Ok(value) = value.parse() {
-                            this.update(cx, |p| p.idle_agents = value)
-                        }
-                    },
-                )],
-            ),
             self.switch_row(
                 Some("claude-hooks"),
                 false,

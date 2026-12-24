@@ -14,15 +14,15 @@ Send offers the current draft to the runtime. Each conversation has one autosave
 
 The desktop starts an on-demand local runner for the selected database. The runner admits one active turn per conversation, owns provider processes and pipes, and commits their output and delivery status. The desktop observes that work and can reconnect on launch. The runner records dispatch before provider input. A connection loss can leave delivery unconfirmed, so repeating that message requires an explicit decision. [Data storage](data-storage.md)
 
-Codex, Claude Code and omp own their credentials, conversation context and continuation. Vorkspace stores the session reference and the display transcript. Matching ordinary Codex chats can reuse a healthy process when the idle setting is enabled. The transport bounds its encoded output and can wake its readers when a detached tool holds a pipe open. [Providers](providers.md)
+Codex, Claude Code and omp own their credentials, conversation context and continuation. Vorkspace stores the session reference and the display transcript. Each new turn runs in a fresh provider process. A follow-up can resume the CLI’s existing conversation. The transport bounds its encoded output and can wake its readers when a detached tool holds a pipe open. [Providers](providers.md)
 
 Operator checks the calling Bot, active turn and current access before performing app actions. A direct Bot message enters the recipient’s ordinary or live-input send path and returns its delivery result to the sender. The app schedules Habits while open. Each occurrence has a separate provider conversation, and its durable receipt supports recovery of the outcome and report. [Agent access](agent-access.md)
 
 ## History and files
 
-SQLite stores ordered transcript blocks and uses revisions to protect committed history. A conversation prepares its recent turns first and loads earlier rows when scrolling, following a search result or navigating the prompt outline. Incoming changes can be combined within a frame. Status-only updates can leave transcript layout alone.
+SQLite stores ordered transcript blocks and uses revisions to protect committed history. A conversation prepares its recent turns first and loads earlier rows when scrolling or following a search result. Incoming changes can be combined within a frame. Status-only updates can leave transcript layout alone.
 
-Explorer watches its visible, expanded directories. Quick Open and project search use bounded, cancellable walks. File panes support source and rendered previews. Local HTML runs in an isolated WebKit view with a limited resource policy. [File viewer](file-viewer.md)
+Explorer watches its visible, expanded directories. Quick Open and Search use bounded, cancellable walks. Explorer opens the shared Search pane for file contents. Search builds only the visible result rows and nearby scroll margin. File panes support source and rendered previews. Local HTML runs in an isolated WebKit view with a limited resource policy. [File viewer](file-viewer.md)
 
 ## Rendering and accessibility
 

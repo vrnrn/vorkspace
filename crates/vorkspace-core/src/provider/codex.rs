@@ -14,22 +14,14 @@ impl Protocol {
             )?;
             return Ok(Some(Vec::new().into()));
         }
-        // A reused process can still emit the previous request's RPC reply.
-        // Provider-initiated requests have their own ID space and carry a method.
+        // Ignore duplicate replies. Provider-initiated requests can reuse IDs
+        // from our requests and carry a method.
         if v.get("method").is_none()
             && v["id"].as_u64().is_some_and(|id| {
                 (id == 1 && self.initialized)
-                    || (id > 1 && id < self.codex_thread_rpc)
-                    || (id == self.codex_thread_rpc
-                        && (self.prompted || self.opening_prompt.is_some()))
+                    || (id == CODEX_THREAD_RPC && (self.prompted || self.opening_prompt.is_some()))
             })
         {
-            return Ok(Some(Vec::new().into()));
-        }
-        let turn = v["params"]["turnId"]
-            .as_str()
-            .or_else(|| v["params"]["turn"]["id"].as_str());
-        if turn.is_some() && turn == self.previous_turn.as_deref() {
             return Ok(Some(Vec::new().into()));
         }
         if let Some(id) = v["id"].as_str() {
@@ -51,7 +43,6 @@ impl Protocol {
                 return Ok(Some(Vec::new().into()));
             }
         }
-        let method = v["method"].as_str().unwrap_or("");
         let params = &v["params"];
         let thread = params["threadId"]
             .as_str()
@@ -66,18 +57,10 @@ impl Protocol {
         {
             return Ok(Some(Vec::new().into()));
         }
-        if self.previous_turn.is_some()
-            && self.active_turn.is_none()
-            && method != "turn/started"
-            && (method.starts_with("item/") || method.starts_with("turn/") || method == "error")
-        {
-            return Ok(Some(Vec::new().into()));
-        }
-
         Ok(None)
     }
 
-    pub(super) fn codex_open_thread(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+    fn codex_open_thread(&mut self, stdin: &mut impl Write) -> Result<(), String> {
         let (policy, sandbox, sandbox_policy, reviewer) = self.codex_access();
         let mut params = json!({"cwd":self.request.cwd,"approvalPolicy":policy,"sandbox":sandbox,"sandboxPolicy":sandbox_policy,"approvalsReviewer":reviewer,
                             "developerInstructions":format!("You are the coding agent in vorkspace. Use the available tools to inspect and work in the supplied cwd. Inspect available files and command output yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
@@ -104,7 +87,7 @@ impl Protocol {
         };
         write_json(
             stdin,
-            json!({"id":self.codex_thread_rpc,"method":method,"params":params}),
+            json!({"id":CODEX_THREAD_RPC,"method":method,"params":params}),
         )
     }
 
@@ -125,7 +108,7 @@ impl Protocol {
                 }
                 self.codex_open_thread(stdin)?;
             }
-            Some(id) if id == self.codex_thread_rpc && v.get("result").is_some() => {
+            Some(CODEX_THREAD_RPC) if v.get("result").is_some() => {
                 return self.codex_start_turn(v, events, stdin);
             }
             _ => {}
@@ -157,7 +140,7 @@ impl Protocol {
         }
         if self.compact {
             self.opening_prompt = Some(
-                json!({"id":self.codex_thread_rpc+1,"method":"thread/compact/start","params":{"threadId":id}}),
+                json!({"id":CODEX_TURN_RPC,"method":"thread/compact/start","params":{"threadId":id}}),
             );
             return Ok(events.into());
         }
@@ -195,7 +178,7 @@ impl Protocol {
             params["model"] = model.clone().into();
         }
         self.opening_prompt =
-            Some(json!({"id":self.codex_thread_rpc+1,"method":"turn/start","params":params}));
+            Some(json!({"id":CODEX_TURN_RPC,"method":"turn/start","params":params}));
 
         self.codex_message(v, events, stdin)
     }

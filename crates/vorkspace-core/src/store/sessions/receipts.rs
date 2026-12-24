@@ -61,6 +61,7 @@ fn complete(saved: &mut TurnInfo, info: &TurnInfo) {
 }
 
 impl Store {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn turn_receipts(&self, id: i64) -> Result<HashMap<usize, TurnInfo>, String> {
         let mut query = sql(self.conn.prepare(
             "SELECT turn_key,json_extract(block_json,'$.turn') FROM session_blocks

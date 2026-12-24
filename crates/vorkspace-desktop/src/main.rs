@@ -188,10 +188,9 @@ fn main() {
         file_tools::file_viewer::bind(cx);
         popover::bind(cx);
         file_tools::explorer::bind(cx);
-        let modifier = "cmd";
         cx.bind_keys([
-            KeyBinding::new(&format!("{modifier}-q"), Quit, None),
-            KeyBinding::new(&format!("{modifier}-alt-r"), Restart, None),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-alt-r", Restart, None),
         ]);
         shell::bind_keys(cx);
         cx.on_window_closed(|cx, _| {

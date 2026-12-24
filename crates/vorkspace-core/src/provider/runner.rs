@@ -83,11 +83,6 @@ pub fn run_with_controls(
     run_operation(request, cancel, controls, Operation::Turn, emit).map(|_| ())
 }
 
-/// The helper only needs to remain resident while an actual warm child can be reused.
-pub fn idle_agent_wait() -> Option<Duration> {
-    parked::remaining()
-}
-
 pub(crate) fn catalog_for(kind: Kind) -> Result<Value, String> {
     let binary = resolve(kind).ok_or_else(|| {
         format!(
@@ -177,9 +172,7 @@ pub(super) fn drive(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
-    // A cold compaction changes the native context behind the parked process.
     if compact {
-        parked::discard_session(&request);
         for key in crate::shell_env::OPERATOR_ENV {
             request.settings.environment.remove(key);
         }
@@ -200,22 +193,8 @@ pub(super) fn drive(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
-    // Codex verifies the resumed thread and fences replies from the previous
-    // turn. Bot operator grants and arbitrary launch environments are per turn.
-    let consider_warm = parked::enabled() && !probe && !compact && !command_probe;
-    let warm_binary = if consider_warm
-        && request.kind == Kind::Codex
-        && request.settings.bot.is_none()
-        && crate::visual_bridge::reusable_environment(&request.settings.environment)
-    {
-        parked::BinaryStamp::read(&request.binary)
-    } else {
-        None
-    };
-    if consider_warm && warm_binary.is_none() {
-        parked::discard_session(&request);
-    }
-    let (mut wire, mut protocol, warm) = acquire_process(request, &mut command, warm_binary)?;
+    let mut wire = transport::Wire::spawn(&mut command, &request)?;
+    let mut protocol = Protocol::new(request);
     let mut pending = Batch::default();
     if let Some(id) = claude_new_session {
         protocol.request.provider_id = Some(id.clone());
@@ -234,55 +213,13 @@ pub(super) fn drive(
         claude_resume_id: claude_resume_id.as_deref(),
     };
     let result = operation
-        .startup(&mut protocol, warm)
+        .startup(&mut protocol)
         .and_then(|()| operation.run(&mut protocol));
     let result = operation.finish(&mut protocol, result);
     if result.is_ok() && protocol.request.kind == Kind::Omp && !probe && !command_probe {
         wire.finish_omp()?;
     }
-    // A cancelled or unacknowledged turn must not leak a late frame into
-    // the next request. Drop the wire here while this worker still owns it.
-    if let Some(binary) = warm_binary.filter(|_| {
-        result.is_ok()
-            && !cancel.load(Ordering::Acquire)
-            && !wire.stdin.broken()
-            && protocol.pending_input.is_none()
-            && protocol.active_turn.is_some()
-            && protocol.approvals.is_empty()
-            && protocol.questions.is_empty()
-            && protocol.async_answers.is_empty()
-            && protocol
-                .tools
-                .values()
-                .all(|tool| tool.state != ToolState::Running)
-    }) {
-        wire.stdin.cancel = None;
-        parked::put(wire, protocol, binary);
-    }
     result
-}
-
-fn acquire_process(
-    request: Request,
-    command: &mut Command,
-    warm_binary: Option<parked::BinaryStamp>,
-) -> Result<(transport::Wire, Protocol, bool), String> {
-    let cached = warm_binary.and_then(|binary| parked::take(&request, binary));
-    Ok(if let Some(cached) = cached {
-        let mut protocol = Protocol::new(request);
-        cached.continuation.restore(&mut protocol);
-        (cached.wire, protocol, true)
-    } else {
-        if warm_binary.is_some() {
-            // A new process supersedes older warm configurations for this binding.
-            parked::discard_session(&request);
-        }
-        (
-            transport::Wire::spawn(command, &request)?,
-            Protocol::new(request),
-            false,
-        )
-    })
 }
 
 fn provider_command(
@@ -446,7 +383,7 @@ impl Protocol {
                 !self.prompted
                     && self.request.provider_id.as_ref().is_some_and(|id| {
                         value.get("method").is_none()
-                            && value["id"] == self.codex_thread_rpc
+                            && value["id"] == CODEX_THREAD_RPC
                             && value["error"]["code"] == -32600
                             && value["error"]["message"]
                                 == format!("no rollout found for thread id {id}")
@@ -473,11 +410,8 @@ impl Protocol {
             })
     }
 
-    fn startup(&mut self, mut stdin: &mut impl Write, warm: bool) -> Result<(), String> {
-        if warm {
-            self.initialized = true;
-            self.codex_open_thread(&mut stdin)?;
-        } else if self.request.kind == Kind::Omp {
+    fn startup(&mut self, mut stdin: &mut impl Write) -> Result<(), String> {
+        if self.request.kind == Kind::Omp {
             self.omp_start(&mut stdin)?;
         } else if self.request.kind == Kind::Codex {
             write_json(
@@ -505,9 +439,9 @@ struct RunningOperation<'a, F> {
 }
 
 impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
-    fn startup(&mut self, protocol: &mut Protocol, warm: bool) -> Result<(), String> {
+    fn startup(&mut self, protocol: &mut Protocol) -> Result<(), String> {
         protocol
-            .startup(&mut self.wire.stdin, warm)
+            .startup(&mut self.wire.stdin)
             .or_else(|error| self.resume_write_failed(protocol, error, false))
     }
 
@@ -535,7 +469,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
             }
             protocol.prompted = true;
             (self.emit)(SessionStep::Written)?;
-            // The wire now owns the message. Warm providers never need its body.
+            // Release the opening prompt once it has been written.
             protocol.request.prompt = String::new();
         }
         Ok(())
@@ -874,8 +808,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
             let terminal = matches!(
                 value["method"].as_str(),
                 Some("turn/completed" | "turn/aborted")
-            ) && (turn_id.is_some() && turn_id == protocol.active_turn.as_deref()
-                || turn_id.is_none() && protocol.previous_turn.is_none());
+            ) && (turn_id.is_none() || turn_id == protocol.active_turn.as_deref());
             let codex_ack = protocol.request.kind == Kind::Codex
                 && (reply_id.is_some() && reply_id == protocol.interrupt_id.as_deref() || terminal);
             let claude_end = protocol.request.kind == Kind::Claude && value["type"] == "result";
@@ -897,7 +830,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
             && !protocol.ready()
             && match protocol.request.kind {
                 Kind::Codex => {
-                    value["id"] == protocol.codex_thread_rpc + 1
+                    value["id"] == CODEX_TURN_RPC
                         && value.get("method").is_none()
                         && !value["error"].is_null()
                 }
@@ -1058,7 +991,7 @@ mod tests {
                     protocol.claude_prompt().unwrap();
                     operation.send_prompt(&mut protocol)
                 } else {
-                    operation.startup(&mut protocol, false)
+                    operation.startup(&mut protocol)
                 }
                 .unwrap_err();
                 let mut expected = Vec::new();

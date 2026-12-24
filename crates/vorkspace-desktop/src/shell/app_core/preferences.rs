@@ -54,9 +54,6 @@ impl AppCore {
             crate::chat_background::forget(path, cx);
         }
         cx.set_global(prefs.clone());
-        if changed(|a, b| a.keybindings != b.keybindings) {
-            crate::settings::apply_keybindings(prefs, cx);
-        }
         if changed(|a, b| a.file_word_wrap != b.file_word_wrap) {
             crate::menu_bar::refresh(prefs, cx);
         }

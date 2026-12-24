@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use serde_json::Value;
+use vorkspace_ui::preferences::ProjectNotificationCategories;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Permission {
@@ -16,7 +16,7 @@ pub enum Permission {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProjectRule {
     pub enabled: bool,
-    /// Last suppressed millisecond. A scheduled mute expires at its deadline.
+    /// Last suppressed millisecond when a category was reenabled.
     pub after: u64,
 }
 
@@ -30,41 +30,22 @@ impl Default for ProjectRule {
 }
 
 impl ProjectRule {
-    /// Read the saved preference schema exactly, including indefinite null mutes.
-    /// Invalid fields are ignored.
-    pub fn from_preferences(preferences: &Value, project: &str, category: &str) -> Self {
-        let preference = &preferences[project];
-        let disabled = preference["disabled"]
-            .as_array()
-            .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(category)));
+    pub fn from_preferences(
+        preference: Option<&ProjectNotificationCategories>,
+        category: &str,
+    ) -> Self {
+        let Some(preference) = preference else {
+            return Self::default();
+        };
         Self {
-            enabled: preference.get("mutedUntil") != Some(&Value::Null) && !disabled,
-            after: timestamp(&preference["resumedAt"])
-                .max(timestamp(&preference["mutedUntil"]).saturating_sub(1))
-                .max(timestamp(&preference["enabledAfter"][category])),
+            enabled: !preference.disabled.iter().any(|id| id == category),
+            after: preference.enabled_after.get(category).copied().unwrap_or(0),
         }
     }
 
     pub fn allows(self, occurred_at: u64, now: u64) -> bool {
         self.enabled && now > self.after && occurred_at > self.after
     }
-}
-
-fn timestamp(value: &Value) -> u64 {
-    value
-        .as_f64()
-        .filter(|number| number.is_finite() && *number >= 0.0)
-        .map(|number| number.min(u64::MAX as f64) as u64)
-        .unwrap_or(0)
-}
-
-pub(crate) fn next_mute_expiry(preferences: &Value, now: u64) -> Option<u64> {
-    preferences
-        .as_object()?
-        .values()
-        .map(|rule| timestamp(&rule["mutedUntil"]))
-        .filter(|&deadline| deadline > now)
-        .min()
 }
 
 pub fn should_notify(
@@ -125,7 +106,7 @@ pub fn clip_body(text: &str) -> String {
 }
 
 /// Count sessions that need input, never individual requests. The badge is
-/// independent of notification opt-in, project muting, and visible sessions.
+/// independent of notification preferences and visible sessions.
 pub fn dock_badge_count(sessions: impl IntoIterator<Item = (i64, bool)>) -> usize {
     sessions
         .into_iter()

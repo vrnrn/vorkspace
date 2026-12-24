@@ -20,21 +20,6 @@ pub enum WindowBackgroundAppearance {
     Transparent,
     Blurred,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WindowAppearance {
-    Light,
-    #[default]
-    Dark,
-}
-impl App {
-    pub fn window_appearance(&self) -> WindowAppearance {
-        if !self.is_test() && platform::light() {
-            WindowAppearance::Light
-        } else {
-            WindowAppearance::Dark
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WindowBounds {
     Windowed(Bounds<Pixels>),
