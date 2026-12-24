@@ -63,32 +63,10 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn fixture() -> (Fixture, Store) {
-        let path = std::env::temp_dir().join(format!(
-            "vorkspace-visual-discovery-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        let store = Store::open_vorkspace(&path.join("sessions.db")).unwrap();
-        (Fixture(path), store)
-    }
 
     #[test]
     fn existing_fallback_contexts_get_discovery_and_only_success_suppresses_retries() {
-        let (_fixture, store) = fixture();
+        let store = Store::test(Path::new(":memory:")).unwrap();
         let executable = Path::new("/Applications/vorkspace.app/Contents/MacOS/vorkspace-desktop");
         let kind = Kind::Omp;
         let discovery = Discovery::prepare(&store, 7, kind, Some("existing"), executable)
@@ -112,7 +90,7 @@ mod tests {
 
     #[test]
     fn new_contexts_executables_and_versions_receive_discovery() {
-        let (_fixture, store) = fixture();
+        let store = Store::test(Path::new(":memory:")).unwrap();
         let executable = Path::new("/old/vorkspace-desktop");
         let kind = Kind::Omp;
         let discovery = Discovery::prepare(&store, 8, kind, Some("old-context"), executable)
@@ -160,7 +138,7 @@ mod tests {
 
     #[test]
     fn actual_mcp_paths_never_receive_a_cli_hint() {
-        let (_fixture, store) = fixture();
+        let store = Store::test(Path::new(":memory:")).unwrap();
         let executable = Path::new("/app/vorkspace-desktop");
         for kind in [Kind::Codex, Kind::Claude] {
             for provider_id in [None, Some("existing")] {

@@ -1,13 +1,11 @@
-use super::*;
-use std::{path::PathBuf, sync::Mutex};
-use vorkspace_core::store::Store;
-use vorkui::{TestAppContext, WindowHandle};
+use super::{receive_tests::loaded_conversation, *};
+use std::path::PathBuf;
+use vorkui::TestAppContext;
 
 #[test]
 fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
-    cx.run_until_parked();
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             let (controls, rx) = std::sync::mpsc::channel();
@@ -46,8 +44,8 @@ fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
 
 #[test]
 fn unknown_provider_keeps_the_draft_and_refuses_to_start() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
     let provider = "invalid";
     window
         .update(cx, |view, _, cx| {
@@ -85,10 +83,9 @@ fn unknown_provider_keeps_the_draft_and_refuses_to_start() {
 
 #[test]
 fn dropped_sender_releases_the_current_ui_without_replay() {
-    let cx = &mut vorkui::TestAppContext::new();
+    let cx = &mut TestAppContext::new();
     for stop_before_close in [false, true] {
-        let window = conversation(cx);
-        cx.run_until_parked();
+        let window = loaded_conversation(cx);
         let (tx, rx) = async_channel::bounded(1);
         let (generation, owner, attempt, rows) = window
             .update(cx, |view, _, cx| {
@@ -210,8 +207,7 @@ fn losing_the_final_update_reconciles_the_offered_draft_without_erasing_new_text
         (true, "uncertain", "", ""),
     ] {
         let cx = &mut TestAppContext::new();
-        let window = conversation(cx);
-        cx.run_until_parked();
+        let window = loaded_conversation(cx);
         window
             .update(cx, |view, _, cx| {
                 view.begin_turn(cx);
@@ -264,8 +260,7 @@ fn losing_the_final_update_reconciles_the_offered_draft_without_erasing_new_text
 fn a_lost_final_update_clears_the_missing_thread_before_another_send() {
     use vorkspace_core::store::{ProviderSource, SubmissionInput};
     let cx = &mut TestAppContext::new();
-    let window = conversation(cx);
-    cx.run_until_parked();
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             view.begin_turn(cx);
@@ -328,9 +323,8 @@ fn a_lost_final_update_clears_the_missing_thread_before_another_send() {
 
 #[test]
 fn an_old_dropped_sender_cannot_release_a_successor_turn() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
-    cx.run_until_parked();
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
     let (tx, rx) = async_channel::bounded(1);
     let (generation, epoch, cancel) = window
         .update(cx, |view, _, cx| {
@@ -372,34 +366,15 @@ fn an_old_dropped_sender_cannot_release_a_successor_turn() {
         .unwrap();
 }
 
-fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
-    let store = Store::test(Path::new(":memory:")).unwrap();
-    let summary = store
-        .create("codex", "/missing/optimistic-send-project")
-        .unwrap();
-    cx.update(|cx| {
-        input::bind(cx);
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|cx| {
-                let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
-                view.loaded = true;
-                view
-            })
-        })
-        .unwrap()
-    })
-}
-
 #[test]
 fn failed_launch_keeps_the_draft_and_attachments_out_of_sent_history() {
-    let cx = &mut vorkui::TestAppContext::new();
+    let cx = &mut TestAppContext::new();
     for text in [
         "First message".to_owned(),
         "🙂 café\n".repeat(400),
         String::new(),
     ] {
-        let window = conversation(cx);
-        cx.run_until_parked();
+        let window = loaded_conversation(cx);
         let attachment = PathBuf::from("/missing/optimistic-attachment.png");
         window
             .update(cx, |view, _, cx| {
@@ -445,9 +420,8 @@ fn failed_launch_keeps_the_draft_and_attachments_out_of_sent_history() {
 
 #[test]
 fn edits_during_setup_do_not_auto_send_when_the_first_prompt_fails() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
-    cx.run_until_parked();
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             view.settings.plan = true;
@@ -499,9 +473,8 @@ fn edits_during_setup_do_not_auto_send_when_the_first_prompt_fails() {
 
 #[test]
 fn stop_before_dispatch_preserves_the_draft_without_admitting_a_turn() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
-    cx.run_until_parked();
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             view.input.update(cx, |input, cx| {

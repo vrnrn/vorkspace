@@ -2,26 +2,27 @@
 use super::*;
 use futures::future::{Either, select};
 use std::pin::pin;
-use std::{cell::Cell, rc::Rc};
 use vorkspace_macos::events::FileWatch;
 
 pub(super) struct Watch {
-    pub(super) wake: async_channel::Sender<()>,
-    check_assets: Rc<Cell<bool>>,
+    refresh: async_channel::Sender<()>,
+    #[cfg(test)]
+    pub(super) changed: async_channel::Sender<()>,
     _task: Task<()>,
 }
 
 impl Watch {
     pub(super) fn start(viewer: &FileViewer, cx: &mut Context<FileViewer>) -> Self {
-        let (wake, events) = async_channel::bounded(1);
-        let notify = wake.clone();
+        let (refresh, requests) = async_channel::bounded(1);
+        let (changed, changes) = async_channel::bounded(1);
+        let notify = changed.clone();
         let path = PathBuf::from(&viewer.path);
-        let check_assets = Rc::new(Cell::new(true));
-        let requested = check_assets.clone();
         let task = cx.spawn(async move |viewer, cx| {
             let mut watch = None;
+            let mut check_assets = true;
             loop {
-                let check_assets = requested.replace(false);
+                check_assets |= requests.try_recv().is_ok();
+                let _ = changes.try_recv();
                 let Ok((known, force, assets)) = viewer.update(cx, |viewer, _| {
                     let assets = if check_assets {
                         viewer.assets.clone()
@@ -63,35 +64,39 @@ impl Watch {
                         viewer.sync_analysis(cx);
                     })
                     .is_err()
-                    || events.recv().await.is_err()
                 {
                     break;
                 }
-                // Debounce truncate/write/rename bursts. A focus check or explicit
-                // reload can arrive *during* the delay and must preempt it.
-                'debounce: for _ in 0..4 {
-                    if requested.get() {
-                        break;
-                    }
-                    let mut delay = cx.background_executor().timer(Duration::from_millis(64));
-                    let mut changed = false;
-                    while let Either::Right((event, _)) =
-                        select(&mut delay, pin!(events.recv())).await
-                    {
-                        if event.is_err() || requested.get() {
-                            break 'debounce;
+                // Explicit requests get their own wakeup even if a native
+                // event is queued or its debounce is already underway.
+                let automatic = async {
+                    changes.recv().await?;
+                    for _ in 0..4 {
+                        let mut delay = cx.background_executor().timer(Duration::from_millis(64));
+                        let mut changed = false;
+                        while let Either::Right((event, _)) =
+                            select(&mut delay, pin!(changes.recv())).await
+                        {
+                            event?;
+                            changed = true;
                         }
-                        changed = true;
+                        if !changed {
+                            break;
+                        }
                     }
-                    if !changed {
-                        break;
-                    }
+                    Ok::<(), async_channel::RecvError>(())
+                };
+                match select(pin!(requests.recv()), pin!(automatic)).await {
+                    Either::Left((Ok(()), _)) => check_assets = true,
+                    Either::Right((Ok(()), _)) => check_assets = false,
+                    _ => break,
                 }
             }
         });
         Self {
-            wake,
-            check_assets,
+            refresh,
+            #[cfg(test)]
+            changed,
             _task: task,
         }
     }
@@ -145,8 +150,7 @@ fn snapshot(
 impl FileViewer {
     pub(crate) fn refresh(&self) {
         if let Some(watch) = &self.watch {
-            watch.check_assets.set(true);
-            let _ = watch.wake.try_send(());
+            let _ = watch.refresh.try_send(());
         }
     }
 

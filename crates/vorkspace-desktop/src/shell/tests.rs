@@ -329,34 +329,43 @@ fn context_menu_click_does_not_activate_the_tab_beneath_it() {
         .unwrap();
 }
 #[test]
-fn tab_lifecycle_close_all_stays_in_the_selected_project() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, a, b) = window(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            shell.open(a, w, cx);
-            shell.run_menu(MenuTarget::Tab(a), "all", None, w, cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
-    window
-        .update(cx, |shell, _, cx| {
-            assert_eq!(shell.workspace.project, "/work/another-project");
-            assert_eq!(shell.visible_tabs(cx).len(), 1);
-            assert_eq!(shell.workspace.tabs.len(), 1);
-            let active = shell.workspace.active.unwrap();
-            assert!(![a, b].contains(&active));
-            assert!(!shell.sessions[&active].read(cx).summary.has_messages);
-            assert!(shell.sessions.contains_key(&a) && shell.sessions.contains_key(&b));
-            assert!(shell.history.back.iter().all(|id| *id == b));
-            assert!(shell.history.forward.is_empty());
-            let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
-            let saved: Workspace = serde_json::from_str(&saved).unwrap();
-            assert_eq!(saved.project, shell.workspace.project);
-            assert_eq!(saved.tabs, shell.workspace.tabs);
-            assert_eq!(saved.active, shell.workspace.active);
-        })
-        .unwrap();
+fn closing_all_tabs_from_the_menu_or_keyboard_keeps_the_selected_project() {
+    for keyboard in [false, true] {
+        let cx = &mut vorkui::TestAppContext::new();
+        let (window, a, b) = window(cx);
+        if keyboard {
+            cx.update(bind_keys);
+        }
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(a, w, cx);
+                if !keyboard {
+                    shell.run_menu(MenuTarget::Tab(a), "all", None, w, cx);
+                }
+            })
+            .unwrap();
+        if keyboard {
+            cx.simulate_keystrokes(window.into(), "cmd-alt-w");
+        }
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, "/work/another-project");
+                let active = shell.workspace.active.unwrap();
+                assert!(![a, b].contains(&active));
+                assert_eq!(shell.visible_tabs(cx), [active]);
+                assert!(!shell.sessions[&active].read(cx).summary.has_messages);
+                let db = locked(&shell.store).unwrap();
+                assert!(db.session(a).unwrap().is_some());
+                assert!(db.session(b).unwrap().is_some());
+                let saved: Workspace =
+                    serde_json::from_str(&db.ui_state().unwrap().unwrap()).unwrap();
+                assert_eq!(saved.project, "/work/another-project");
+                assert_eq!(saved.tabs, [active]);
+                assert_eq!(saved.active, Some(active));
+            })
+            .unwrap();
+    }
 }
 #[test]
 fn tab_lifecycle_new_and_split_requests_do_not_undo_project_navigation() {
@@ -446,91 +455,6 @@ fn tab_lifecycle_closing_an_inactive_split_pane_keeps_search() {
         .unwrap();
 }
 #[test]
-fn tab_lifecycle_pending_project_blanks_are_not_duplicated() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, _, _) = window(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            for _ in 0..5 {
-                shell.select_project("/work/empty".into(), w, cx);
-            }
-        })
-        .unwrap();
-    cx.run_until_parked();
-    window
-        .update(cx, |shell, _, cx| {
-            assert_eq!(shell.workspace.project, "/work/empty");
-            assert_eq!(
-                shell
-                    .sessions
-                    .values()
-                    .filter(|s| s.read(cx).summary.cwd == "/work/empty")
-                    .count(),
-                1
-            );
-            assert!(shell.workspace.active.is_some());
-        })
-        .unwrap();
-}
-#[test]
-fn tab_lifecycle_close_all_shortcut_keeps_the_project() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, a, _) = window(cx);
-    cx.update(bind_keys);
-    window
-        .update(cx, |shell, w, cx| shell.open(a, w, cx))
-        .unwrap();
-    let modifier = "cmd";
-    cx.simulate_keystrokes(window.into(), &format!("{modifier}-alt-w"));
-    cx.run_until_parked();
-    window
-        .update(cx, |shell, _, cx| {
-            assert_eq!(shell.workspace.project, "/work/another-project");
-            assert_eq!(shell.visible_tabs(cx).len(), 1);
-            assert_eq!(shell.workspace.tabs.len(), 1);
-            let active = shell.workspace.active.unwrap();
-            assert!(!shell.sessions[&active].read(cx).summary.has_messages);
-        })
-        .unwrap();
-}
-#[test]
-fn tab_lifecycle_close_selects_the_neighbor_and_keeps_running_drafts() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, a, b) = window(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            shell.sessions[&b].update(cx, |s, cx| {
-                s.set_running_for_test(true);
-                s.input.update(cx, |i, cx| {
-                    i.replace_text_in_range(None, "Keep this draft", w, cx)
-                });
-            });
-            shell.close(b, w, cx);
-            assert!(
-                shell.sessions[&a]
-                    .read(cx)
-                    .input
-                    .focus_handle(cx)
-                    .is_focused(w)
-            );
-        })
-        .unwrap();
-    cx.run_until_parked();
-    window
-        .update(cx, |shell, w, cx| {
-            assert_eq!(shell.workspace.project, "/work/another-project");
-            assert_eq!(shell.workspace.active, Some(a));
-            assert_eq!(shell.workspace.tabs, [a]);
-            assert!(shell.sessions[&b].read(cx).responding());
-            shell.open(b, w, cx);
-            assert_eq!(
-                shell.sessions[&b].read(cx).input.read(cx).content.as_str(),
-                "Keep this draft"
-            );
-        })
-        .unwrap();
-}
-#[test]
 fn tab_lifecycle_opening_a_conversation_replaces_the_blank_tab() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = window(cx);
@@ -553,7 +477,7 @@ fn tab_lifecycle_opening_a_conversation_replaces_the_blank_tab() {
         .unwrap();
 }
 #[test]
-fn tab_lifecycle_close_prefers_right_then_left_and_respects_close_others() {
+fn tab_lifecycle_close_prefers_the_right_neighbor_and_respects_close_others() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = window(cx);
     window
@@ -669,26 +593,36 @@ fn projects_without_tabs_land_on_one_reusable_blank_session() {
     };
     window
         .update(cx, |shell, w, cx| {
-            shell.workspace.add_project("/work/empty");
-            shell.select_project("/work/empty".into(), w, cx);
+            // Repeated selections before the async blank publishes must share one session.
+            for _ in 0..5 {
+                shell.select_project("/work/empty".into(), w, cx);
+            }
         })
         .unwrap();
     cx.run_until_parked();
-    let (first, count) = window
+    let first = window
         .update(cx, |shell, w, cx| {
             let id = blank(shell, cx);
             // Close its tab, leave, and come back: the same blank returns.
             shell.close(id, w, cx);
             shell.open(b, w, cx);
             shell.select_project("/work/empty".into(), w, cx);
-            (id, shell.sessions.len())
+            id
         })
         .unwrap();
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
             assert_eq!(blank(shell, cx), first);
-            assert_eq!(shell.sessions.len(), count);
+            assert_eq!(shell.workspace.project, "/work/empty");
+            let saved = locked(&shell.store).unwrap().sessions().unwrap();
+            assert_eq!(
+                saved
+                    .iter()
+                    .filter(|session| session.cwd == "/work/empty")
+                    .count(),
+                1,
+            );
             assert!(shell.workspace.tabs.contains(&first));
         })
         .unwrap();
@@ -921,31 +855,6 @@ fn explorer_shortcut_survives_hiding_a_focused_tree() {
             .unwrap();
     }
 }
-#[test]
-fn removed_layout_shortcut_preserves_the_original_workspace_and_composer() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, _, _) = window(cx);
-    cx.update(|cx| {
-        vorkspace_ui::clock::use_test_clock(cx);
-        bind_keys(cx);
-        crate::input::bind(cx);
-    });
-    window
-        .update(cx, |shell, w, cx| shell.focus_active(w, cx))
-        .unwrap();
-    cx.refresh().unwrap();
-    let m = "cmd";
-    cx.simulate_input(window.into(), "Keep this draft");
-    cx.simulate_keystrokes(window.into(), &format!("{m}-shift-l"));
-    cx.run_until_parked();
-    window
-        .update(cx, |shell, _, cx| {
-            let session = shell.sessions[&shell.workspace.active.unwrap()].read(cx);
-            assert_eq!(session.input.read(cx).content, "Keep this draft");
-        })
-        .unwrap();
-}
-
 #[test]
 fn title_tabs_draw_their_own_session_marks() {
     let cx = &mut vorkui::TestAppContext::new();
@@ -1848,35 +1757,11 @@ fn tab_project_and_session_keys_follow_vorkspace() {
         .unwrap();
 }
 #[test]
-fn session_menu_copies_ids_through_its_submenu() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, a, _) = window(cx);
-    let original = a;
-    cx.update(crate::popover::bind);
-    window
-        .update(cx, |shell, w, cx| {
-            let anchor = Anchor::Point(vorkui::point(px(40.), px(120.)));
-            shell.open_menu(MenuTarget::Session(a), anchor, w, cx);
-        })
-        .unwrap();
-    cx.run_until_parked();
-    // Pin → Rename → Copy session ID, open it, then skip the harness ID
-    // (this session has none) for the vorkspace one.
-    cx.simulate_keystrokes(window.into(), "down down right down enter");
-    cx.run_until_parked();
-    window
-        .update(cx, |shell, _, _| assert!(shell.menu.is_none()))
-        .unwrap();
-    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
-    assert_eq!(copied, Some(original.to_string()));
-}
-#[test]
 fn desktop_database_sessions_load_and_copy_their_original_ids() {
     let cx = &mut vorkui::TestAppContext::new();
     let mut store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let summary = store.create("codex", "/work/vorkspace").unwrap();
     let id = summary.id;
-    let original = id;
     store
         .write_rows(
             id,
@@ -1925,10 +1810,14 @@ fn desktop_database_sessions_load_and_copy_their_original_ids() {
         })
         .unwrap();
     cx.run_until_parked();
+    // Open the Copy session ID submenu and select the saved app ID.
     cx.simulate_keystrokes(window.into(), "down down right down enter");
     cx.run_until_parked();
+    window
+        .update(cx, |shell, _, _| assert!(shell.menu.is_none()))
+        .unwrap();
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
-    assert_eq!(copied, Some(original.to_string()));
+    assert_eq!(copied, Some(id.to_string()));
 }
 #[test]
 fn typing_in_the_session_filter_matches_titles_without_case_and_keeps_session_state() {
@@ -2474,7 +2363,7 @@ fn pane_limit_native_capture() {
             })
             .unwrap();
         cx.run_until_parked();
-        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+        vorkspace_ui::clock::settle_animations(window, &mut cx);
         cx.capture_screenshot(window.into())
             .unwrap()
             .save(output.join(format!("{name}.png")))
@@ -3696,20 +3585,33 @@ fn closing_the_last_file_tab_removes_the_pane() {
         .unwrap();
 }
 #[test]
-fn closing_and_reopening_tabs_preserves_busy_session_draft_and_history() {
+fn closing_and_reopening_tabs_preserves_neighbor_focus_busy_draft_and_history() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = window(cx);
     window
         .update(cx, |shell, w, cx| {
-            shell.sessions[&b].update(cx, |v, cx| {
-                v.set_running_for_test(true);
-                v.input.update(cx, |i, cx| {
-                    i.replace_text_in_range(None, "A retained draft 🙂", w, cx)
+            shell.sessions[&b].update(cx, |view, cx| {
+                view.set_running_for_test(true);
+                view.input.update(cx, |input, cx| {
+                    input.replace_text_in_range(None, "A retained draft 🙂", w, cx)
                 });
             });
             shell.close(b, w, cx);
             assert_eq!(shell.workspace.active, Some(a));
             assert_eq!(shell.workspace.project, "/work/another-project");
+            assert!(
+                shell.sessions[&a]
+                    .read(cx)
+                    .input
+                    .focus_handle(cx)
+                    .is_focused(w)
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, w, cx| {
+            assert_eq!(shell.visible_tabs(cx), [a]);
             assert!(shell.sessions[&b].read(cx).responding());
             shell.open(b, w, cx);
             assert_eq!(shell.workspace.active, Some(b));
@@ -3719,28 +3621,29 @@ fn closing_and_reopening_tabs_preserves_busy_session_draft_and_history() {
             );
             shell.close(a, w, cx);
             shell.close(b, w, cx);
-            assert!(shell.workspace.tabs.is_empty());
+            assert!(shell.visible_tabs(cx).is_empty());
             assert!(shell.workspace.active.is_none());
-            assert_eq!(shell.sessions.len(), 2);
             shell.open(b, w, cx);
-            assert_eq!(shell.workspace.tabs, vec![b]);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, w, cx| {
+            let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
+            let saved: Workspace = serde_json::from_str(&saved).unwrap();
+            assert_eq!(saved.tabs, [b]);
+            shell.open(a, w, cx);
         })
         .unwrap();
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
-            let saved: Workspace = serde_json::from_str(&saved).unwrap();
-            assert_eq!(saved.tabs, vec![b]);
-            assert_eq!(
-                shell.sessions[&a]
-                    .read(cx)
-                    .transcript
-                    .read(cx)
-                    .list
-                    .item_count(),
-                4,
-                "reopening a closed session must load its receipt, answer, actions and footer"
+            assert_eq!(shell.workspace.active, Some(a));
+            let transcript = shell.sessions[&a].read(cx).transcript.read(cx);
+            assert!(
+                transcript.source_rows().iter().any(|row| {
+                    row.text == "History loaded when the adjacent tab becomes active"
+                })
             );
         })
         .unwrap();

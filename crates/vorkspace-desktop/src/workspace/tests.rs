@@ -1,22 +1,6 @@
 use super::*;
 
 #[test]
-fn restoring_a_saved_layout_keeps_all_projects_and_follows_the_active_session() {
-    let saved = serde_json::json!({
-        "projects": ["/work/atlas", "/work/other"],
-        "project": "/work/other",
-        "tabs": [42, 45],
-        "active": 42,
-    });
-    let sessions = [(42, "/work/atlas".into()), (45, "/work/other".into())];
-    let restored = Workspace::restore(Some(&saved.to_string()), &sessions, "/work/other");
-    assert_eq!(restored.projects, ["/work/atlas", "/work/other"]);
-    assert_eq!(restored.active, Some(42));
-    assert_eq!(restored.project, "/work/atlas");
-    assert_eq!(restored.tabs, [42, 45]);
-}
-
-#[test]
 fn archived_project_is_not_reopened_by_active_session() {
     let saved = serde_json::json!({
         "projects": ["/work/old", "/work/other"], "project": "/work/old", "active": 42,
@@ -66,11 +50,14 @@ fn navigation_prunes_closed_tabs_and_a_new_visit_discards_forward() {
     assert_eq!(h.step(1), Some(3));
     h.step(-1);
     h.record(4);
-    assert!(h.forward.is_empty());
+    assert_eq!(h.step(1), None);
     for id in 5..100 {
         h.record(id);
     }
-    assert_eq!(h.back.len(), 50);
+    for id in (49..99).rev() {
+        assert_eq!(h.step(-1), Some(id));
+    }
+    assert_eq!(h.step(-1), None);
 }
 #[test]
 fn close_and_reopen_keep_session_identity() {
@@ -162,6 +149,8 @@ fn restore_keeps_split_tabs_and_prunes_their_missing_panes() {
 fn restore_keeps_project_selection_and_prunes_stale_project_focus() {
     let sessions = vec![(3, "/b".into()), (2, "/a".into()), (1, "/a".into())];
     let mut state = Workspace::default();
+    state.add_project("/a");
+    state.add_project("/b");
     for id in [1, 2, 3] {
         state.open(id);
     }
@@ -177,6 +166,8 @@ fn restore_keeps_project_selection_and_prunes_stale_project_focus() {
     state.active = Some(3);
     let json = serde_json::to_string(&state).unwrap();
     let restored = Workspace::restore(Some(&json), &sessions, "/a");
+    assert_eq!(restored.projects, ["/a", "/b"]);
+    assert_eq!(restored.tabs, [1, 2, 3]);
     assert_eq!(restored.active, Some(3));
     assert_eq!(restored.project, "/b");
     let fresh = Workspace::restore(None, &sessions, "/a");

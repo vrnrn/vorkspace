@@ -1,22 +1,11 @@
 use super::*;
-use std::{os::unix::fs::PermissionsExt, path::PathBuf};
-
-struct Fixture(PathBuf);
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn silent_provider_visual_is_saved_and_acknowledged_before_streaming_resumes() {
-    let fixture = Fixture(std::env::temp_dir().join(format!(
-        "vorkspace-runtime-visual-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    )));
-    std::fs::create_dir_all(&fixture.0).unwrap();
-    let binary = fixture.0.join("mock-provider");
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let binary = root.join("mock-provider");
     std::fs::write(&binary, r#"#!/usr/bin/env python3
 import json, os, socket, sys, time
 def send(value):
@@ -62,8 +51,8 @@ for line in sys.stdin:
         break
 "#).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let store = Store::open_vorkspace(&fixture.0.join("sessions.db")).unwrap();
-    let summary = store.create("codex", fixture.0.to_str().unwrap()).unwrap();
+    let store = Store::open_vorkspace(&root.join("sessions.db")).unwrap();
+    let summary = store.create("codex", root.to_str().unwrap()).unwrap();
     let session = summary.id;
     let store = Arc::new(Mutex::new(store));
     let worker_store = store.clone();
@@ -120,7 +109,7 @@ for line in sys.stdin:
                 serde_json::from_str(&text).unwrap();
             assert_eq!(document.id, "runtime-native");
             live_visual = true;
-            std::fs::write(fixture.0.join("saved-observed"), "saved").unwrap();
+            std::fs::write(root.join("saved-observed"), "saved").unwrap();
         }
         if update.finished() {
             break update.status;
@@ -130,8 +119,7 @@ for line in sys.stdin:
     assert_eq!(final_status, "Ready");
     assert!(live_visual, "The visual must arrive before the turn ends");
     let acknowledgment: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fixture.0.join("acknowledged.json")).unwrap())
-            .unwrap();
+        serde_json::from_slice(&std::fs::read(root.join("acknowledged.json")).unwrap()).unwrap();
     assert_eq!(acknowledgment["result"]["saved"], true);
     let saved = locked(&store).unwrap().load(session).unwrap();
     let before = saved

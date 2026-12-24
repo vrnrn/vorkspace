@@ -1,5 +1,17 @@
 use super::*;
-use vorkui::{EntityInputHandler, TestAppContext};
+use vorkui::{EntityInputHandler, TestAppContext, WindowHandle};
+
+fn open_viewer(
+    cx: &mut TestAppContext,
+    path: &std::path::Path,
+    cwd: &str,
+) -> WindowHandle<FileViewer> {
+    cx.add_window(|_, cx| {
+        let mut viewer = FileViewer::new(path.to_string_lossy().into_owned(), cwd.into(), cx);
+        viewer.set_visible(true, cx);
+        viewer
+    })
+}
 
 #[test]
 fn refresh_preserves_selection_and_restores_content_after_an_atomic_replacement() {
@@ -8,21 +20,7 @@ fn refresh_preserves_selection_and_restores_content_after_an_atomic_replacement(
     let path = temporary.path().join("source.js");
     let replacement = temporary.path().join("replacement.js");
     std::fs::write(&path, "const x = '🙂';\nconst y = 2;\n").unwrap();
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|cx| {
-                let mut viewer = FileViewer::new(
-                    path.to_string_lossy().into_owned(),
-                    temporary.path().to_string_lossy().into_owned(),
-                    cx,
-                );
-                viewer.set_visible(true, cx);
-                viewer
-            })
-        })
-        .unwrap()
-    });
-    cx.run_until_parked();
+    let window = open_viewer(cx, &path, temporary.path().to_str().unwrap());
     window
         .update(cx, |viewer, window, cx| {
             viewer.navigate(2, 7, cx);
@@ -82,22 +80,13 @@ fn html_defaults_to_the_rendered_document_and_long_markup_still_opens() {
     );
     std::fs::write(&path, &text).unwrap();
 
-    let window = cx.update(|cx| {
+    cx.update(|cx| {
         cx.set_global(vorkspace_ui::preferences::Preferences {
             file_view_mode: "source".into(),
             ..Default::default()
         });
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|cx| {
-                let mut viewer =
-                    FileViewer::new(path.to_string_lossy().into_owned(), String::new(), cx);
-                viewer.set_visible(true, cx);
-                viewer
-            })
-        })
-        .unwrap()
     });
-    cx.run_until_parked();
+    let window = open_viewer(cx, &path, "");
     let html = window
         .update(cx, |viewer, _, _| {
             assert!(viewer.preview);
@@ -121,7 +110,7 @@ fn html_defaults_to_the_rendered_document_and_long_markup_still_opens() {
     // refresh must notice a replacement folder without waiting for that timer.
     window
         .update(cx, |viewer, _, _| {
-            let _ = viewer.watch.as_ref().unwrap().wake.try_send(());
+            let _ = viewer.watch.as_ref().unwrap().changed.try_send(());
         })
         .unwrap();
     cx.run_until_parked();
@@ -149,18 +138,7 @@ fn html_source_refresh_falls_back_to_preview_when_a_line_outgrows_the_viewer() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("report.html");
     std::fs::write(&path, "<p>A short document</p>").unwrap();
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|cx| {
-                let mut viewer =
-                    FileViewer::new(path.to_string_lossy().into_owned(), String::new(), cx);
-                viewer.set_visible(true, cx);
-                viewer
-            })
-        })
-        .unwrap()
-    });
-    cx.run_until_parked();
+    let window = open_viewer(cx, &path, "");
     window
         .update(cx, |viewer, _, cx| {
             viewer.navigate(1, 5, cx);
@@ -188,18 +166,7 @@ fn explicit_html_reload_preserves_the_request_until_a_visible_read() {
     let style = directory.path().join("report.css");
     std::fs::write(&path, "<link rel=stylesheet href=report.css><p>Report").unwrap();
     std::fs::write(&style, "p { color: navy; }").unwrap();
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|cx| {
-                let mut viewer =
-                    FileViewer::new(path.to_string_lossy().into_owned(), String::new(), cx);
-                viewer.set_visible(true, cx);
-                viewer
-            })
-        })
-        .unwrap()
-    });
-    cx.run_until_parked();
+    let window = open_viewer(cx, &path, "");
     let original = window
         .update(cx, |viewer, _, cx| {
             viewer.reload();
@@ -226,18 +193,7 @@ fn markdown_retains_its_preview_and_analyzes_source_only_when_shown() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("README.MD");
     std::fs::write(&path, "# A heading\n\nRead the source.\n").unwrap();
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|cx| {
-                let mut viewer =
-                    FileViewer::new(path.to_string_lossy().into_owned(), String::new(), cx);
-                viewer.set_visible(true, cx);
-                viewer
-            })
-        })
-        .unwrap()
-    });
-    cx.run_until_parked();
+    let window = open_viewer(cx, &path, "");
     let markdown = window
         .update(cx, |viewer, _, _| {
             assert!(viewer.preview);
@@ -267,6 +223,12 @@ fn markdown_retains_its_preview_and_analyzes_source_only_when_shown() {
     cx.run_until_parked();
     let latest = "# Latest heading\n\nKeep the newest saved Markdown.\n";
     for edited in ["# Changed again\n\nEdit in source mode.\n", latest] {
+        window
+            .update(cx, |viewer, _, _| {
+                let _ = viewer.watch.as_ref().unwrap().changed.try_send(());
+            })
+            .unwrap();
+        cx.run_until_parked();
         std::fs::write(&path, edited).unwrap();
         window.update(cx, |viewer, _, _| viewer.refresh()).unwrap();
         cx.run_until_parked();

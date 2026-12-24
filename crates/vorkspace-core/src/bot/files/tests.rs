@@ -1,41 +1,36 @@
 use super::*;
 
-fn temp_root() -> PathBuf {
-    let root = std::env::temp_dir().join(format!("bot-{}", crate::session::new_id()));
-    std::fs::create_dir_all(&root).unwrap();
-    root
-}
-
 #[test]
 fn creates_one_folder_per_bot_with_empty_memory() {
-    let root = temp_root();
-    let first = load(&root, "bot-a").unwrap();
-    let again = load(&root, "bot-a").unwrap();
-    let other = load(&root, "bot-b").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let first = load(root, "bot-a").unwrap();
+    let again = load(root, "bot-a").unwrap();
+    let other = load(root, "bot-b").unwrap();
     assert_eq!(first.id, "bot-a");
     assert_eq!(first.dir, again.dir);
     assert_ne!(first.dir, other.dir);
     assert_eq!(first.soul, None);
     assert_eq!(first.memory, "");
     assert!(Path::new(&first.dir).join("memory").is_dir());
-    assert!(load(&root, "../x").is_err());
-    std::fs::remove_dir_all(root).unwrap();
+    assert!(load(root, "../x").is_err());
 }
 
 #[test]
 fn project_indexed_files_are_left_to_their_original_owner() {
-    let root = temp_root();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
     let former_owner = root.join("project-bot");
     std::fs::create_dir(&former_owner).unwrap();
     std::fs::write(former_owner.join(MEMORY_FILE), "Earlier memory").unwrap();
     let index = r#"{"agents":[{"id":"project-bot","projects":["/code/app"]}]}"#;
     std::fs::write(root.join("index.json"), index).unwrap();
 
-    let current = load(&root, "bot-a").unwrap();
+    let current = load(root, "bot-a").unwrap();
     assert_eq!(Path::new(&current.dir), root.join("bot-a"));
     assert!(current.memory.is_empty());
     save(
-        &root,
+        root,
         "bot-a",
         MEMORY_FILE,
         "Current memory",
@@ -51,31 +46,31 @@ fn project_indexed_files_are_left_to_their_original_owner() {
         std::fs::read_to_string(root.join("index.json")).unwrap(),
         index
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn refuses_to_overwrite_a_changed_file() {
-    let root = temp_root();
-    let files = load(&root, "m").unwrap();
-    let hash = save(&root, "m", MEMORY_FILE, "- a", Some(&files.memory_hash)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let files = load(root, "m").unwrap();
+    let hash = save(root, "m", MEMORY_FILE, "- a", Some(&files.memory_hash)).unwrap();
     assert_eq!(
-        save(&root, "m", MEMORY_FILE, "- b", Some(&files.memory_hash)),
+        save(root, "m", MEMORY_FILE, "- b", Some(&files.memory_hash)),
         Err(CONFLICT.into())
     );
-    save(&root, "m", MEMORY_FILE, "- c", Some(&hash)).unwrap();
-    save(&root, "m", SOUL_FILE, "soul", None).unwrap();
-    let loaded = load(&root, "m").unwrap();
+    save(root, "m", MEMORY_FILE, "- c", Some(&hash)).unwrap();
+    save(root, "m", SOUL_FILE, "soul", None).unwrap();
+    let loaded = load(root, "m").unwrap();
     assert_eq!(loaded.memory, "- c");
     assert_eq!(loaded.soul.as_deref(), Some("soul"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn writes_private_files_without_reusing_a_leftover_public_temp_file() {
     use std::os::unix::fs::PermissionsExt;
 
-    let root = temp_root();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
     let path = root.join(MEMORY_FILE);
     write_atomic(&path, "private memory").unwrap();
     assert_eq!(
@@ -100,19 +95,19 @@ fn writes_private_files_without_reusing_a_leftover_public_temp_file() {
         std::fs::metadata(&temp).unwrap().permissions().mode() & 0o777,
         0o644
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn concurrent_habit_claims_only_save_over_a_version_once() {
     use std::sync::{Arc, Barrier};
 
-    let root = temp_root();
-    let hash = save(&root, "m", HABITS_FILE, "[]", None).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let hash = save(root, "m", HABITS_FILE, "[]", None).unwrap();
     let barrier = Arc::new(Barrier::new(8));
     let claims: Vec<_> = (0..8)
         .map(|index| {
-            let root = root.clone();
+            let root = root.to_owned();
             let hash = hash.clone();
             let barrier = barrier.clone();
             std::thread::spawn(move || {
@@ -135,23 +130,23 @@ fn concurrent_habit_claims_only_save_over_a_version_once() {
     for (_, result) in results.iter().filter(|(_, result)| result.is_err()) {
         assert_eq!(result.as_ref().unwrap_err(), CONFLICT);
     }
-    let saved = read(&root, "m", HABITS_FILE).unwrap();
+    let saved = read(root, "m", HABITS_FILE).unwrap();
     assert_eq!(saved.text.as_ref(), Some(&winners[0].0));
     assert_eq!(saved.hash, content_hash(&winners[0].0));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn reads_and_writes_topics_inside_the_folder_only() {
-    let root = temp_root();
-    save(&root, "m", "memory/releases.md", "# Releases", None).unwrap();
-    save(&root, "m", "memory/archive.md", "- old", None).unwrap();
-    let loaded = load(&root, "m").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save(root, "m", "memory/releases.md", "# Releases", None).unwrap();
+    save(root, "m", "memory/archive.md", "- old", None).unwrap();
+    let loaded = load(root, "m").unwrap();
     assert_eq!(loaded.topics, vec!["releases".to_string()]);
-    let topic = read(&root, "m", "memory/releases.md").unwrap();
+    let topic = read(root, "m", "memory/releases.md").unwrap();
     assert_eq!(topic.text.as_deref(), Some("# Releases"));
-    assert_eq!(read(&root, "m", "memory/none.md").unwrap().text, None);
-    save(&root, "m", "habits.json", "[]", None).unwrap();
+    assert_eq!(read(root, "m", "memory/none.md").unwrap().text, None);
+    save(root, "m", "habits.json", "[]", None).unwrap();
     for path in [
         "../x.md",
         "memory/../SOUL.md",
@@ -159,13 +154,13 @@ fn reads_and_writes_topics_inside_the_folder_only() {
         "memory/.hidden.md",
         "notes.md",
     ] {
-        assert!(save(&root, "m", path, "x", None).is_err(), "{path}");
+        assert!(save(root, "m", path, "x", None).is_err(), "{path}");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 #[test]
 fn atomic_memory_write_never_follows_an_old_temporary_symlink() {
-    let root = temp_root();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
     let path = root.join(MEMORY_FILE);
     let sentinel = root.join("unrelated-private-file");
     std::fs::write(&sentinel, "keep untouched").unwrap();
@@ -182,12 +177,12 @@ fn atomic_memory_write_never_follows_an_old_temporary_symlink() {
         .unwrap()
         .file_type()
         .is_symlink());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn failed_atomic_memory_publication_cleans_only_its_private_temporary_file() {
-    let root = temp_root();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
     let path = root.join(MEMORY_FILE);
     std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("keep"), "saved data").unwrap();
@@ -196,7 +191,6 @@ fn failed_atomic_memory_publication_cleans_only_its_private_temporary_file() {
         std::fs::read_to_string(path.join("keep")).unwrap(),
         "saved data"
     );
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
     write_atomic(&root.join(SOUL_FILE), "a subsequent save works").unwrap();
-    std::fs::remove_dir_all(root).unwrap();
 }

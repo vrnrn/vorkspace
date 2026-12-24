@@ -31,9 +31,11 @@ fn update(index: usize, finished: bool) -> Update {
     }
 }
 
-fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
+pub(super) fn loaded_conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
     let store = Store::test(Path::new(":memory:")).unwrap();
-    let summary = store.create("codex", "/missing/receiver-fixture").unwrap();
+    let summary = store
+        .create("codex", "/missing/conversation-fixture")
+        .unwrap();
     let window = cx.update(|cx| {
         input::bind(cx);
         cx.open_window(Default::default(), |_, cx| {
@@ -53,7 +55,7 @@ fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
 #[test]
 fn a_turn_binding_tracks_its_own_updates_and_preserves_an_independent_replacement() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             view.summary.provider_id = Some("admitted-thread".into());
@@ -102,7 +104,7 @@ fn a_turn_binding_tracks_its_own_updates_and_preserves_an_independent_replacemen
 #[test]
 fn saved_provider_feedback_updates_the_projection_without_resaving_or_overriding_a_choice() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     let (store, id) = window
         .update(cx, |view, _, cx| {
             use vorkspace_core::agent::ConfigurationPatch;
@@ -198,7 +200,7 @@ fn matching_provider_feedback_retires_the_provisional_model_without_a_model_fiel
     use vorkspace_runtime::runtime::ProviderConfiguration;
 
     let cx = &mut TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             view.loaded = false;
@@ -250,7 +252,7 @@ fn matching_provider_feedback_retires_the_provisional_model_without_a_model_fiel
 #[test]
 fn a_stale_resource_stop_cannot_cancel_the_next_turn() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             view.begin_turn(cx);
@@ -273,7 +275,7 @@ fn a_stale_resource_stop_cannot_cancel_the_next_turn() {
 #[test]
 fn an_outgoing_agent_cannot_ask_for_sign_in_to_its_replacement() {
     let cx = &mut TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, cx| {
             for (provider, expected) in [("claude", None), ("codex", Some(Kind::Codex))] {
@@ -324,7 +326,7 @@ fn start_receiver(
 #[test]
 fn resolving_one_request_publishes_attention_while_another_remains() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     let entity = window.root(cx).unwrap();
     let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     cx.update(|cx| {
@@ -394,7 +396,7 @@ pub(super) fn settle_turn(window: WindowHandle<Conversation>, cx: &mut TestAppCo
 #[test]
 fn transcript_progress_only_notifies_the_visible_transcript_when_controls_stay_the_same() {
     let cx = &mut TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     let mut projection = window
         .update(cx, |view, _, cx| {
             view.begin_turn(cx);
@@ -481,7 +483,7 @@ fn transcript_progress_only_notifies_the_visible_transcript_when_controls_stay_t
 #[test]
 fn ready_turn_updates_return_to_the_executor_before_draining_the_queue() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     // Match the production channel capacity. recv().await is immediately ready
     // for every entry here; a bounded channel alone is not a scheduling bound.
     let (tx, rx) = async_channel::bounded(8);
@@ -516,7 +518,7 @@ fn ready_turn_updates_return_to_the_executor_before_draining_the_queue() {
 #[test]
 fn superseding_a_yielded_receiver_protects_the_successor() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     let (tx, rx) = async_channel::bounded(8);
     let pending = rx.clone();
     for index in 0..8 {
@@ -552,7 +554,7 @@ fn superseding_a_yielded_receiver_protects_the_successor() {
 #[test]
 fn stop_between_updates_skips_streaming_but_accepts_the_final_replay() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = conversation(cx);
+    let window = loaded_conversation(cx);
     window
         .update(cx, |view, _, _| {
             view.summary.provider_id = Some("old-provider-session".into());

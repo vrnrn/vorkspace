@@ -123,7 +123,7 @@ impl Shell {
                         .search
                         .as_ref()
                         .or(self.pages.parked_search.as_ref())
-                        .is_some_and(|search| search.matches_project(cwd))
+                        .is_some_and(|search| self.search_available(search, cwd, cx))
                 }
                 Some(AppPane::Bot(_) | AppPane::Files { .. }) => true,
                 None => {
@@ -356,7 +356,7 @@ impl Shell {
                 }
                 self.finish_app_pane_open(window, cx);
             }
-            AppPane::Search => self.open_app_search(window, cx),
+            AppPane::Search => self.restore_app_search(window, cx),
             AppPane::Files { .. } => self.open_standalone_files(id, window, cx),
         }
     }

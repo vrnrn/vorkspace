@@ -32,7 +32,7 @@ fn prepending_history_preserves_the_selected_text() {
     });
 }
 #[test]
-fn authoritative_snapshot_tails_keep_valid_prefix_selection_and_reading_anchor() {
+fn authoritative_snapshots_replace_rows_and_keep_valid_selection_and_reading_anchor() {
     let cx = &mut vorkui::TestAppContext::new();
     for bot in [false, true] {
         let view = cx.new_entity(|_| TranscriptView::new());
@@ -40,7 +40,7 @@ fn authoritative_snapshot_tails_keep_valid_prefix_selection_and_reading_anchor()
             if bot {
                 view.bot_mode("visor", 0xffffff, "Bot");
             }
-            let rows: Vec<_> = ["First answer", "Second answer", "Last answer"]
+            let mut rows: Vec<_> = ["First answer", "Second answer", "Last answer"]
                 .into_iter()
                 .map(|text| Row {
                     role: "assistant".into(),
@@ -49,7 +49,12 @@ fn authoritative_snapshot_tails_keep_valid_prefix_selection_and_reading_anchor()
                     sent_at: None,
                 })
                 .collect();
-            view.install_prepared_history(PreparedHistory::new(rows.clone()), cx);
+            view.install_rows(rows.clone(), cx);
+            assert_eq!(view.source_rows(), rows);
+            rows[1].text = "Changed second answer".into();
+            view.install_rows(rows.clone(), cx);
+            assert_eq!(view.source_rows(), rows);
+
             let item_ix = view
                 .rows
                 .iter()
@@ -61,12 +66,13 @@ fn authoritative_snapshot_tails_keep_valid_prefix_selection_and_reading_anchor()
                 item_ix,
                 offset_in_item: px(7.),
             });
-            {
+            let select = |view: &mut TranscriptView, key| {
                 let mut selection = view.selection.0.borrow_mut();
                 selection.response = 0;
                 selection.anchor = Some(Position { row: key, byte: 0 });
                 selection.head = Some(Position { row: key, byte: 5 });
-            }
+            };
+            select(view, key);
             view.install_rows(rows[..1].to_vec(), cx);
             assert_eq!(view.source_rows(), &rows[..1]);
             assert_eq!(view.selected_text().as_deref(), Some("First"));
@@ -87,21 +93,26 @@ fn authoritative_snapshot_tails_keep_valid_prefix_selection_and_reading_anchor()
                 }],
                 cx,
             );
-            assert!(
-                view.rows
-                    .iter()
-                    .any(|row| matches!(&row.body, Body::Markdown(markdown)
-                    if crate::markdown::selection_text(markdown) == "Rewritten answer")),
-                "a shorter changed tail resets the reused Markdown parser"
-            );
+            let rewritten = view
+                .rows
+                .iter()
+                .find(|row| {
+                    matches!(&row.body, Body::Markdown(markdown)
+                    if crate::markdown::selection_text(markdown) == "Rewritten answer")
+                })
+                .expect("a shorter changed tail resets the reused Markdown parser")
+                .key;
             assert!(
                 view.selected_text().is_none(),
                 "selection in rewritten text is stale"
             );
             assert_eq!(view.source.len(), 1);
             assert!(view.motions.is_empty());
+            select(view, rewritten);
+            assert_eq!(view.selected_text().as_deref(), Some("Rewri"));
             view.install_rows(Vec::new(), cx);
             assert!(view.selected_text().is_none());
+            assert!(!view.selection.active());
             assert!(view.source.is_empty() && view.rows.is_empty() && view.messages.is_empty());
             assert_eq!(view.source_bytes, 0);
             assert_eq!(view.list.item_count(), 1);
@@ -314,48 +325,6 @@ fn resizing_a_transcript_keeps_the_selected_text_identity() {
             assert_eq!(view.selected_text().as_deref(), Some("café"))
         })
         .unwrap();
-}
-
-#[test]
-fn snapshot_truncation_preserves_surviving_selection_and_clears_deleted_selection() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let view = cx.new_entity(|_| TranscriptView::new());
-    view.update(cx, |view, cx| {
-        let rows: Vec<_> = ["First answer", "Second answer"]
-            .into_iter()
-            .map(|text| Row {
-                role: "assistant".into(),
-                text: text.into(),
-                first: true,
-                sent_at: None,
-            })
-            .collect();
-        view.install_prepared_history(PreparedHistory::new(rows.clone()), cx);
-        let first = view
-            .rows
-            .iter()
-            .find(|row| matches!(&row.body, Body::Markdown(_)))
-            .unwrap()
-            .key;
-        {
-            let mut state = view.selection.0.borrow_mut();
-            state.response = 0;
-            state.anchor = Some(Position {
-                row: first,
-                byte: 0,
-            });
-            state.head = Some(Position {
-                row: first,
-                byte: 5,
-            });
-        }
-        assert_eq!(view.selected_text().as_deref(), Some("First"));
-        view.install_prepared_history(PreparedHistory::new(rows[..1].to_vec()), cx);
-        assert_eq!(view.selected_text().as_deref(), Some("First"));
-        view.install_prepared_history(PreparedHistory::new(vec![]), cx);
-        assert!(view.selected_text().is_none());
-        assert!(!view.selection.active());
-    });
 }
 
 #[test]

@@ -104,33 +104,10 @@ fn deleting_a_session_retires_its_inflight_saved_search() {
     assert!(view.read_with(cx, |view, _| view.hits.is_empty()));
 }
 
-struct TempDir(std::path::PathBuf);
-impl TempDir {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "vorkspace-search-ui-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 #[test]
 fn app_search_debounce_scope_keyboard_and_stale_results() {
     let cx = &mut vorkui::TestAppContext::new();
-    let dir = TempDir::new();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("needle.ts"),
         "const value = 'needle content';\n",
@@ -313,7 +290,7 @@ fn app_search_debounce_scope_keyboard_and_stale_results() {
 #[test]
 fn reactivating_search_keeps_the_previous_file_listing_while_it_refreshes() {
     let cx = &mut vorkui::TestAppContext::new();
-    let dir = TempDir::new();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("kept.rs"), "").unwrap();
     let cwd = dir.path().to_string_lossy().into_owned();
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
@@ -345,7 +322,7 @@ fn reactivating_search_keeps_the_previous_file_listing_while_it_refreshes() {
 #[test]
 fn file_contents_uses_full_project_results_and_retires_old_filters() {
     let cx = &mut vorkui::TestAppContext::new();
-    let dir = TempDir::new();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("src/generated")).unwrap();
     std::fs::write(
         dir.path().join("src/kept.txt"),

@@ -468,7 +468,7 @@ fn fluid_capture() {
         })
         .unwrap();
         cx.run_until_parked();
-        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+        vorkspace_ui::clock::settle_animations(window, &mut cx);
         if !matches!(*name, "live") {
             // The first second may finish a last transition; after that
             // nothing should keep asking.
@@ -539,7 +539,7 @@ fn fluid_capture() {
                 })
                 .unwrap();
             cx.run_until_parked();
-            vorkspace_ui::clock::settle_headless_animations(toast, &mut cx);
+            vorkspace_ui::clock::settle_animations(toast, &mut cx);
             cx.capture_screenshot(toast.into())
                 .unwrap()
                 .save(output.join("dark-approval.png"))

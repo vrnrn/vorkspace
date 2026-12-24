@@ -51,7 +51,7 @@ struct Setup {
 #[test]
 fn a_report_reaches_a_bot_when_its_tab_is_closed() {
     let cx = &mut vorkui::TestAppContext::new();
-    let s = setup_bot(cx);
+    let s = setup(cx);
     close_bot_pane(&s, cx);
     s.manager.read_with(cx, |bots, cx| {
         assert!(bots.active.is_none());
@@ -458,58 +458,6 @@ fn live_habit_page_slides_inside_settings_and_back_without_recreating_fields() {
     );
 }
 #[test]
-fn opening_new_bot_twice_keeps_the_same_unsaved_draft() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let s = setup(cx);
-    let id = s
-        .window
-        .update(cx, |_, window, cx| {
-            s.manager.update(cx, |m, cx| {
-                m.create(vec![s.project.clone()], window, cx);
-                let id = m.creation.as_ref().unwrap().bot.id.clone();
-                m.fields["bot-name"]
-                    .update(cx, |field, cx| field.set_text("Recovered bot".into(), cx));
-                m.creation.as_mut().unwrap().soul = "Keep my unsaved soul".into();
-                id
-            })
-        })
-        .unwrap();
-    cx.run_until_parked();
-    s.window
-        .update(cx, |_, window, cx| {
-            s.manager
-                .update(cx, |m, cx| m.create(Vec::new(), window, cx));
-        })
-        .unwrap();
-    cx.run_until_parked();
-    s.window
-        .update(cx, |_, window, cx| {
-            s.manager.update(cx, |m, cx| {
-                let draft = m.creation.as_ref().unwrap();
-                assert_eq!(draft.bot.id, id);
-                assert_eq!(draft.bot.name, "Recovered bot");
-                assert_eq!(draft.soul, "Keep my unsaved soul");
-                assert_eq!(m.roster.bots.len(), 1);
-                assert!(m.fields["bot-name"].focus_handle(cx).is_focused(window));
-                m.confirm_creation(window, cx);
-                assert!(m.creation.is_none());
-                assert_eq!(m.roster.bots.len(), 2);
-                assert_eq!(m.roster.get(&id).unwrap().name, "Recovered bot");
-            });
-        })
-        .unwrap();
-    cx.run_until_parked();
-    assert_eq!(
-        bot::files::load(&s.root, &id).unwrap().soul.as_deref(),
-        Some("Keep my unsaved soul")
-    );
-}
-
-fn setup(cx: &mut TestAppContext) -> Setup {
-    setup_bot(cx)
-}
-
-#[test]
 fn bot_named_home_survives_reopening_without_replacing_its_session() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
@@ -556,7 +504,7 @@ fn bot_named_home_survives_reopening_without_replacing_its_session() {
 #[test]
 fn a_missing_backing_session_does_not_reload_on_every_redraw() {
     let cx = &mut TestAppContext::new();
-    let s = setup_bot(cx);
+    let s = setup(cx);
     close_bot_pane(&s, cx);
     locked(&s.store).unwrap().delete(s.session).unwrap();
     s.window
@@ -579,7 +527,7 @@ fn a_missing_backing_session_does_not_reload_on_every_redraw() {
     });
 }
 
-fn setup_bot(cx: &mut TestAppContext) -> Setup {
+fn setup(cx: &mut TestAppContext) -> Setup {
     let dir = std::env::temp_dir().join(format!("native-bots-{}", bot::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     let project = dir.to_string_lossy().to_string();
@@ -1954,7 +1902,7 @@ fn bot_context_menu_opens_appearance_settings() {
 }
 
 #[test]
-fn new_bot_setup_focuses_name_and_cancel_keeps_storage_and_current_bot_unchanged() {
+fn reopening_bot_setup_keeps_the_draft_and_cancel_leaves_storage_unchanged() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
     cx.update(input::bind);
@@ -2031,8 +1979,29 @@ fn new_bot_setup_focuses_name_and_cancel_keeps_storage_and_current_bot_unchanged
         locked(&s.store).unwrap().sessions().unwrap().len()
     );
     assert!(!s.root.join(&draft_id).exists());
-    let general = visual.debug_bounds("bot-settings-General").unwrap();
-    visual.simulate_click(general.center(), Default::default());
+    s.manager.update(visual, |manager, cx| {
+        manager.fields["bot-name"]
+            .update(cx, |field, cx| field.set_text("Recovered bot".into(), cx));
+    });
+    visual.run_until_parked();
+    s.window
+        .update(visual, |_, window, cx| {
+            s.manager.update(cx, |manager, cx| {
+                manager.create(Vec::new(), window, cx);
+                let draft = manager.creation.as_ref().unwrap();
+                assert_eq!(draft.bot.id, draft_id);
+                assert_eq!(draft.bot.name, "Recovered bot");
+                assert_eq!(draft.bot.projects, vec![s.project.clone()]);
+                assert_eq!(draft.soul, "Unsaved setup soul");
+                assert_eq!(manager.roster.bots.len(), 1);
+                assert!(
+                    manager.fields["bot-name"]
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+        })
+        .unwrap();
     visual.run_until_parked();
     visual.simulate_keystrokes("escape");
     visual.run_until_parked();
@@ -2110,6 +2079,7 @@ fn create_named_bot_commits_once_with_draft_choices_and_existing_settings_show_r
         assert!(!manager.creating());
         assert_eq!(manager.roster.bots.len(), 2);
         let bot = manager.current().unwrap();
+        assert_eq!(bot.id, draft_id);
         assert_eq!(bot.name, "Ada 🧭");
         assert_eq!(bot.shape, "hex");
         assert_eq!(bot.projects, vec![s.project.clone()]);
@@ -2340,7 +2310,7 @@ fn new_session_from_a_visible_bot_shows_the_new_session() {
 #[test]
 fn direct_peers_wait_for_live_delivery_and_reuse_the_command_receipt() {
     let cx = &mut TestAppContext::new();
-    let s = setup_bot(cx);
+    let s = setup(cx);
     s.window
         .update(cx, |_, window, cx| {
             s.manager.update(cx, |bots, cx| {
@@ -2467,7 +2437,7 @@ fn direct_peers_wait_for_live_delivery_and_reuse_the_command_receipt() {
 #[test]
 fn delayed_operator_effect_requires_its_original_turn_to_remain_active() {
     let cx = &mut TestAppContext::new();
-    let s = setup_bot(cx);
+    let s = setup(cx);
     let (reply, result) = mpsc::channel();
     s.window
         .update(cx, |_, window, cx| {

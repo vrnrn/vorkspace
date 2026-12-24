@@ -73,7 +73,8 @@ fn changed_payload_attachments_or_scope_never_reuses_an_id() {
 
 #[test]
 fn concurrent_connections_reserve_only_one_owner() {
-    let path = std::env::temp_dir().join(format!("local-submission-{}.db", uuid::Uuid::new_v4()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.db");
     let first = Store::test(&path).unwrap();
     saved_owner(&first.conn);
     drop(first);
@@ -98,15 +99,12 @@ fn concurrent_connections_reserve_only_one_owner() {
         .filter(|created| *created)
         .count();
     assert_eq!(count, 1);
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn reopen_allows_retry_before_dispatch_and_preserves_uncertainty_after_it() {
-    let path = std::env::temp_dir().join(format!(
-        "local-submission-reopen-{}.db",
-        uuid::Uuid::new_v4()
-    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reopen.db");
     let conn = Store::test(&path).unwrap();
     saved_owner(&conn.conn);
     for id in ["before", "after", "live-owner", "this-owner"] {
@@ -141,8 +139,6 @@ fn reopen_allows_retry_before_dispatch_and_preserves_uncertainty_after_it() {
     for id in ["live-owner", "this-owner"] {
         assert_eq!(get(&conn.conn, id).unwrap().unwrap().phase, "reserved");
     }
-    drop(conn);
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

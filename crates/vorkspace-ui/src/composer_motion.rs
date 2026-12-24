@@ -103,7 +103,7 @@ mod tests {
     use vorkui::size;
 
     #[test]
-    fn launch_matches_reacts_translation_and_easing_then_settles() {
+    fn launch_slides_into_place_then_settles() {
         let motion = ComposerMotion::default();
         let from = Bounds::new(point(px(100.), px(300.)), size(px(600.), px(150.)));
         let to = Bounds::new(point(px(50.), px(700.)), size(px(700.), px(100.)));

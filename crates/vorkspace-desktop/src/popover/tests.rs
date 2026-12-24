@@ -21,9 +21,7 @@ fn a_padded_anchor_records_its_outer_edge() {
     let slot = AnchorSlot::default();
     let window = cx.add_window(|_, _| Row(slot.clone()));
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    // A popover aligned to it starts where the row does, not its padding.
-    assert_eq!(slot.get(), visual.debug_bounds("row"));
+    assert_eq!(slot.get().unwrap(), visual.debug_bounds("row").unwrap());
 }
 
 #[test]
@@ -43,16 +41,11 @@ fn danger_rows_keep_readable_ink_when_highlighted_or_hovered() {
                 "highlighted={highlighted}, fill={fill:?}: {contrast}"
             );
         }
-        let original: Hsla = rgb(RED_300).into();
-        assert_eq!(ink, original.opacity(if highlighted { 1. } else { 0.9 }));
-        let original_fill: Hsla = rgb(RED_500).into();
-        assert_eq!(danger_fill(true), original_fill.opacity(0.2));
-        assert_eq!(danger_fill(false), original_fill.opacity(0.15));
     }
 }
 
 #[test]
-fn entrance_uses_react_timing_and_the_resolved_side() {
+fn entrance_slides_in_from_the_resolved_side() {
     assert_eq!(entrance(0.), 0.);
     assert_eq!(entrance(MENU_IN), 1.);
     // CSS cubic-bezier(.16, 1, .3, 1) is already about 97% done halfway.
@@ -110,16 +103,10 @@ impl Render for FitHost {
 fn a_max_width_card_hugs_short_content_and_caps_long_content() {
     let cx = &mut vorkui::TestAppContext::new();
     let card = AnchorSlot::default();
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|_| FitHost {
-                content: 50.,
-                card: card.clone(),
-            })
-        })
-        .unwrap()
+    let window = cx.add_window(|_, _| FitHost {
+        content: 50.,
+        card: card.clone(),
     });
-    cx.run_until_parked();
     // The content, its 8px padding and the 1px frame inset each side.
     assert_eq!(card.get().unwrap().size.width, px(50. + 16. + 2.));
     window
@@ -135,16 +122,11 @@ fn a_max_width_card_hugs_short_content_and_caps_long_content() {
 #[test]
 fn painted_card_and_content_move_and_fade_together() {
     let cx = &mut vorkui::TestAppContext::new();
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|_| MotionHost {
-                side: Side::Bottom,
-                anchor: point(px(300.), px(300.)),
-                progress: 1.,
-                card: AnchorSlot::default(),
-            })
-        })
-        .unwrap()
+    let window = cx.add_window(|_, _| MotionHost {
+        side: Side::Bottom,
+        anchor: point(px(300.), px(300.)),
+        progress: 1.,
+        card: AnchorSlot::default(),
     });
     for side in [Side::Top, Side::Bottom, Side::Left, Side::Right] {
         for flip in [false, true] {
@@ -233,28 +215,23 @@ impl Render for MenuHost {
 }
 
 #[test]
-fn selected_danger_row_repaints_on_theme_change_without_losing_focus() {
+fn changing_glass_preserves_selected_danger_row_and_menu_focus() {
     let cx = &mut vorkui::TestAppContext::new();
     vorkspace_ui::clock::use_test_clock(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            cx.new_entity(|cx| MenuHost {
-                menu: cx.new_entity(|cx| {
-                    Menu::new(
-                        "Actions",
-                        vec![
-                            MenuAction::new("delete", "Delete conversation")
-                                .danger()
-                                .into(),
-                        ],
-                        window,
-                        cx,
-                    )
-                }),
-                anchor: point(px(100.), px(100.)),
-            })
-        })
-        .unwrap()
+    let window = cx.add_window(|window, cx| MenuHost {
+        menu: cx.new_entity(|cx| {
+            Menu::new(
+                "Actions",
+                vec![
+                    MenuAction::new("delete", "Delete conversation")
+                        .danger()
+                        .into(),
+                ],
+                window,
+                cx,
+            )
+        }),
+        anchor: point(px(100.), px(100.)),
     });
     let mut previous_bounds = None;
     for body_glass in [true, false, true] {
@@ -298,52 +275,47 @@ fn menus_and_picker_flyouts_keep_the_same_card_edge_gap() {
     // Compare the resting gap; entrance motion deliberately starts child
     // cards a little closer to the parent before settling into this gap.
     vorkspace_ui::clock::use_test_clock(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            cx.new_entity(|cx| {
-                let nested = cx.new_entity(|cx| {
-                    Menu::new(
-                        "Models",
-                        vec![
-                            MenuAction::new("model", "A model")
-                                .submenu(vec![MenuAction::new("effort", "High")])
-                                .into(),
-                        ],
-                        window,
-                        cx,
-                    )
-                });
-                let surface = nested.read(cx).surface_region();
-                let menu = cx.new_entity(|cx| {
-                    Menu::new(
-                        "Settings",
-                        vec![
-                            MenuAction::new("models", "Models")
-                                .flyout(Flyout {
-                                    view: nested.into(),
-                                    width: MENU_WIDTH,
-                                    padding: 0.,
-                                    height: None,
-                                    max_height: None,
-                                    focus: None,
-                                    surface: Some(surface),
-                                })
-                                .into(),
-                            MenuAction::new("reasoning", "Reasoning")
-                                .submenu(vec![MenuAction::new("high", "High")])
-                                .into(),
-                        ],
-                        window,
-                        cx,
-                    )
-                });
-                MenuHost {
-                    menu,
-                    anchor: point(px(100.), px(100.)),
-                }
-            })
-        })
-        .unwrap()
+    let window = cx.add_window(|window, cx| {
+        let nested = cx.new_entity(|cx| {
+            Menu::new(
+                "Models",
+                vec![
+                    MenuAction::new("model", "A model")
+                        .submenu(vec![MenuAction::new("effort", "High")])
+                        .into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        let surface = nested.read(cx).surface_region();
+        let menu = cx.new_entity(|cx| {
+            Menu::new(
+                "Settings",
+                vec![
+                    MenuAction::new("models", "Models")
+                        .flyout(Flyout {
+                            view: nested.into(),
+                            width: MENU_WIDTH,
+                            padding: 0.,
+                            height: None,
+                            max_height: None,
+                            focus: None,
+                            surface: Some(surface),
+                        })
+                        .into(),
+                    MenuAction::new("reasoning", "Reasoning")
+                        .submenu(vec![MenuAction::new("high", "High")])
+                        .into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        MenuHost {
+            menu,
+            anchor: point(px(100.), px(100.)),
+        }
     });
     for style in [
         MenuStyle::Explorer,

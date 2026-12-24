@@ -7,42 +7,9 @@ pub use fake::Instant;
 pub use std::time::Instant;
 
 #[cfg(any(test, feature = "test-support"))]
-pub trait TestClockContext {
-    fn animation_executor(&self) -> vorkui::BackgroundExecutor;
-}
-#[cfg(any(test, feature = "test-support"))]
-impl TestClockContext for vorkui::App {
-    fn animation_executor(&self) -> vorkui::BackgroundExecutor {
-        self.background_executor().clone()
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-impl<T> TestClockContext for vorkui::Context<'_, T> {
-    fn animation_executor(&self) -> vorkui::BackgroundExecutor {
-        self.background_executor().clone()
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-impl TestClockContext for vorkui::TestAppContext {
-    fn animation_executor(&self) -> vorkui::BackgroundExecutor {
-        self.executor()
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-impl TestClockContext for vorkui::HeadlessAppContext {
-    fn animation_executor(&self) -> vorkui::BackgroundExecutor {
-        self.background_executor().clone()
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-impl TestClockContext for vorkui::VisualTestContext {
-    fn animation_executor(&self) -> vorkui::BackgroundExecutor {
-        self.executor()
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn use_test_clock(cx: &impl TestClockContext) {
-    fake::EXECUTOR.with(|executor| *executor.borrow_mut() = Some(cx.animation_executor()));
+pub fn use_test_clock(cx: &impl vorkui::AppContext) {
+    let executor = cx.inspect(|app| app.background_executor().clone());
+    fake::EXECUTOR.with(|slot| *slot.borrow_mut() = Some(executor));
 }
 
 /// Paint the initial state, then finish a finite pane transition and its body
@@ -52,30 +19,6 @@ pub fn use_test_clock(cx: &impl TestClockContext) {
 pub fn settle_animations(
     window: impl Into<vorkui::AnyWindowHandle>,
     cx: &mut vorkui::TestAppContext,
-) {
-    use_test_clock(cx);
-    let window = window.into();
-    for elapsed in [
-        std::time::Duration::ZERO,
-        std::time::Duration::from_secs(1),
-        std::time::Duration::from_secs(1),
-    ] {
-        cx.executor().advance_clock(elapsed);
-        cx.update_window(window, |_, window, cx| {
-            window.simulate_next_frame(cx);
-            window.refresh();
-            window.draw(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
-}
-
-/// The same paint/advance lifecycle for the opt-in offscreen capture tests.
-#[cfg(any(test, feature = "test-support"))]
-pub fn settle_headless_animations(
-    window: impl Into<vorkui::AnyWindowHandle>,
-    cx: &mut vorkui::HeadlessAppContext,
 ) {
     use_test_clock(cx);
     let window = window.into();
@@ -172,14 +115,11 @@ mod tests {
         let cx = &mut vorkui::TestAppContext::new();
         use_test_clock(cx);
         let start = Instant::now();
-        for _ in 0..1000 {
-            assert_eq!(Instant::now(), start);
-            assert_eq!(start.elapsed(), Duration::ZERO);
-        }
-        cx.executor().advance_clock(Duration::from_millis(37));
-        for _ in 0..1000 {
-            assert_eq!(Instant::now(), start + Duration::from_millis(37));
-            assert_eq!(start.elapsed(), Duration::from_millis(37));
-        }
+        assert_eq!(Instant::now(), start);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        let step = Duration::from_millis(37);
+        cx.advance_clock(step);
+        assert_eq!(Instant::now(), start + step);
+        assert_eq!(start.elapsed(), step);
     }
 }

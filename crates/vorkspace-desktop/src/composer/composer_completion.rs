@@ -116,6 +116,7 @@ impl Completion {
             }
             self.provider = provider;
             self.native_commands.clear();
+            self.navigated = false;
             self.native_loading = false;
             self.native_revision = self.native_revision.wrapping_add(1);
             if self.trigger() == Some(Trigger::Command) {
@@ -185,6 +186,7 @@ impl Completion {
         }
         self.token = token;
         self.active = 0;
+        self.navigated = false;
         match trigger {
             Some(Trigger::Mention) if self.files.is_none() && !self.loading => self.load_files(cx),
             Some(Trigger::Command) if previous_trigger != trigger => {
@@ -281,6 +283,12 @@ impl Completion {
             .update(cx, |input, cx| input.highlight_composer_tokens(ranges, cx));
     }
     fn rank(&mut self, cx: &mut Context<Self>) {
+        // A catalog update can move the row the keyboard selected.
+        let selected = self
+            .choices
+            .get(self.active)
+            .filter(|_| self.navigated)
+            .map(|choice| (choice.insertion.clone(), choice.plan));
         self.choices.clear();
         self.navigated = false;
         let Some(token) = &self.token else {
@@ -389,7 +397,14 @@ impl Completion {
             choices.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.label.cmp(&y.label)));
             self.choices = choices.into_iter().map(|(_, c)| c).collect();
         }
-        self.active = self.active.min(self.choices.len().saturating_sub(1));
+        let selected = selected.and_then(|(insertion, plan)| {
+            self.choices
+                .iter()
+                .position(|choice| choice.insertion == insertion && choice.plan == plan)
+        });
+        self.navigated = selected.is_some();
+        self.active =
+            selected.unwrap_or_else(|| self.active.min(self.choices.len().saturating_sub(1)));
         self.scroll.scroll_to_item(self.active);
     }
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {

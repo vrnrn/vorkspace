@@ -38,9 +38,6 @@ fn fitting_makes_room_without_changing_vertical_splits_or_pane_identity() {
     assert_eq!(stacked[1].rect.h, 0.5);
 }
 
-fn ids(node: &PaneNode) -> Vec<i64> {
-    node.leaf_ids()
-}
 fn rects(node: &PaneNode) -> Vec<[f32; 4]> {
     node.leaves()
         .iter()
@@ -120,19 +117,19 @@ fn edges_come_from_the_pane_centre() {
 }
 
 #[test]
-fn move_pane_reorders_stacks_and_nests() {
+fn placing_an_existing_pane_reorders_stacks_and_nests() {
     let row = leaf(1).split_pane(1, SplitDir::Right, 2);
-    let next = row.move_pane(1, 2, Edge::Right);
-    assert_eq!(ids(&next), [2, 1]);
+    let next = row.place_pane(1, 2, Edge::Right);
+    assert_eq!(next.leaf_ids(), [2, 1]);
     close(&rects(&next), &[[0., 0., 0.5, 1.], [0.5, 0., 0.5, 1.]]);
 
-    let next = row.move_pane(2, 1, Edge::Bottom);
-    assert_eq!(ids(&next), [1, 2]);
+    let next = row.place_pane(2, 1, Edge::Bottom);
+    assert_eq!(next.leaf_ids(), [1, 2]);
     close(&rects(&next), &[[0., 0., 1., 0.5], [0., 0.5, 1., 0.5]]);
 
     let three = row.split_pane(2, SplitDir::Right, 3);
-    let next = three.move_pane(3, 1, Edge::Bottom);
-    assert_eq!(ids(&next), [1, 3, 2]);
+    let next = three.place_pane(3, 1, Edge::Bottom);
+    assert_eq!(next.leaf_ids(), [1, 3, 2]);
     close(
         &rects(&next),
         &[[0., 0., 0.5, 0.5], [0., 0.5, 0.5, 0.5], [0.5, 0., 0.5, 1.]],
@@ -140,8 +137,8 @@ fn move_pane_reorders_stacks_and_nests() {
 
     let stacked = leaf(1).split_pane(1, SplitDir::Down, 2);
     let mixed = stacked.split_pane(1, SplitDir::Right, 3);
-    let next = mixed.move_pane(3, 1, Edge::Bottom);
-    assert_eq!(ids(&next), [1, 3, 2]);
+    let next = mixed.place_pane(3, 1, Edge::Bottom);
+    assert_eq!(next.leaf_ids(), [1, 3, 2]);
     close(
         &rects(&next),
         &[[0., 0., 1., 0.25], [0., 0.25, 1., 0.25], [0., 0.5, 1., 0.5]],
@@ -149,22 +146,21 @@ fn move_pane_reorders_stacks_and_nests() {
 }
 
 #[test]
-fn place_pane_splits_inserts_moves_and_ignores_bad_targets() {
+fn placing_a_new_pane_splits_or_inserts_and_rejects_bad_targets() {
     let right = leaf(1).place_pane(2, 1, Edge::Right);
-    assert_eq!(ids(&right), [1, 2]);
-    assert_eq!(ids(&leaf(1).place_pane(2, 1, Edge::Left)), [2, 1]);
+    assert_eq!(right.leaf_ids(), [1, 2]);
+    assert_eq!(leaf(1).place_pane(2, 1, Edge::Left).leaf_ids(), [2, 1]);
     let below = leaf(1).place_pane(2, 1, Edge::Bottom);
     close(&rects(&below)[1..], &[[0., 0.5, 1., 0.5]]);
 
     let row = leaf(1).split_pane(1, SplitDir::Right, 2);
-    assert_eq!(ids(&row.place_pane(3, 1, Edge::Right)), [1, 3, 2]);
+    assert_eq!(row.place_pane(3, 1, Edge::Right).leaf_ids(), [1, 3, 2]);
     let nested = row.place_pane(3, 1, Edge::Bottom);
-    assert_eq!(ids(&nested), [1, 3, 2]);
+    assert_eq!(nested.leaf_ids(), [1, 3, 2]);
     close(
         &rects(&nested),
         &[[0., 0., 0.5, 0.5], [0., 0.5, 0.5, 0.5], [0.5, 0., 0.5, 1.]],
     );
-    assert_eq!(ids(&row.place_pane(1, 2, Edge::Right)), [2, 1]);
     assert_eq!(leaf(1).place_pane(2, 9, Edge::Right), leaf(1));
     assert_eq!(leaf(1).place_pane(1, 1, Edge::Right), leaf(1));
 }
@@ -177,7 +173,7 @@ fn removing_collapses_and_focus_moves_to_a_neighbour() {
     assert_eq!(tree.sibling(3), Some(2));
     assert_eq!(tree.sibling(1), Some(2));
     let tree = tree.remove(2).unwrap();
-    assert_eq!(ids(&tree), [1, 3]);
+    assert_eq!(tree.leaf_ids(), [1, 3]);
     close(&rects(&tree), &[[0., 0., 0.5, 1.], [0.5, 0., 0.5, 1.]]);
     assert_eq!(tree.remove(3).unwrap(), leaf(1));
     assert_eq!(leaf(1).remove(1), None);
@@ -203,6 +199,6 @@ fn serialized_trees_round_trip_and_restore_prunes_leaves() {
     let json = serde_json::to_string(&tree).unwrap();
     assert_eq!(serde_json::from_str::<PaneNode>(&json).unwrap(), tree);
     let pruned = tree.retain(&mut |id| id != 2).unwrap();
-    assert_eq!(ids(&pruned), [1, 3]);
+    assert_eq!(pruned.leaf_ids(), [1, 3]);
     assert_eq!(tree.retain(&mut |id| id == 3).unwrap(), leaf(3));
 }

@@ -104,7 +104,7 @@ fn ui_parity_capture() {
         window.update(&mut cx, open).unwrap();
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(400));
-        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+        vorkspace_ui::clock::settle_animations(window, &mut cx);
         cx.capture_screenshot(window.into())
             .unwrap()
             .save(output.join(format!("dark-{name}.png")))

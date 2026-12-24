@@ -585,15 +585,8 @@ mod listing_tests {
     #[test]
     fn reopening_shows_the_last_listing_at_once_and_refreshes_it() {
         let cx = &mut vorkui::TestAppContext::new();
-        let dir = std::env::temp_dir().join(format!(
-            "vorkspace-quick-open-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&dir).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         std::fs::write(dir.join("later.rs"), "").unwrap();
         let cwd = dir.to_string_lossy().into_owned();
         cx.update(input::bind);
@@ -614,6 +607,5 @@ mod listing_tests {
             assert_eq!(q.active, Some(1));
             assert_eq!(q.rows[q.active.unwrap()].label, "later.rs");
         });
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

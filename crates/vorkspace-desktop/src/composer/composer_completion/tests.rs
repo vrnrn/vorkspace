@@ -50,11 +50,21 @@ fn slash_tab_accept_keeps_input_focus_and_does_not_submit() {
     assert_eq!(submitted.get(), 0);
 }
 #[test]
-fn non_exact_slash_commands_submit_unchanged_even_with_suggestions() {
+fn enter_submits_literal_slash_commands_unless_a_suggestion_matches_or_was_selected() {
     let cx = &mut TestAppContext::new();
     let window = window(cx);
     let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let observed = submitted.clone();
+    let command = |invocation: &str| vorkspace_core::provider::NativeCommand {
+        name: invocation.into(),
+        description: String::new(),
+        invocation: invocation.into(),
+        source: vorkspace_core::provider::Kind::Codex,
+        origin: None,
+        aliases: Vec::new(),
+        input_hint: None,
+        subcommands: Vec::new(),
+    };
     let _subscription = window
         .update(cx, |view, _, cx| {
             let subscription =
@@ -63,20 +73,7 @@ fn non_exact_slash_commands_submit_unchanged_even_with_suggestions() {
                         .borrow_mut()
                         .push(input.read(cx).content.to_string());
                 });
-            let invocation = "verify-native-command".to_owned();
-            view.set_native_commands(
-                vec![vorkspace_core::provider::NativeCommand {
-                    name: invocation.clone(),
-                    description: String::new(),
-                    invocation,
-                    source: vorkspace_core::provider::Kind::Codex,
-                    origin: None,
-                    aliases: Vec::new(),
-                    input_hint: None,
-                    subcommands: Vec::new(),
-                }],
-                cx,
-            );
+            view.set_native_commands(vec![command("verify-native-command")], cx);
             view.input
                 .update(cx, |input, cx| input.set_text("/native-command".into(), cx));
             subscription
@@ -111,7 +108,20 @@ fn non_exact_slash_commands_submit_unchanged_even_with_suggestions() {
         })
         .unwrap();
     cx.run_until_parked();
-    cx.simulate_keystrokes(window.into(), "down enter");
+    cx.simulate_keystrokes(window.into(), "down");
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            // A late catalog update moves the chosen row below a better match.
+            view.set_native_commands(
+                vec![command("verify-native-command"), command("native-check")],
+                cx,
+            );
+            assert_eq!(view.choices[0].insertion, "/native-check");
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window.into(), "enter");
     cx.run_until_parked();
     window
         .read_with(cx, |view, cx| {

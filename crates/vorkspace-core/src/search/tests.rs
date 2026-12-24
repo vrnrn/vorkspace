@@ -37,7 +37,6 @@ fn search_highlights_preserve_user_titles_and_utf8_boundaries() {
     )
     .unwrap();
     assert_eq!(hit.meta, session.title);
-    assert_eq!(session.title, "codex · Résumé repair");
 }
 
 #[test]
@@ -146,34 +145,15 @@ fn live_search_finds_split_phrases_tools_and_skips_reasoning() {
 }
 
 #[test]
-fn grouping_matches_react_limits_order_and_live_deduplication() {
+fn grouping_applies_scope_limits_and_prefers_live_matches() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let mut s = store.create("codex", "/a").unwrap();
-    s.title = "Search parity".into();
+    s.title = "Search results".into();
     let mut hits = titles(&[s.clone()], "search");
+    let query = literal("search").unwrap();
     for i in 0..30 {
-        hits.push(
-            message_hit(
-                &s,
-                i,
-                "assistant",
-                "search here",
-                &literal("search").unwrap(),
-                false,
-            )
-            .unwrap(),
-        );
-        hits.push(
-            message_hit(
-                &s,
-                i,
-                "assistant",
-                "search live",
-                &literal("search").unwrap(),
-                true,
-            )
-            .unwrap(),
-        );
+        hits.push(message_hit(&s, i, "assistant", "search here", &query, false).unwrap());
+        hits.push(message_hit(&s, i, "assistant", "search live", &query, true).unwrap());
     }
     let all = grouped(hits.clone(), Scope::All);
     assert_eq!(all.len(), 9);
@@ -184,7 +164,7 @@ fn grouping_matches_react_limits_order_and_live_deduplication() {
 }
 
 #[test]
-fn fuzzy_tokens_filename_priority_and_utf8_ranges_match_react() {
+fn fuzzy_paths_prefer_filenames_and_keep_utf8_highlight_ranges() {
     assert!(fuzzy("İ", "İstanbul").is_some());
     assert!(fuzzy("side srch", "Fix sidebar search").is_some());
     let (_, ranges) = fuzzy("café", "Café search").unwrap();

@@ -454,7 +454,7 @@ fn input_height_changes_preserve_the_chats_painted_position_and_follow_momentum(
 }
 
 #[test]
-fn sending_the_next_message_keeps_the_previous_reply_settled() {
+fn sending_the_next_message_keeps_the_previous_turn_settled() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = chat(cx);
     window
@@ -470,7 +470,7 @@ fn sending_the_next_message_keeps_the_previous_reply_settled() {
         })
         .unwrap();
     render(window, cx);
-    window
+    let answer = window
         .update(cx, |view, _, cx| {
             let answer: Vec<_> = view
                 .rows
@@ -484,6 +484,19 @@ fn sending_the_next_message_keeps_the_previous_reply_settled() {
                 answer.iter().all(|key| !view.motions.contains_key(key)),
                 "starting a request must not animate the previous answer out"
             );
+            answer
+        })
+        .unwrap();
+    render(window, cx);
+    {
+        let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+        assert!(
+            visual.debug_bounds("live-work-receipt").is_none(),
+            "the completed turn stays settled while the new prompt is being delivered"
+        );
+    }
+    window
+        .update(cx, |view, _, cx| {
             view.patch(
                 2,
                 vec![row("user", "Next message"), row("assistant", "")],
@@ -494,8 +507,15 @@ fn sending_the_next_message_keeps_the_previous_reply_settled() {
                 "delivering the new prompt must not replay the previous answer's entrance"
             );
             assert!(!view.entrances.contains_key(&1));
+            view.entrances.clear();
         })
         .unwrap();
+    render(window, cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    assert!(
+        visual.debug_bounds("live-work-receipt").is_some(),
+        "the new turn shows its inline work receipt"
+    );
 }
 
 fn signature(
@@ -576,52 +596,6 @@ fn the_signature_keeps_its_opacity_and_position_when_the_reply_appears() {
             "the signature must not inherit the reply's 10px rise at {ms}ms"
         );
     }
-}
-
-#[test]
-fn starting_a_request_does_not_reactivate_the_previous_turns_work_receipt() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = chat(cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.patch(
-                0,
-                vec![
-                    row("user", "First message"),
-                    row("assistant", "Already answered"),
-                ],
-                cx,
-            );
-        })
-        .unwrap();
-    render(window, cx);
-    window
-        .update(cx, |view, _, cx| view.streaming(true, cx))
-        .unwrap();
-    render(window, cx);
-    {
-        let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-        assert!(
-            visual.debug_bounds("live-work-receipt").is_none(),
-            "the completed turn stays settled while the new prompt is being delivered"
-        );
-    }
-    window
-        .update(cx, |view, _, cx| {
-            view.patch(
-                2,
-                vec![row("user", "Next message"), row("assistant", "")],
-                cx,
-            );
-            view.entrances.clear();
-        })
-        .unwrap();
-    render(window, cx);
-    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    assert!(
-        visual.debug_bounds("live-work-receipt").is_some(),
-        "the new turn shows its inline work receipt"
-    );
 }
 
 #[test]
@@ -743,7 +717,7 @@ fn measurements_follow_surviving_rows_across_footer_changes_and_window_boundarie
         bottom: px(600.),
         window_size: size(px(900.), px(600.)),
         footer: 0.,
-        slack: 0.,
+        overflow: 0.,
         rows: rows
             .iter()
             .map(|(key, height)| ((*key, 0), *height))

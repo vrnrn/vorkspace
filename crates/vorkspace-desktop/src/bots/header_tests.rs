@@ -424,7 +424,7 @@ fn native_bot_header_three_state_capture() {
             })
             .unwrap();
             cx.run_until_parked();
-            vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+            vorkspace_ui::clock::settle_animations(window, &mut cx);
             cx.capture_screenshot(window.into())
                 .unwrap()
                 .save(output.join(format!("{status}-dark-{width:.0}x{height:.0}.png")))

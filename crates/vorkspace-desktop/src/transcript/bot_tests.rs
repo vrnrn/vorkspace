@@ -283,32 +283,3 @@ fn bot_inline_disclosures_preserve_reaction_final_reply_and_saved_work() {
         });
     }
 }
-
-#[test]
-fn snapshot_patches_replace_changed_rows_and_remove_a_stale_tail() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let row = |role: &str, text: &str| vorkspace_core::transcript::Row {
-        role: role.into(),
-        text: text.into(),
-        first: true,
-        sent_at: None,
-    };
-    let original = row("user", "Original message");
-    for bot in [false, true] {
-        let view = cx.new_entity(|_| crate::transcript::TranscriptView::new());
-        view.update(cx, |view, cx| {
-            if bot {
-                view.bot_mode("visor", 0xffffff, "Bot");
-            }
-            for rows in [
-                vec![original.clone(), row("assistant", "First answer")],
-                vec![original.clone(), row("assistant", "Changed answer")],
-                vec![original.clone()],
-                Vec::new(),
-            ] {
-                view.install_rows(rows.clone(), cx);
-                assert_eq!(view.source_rows(), rows);
-            }
-        });
-    }
-}

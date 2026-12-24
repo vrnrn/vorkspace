@@ -831,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_reads_like_the_react_dialog() {
+    fn memory_shows_small_processes_and_fractional_gigabytes() {
         assert_eq!(format_memory(512 * 1024), "<1 MB");
         assert_eq!(format_memory(300 * 1024 * 1024), "300 MB");
         assert_eq!(format_memory(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");

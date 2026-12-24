@@ -81,6 +81,19 @@ fn rail_sessions_list_running_work_across_projects_without_hydrating_history() {
             );
         })
         .unwrap();
+    for target in [b, a] {
+        window
+            .update(visual, |shell, w, cx| {
+                let project = shell.session_metadata(target, cx).summary.cwd.clone();
+                shell.open_project_from_user(project.clone(), w, cx);
+                assert_eq!(shell.workspace.project, project);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        for id in [a, b] {
+            assert!(bounds(visual, format!("rail-session-{id}")).is_some());
+        }
+    }
 }
 
 #[test]
@@ -299,7 +312,7 @@ fn native_activity_capture() {
                 })
                 .unwrap();
         }
-        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+        vorkspace_ui::clock::settle_animations(window, &mut cx);
         cx.capture_screenshot(window.into())
             .unwrap()
             .save(output.join(format!("working-dark-{name}.png")))
@@ -378,27 +391,4 @@ fn tool_notifications_update_only_the_receipt_preserving_focus_draft_and_run_clo
     successor.try_send(sidebar_tool_update()).unwrap();
     visual.executor().advance_clock(Duration::from_millis(1));
     visual.run_until_parked();
-}
-
-#[test]
-fn changing_projects_keeps_both_running_sessions_visible() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, a, b) = fixture(cx);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.simulate_resize(vorkui::size(px(1300.), px(900.)));
-    busy(window, a, true, visual);
-    busy(window, b, true, visual);
-    for target in [b, a] {
-        window
-            .update(visual, |shell, w, cx| {
-                let project = shell.session_metadata(target, cx).summary.cwd.clone();
-                shell.open_project_from_user(project.clone(), w, cx);
-                assert_eq!(shell.workspace.project, project);
-            })
-            .unwrap();
-        visual.run_until_parked();
-        for id in [a, b] {
-            assert!(bounds(visual, format!("rail-session-{id}")).is_some());
-        }
-    }
 }

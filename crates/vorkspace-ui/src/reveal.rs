@@ -195,7 +195,7 @@ mod tests {
         }
     }
     #[test]
-    fn phase_matches_react_height_fade_and_chevron_timings_in_both_directions() {
+    fn phase_coordinates_height_fade_and_chevron_in_both_directions() {
         let start = Instant::now();
         for opening in [true, false] {
             let motion = Motion::phase(7, opening, start);

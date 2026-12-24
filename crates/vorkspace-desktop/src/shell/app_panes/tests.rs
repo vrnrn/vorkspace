@@ -88,7 +88,7 @@ fn native_mixed_workspace_capture() {
             })
             .unwrap();
         cx.run_until_parked();
-        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+        vorkspace_ui::clock::settle_animations(window, &mut cx);
         cx.capture_screenshot(window.into())
             .unwrap()
             .save(output.join(format!("workspace-mixed-{label}.png")))

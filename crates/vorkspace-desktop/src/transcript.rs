@@ -193,10 +193,14 @@ struct FollowMeasure {
     rows: Vec<((usize, usize), f32)>,
     /// Regular chats fill the space below an anchored prompt before scrolling.
     footer: f32,
-    /// A top-aligned chat that fits the viewport has no scroll distance yet.
-    slack: f32,
+    /// Regular chats only. Negative for spare height, positive for scrollable
+    /// height in the measured tail. The first frame uses the list's own offset.
+    overflow: f32,
 }
 impl FollowMeasure {
+    fn slack(&self) -> f32 {
+        (-self.overflow).max(0.)
+    }
     fn resized_from(&self, previous: &Self) -> bool {
         self.viewport.width != previous.viewport.width || self.window_size != previous.window_size
     }
@@ -219,6 +223,12 @@ impl FollowMeasure {
             None if self.rows.is_empty() || previous.rows.is_empty() => (0, 0),
             None => return 0.,
         };
+        // Once the entire chat fits, its scroll position is zero. After a
+        // large collapse the only surviving visible row may be the footer,
+        // whose movement alone would send the glide in the wrong direction.
+        if self.overflow < 0. {
+            return -previous.overflow.max(0.);
+        }
         self.rows[next..]
             .iter()
             .map(|(_, height)| height)
@@ -229,8 +239,7 @@ impl FollowMeasure {
                 .sum::<f32>()
             + self.footer
             - previous.footer
-            + self.slack
-            - previous.slack
+            - previous.slack()
             - f32::from(self.bottom - previous.bottom)
     }
 }

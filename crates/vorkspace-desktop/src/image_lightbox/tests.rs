@@ -468,7 +468,7 @@ fn drawing_tracks_image_coordinates_and_clear_across_zoom_and_resize() {
 }
 
 #[test]
-fn fit_uses_reacts_24px_padding_without_upscaling_small_images() {
+fn fit_keeps_24px_padding_without_upscaling_small_images() {
     let viewport = size(px(800.), px(600.));
     assert_eq!(
         fitted_size(size(px(100.), px(50.)), viewport),

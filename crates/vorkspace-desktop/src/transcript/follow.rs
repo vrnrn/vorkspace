@@ -36,10 +36,11 @@ impl TranscriptView {
             } else {
                 f32::from(footer.size.height)
             },
-            slack: if self.bot {
+            overflow: if self.bot {
                 0.
             } else {
-                f32::from(self.viewport.bottom() - footer.bottom()).max(0.)
+                self.list.scroll_offset().as_f32()
+                    - (self.viewport.bottom() - footer.bottom()).as_f32().max(0.)
             },
         });
     }
@@ -97,7 +98,7 @@ impl TranscriptView {
                 .map_or_else(|| window.viewport_size(), |m| m.window_size),
             rows: Vec::new(),
             footer: 0.,
-            slack: 0.,
+            overflow: 0.,
         };
         for ix in from..self.rows.len() {
             let height = f32::from(self.measure_row_height(ix, window, cx));
@@ -121,7 +122,7 @@ impl TranscriptView {
             leading.reverse();
             leading.append(&mut measured.rows);
             measured.rows = leading;
-            measured.slack = (f32::from(self.viewport.size.height) - height).max(0.);
+            measured.overflow = height - self.viewport.size.height.as_f32();
         }
         // The spacer pins the prompt in native layout. A follow spring left
         // over from taller content must never paint it below that position.
@@ -268,7 +269,7 @@ impl TranscriptView {
             .sum();
         // An anchored prompt's spacer absorbs closing height, so nothing
         // above moves. Only height beyond the spare space shifts the chat.
-        let spare = ((previous.footer - BOTTOM_INSET).max(0.) + previous.slack).max(0.);
+        let spare = ((previous.footer - BOTTOM_INSET).max(0.) + previous.slack()).max(0.);
         if shrink < 0. {
             (shrink + spare).min(0.)
         } else {

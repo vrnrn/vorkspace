@@ -65,7 +65,7 @@ impl Fixture {
                 cx.new_entity(|_| Surface { transcript })
             })
             .unwrap();
-        vorkspace_ui::clock::settle_headless_animations(window, &mut cx);
+        vorkspace_ui::clock::settle_animations(window, &mut cx);
         let transcript = window
             .update(&mut cx, |surface, _, _| surface.transcript.clone())
             .unwrap();
