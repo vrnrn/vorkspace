@@ -29,6 +29,12 @@ impl RunningTurn {
             .map(|bridge| bridge.drain())
             .unwrap_or_default();
         if events.is_empty() && publications.is_empty() {
+            // A long command can stay silent for minutes. Save what came before
+            // it on schedule. The next publication reports a failed save.
+            let now = Instant::now();
+            if !cancelling && self.pending.due(false, now) {
+                let _ = self.flush(now);
+            }
             return Ok(());
         }
         self.from = self.transcript.rows.len();

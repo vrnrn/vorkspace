@@ -726,3 +726,40 @@ fn delivered_input_stays_after_the_reply_it_interrupted_across_storage_rows() {
         ]
     );
 }
+
+#[test]
+fn output_before_a_silent_command_is_saved_on_schedule() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let summary = store.create("codex", "/demo").unwrap();
+    let id = summary.id;
+    let db = Arc::new(Mutex::new(store));
+    let (tx, _rx) = async_channel::unbounded();
+    let mut turn = RunningTurn::new(
+        TurnInput {
+            compact: false,
+            summary,
+            settings: Settings::default(),
+            prompt: "Build it".into(),
+            message_id: "a".into(),
+        },
+        db.clone(),
+        Arc::new(AtomicBool::new(false)),
+        tx,
+    );
+    let kind = turn.prepare_history().unwrap();
+    turn.submissions.claim().unwrap();
+    turn.record_prompt(&Settings::default(), None).unwrap();
+    let saved = || locked(&db).unwrap().load(id).unwrap().rows[1].text.clone();
+    turn.events(vec![Event::Text("Building now".into())], kind, None)
+        .unwrap();
+    turn.events(Vec::new(), kind, None).unwrap();
+    assert_eq!(saved(), "", "a quiet tick does not save early");
+
+    // The same unsaved text, long after the last save.
+    let writer = turn.pending.writer.take();
+    turn.pending = PendingSave::new(Instant::now() - Duration::from_secs(60));
+    turn.pending.writer = writer;
+    turn.pending.changed(1);
+    turn.events(Vec::new(), kind, None).unwrap();
+    assert_eq!(saved(), "Building now");
+}

@@ -23,13 +23,15 @@ const DIRECTORY: &str = "VORKSPACE_LOAD_DIR";
 const SECONDS: &str = "VORKSPACE_LOAD_SECONDS";
 /// Speeds up every provider, to reach long conversations sooner.
 const PACE: &str = "VORKSPACE_LOAD_PACE";
+/// Output of each tool, at least 2. Small tools expose the fixed cost of a save.
+const TOOL_KIB: &str = "VORKSPACE_LOAD_TOOL_KIB";
 const SESSIONS: usize = 6;
 const BLOCKS: usize = 8;
 const DELTAS: usize = 40;
 const TICK: Duration = Duration::from_millis(8);
 const TAB_SWITCH: Duration = Duration::from_millis(1_000);
 
-/// Each turn alternates streamed text with a tool that prints 64 KiB.
+/// Each turn alternates streamed text with a tool that prints in 16 parts.
 const PROVIDER: &str = r#"#!/usr/bin/env python3
 import json, os, re, sys, time
 def send(value):
@@ -57,7 +59,7 @@ for line in sys.stdin:
             tool = {"id": f"tool-{turn}-{block}", "type": "commandExecution", "command": "cargo check"}
             note("item/started", item={**tool, "status": "inProgress"})
             for part in range(16):
-                note("item/commandExecution/outputDelta", itemId=tool["id"], delta=f"line {part} ".ljust(127, ".") * 32 + "\n")
+                note("item/commandExecution/outputDelta", itemId=tool["id"], delta=f"line {part} ".ljust(127, ".") * TOOL_LINES + "\n")
                 time.sleep(0.005 / PACE)
             note("item/completed", item={**tool, "status": "completed"})
         note("turn/completed", turn={"id": "turn", "status": "completed"})
@@ -422,7 +424,9 @@ fn sustained_load() {
     }
     let provider = paths.0.join("provider");
     let pace = std::env::var(PACE).map_or(1., |value| value.parse::<f64>().unwrap());
+    let tool = std::env::var(TOOL_KIB).map_or(64, |value| value.parse::<usize>().unwrap());
     let script = PROVIDER
+        .replace("TOOL_LINES", &(tool / 2).max(1).to_string())
         .replace("PACE", &pace.to_string())
         .replace("BLOCKS", &BLOCKS.to_string())
         .replace("DELTAS", &DELTAS.to_string());

@@ -33,7 +33,7 @@ Vorkspace tries to save the latest draft text, selection and attachments for eac
 
 A durable acceptance distinguishes an interrupted turn from an input whose delivery remains uncertain. Reopening after a runner crash can recover an undelivered reservation, show an unconfirmed dispatch or show an interruption after acceptance. Vorkspace never replays these messages automatically.
 
-Streaming text appears from memory. During continuous output, the runner normally saves the changed portion about once per second. Requests for input and final results trigger a save immediately. Quitting the interface leaves this work in the runner. If the runner or Mac fails, the latest unsaved output can be missing from local history.
+Streaming text appears from memory. During continuous output, the runner normally saves the changed portion about every three seconds. Each save has a fixed cost on disk, so saving more often mostly adds writes. Requests for input and final results trigger a save immediately. Quitting the interface leaves this work in the runner. If the runner or Mac fails, the latest unsaved output can be missing from local history.
 
 A detached local runner owns provider processes and saves accepted work independently of the window. Reopening attaches to active work or reads the saved transcript. A direct Bot message uses the receiving Bot’s ordinary or live-input send path. Failure or uncertainty goes back to the sender.
 

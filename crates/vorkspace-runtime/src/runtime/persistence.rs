@@ -3,7 +3,10 @@ use super::*;
 use std::time::Instant;
 // SQLite stores each message as a block. Reattaching reads the runner's
 // current in-memory tail, even between these ordinary text checkpoints.
-const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+// Every save rewrites several index and bookkeeping pages however little text is
+// new, so the interval decides how much a streaming turn writes to disk. It is
+// also how much displayed text a runner crash can lose.
+const SAVE_INTERVAL: Duration = Duration::from_secs(3);
 pub(super) struct PendingSave {
     from: Option<usize>,
     context_dirty: bool,
