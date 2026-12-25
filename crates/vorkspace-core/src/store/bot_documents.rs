@@ -137,6 +137,13 @@ impl Store {
                 card["id"] = json!(bot::new_id());
                 (None, card.clone(), card)
             }
+            "tasks.start" => {
+                let task = bot.tasks.last().ok_or("The task was not recorded")?;
+                let card = json!({"id":bot::new_id(),"type":"task","session":task.session,"title":task.title});
+                let result = json!({"id":task.session,"title":task.title,"status":"working",
+                    "note":"Its result arrives as a new message. Do not wait or poll for it."});
+                (None, card, result)
+            }
             _ => return Err("Unknown Bot output".into()),
         };
         self.finish_app_command_with_card(

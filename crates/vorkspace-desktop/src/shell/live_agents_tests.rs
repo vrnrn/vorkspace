@@ -138,10 +138,11 @@ fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
     visual.run_until_parked();
     window
         .update(visual, |shell, _, _| {
-            assert!(shell.workspace.project_rail_open)
+            assert!(!shell.workspace.project_rail_open);
+            assert!(shell.task_panel_visible())
         })
         .unwrap();
-    // Expanded, the session is listed in the rail's Sessions instead.
+    // The task is listed in the panel.
     assert!(bounds(visual, format!("rail-session-{b}")).is_some());
     window
         .update(visual, |shell, _, cx| shell.toggle_project_rail(cx))

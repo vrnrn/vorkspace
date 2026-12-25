@@ -39,7 +39,7 @@ impl SettingsView {
                 Some("working-agents"),
                 false,
                 "Working agents",
-                Some("Show running sessions and unseen replies in the sidebar.".into()),
+                Some("Show running tasks and unseen replies in the sidebar.".into()),
                 vec![self.toggle(
                     "working-agents",
                     "Working agents",

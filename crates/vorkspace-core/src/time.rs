@@ -19,6 +19,16 @@ pub fn next_relative_change(value: u64, now: u64) -> Option<u64> {
     value.checked_add((age / step + 1) * step - 500)
 }
 
+/// `42s`, `3m 59s` or `1h 4m`.
+pub fn short_duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
 pub fn relative(value: u64, now: u64) -> String {
     if value == 0 {
         return String::new();

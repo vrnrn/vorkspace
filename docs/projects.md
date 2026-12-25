@@ -1,6 +1,6 @@
 # Projects and Bots
 
-Vorkspace has one main window. Its rail lists the Bots and sessions available across the saved projects. The project picker selects the Explorer root and the working folder for new project conversations. Existing conversations keep their working directories.
+Vorkspace has one main window. Its rail lists the Bots and one **Tasks** entry for work you start yourself. A task is an ordinary project conversation. The project picker selects the Explorer root and the working folder for new project conversations. Existing conversations keep their working directories.
 
 ## Tabs and splits
 
@@ -8,9 +8,15 @@ The title strip shows all open tabs in one order. A project switch can change fo
 
 Closing a tab selects its right neighbor, then its left. Close Others and Close All Tabs operate on the visible strip. Closing the last tab leaves a composer in the selected project. Closing the window hides it. The Dock icon restores it. Quit exits the interface. The runner keeps ownership of accepted work and Vorkspace reconnects on reopening.
 
+## Task panel
+
+The panel on the right follows the active pane. For a Bot, or a task that Bot started, it lists the Bot’s tasks and, on a second tab, its documents. For anything else it lists the tasks you started without a Bot, across all saved projects. Working and blocked tasks come first, then the latest. A working task shows its current to-do step or tool. A Bot’s finished task shows the first line of its result.
+
+**Tasks** in the rail opens a blank task beside your own list, reusing an empty one in the current project. Search, filters, multiple selection, renaming, pinning, archiving, deleting and dragging to a split all work from the panel. It docks while the chat keeps enough room. Splits take that room first. When the panel cannot dock, its button opens it over the chat.
+
 ## Conversation folders
 
-Pin sessions for quick access or group them in saved folders. Use the conversation’s folder action to create a folder, move the conversation to one or make it unfiled. Each project has its own folders. Bot folder actions apply to conversations in the requested assigned project.
+Pin tasks for quick access or group them in saved folders. Use the conversation’s folder action to create a folder, move the conversation to one or make it unfiled. Each project has its own folders. Bot folder actions apply to conversations in the requested assigned project.
 
 ## Folder assignments
 

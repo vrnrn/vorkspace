@@ -68,7 +68,7 @@ fn sidebar_highlights_only_the_visible_bot_or_session() {
         })
         .unwrap();
     let bot_row = format!("bot-rail-{id}");
-    let session_row = format!("rail-session-{session}");
+    let session_row = "rail-tasks".to_owned();
     assert!(sidebar_highlight(window, session_row.clone(), cx));
     assert!(!sidebar_highlight(window, bot_row.clone(), cx));
     let click = |selector: &str, cx: &mut TestAppContext| {
@@ -83,8 +83,7 @@ fn sidebar_highlights_only_the_visible_bot_or_session() {
     };
     click(&bot_row, cx);
     assert!(sidebar_highlight(window, bot_row.clone(), cx));
-    // The sidebar is a persistent toggle: it stays open over a Bot, and the
-    // parked session's row is no longer the highlighted one.
+    // The Bot's own tasks take the panel, so the user's Tasks entry rests.
     assert!(!sidebar_highlight(window, session_row.clone(), cx));
     window
         .update(cx, |shell, _, _| {
@@ -164,12 +163,7 @@ fn sidebar_highlights_only_the_visible_bot_or_session() {
         })
         .unwrap();
     assert!(sidebar_highlight(window, bot_row.clone(), cx));
-    for selector in [&session_row, &format!("rail-session-{other}")] {
-        assert!(
-            !sidebar_highlight(window, selector.clone(), cx),
-            "over a Bot, session row {selector} stays listed but unhighlighted"
-        );
-    }
+    assert!(!sidebar_highlight(window, session_row.clone(), cx));
     click(&session_tab, cx);
     assert!(sidebar_highlight(window, session_row, cx));
     assert!(!sidebar_highlight(window, bot_row.clone(), cx));

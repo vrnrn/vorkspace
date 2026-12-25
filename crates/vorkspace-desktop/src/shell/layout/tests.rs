@@ -395,7 +395,7 @@ fn collapsed_sidebar_stays_closed_when_hovering_the_rail() {
     let rail = visual.debug_bounds("classic-project-rail").unwrap();
     let positions = [
         visual
-            .debug_bounds("classic-compact-sessions")
+            .debug_bounds("classic-compact-tasks")
             .unwrap()
             .center(),
         visual.debug_bounds("toggle-sidebar").unwrap().center(),

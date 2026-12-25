@@ -12,10 +12,23 @@ Run the executable supplied in the Bot context with `app ACTION --json '{...}'`.
 | --- | --- |
 | Find models | `models.list` lists providers and any models currently available in the app. |
 | Message another Bot | `bots.list` lists independent Bots and their status. `bots.send` takes `to` and `message`. Use the Bot ID when names are ambiguous. |
+| Delegate work | `tasks.start` takes `title` and `instructions`, with optional `project`, `harness` and `model`. `tasks.list` and `tasks.read` report on the Bot’s own tasks. `tasks.send` continues one and `tasks.stop` ends one. |
 | Organize conversations | `folders.list` lists a project's saved folders. `folders.move` moves a conversation to an existing folder, creates a folder or takes the conversation out of its folder. |
 | Arrange the window | `workspace.list` supplies the IDs and resize coordinates for the project. `workspace.open` accepts `bot`, `botDocument`, `search` or `file`. Use `placement` and `targetPaneId` to open a split. The `workspace.focus`, `workspace.move`, `workspace.detach`, `workspace.reorder`, `workspace.resize` and `workspace.close` actions operate on the current layout. |
 | Manage Bot materials | `soul.read` and `soul.update` manage standing instructions. An update requires the current hash. `memory.*` manages notes and topics. `artifacts.*` manages documents. `chat.card` offers choices or suggests a habit. |
 | Schedule recurring work | `habits.*` manages the Bot’s schedules or requests a run. A scheduled run can list its Bot’s habits. |
+
+## Tasks
+
+A task is a separate conversation in one of the Bot’s assigned projects. It uses the Bot’s provider, model and access unless the Bot names another provider or model. It never gets more access than the Bot, has no app access of its own and cannot delegate further. A Bot can have six tasks running. Scheduled runs cannot start tasks.
+
+The roster records each task before its first message is sent, so a restart cannot lose the claim. When a task’s turn ends, the outcome is saved first. The Bot then receives all undelivered results in one message, once it is idle. A result that arrives while other tasks run waits four seconds for theirs. It counts as delivered when the provider accepts the message, so a turn that fails to start leaves it for the Bot’s next finished turn. After you press **Stop** on a Bot, results wait for its next finished turn. A task that settles while the app is closed is recovered from its saved submission. A task the Bot stopped itself sends no result. Deleting a task’s conversation removes the claim.
+
+The chat shows a card for each task and one line for each result. Both open the task. The full answers go only to the Bot.
+
+## To-do lists
+
+Bots are asked to keep their provider’s own to-do list for requests of three or more steps. The chat pins the current list above the message box, in Bot chats and tasks alike. It is read from the saved tool calls of Claude Code, Codex and omp. The list goes away when you send the next request.
 
 ## Direct Bot messages
 

@@ -7,10 +7,12 @@ use std::{
 };
 use vorkspace_core::store::Store;
 use vorkui::{TestAppContext, WindowHandle};
-#[path = "island_tests.rs"]
-mod island_tests;
+#[path = "delegation_tests.rs"]
+mod delegation_tests;
 #[path = "memory_tests.rs"]
 mod memory_tests;
+#[path = "task_tests.rs"]
+mod task_tests;
 impl Bots {
     pub(crate) fn call_during_test_turn(
         &mut self,
@@ -1245,7 +1247,6 @@ fn bot_work_disclosure_stays_in_chat_and_leaves_details_on_their_page() {
         s.window
             .update(visual, |_, _, cx| {
                 let manager = s.manager.read(cx);
-                assert!(manager.open_islands.is_empty());
                 assert!(manager.route.is_none());
             })
             .unwrap();

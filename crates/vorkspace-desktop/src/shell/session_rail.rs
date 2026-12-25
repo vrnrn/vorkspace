@@ -1,10 +1,7 @@
-//! Filtered, virtualized session cards and their rail interactions.
+//! Filtered, virtualized task cards in the right panel, and their interactions.
 use super::*;
 use vorkspace_ui::radius;
 
-/// Collapsed, the rail shows this many sessions: working and
-/// approval-blocked ones first, then the latest.
-const RAIL_SESSIONS: usize = 5;
 const RAIL_CARD_HEIGHT: f32 = 46.;
 const RAIL_ROW_HEIGHT: f32 = RAIL_CARD_HEIGHT + 1.;
 
@@ -20,29 +17,12 @@ struct RailSession {
 }
 
 impl Shell {
-    fn rail_sessions(&self, cx: &App) -> (Vec<i64>, usize) {
+    /// Working and blocked tasks first, then the latest, within the Bot in view.
+    pub(super) fn rail_session_ids(&self, cx: &App) -> Vec<i64> {
+        let scope = self.task_scope(cx);
         let mut sessions = self.filtered_rail_sessions(cx);
-        let total = sessions.len();
-        let narrowed = !self.sidebar.query.is_empty() || self.session_filters_active();
-        // Expanded, searching or filtering, every match is listed.
-        if !(self.rail.sessions_expanded || narrowed) && sessions.len() > RAIL_SESSIONS {
-            let renaming = self
-                .sidebar
-                .renaming
-                .as_ref()
-                .map(|edit| edit.target.anchor());
-            let extra = renaming.and_then(|id| {
-                sessions[RAIL_SESSIONS..]
-                    .iter()
-                    .position(|session| *session == id)
-                    .map(|ix| sessions.remove(RAIL_SESSIONS + ix))
-            });
-            sessions.truncate(RAIL_SESSIONS);
-            if let Some(session) = extra {
-                sessions.push(session);
-            }
-        }
-        (sessions, total)
+        sessions.retain(|id| self.task_owner(*id, cx) == scope);
+        sessions
     }
 
     pub(super) fn close_rail_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -55,22 +35,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// The sessions the rail shows, in its order, for stepping and ranges.
-    pub(super) fn rail_session_ids(&self, cx: &App) -> Vec<i64> {
-        self.rail_sessions(cx).0
-    }
-
-    pub(super) fn rail_sessions_min_height(&self) -> f32 {
-        if self.rail.search_open || !self.sidebar.query.is_empty() {
-            126.
-        } else {
-            94.
-        }
-    }
-
-    /// Sessions across all projects: running first, then the latest.
     pub(super) fn rail_sessions_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (sessions, total) = self.rail_sessions(cx);
+        let sessions = self.rail_session_ids(cx);
+        let scoped = self.task_scope(cx).is_some();
         if self.rail.list_ids.as_slice() != sessions.as_slice() {
             let mut offset = self.rail.list.logical_scroll_top();
             let anchor = self.rail.list_ids.get(offset.item_ix);
@@ -89,8 +56,6 @@ impl Shell {
         if sessions.is_empty() || !self.window.active {
             self.rail.time_refresh = None;
         }
-        let expanded = self.rail.sessions_expanded;
-        let more = total > sessions.len() || expanded;
         let filtering = self.session_filters_active();
         let searching = self.rail.search_open || !self.sidebar.query.is_empty();
         let search = searching.then(|| {
@@ -120,13 +85,13 @@ impl Shell {
                         ),
                 )
         });
-        let heading = section_label("Sessions").mx_2().child(
+        let heading = section_label("All tasks").mx_2().child(
             div()
                 .flex()
                 .items_center()
                 .gap_0p5()
                 .child(
-                    icon_button("rail-sessions-search", "Search sessions", "search")
+                    icon_button("rail-sessions-search", "Search tasks", "search")
                         .debug_selector(|| "rail-sessions-search".into())
                         .size(px(20.))
                         .when(searching, |d| d.bg(content(0.1)))
@@ -142,7 +107,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    icon_button("rail-sessions-filter", "Filter sessions", "filter")
+                    icon_button("rail-sessions-filter", "Filter tasks", "filter")
                         .debug_selector(|| "rail-sessions-filter".into())
                         .size(px(20.))
                         .relative()
@@ -164,62 +129,26 @@ impl Shell {
                             }
                         })),
                 )
-                .child(
-                    if self.workspace.project.is_empty() {
-                        icon_button(
-                            "rail-sessions-new",
-                            "Open project to start a session",
-                            "folder-open",
-                        )
-                    } else {
-                        icon_button("rail-sessions-new", "New session", "plus")
-                    }
-                    .debug_selector(|| "rail-sessions-new".into())
-                    .size(px(20.))
-                    .on_click(cx.listener(|this, _, _, cx| this.create(this.default_kind(), cx))),
-                ),
-        );
-        // Below the list, the disclosure reaches further back.
-        // A full-width disclosure under the list: all sessions, or back to five.
-        let disclosure = (more && !filtering && self.sidebar.query.is_empty()).then(|| {
-            div().flex_shrink_0().px_2().pt_1().child(
-                div()
-                    .id("rail-sessions-more")
-                    .debug_selector(|| "rail-sessions-more".into())
-                    .role(Role::Button)
-                    .aria_label(if expanded {
-                        "Show fewer sessions"
-                    } else {
-                        "Show all sessions"
-                    })
-                    .aria_expanded(expanded)
-                    .map(vorkspace_ui::theme::tab_reachable)
-                    .w_full()
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(radius::CONTROL))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.06)))
-                    .child(
-                        icon(
-                            if expanded {
-                                "chevron-up"
-                            } else {
-                                "chevron-down"
-                            },
-                            14.,
-                        )
-                        .text_color(content(0.5)),
+                // New tasks here are the user's own; a Bot starts its own.
+                .when(!scoped, |d| {
+                    d.child(
+                        if self.workspace.project.is_empty() {
+                            icon_button(
+                                "rail-sessions-new",
+                                "Open project to start a task",
+                                "folder-open",
+                            )
+                        } else {
+                            icon_button("rail-sessions-new", "New task", "plus")
+                        }
+                        .debug_selector(|| "rail-sessions-new".into())
+                        .size(px(20.))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.create(this.default_kind(), cx)),
+                        ),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.rail.sessions_expanded = !this.rail.sessions_expanded;
-                        this.invalidate_chrome(cx);
-                        cx.notify();
-                    })),
-            )
-        });
+                }),
+        );
         div()
             .id("rail-sessions")
             .debug_selector(|| "rail-sessions".into())
@@ -237,7 +166,7 @@ impl Shell {
                 },
             ))
             .flex_1()
-            .min_h(px(self.rail_sessions_min_height()))
+            .min_h_0()
             .flex()
             .flex_col()
             .child(heading)
@@ -249,12 +178,14 @@ impl Shell {
                     .py_1()
                     .text_size(px(12.))
                     .text_color(content(0.55))
-                    .child(if self.workspace.project.is_empty() {
-                        "Open a project to start a session"
+                    .child(if scoped && !filtering && self.sidebar.query.is_empty() {
+                        "Work this Bot delegates appears here."
+                    } else if self.workspace.project.is_empty() {
+                        "Open a project to start a task"
                     } else if filtering || !self.sidebar.query.is_empty() {
-                        "No sessions match"
+                        "No tasks match"
                     } else {
-                        "New session · ⌘N"
+                        "New task · ⌘N"
                     })
                     .into_any_element()
             } else {
@@ -284,7 +215,6 @@ impl Shell {
                     )
                     .into_any_element()
             })
-            .children(disclosure)
             .into_any_element()
     }
 
@@ -344,10 +274,39 @@ impl Shell {
         if let Some(row) = self.rename_row(id, cx) {
             return row;
         }
+        // What a working task is doing matters more than where it lives.
+        let progress = self
+            .sessions
+            .get(&id)
+            .filter(|_| s.busy && shown)
+            .map(|view| {
+                let view = view.read(cx);
+                let line = view.progress_line(cx);
+                match view.progress_steps(cx) {
+                    Some((done, total)) => format!("{done}/{total} · {line}"),
+                    None => line,
+                }
+            })
+            .filter(|line| !line.is_empty());
+        // A delegated task that reported back shows its result.
+        let look = self
+            .app_core
+            .read(cx)
+            .bot_roster
+            .read(cx)
+            .task_look(id)
+            .filter(|look| !s.busy && !s.needs_input && look.took_ms.is_some());
+        let progress = progress.or_else(|| {
+            look.as_ref()
+                .map(|look| look.detail.clone())
+                .filter(|detail| !detail.is_empty())
+        });
         let detail = match folder {
             Some(folder) => format!("{} · {}", folder.name, s.project),
             None => s.project.clone(),
         };
+        let working = progress.is_some();
+        let detail = progress.unwrap_or(detail);
         let scope = folder.map_or_else(
             || s.project.clone(),
             |folder| format!("{} · Folder {}", s.project, folder.name),
@@ -464,8 +423,13 @@ impl Shell {
                     .min_w_0()
                     .text_size(px(11.))
                     .text_color(content(0.45))
-                    .child(provider_icon(&s.provider, 12.))
-                    .when(filed, |d| d.child(icon("folder", 11.).flex_shrink_0()))
+                    .child(match look {
+                        Some(look) => look.state.mark(),
+                        None => provider_icon(&s.provider, 12.).into_any_element(),
+                    })
+                    .when(filed && !working, |d| {
+                        d.child(icon("folder", 11.).flex_shrink_0())
+                    })
                     .child(div().flex_1().min_w_0().truncate().child(detail)),
             )
             .when(self.deleting.contains(&id), |d| d.opacity(0.5))

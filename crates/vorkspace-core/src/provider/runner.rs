@@ -280,6 +280,8 @@ fn claude_arguments(command: &mut Command, request: &Request) {
         "--permission-prompt-tool",
         "stdio",
     ]);
+    // Claude Code offers its to-do list to other apps only on request.
+    command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
     let settings = &request.settings;
     let mode = if settings.plan {
         "plan"

@@ -173,7 +173,6 @@ impl Shell {
             return self.scrollable_pane_tree(tab, layout, window, cx);
         }
         self.panes.scroll_focus = None;
-        self.set_app_pane_width(id, self.pane_available_width(), cx);
         let hint = self.drop_hint(id, cx);
         div()
             .size_full()
@@ -487,12 +486,6 @@ impl Shell {
             // Once the last neighbour has left, render the lone-pane header
             // state on this frame too, rather than flashing a full header.
             let split = (leaves.len() > 1 || motion.is_some()).then_some(shown);
-            let content_width = if entering.is_some() {
-                leaf.rect.w
-            } else {
-                rect.w
-            } * size.0;
-            self.set_app_pane_width(id, content_width, cx);
             let surface = self.session_surface(id, split, window, cx);
             let content = match entering {
                 Some(edge) => pinned(leaf, edge, surface),
@@ -525,7 +518,6 @@ impl Shell {
         }
         // Leaving panes paint over the neighbours growing into their room.
         for (leaf, edge, to) in &leaving {
-            self.set_app_pane_width(leaf.id, leaf.rect.w * size.0, cx);
             let surface = self.session_surface(leaf.id, Some(1.), window, cx);
             panes.push(
                 frame(leaf.id, leaf.rect.lerp(*to, t))

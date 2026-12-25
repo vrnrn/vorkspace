@@ -31,9 +31,17 @@ impl Shell {
         change: SessionChanged,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(change, SessionChanged::Draft) {
+            self.publish_task(id, cx);
+        }
+        if matches!(change, SessionChanged::Progress) {
+            self.task_panel_frame.update(cx, |_, cx| cx.notify());
+            return;
+        }
         let Some(view) = self.sessions.get(&id) else {
             return;
         };
+        let settled = view.clone();
         let view = view.read(cx);
         let record = self.directory.get(id);
         let previous = record.map(|record| &record.summary);
@@ -54,7 +62,10 @@ impl Shell {
         if matches!(change, Settled)
             && let Some(bots) = &self.bots
         {
-            bots.update(cx, |bots, cx| bots.recovered_habit_settled(id, cx));
+            bots.update(cx, |bots, cx| {
+                bots.recovered_habit_settled(id, cx);
+                bots.task_settled(&settled, cx);
+            });
         }
         let attention_changed = change.affects_attention();
         if summary_changed || run_changed || matches!(change, History) {

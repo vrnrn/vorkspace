@@ -31,6 +31,7 @@ impl Conversation {
             .children(self.auth_notice(cx))
             .children(self.handoff_notice(cx))
             .child(self.approval_shelf(window, cx))
+            .children(self.todo_card(cx))
             .child(self.composer_box(window, cx))
             .child(self.composer_tools(cx))
             .into_any_element()

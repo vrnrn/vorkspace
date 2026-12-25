@@ -4,13 +4,69 @@ use vorkspace_core::bot::Document;
 use vorkspace_ui::radius;
 use vorkui::{AnyElement, App, Div, ElementId, EventEmitter};
 
+type TaskLookup = Box<dyn Fn(i64, &App) -> Option<TaskLook>>;
 type DocumentLookup = Box<dyn for<'a> Fn(&str, &'a App) -> Option<&'a Document>>;
+
+/// How a delegated task stands now. The card itself never changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskLook {
+    pub title: String,
+    pub state: TaskState,
+    /// What it is doing, or the first line of its answer.
+    pub detail: String,
+    /// Finished and total steps of its own to-do list.
+    pub steps: Option<(usize, usize)>,
+    pub took_ms: Option<u64>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    Working,
+    NeedsYou,
+    Done,
+    Failed,
+    Stopped,
+}
+impl TaskState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Working => "Working",
+            Self::NeedsYou => "Needs you",
+            Self::Done => "Finished",
+            Self::Failed => "Failed",
+            Self::Stopped => "Stopped",
+        }
+    }
+    /// The same 14px mark on cards, results and the Tasks panel.
+    pub fn mark(self) -> AnyElement {
+        let (glyph, color) = match self {
+            Self::Working => {
+                return div()
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(vorkspace_ui::session_mark::ProgressDots)
+                    .into_any_element();
+            }
+            Self::NeedsYou => ("circle-alert", vorkspace_ui::theme::warning()),
+            Self::Done => ("check", vorkspace_ui::theme::success()),
+            Self::Failed => ("circle-alert", vorkspace_ui::theme::danger()),
+            Self::Stopped => ("square", content(0.45)),
+        };
+        icon(glyph, 14.)
+            .flex_shrink_0()
+            .text_color(color)
+            .into_any_element()
+    }
+}
 
 /// Cards keep the original message. Only visible rows need the latest labels.
 #[derive(Default)]
 pub struct Labels {
     pub document: Option<DocumentLookup>,
     pub habits: Option<HashSet<String>>,
+    pub task: Option<TaskLookup>,
 }
 
 impl Labels {
@@ -85,6 +141,139 @@ fn artifact(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) ->
         )
         .into_any_element()
 }
+/// A delegated task: its state now, opening the task itself.
+fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> AnyElement {
+    let session = value["session"].as_i64().unwrap_or_default();
+    let look = labels.task.as_ref().and_then(|lookup| lookup(session, cx));
+    let removed = look.is_none();
+    let look = look.unwrap_or_else(|| TaskLook {
+        title: value["title"].as_str().unwrap_or("Task").to_owned(),
+        state: TaskState::Stopped,
+        detail: "This task was removed".into(),
+        steps: None,
+        took_ms: None,
+    });
+    let card = value.clone();
+    let trailing = match (look.state, look.steps, look.took_ms) {
+        (TaskState::Working, Some((done, total)), _) => format!("{done}/{total}"),
+        (_, _, Some(ms)) => vorkspace_core::time::short_duration(ms),
+        _ => String::new(),
+    };
+    let working = look.state == TaskState::Working;
+    div()
+        .w_full()
+        .flex()
+        .child(
+            line_card(("bot-task", session as usize))
+                .debug_selector(move || format!("bot-task-card-{session}"))
+                .aria_label(format!("Open task {}, {}", look.title, look.state.label()))
+                .w_full()
+                .max_w(px(480.))
+                .px_3()
+                .py_2()
+                .child(look.state.mark())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().text_size(px(13.)).child(if working {
+                            crate::activity::shimmer(look.title)
+                        } else {
+                            look.title.into_any_element()
+                        }))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(content(0.5))
+                                .child(if look.detail.is_empty() {
+                                    look.state.label().to_owned()
+                                } else {
+                                    look.detail
+                                }),
+                        ),
+                )
+                .when(!trailing.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(content(0.45))
+                            .child(trailing),
+                    )
+                })
+                .when(!removed, |d| {
+                    d.on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone()))))
+                }),
+        )
+        .into_any_element()
+}
+
+/// `✓ Title finished · 3m 59s · first line of the answer`
+fn task_result(value: &Value, cx: &mut Context<TranscriptView>) -> AnyElement {
+    let Ok(result) = serde_json::from_value::<vorkspace_core::bot::tasks::ResultRow>(value.clone())
+    else {
+        return div().into_any_element();
+    };
+    use vorkspace_core::bot::TaskOutcome;
+    let (state, color) = match result.outcome {
+        TaskOutcome::Done => (TaskState::Done, vorkspace_ui::theme::success()),
+        TaskOutcome::Failed => (TaskState::Failed, vorkspace_ui::theme::danger()),
+        TaskOutcome::Stopped => (TaskState::Stopped, content(0.6)),
+    };
+    let session = result.session;
+    div()
+        .id(("bot-task-result", session as usize))
+        .debug_selector(move || format!("bot-task-result-{session}"))
+        .role(Role::Button)
+        .map(vorkspace_ui::theme::tab_reachable)
+        .aria_label(format!("Open task {}, {}", result.title, state.label()))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .hover(|s| s.opacity(0.8))
+        .child(state.mark())
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w(px(280.))
+                .truncate()
+                .font_weight(vorkui::FontWeight::MEDIUM)
+                .child(result.title.clone()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(color)
+                .child(result.outcome.label()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.))
+                .text_color(content(0.45))
+                .child(format!(
+                    "· {}",
+                    vorkspace_core::time::short_duration(result.duration_ms)
+                )),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(content(0.5))
+                .child(result.summary),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(CardAction(json!({"type":"task","session":session})))
+        }))
+        .into_any_element()
+}
 pub(super) fn render(
     value: &Value,
     labels: &Labels,
@@ -93,6 +282,12 @@ pub(super) fn render(
     let kind = value["type"].as_str().unwrap_or_default();
     if kind == "document" {
         return artifact(value, labels, cx);
+    }
+    if kind == "task" {
+        return task(value, labels, cx);
+    }
+    if kind == "task-result" {
+        return task_result(value, cx);
     }
     let title = value["title"]
         .as_str()

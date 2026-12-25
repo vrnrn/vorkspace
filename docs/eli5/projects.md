@@ -2,6 +2,12 @@
 
 Open a folder with **⌘O**. The project picker chooses the files you see and where new project chats start. Your open tabs stay in place. Use a split to keep a chat and its files side by side.
 
+## Find your tasks
+
+Every piece of work is a task with its own chat. Click **Tasks** on the left to start one yourself. The panel on the right lists the ones you started, with running work at the top.
+
+Click a Bot, and the same panel switches to the tasks that Bot started. Its **Documents** tab holds the reports it wrote. In a narrow window, click the panel button at the top right of the chat.
+
 Pin a conversation to keep it handy. To group conversations, use the folder action on a conversation to create a folder or move it into an existing one. These folders organize chats in the app. Your project files stay where they are.
 
 ## Give a Bot two folders

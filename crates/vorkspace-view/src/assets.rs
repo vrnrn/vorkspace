@@ -115,6 +115,11 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "square" => include_bytes!("../assets/hugeicons/square.svg"),
         "square-lock" => include_bytes!("../assets/hugeicons/square-lock.svg"),
         "sticky-note" => include_bytes!("../assets/hugeicons/sticky-note.svg"),
+        "thought" => include_bytes!("../assets/hugeicons/ai-idea.svg"),
+        "list-todo" => glyph!(
+            "<path d='M12 6h9M12 12h9M12 18h9M3 6l1.5 1.5L8 4M3 13.5l1.5 1.5L8 11.5'/><circle cx='5' cy='19' r='1.5'/>"
+        ),
+        "circle-dashed" => glyph!("<circle cx='12' cy='12' r='9' stroke-dasharray='3.5 3.6'/>"),
         "terminal" => include_bytes!("../assets/hugeicons/terminal.svg"),
         "tool-branch" => include_bytes!("../assets/tool-branch.svg"),
         "trash" | "delete-02" => include_bytes!("../assets/hugeicons/trash.svg"),

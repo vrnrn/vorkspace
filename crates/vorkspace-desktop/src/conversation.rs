@@ -23,6 +23,7 @@ mod session_load;
 #[cfg(test)]
 mod submission_tests;
 mod title;
+mod todos;
 pub(crate) mod turn_driver;
 mod turn_flow;
 mod turn_projection;
@@ -125,6 +126,8 @@ pub(crate) enum SessionChanged {
     Settled,
     Attention,
     Loaded,
+    /// The to-do list or the tool in use moved on.
+    Progress,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -183,6 +186,8 @@ pub(crate) struct Conversation {
     pub(crate) allow_storage_paging: bool,
     complete_history_requested: bool,
     _history_events: Subscription,
+    _progress: Subscription,
+    todos_collapsed: bool,
     loaded_history_revision: Option<i64>,
     pending_search: Option<(usize, String)>,
     history_read: history::ReadState,
@@ -351,6 +356,13 @@ impl Conversation {
                 }
             },
         );
+        let progress = cx.subscribe(
+            &transcript,
+            |_, _, _: &crate::transcript::Progressed, cx| {
+                cx.emit(SessionChanged::Progress);
+                cx.notify();
+            },
+        );
         let draft_state = composer_draft::State::new(store.clone(), summary.id);
         cx.on_release(|this, cx| {
             let writer = this.composer_draft.writer.clone();
@@ -401,6 +413,8 @@ impl Conversation {
             allow_storage_paging: false,
             complete_history_requested: false,
             _history_events: history_events,
+            _progress: progress,
+            todos_collapsed: false,
             loaded_history_revision: None,
             pending_search: None,
             history_read: Default::default(),

@@ -86,6 +86,17 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             steps: Vec::new(),
         };
     }
+    if call.is_todo_list() {
+        return ToolPresentation {
+            action: "Updated the to-do list".into(),
+            target: String::new(),
+            file_path: None,
+            start_line: None,
+            command: None,
+            description: None,
+            steps: Vec::new(),
+        };
+    }
     let mut input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
     normalize_inputs(&mut input, 0);
     let metadata = call.display.as_ref().unwrap_or(&Value::Null);

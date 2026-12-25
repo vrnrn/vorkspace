@@ -244,6 +244,10 @@ impl Bots {
                 self.send_peer(call, &bot, cx);
                 return;
             }
+            action if action.starts_with("tasks.") => {
+                self.task_action(call, bot, cx);
+                return;
+            }
             "bots.list" => {
                 let result = self.list_peers(&bot.id, cx);
                 self.finish_call(call, Ok(result), cx);

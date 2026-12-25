@@ -48,16 +48,16 @@ impl Shell {
             0.
         };
         let expected = (self.window.viewport_width - self.classic_rail_width() - sidebar).max(0.);
-        self.panes
-            .viewport
-            .get()
-            .map_or(expected, |bounds| bounds.size.width.as_f32().min(expected))
+        let room = self.panes.viewport.get().map_or(expected, |bounds| {
+            (bounds.size.width.as_f32() + self.task_panel.painted).min(expected)
+        });
+        (room - self.docked_task_panel_width()).max(0.)
     }
 
     /// The sidebar is a persistent user toggle, so a split only gets the
-    /// room left beside it.
+    /// room left beside it. The task panel gives its room to a split.
     pub(super) fn pane_admission_width(&self) -> f32 {
-        self.pane_available_width()
+        self.pane_available_width() + self.docked_task_panel_width()
     }
 
     pub(super) fn pane_layout_allowed(&self, before: &PaneNode, after: &PaneNode) -> bool {
@@ -491,6 +491,8 @@ impl Shell {
             self.sidebar.skip_session_click = true;
         }
         drag.active = true;
+        // A task pulled out of the floating panel needs the panes under it.
+        self.task_panel.floating = false;
         drag.position = event.position;
         drag.over = over;
         if drag.insert != insert {

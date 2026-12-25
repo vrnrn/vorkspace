@@ -171,7 +171,7 @@ pub(crate) fn build(prefs: &Preferences) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Reload File", file_viewer::ReloadFile),
             MenuItem::separator(),
-            MenuItem::action("New Session", shell::NewCodex),
+            MenuItem::action("New Task", shell::NewCodex),
             MenuItem::action("Split Right", shell::SplitRight),
             MenuItem::action("Split Down", shell::SplitDown),
             MenuItem::separator(),

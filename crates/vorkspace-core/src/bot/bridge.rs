@@ -22,6 +22,11 @@ use std::{
 const ACTIONS: &str = r#"models.list {}
 bots.list {}
 bots.send {to,message}
+tasks.start {title,instructions,project?,harness?,model?}
+tasks.list {}
+tasks.read {id}
+tasks.send {id,message}
+tasks.stop {id}
 workspace.list {project?}
 workspace.open {kind,bot?,document?,path?,placement?,targetPaneId?,project?}
 workspace.focus {paneId,project?}

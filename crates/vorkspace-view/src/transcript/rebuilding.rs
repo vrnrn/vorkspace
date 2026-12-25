@@ -395,7 +395,14 @@ impl TranscriptView {
             .pending_live_rebuild
             .take()
             .map_or(start, |from| from.min(start));
+        // A thought folds itself once the next step begins.
+        let thought = self.live_thought.map(|(at, _)| at);
+        self.track_thought();
+        let start = thought
+            .filter(|_| thought != self.live_thought.map(|(at, _)| at))
+            .map_or(start, |at| at.min(start));
         self.rebuild_rows(start);
+        self.track_progress(start, cx);
         cx.notify();
     }
 
@@ -759,7 +766,10 @@ impl TranscriptView {
         if !folded && grouped && phase.is_some_and(|group| group.start == at) {
             let group = phase.unwrap();
             let (title, icon) = if group.calls.is_empty() {
-                (if active { "Thinking…" } else { "Thought" }.into(), "minus")
+                (
+                    if active { "Thinking…" } else { "Thought" }.into(),
+                    "thought",
+                )
             } else {
                 crate::activity::summary(&group.calls, active)
             };
@@ -857,6 +867,28 @@ impl TranscriptView {
         }
     }
 
+    /// One compact line per finished task. The Bot alone reads the full text.
+    fn rebuild_task_results(
+        &mut self,
+        results: &[vorkspace_core::bot::tasks::ResultRow],
+        draft: &RebuildMessage<'_>,
+    ) {
+        for result in results {
+            let mut value = serde_json::to_value(result).unwrap_or_default();
+            value["type"] = "task-result".into();
+            self.rows.push(UiRow {
+                key: (0, 0),
+                body: Body::BotCard(value),
+                message: draft.message,
+                first: false,
+                last: false,
+                work: false,
+                work_tail: false,
+                thought_phase: None,
+            });
+        }
+    }
+
     fn rebuild_reaction(&mut self, draft: &RebuildMessage<'_>, building: &Rebuilding) {
         // BotReactionBadge: the emoji sits on the message it answers.
         if let Some(emoji) = draft
@@ -900,7 +932,7 @@ impl TranscriptView {
         } else {
             draft.parser.set_text(&draft.text);
         }
-        if draft.role != "reasoning" || self.expanded.contains(&draft.at) {
+        if draft.role != "reasoning" || self.thought_open(draft.at) {
             draft.stable_prose =
                 append_markdown(&mut self.rows, &draft.parser, draft.at, draft.message, 0, 0);
         }
@@ -948,7 +980,11 @@ impl TranscriptView {
     }
 
     fn rebuild_message_body(&mut self, draft: &mut RebuildMessage<'_>, building: &Rebuilding) {
-        if draft.role == "interjection" {
+        if draft.role == "bot-system"
+            && let Some(results) = vorkspace_core::bot::tasks::presentation(&draft.text)
+        {
+            self.rebuild_task_results(&results, draft);
+        } else if draft.role == "interjection" {
             self.rebuild_interjection(draft);
         } else if draft.role == "visual" {
             self.rebuild_visual(draft);

@@ -28,6 +28,7 @@ pub(crate) struct Workspace {
     pub recent_files: HashMap<String, Vec<String>>,
     pub sidebar_visible: bool,
     pub project_rail_open: bool,
+    pub task_panel_open: bool,
     pub project_rail_width: f32,
     /// Shared width for project tools and Bot details, independent of visibility.
     pub right_panel_width: f32,
@@ -58,6 +59,7 @@ impl Default for Workspace {
             recent_files: HashMap::new(),
             sidebar_visible: true,
             project_rail_open: true,
+            task_panel_open: true,
             project_rail_width: 200.,
             right_panel_width: crate::file_tools::explorer::WIDTH_DEFAULT,
             file_panes: Default::default(),

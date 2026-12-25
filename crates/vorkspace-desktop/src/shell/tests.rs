@@ -967,7 +967,7 @@ fn resizing_project_rail_with_working_session_marks_keeps_cached_paint_valid() {
 }
 
 #[test]
-fn rail_and_bot_island_buttons_keep_window_bounds_for_single_and_double_clicks() {
+fn rail_and_task_panel_buttons_keep_window_bounds_for_single_and_double_clicks() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = window(cx);
     vorkspace_ui::clock::use_test_clock(cx);
@@ -1020,11 +1020,11 @@ fn rail_and_bot_island_buttons_keep_window_bounds_for_single_and_double_clicks()
     }
     for click_count in [1, 2] {
         let chat = cx.debug_bounds("bot-chat-transcript").unwrap();
-        click(cx, "bot-island-toggle", click_count);
-        assert!(cx.debug_bounds("bot-island").is_some());
+        click(cx, "task-panel-toggle", click_count);
+        assert!(cx.debug_bounds("task-panel").is_some());
         assert_eq!(cx.debug_bounds("bot-chat-transcript"), Some(chat));
-        click(cx, "bot-island-close", click_count);
-        assert!(cx.debug_bounds("bot-island").is_none());
+        click(cx, "task-panel-close", click_count);
+        assert!(cx.debug_bounds("task-panel").is_none());
         assert_eq!(cx.debug_bounds("bot-chat-transcript"), Some(chat));
     }
 }
@@ -1205,7 +1205,7 @@ fn project_rail_toggle_holds_still_and_history_follows_the_rail() {
     );
 }
 #[test]
-fn compact_rail_follows_the_full_rail_and_sessions_opens_it() {
+fn compact_rail_follows_the_full_rail_and_tasks_keeps_it_compact() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, active) = window(cx);
     vorkspace_ui::clock::use_test_clock(cx);
@@ -1218,7 +1218,7 @@ fn compact_rail_follows_the_full_rail_and_sessions_opens_it() {
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     let search = visual.debug_bounds("sidebar-navigation-Search").unwrap();
-    let sessions = visual.debug_bounds("classic-compact-sessions").unwrap();
+    let sessions = visual.debug_bounds("classic-compact-tasks").unwrap();
     assert!(search.bottom() <= sessions.top());
     // Project tools live in the sidebar; the icon rail has no tab buttons.
     assert!(
@@ -1235,12 +1235,14 @@ fn compact_rail_follows_the_full_rail_and_sessions_opens_it() {
     visual.run_until_parked();
     window
         .update(visual, |shell, _, _| {
-            assert!(
-                shell.workspace.project_rail_open,
-                "Sessions opens the full rail"
-            );
+            assert!(!shell.workspace.project_rail_open);
+            assert!(shell.task_panel_visible(), "Tasks shows the list");
             assert_eq!(shell.workspace.project, "/work/vorkspace");
-            assert_eq!(shell.workspace.active, Some(active));
+            assert_eq!(
+                shell.workspace.active,
+                Some(active),
+                "a blank task is reused"
+            );
         })
         .unwrap();
     assert!(visual.debug_bounds("rail-sessions").is_some());
@@ -3100,6 +3102,8 @@ fn panes_split_resize_and_take_drops_from_panes_tabs_and_the_sidebar() {
                 s.summary.has_messages = true;
             });
             shell.invalidate_chrome(cx);
+            // The split took the docked list's room, so it floats.
+            shell.show_task_panel(cx);
         })
         .unwrap();
     cx.run_until_parked();

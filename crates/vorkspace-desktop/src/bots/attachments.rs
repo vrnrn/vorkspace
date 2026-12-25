@@ -59,8 +59,12 @@ impl Bots {
         self.apply_chat_visibility(&id, &view, cx);
         let roster = self.shared_roster.clone();
         let owner = id.clone();
+        let tasks = roster.clone();
         let transcript = view.read(cx).transcript.clone();
         transcript.update(cx, |view, _| {
+            view.card_labels.task = Some(Box::new(move |session, cx| {
+                tasks.read(cx).task_look(session)
+            }));
             view.card_labels.document = Some(Box::new(move |document, cx| {
                 roster
                     .read(cx)

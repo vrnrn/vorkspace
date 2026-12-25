@@ -3,7 +3,6 @@ use super::*;
 use vorkspace_ui::radius;
 
 const COMPACT_WIDTH: f32 = 48.;
-const AFTER_SESSIONS: f32 = 8.;
 
 fn compact_navigation_button(
     label: &'static str,
@@ -70,9 +69,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.classic_rail_width();
-        if width <= 0. || self.pages.settings.is_some() || !self.workspace.project_rail_open {
-            self.rail.time_refresh = None;
-        }
         if width <= 0. || self.pages.settings.is_some() {
             self.sidebar
                 .live_agents
@@ -130,7 +126,7 @@ impl Shell {
         if !self.workspace.project_rail_open {
             return self.compact_project_rail(rail, cx);
         }
-        // Expanded, sessions hang under their projects instead of the Working card.
+        // The expanded rail counts working tasks in its own entries.
         self.sidebar
             .live_agents
             .update(cx, |activity, _| activity.hide());
@@ -139,29 +135,18 @@ impl Shell {
             .bots
             .clone()
             .map(|bots| bots.update(cx, |bots, cx| div().child(bots.rail(cx)).into_any_element()));
-        let sessions = self.rail_sessions_section(cx);
+        let tasks = self.rail_tasks_entry(cx);
         rail = rail
             .child(
                 div()
                     .id("classic-project-rail-scroll")
                     .debug_selector(|| "classic-project-rail-scroll".into())
                     .flex_1()
-                    // Keep one full session row reachable even with an update notice.
-                    .min_h(px(self.rail_sessions_min_height() + AFTER_SESSIONS))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .pb(px(AFTER_SESSIONS))
-                    .child(
-                        div()
-                            .id("rail-navigation-scroll")
-                            .min_h_0()
-                            .flex_shrink_1()
-                            .overflow_y_scroll()
-                            .child(self.rail_search(cx))
-                            .children(bots),
-                    )
-                    .child(sessions),
+                    .min_h(px(44.))
+                    .overflow_y_scroll()
+                    .child(self.rail_search(cx))
+                    .children(bots)
+                    .child(tasks),
             )
             .when(
                 self.notification_state.installed.read(cx).is_visible(),
@@ -316,7 +301,7 @@ impl Shell {
                 })
                 .unwrap_or_default()
         };
-        // The Sessions button marks finished replies or work in progress
+        // The Tasks button marks finished replies or work in progress
         // across all projects.
         let listed = self.sidebar_session_ids(cx);
         let unread = listed.iter().any(|id| self.unseen_finished.contains(id));
@@ -340,22 +325,21 @@ impl Shell {
                     compact_navigation_button("Search", "search", self.pages.search.is_some())
                         .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
                 )
-                // Then Bots and Sessions, in the expanded
-                // rail's order. Sessions opens the rail itself.
+                // Then Bots and Tasks, in the expanded rail's order.
                 .when(!pinned_bots.is_empty(), |d| {
                     d.child(div().h_px().w(px(24.)).bg(content(0.08)))
                         .child(div().flex().flex_col().gap_1p5().children(pinned_bots))
                 })
                 .child(div().h_px().w(px(24.)).bg(content(0.08)))
                 .child(
-                    icon_button("classic-compact-sessions", "Sessions", "message-multiple")
-                        .debug_selector(|| "classic-compact-sessions".into())
+                    icon_button("classic-compact-tasks", "Tasks", "list-todo")
+                        .debug_selector(|| "classic-compact-tasks".into())
                         .aria_label(if unread {
-                            "Sessions, new replies"
+                            "Tasks, new replies"
                         } else if working {
-                            "Sessions, working"
+                            "Tasks, working"
                         } else {
-                            "Sessions"
+                            "Tasks"
                         })
                         .focusable()
                         .tab_stop(true)
@@ -372,11 +356,7 @@ impl Shell {
                                     .bg(accent_color()),
                             )
                         })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if !this.workspace.project_rail_open {
-                                this.toggle_project_rail(cx);
-                            }
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.open_tasks(window, cx))),
                 ),
         )
         .children(self.live_agents_preview(cx))

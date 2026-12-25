@@ -23,7 +23,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.settle_task_panel_width();
         let card = self.workspace_content(window, cx);
+        let task_panel = self.task_panel_surface(cx);
         // Every workspace destination shares the title row. Settings keeps
         // its own header above the parked workspace.
         // Collapsed navigation can extend past the rail. Keep its drag row
@@ -125,8 +127,10 @@ impl Shell {
                             .flex_1()
                             .min_h_0()
                             .flex()
+                            .relative()
                             .when(!self.workspace.project_rail_open, |d| d.bg(pane_fill()))
-                            .child(card),
+                            .child(card.min_w_0())
+                            .children(task_panel),
                     ),
             )
             .children(self.sidebar_resize(cx))

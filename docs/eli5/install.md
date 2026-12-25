@@ -6,6 +6,6 @@ Vorkspace puts its desktop data in `Vorkspace Local/format-10/` under your Libra
 
 To send a message, install and sign in to Codex, Claude Code, or omp. The [provider guide](providers.md) explains where to set that up. Check **Settings → Providers** to see what the app found.
 
-Choose a [project](projects.md), then use Explorer or ⌘P to find a file. Pick a conversation or Bot to start chatting. A Bot’s **Documents** panel shows its material. Its settings let you choose its folders and scheduled Habits.
+Choose a [project](projects.md), then use Explorer or ⌘P to find a file. Pick a conversation or Bot to start chatting. The **Documents** tab beside a Bot’s chat shows its material. Its settings let you choose its folders and scheduled Habits.
 
 [Technical guide](../install.md)

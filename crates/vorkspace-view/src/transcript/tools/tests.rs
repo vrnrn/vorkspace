@@ -265,7 +265,7 @@ fn reasoning_and_tools_share_the_phase_rail_and_command_count() {
 }
 
 #[test]
-fn first_assistant_prose_replaces_all_streamed_initial_thoughts() {
+fn opening_thoughts_stay_above_the_first_assistant_prose() {
     let cx = &mut vorkui::TestAppContext::new();
     vorkspace_ui::clock::use_test_clock(cx);
     let view = cx.new_entity(|_| TranscriptView::new());
@@ -300,8 +300,7 @@ fn first_assistant_prose_replaces_all_streamed_initial_thoughts() {
     TranscriptView::settle_animation_frames(&view, cx);
     view.update(cx, |view, _| {
         assert!(
-            !view
-                .rows
+            view.rows
                 .iter()
                 .any(|r| matches!(r.body, Body::Reasoning | Body::Phase { .. }))
         );

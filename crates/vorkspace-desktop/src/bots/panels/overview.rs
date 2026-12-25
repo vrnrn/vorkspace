@@ -1,30 +1,36 @@
-//! Sessions and documents in the Bot island; habit navigation lives in settings.
+//! Documents in the task panel; habit navigation lives in settings.
 use super::*;
 use vorkspace_ui::radius;
 
 impl Bots {
-    pub(crate) fn document_list(
-        &self,
-        bot: &Bot,
-        expanded: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut documents: Vec<_> = self.documents(&bot.id, cx).iter().rev().collect();
+    pub(crate) fn documents_page(&self, bot: &str, cx: &mut Context<Self>) -> AnyElement {
+        let mut documents: Vec<_> = self.documents(bot, cx).iter().rev().collect();
         documents.sort_by_key(|doc| std::cmp::Reverse(doc.updated_at));
-        if !expanded {
-            documents.truncate(3);
+        if documents.is_empty() {
+            return div()
+                .debug_selector(|| "bot-documents-empty".into())
+                .px_4()
+                .py_1()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(content(0.45))
+                .child("Documents it writes appear here.")
+                .into_any_element();
         }
         div()
             .id("bot-document-list")
             .debug_selector(|| "bot-document-list".into())
-            .w_full()
-            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_2()
+            .pb_2()
             .flex()
             .flex_col()
             .gap_px()
             .children(documents.into_iter().map(|document| {
                 let id = document.id.clone();
-                let bot_id = bot.id.clone();
+                let bot_id = bot.to_owned();
                 let label = if document.kind == "html" {
                     "Visual"
                 } else {

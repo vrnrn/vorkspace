@@ -89,7 +89,7 @@ impl Shell {
                     })
                     .collect();
                 items.push(MenuItem::Separator);
-                items.push(MenuAction::new("new", "New session").icon("plus").into());
+                items.push(MenuAction::new("new", "New task").icon("plus").into());
                 ("Open tabs".into(), items, 300., MenuStyle::Switcher)
             }
             MenuTarget::Tab(id) => {
@@ -145,13 +145,13 @@ impl Shell {
                 )
             }
             MenuTarget::Session(id) => (
-                format!("Session actions for {}", title(id)).into(),
+                format!("Task actions for {}", title(id)).into(),
                 self.session_menu_items(*id, cx),
                 228.,
                 MenuStyle::Explorer,
             ),
             MenuTarget::SessionFilter => (
-                "Filter sessions".into(),
+                "Filter tasks".into(),
                 self.filter_menu_items(cx),
                 228.,
                 MenuStyle::Filter,

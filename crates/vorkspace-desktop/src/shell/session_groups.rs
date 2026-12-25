@@ -54,7 +54,7 @@ pub(super) struct Renaming {
 
 impl Shell {
     pub(super) fn rename_sidebar_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.workspace.project_rail_open {
+        if !self.task_panel_visible() {
             return;
         }
         let target = if self.sidebar_focus.is_focused(window) {
@@ -422,6 +422,9 @@ impl Shell {
         }
         let removed: HashSet<_> = ids.iter().copied().collect();
         self.directory.remove(&removed);
+        if let Some(bots) = &self.bots {
+            bots.update(cx, |bots, cx| bots.forget_tasks(ids, cx));
+        }
         self.session_removal_epoch = self.session_removal_epoch.wrapping_add(1);
         self.workspace
             .project_focus

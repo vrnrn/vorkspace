@@ -776,6 +776,10 @@ fn file_pane_grip_detaches_and_redocks_preserving_viewer_and_selection() {
 
     // Its grip also reorders panes within the split.
     let grip = visual.debug_bounds("drag-file-pane").unwrap().center();
+    // The split has the task panel's room as well.
+    let bounds = window
+        .update(visual, |shell, _, _| shell.panes.bounds.get().unwrap())
+        .unwrap();
     let right = point(bounds.right() - px(12.), bounds.center().y);
     visual.simulate_mouse_down(grip, MouseButton::Left, Default::default());
     visual.simulate_mouse_move(right, MouseButton::Left, Default::default());

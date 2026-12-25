@@ -1,7 +1,9 @@
 //! Provider-neutral tool presentation, persisted as a native `tool` row.
 use serde::{Deserialize, Serialize};
 mod presentation;
+mod todos;
 pub use presentation::{CommandStep, ToolPresentation};
+pub use todos::{is_todo_row, Todo, TodoState, Todos};
 
 pub(crate) const OUTPUT_LIMIT: usize = 64 * 1024;
 pub(crate) const OUTPUT_OMISSION: &str = "… earlier output omitted …\n";

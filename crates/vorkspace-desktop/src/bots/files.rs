@@ -347,8 +347,6 @@ impl Bots {
         crate::conversation::turn_driver::stop_rejoining_bot(id, cx);
         self.stop_chat(id, cx);
         self.scheduler.started_cards.remove(id);
-        self.open_islands.remove(id);
-        self.expanded_islands.remove(id);
         for run in self
             .scheduler
             .running

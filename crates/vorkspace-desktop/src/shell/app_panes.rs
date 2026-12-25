@@ -8,21 +8,13 @@ use crate::workspace::AppPane;
 pub(super) struct BotPaneView {
     manager: Entity<crate::bots::Bots>,
     bot: String,
-    width: f32,
-    wide: bool,
     _changed: Subscription,
 }
 
 impl Render for BotPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = self.width >= crate::bots::ISLAND_BREAKPOINT;
-        let resized = wide != self.wide;
-        self.wide = wide;
         self.manager.update(cx, |manager, cx| {
-            if resized {
-                manager.collapse_island(&self.bot);
-            }
-            manager.render_bot_pane(&self.bot, self.width, window, cx)
+            manager.render_bot_pane(&self.bot, window, cx)
         })
     }
 }
@@ -65,8 +57,6 @@ impl Shell {
                 _changed: cx.observe(&manager, |_, _, cx| cx.notify()),
                 manager,
                 bot,
-                width: 0.,
-                wide: false,
             })
         });
         Some(view.clone().into_any_element())
@@ -399,23 +389,6 @@ impl Shell {
                 .into_any_element(),
             AppPane::Bot(bot) => self.bot_pane_body(id, bot, cx)?,
         })
-    }
-
-    /// Pages make responsive choices from the same allocation that the pane
-    /// tree paints, including an in-progress split or sash resize.
-    pub(super) fn set_app_pane_width(&mut self, id: i64, width: f32, cx: &mut Context<Self>) {
-        let Some(AppPane::Bot(bot)) = self.workspace.app_panes.get(&id) else {
-            return;
-        };
-        self.bot_pane_body(id, bot.clone(), cx);
-        if let Some(view) = self.pages.bot_pane_views.get(&id) {
-            view.update(cx, |view, cx| {
-                if view.width != width {
-                    view.width = width;
-                    cx.notify();
-                }
-            });
-        }
     }
 
     pub(super) fn release_app_pane(&mut self, id: i64, cx: &mut Context<Self>) {

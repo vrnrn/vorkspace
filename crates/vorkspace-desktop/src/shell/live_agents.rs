@@ -208,8 +208,8 @@ impl Render for LiveAgents {
                 crate::controls::button(
                     "compact-working",
                     format!(
-                        "{count} working {}. Expand sidebar to choose a session",
-                        if count == 1 { "session" } else { "sessions" }
+                        "{count} working {}. Show them",
+                        if count == 1 { "task" } else { "tasks" }
                     ),
                     true,
                 )
@@ -223,9 +223,7 @@ impl Render for LiveAgents {
                 .child(vorkspace_ui::session_mark::spinner_dots(self.frame_ms()))
                 .on_click(move |_, _, cx| {
                     let _ = owner.update(cx, |shell, cx| {
-                        if !shell.workspace.project_rail_open {
-                            shell.toggle_project_rail(cx);
-                        }
+                        shell.show_task_panel(cx);
                     });
                 }),
             )

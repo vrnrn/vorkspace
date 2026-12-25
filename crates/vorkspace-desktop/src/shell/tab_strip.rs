@@ -118,7 +118,7 @@ impl Shell {
             && (!session_focused || (self.tab_file_focused(tab) && file_pane(&focus).is_some()));
         let title = |id: &i64| {
             let title = self.session_metadata(*id, cx).display_title();
-            if title == "New session" {
+            if title == "New task" {
                 String::new()
             } else {
                 title
@@ -126,7 +126,7 @@ impl Shell {
         };
         let conversation = sessions.first().map(title).unwrap_or_default();
         let file = files.first().cloned().unwrap_or_default();
-        let untitled = "New session".to_owned();
+        let untitled = "New task".to_owned();
         let headline = if app_focused {
             self.pane_title(focus, cx)
         } else if multi_pane && file_focused && !file.is_empty() {
@@ -768,7 +768,7 @@ impl Shell {
                                 .group("new-tab")
                                 .role(Role::Button)
                                 .map(vorkspace_ui::theme::tab_reachable)
-                                .aria_label("New session tab")
+                                .aria_label("New task tab")
                                 .cursor(CursorStyle::Arrow)
                                 .size(px(TAB_PLATE_HEIGHT))
                                 .flex_shrink_0()

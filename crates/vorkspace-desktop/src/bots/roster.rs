@@ -73,6 +73,7 @@ pub(crate) struct SharedRoster {
     // A pending local creation and a committed deletion can both be absent
     // from the snapshot. Keep the deletion revision to distinguish them.
     pub(super) removed: HashMap<String, u64>,
+    pub(super) live_tasks: HashMap<i64, super::LiveTask>,
     writes: Option<Task<()>>,
 }
 
@@ -132,6 +133,7 @@ impl SharedRoster {
             catalog,
             revision: 0,
             removed: HashMap::new(),
+            live_tasks: HashMap::new(),
             writes: None,
         });
         let quit = shared.downgrade();
@@ -236,6 +238,18 @@ impl SharedRoster {
         })
     }
 
+    pub(super) fn update_roster(
+        &mut self,
+        edit: impl FnOnce(&mut Roster) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let mut roster = Roster::load(db)?;
+            edit(&mut roster);
+            Ok((Some(roster.save_snapshot(db)?.into()), ()))
+        })
+    }
+
     pub(super) fn save(
         &mut self,
         roster: Roster,
@@ -288,6 +302,44 @@ impl SharedRoster {
                     Err(error)
                 }
             }
+        })
+    }
+
+    /// Own a new task, then settle the call that started it with its card.
+    pub(super) fn record_task(
+        &mut self,
+        bot: String,
+        task: vorkspace_core::bot::BotTask,
+        call: std::rc::Rc<Call>,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
+        let (session, request, action, input) = (
+            call.session,
+            call.request_id.clone(),
+            call.action.clone(),
+            call.input.clone(),
+        );
+        self.write(cx, move |db| {
+            let mut roster = Roster::load(db)?;
+            roster
+                .get_mut(&bot)
+                .ok_or("Bot is unavailable")?
+                .tasks
+                .push(task);
+            roster.save_snapshot(db)?;
+            let (roster, _, result) =
+                db.publish_bot_output(&bot, session, &request, &action, &input)?;
+            Ok((
+                Some(Publication {
+                    roster,
+                    change: Change::Output {
+                        owner: bot,
+                        session,
+                        document: None,
+                    },
+                }),
+                result,
+            ))
         })
     }
 

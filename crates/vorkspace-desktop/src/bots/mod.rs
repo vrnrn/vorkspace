@@ -13,8 +13,6 @@ mod habit_settings;
 mod header_tests;
 mod host;
 pub(crate) mod host_api;
-mod island;
-pub(crate) use island::ISLAND_BREAKPOINT;
 mod memory_ui;
 mod notifications;
 mod panel_stack;
@@ -26,6 +24,8 @@ mod roster;
 pub(crate) use roster::{PreparedRoster, SharedRoster};
 mod scheduler;
 mod search;
+mod tasks;
+pub(crate) use tasks::LiveTask;
 #[cfg(test)]
 mod tests;
 
@@ -104,6 +104,8 @@ pub(crate) struct DocumentSaved {
 impl EventEmitter<DocumentSaved> for SharedRoster {}
 
 pub(crate) struct TabOpened(pub String);
+/// The Bot's face shows or hides the workspace's task panel.
+pub(crate) struct TaskPanelToggled;
 #[derive(Clone, Debug)]
 pub(crate) struct OpenWorkspacePane {
     pub(crate) bot: String,
@@ -142,8 +144,6 @@ pub(crate) struct Bots {
     pub(crate) error: Option<String>,
     notice_region: AnchorSlot,
     habit_panel: Entity<habit_panel::HabitPanel>,
-    open_islands: HashSet<String>,
-    expanded_islands: HashSet<String>,
     route: Option<Route>,
     settings: Option<SettingsSection>,
     creation: Option<creation::Creation>,
@@ -168,9 +168,11 @@ pub(crate) struct Bots {
     backgrounds: HashMap<String, Entity<crate::chat_background::ChatBackground>>,
     failed_reports: HashSet<String>,
     report_reloads: HashSet<String>,
+    delivering_results: HashSet<String>,
 }
 impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
+impl EventEmitter<TaskPanelToggled> for Bots {}
 impl EventEmitter<OpenWorkspacePane> for Bots {}
 impl Bots {
     pub(crate) fn presentation_bot(&self, id: &str) -> Option<Bot> {
@@ -198,7 +200,6 @@ impl Bots {
             return;
         }
         let bot = bot.id.clone();
-        self.open_islands.remove(&bot);
         cx.emit(OpenWorkspacePane {
             bot,
             document: id.to_owned(),
@@ -258,6 +259,10 @@ impl Bots {
                     cx.notify();
                 }
             });
+        let task_subscription =
+            cx.subscribe(&shared_roster, |this, _, event: &tasks::TaskMoved, cx| {
+                this.notify_task_cards(&event.0, cx);
+            });
         let (send, calls) = async_channel::bounded(32);
         crate::conversation::turn_driver::set_bot_sender(send, cx);
         let bridge_task = cx.spawn(async move |this, cx| {
@@ -287,7 +292,11 @@ impl Bots {
             chats: attachments::Chats::default(),
             visible_panes: HashSet::new(),
             visible_session_views: HashSet::new(),
-            observations: vec![roster_subscription, document_subscription],
+            observations: vec![
+                roster_subscription,
+                document_subscription,
+                task_subscription,
+            ],
             _bridge_task: bridge_task,
             scheduler: scheduler::Scheduler::default(),
             loading_chats: HashSet::new(),
@@ -295,8 +304,6 @@ impl Bots {
             error: roster_error,
             notice_region,
             habit_panel,
-            open_islands: HashSet::new(),
-            expanded_islands: HashSet::new(),
             conversation_views: Default::default(),
             route: None,
             settings: None,
@@ -322,6 +329,7 @@ impl Bots {
             backgrounds: HashMap::new(),
             failed_reports: HashSet::new(),
             report_reloads: HashSet::new(),
+            delivering_results: HashSet::new(),
         };
         this.restore_active(cx);
         this.scheduler.arm(!this.roster.bots.is_empty(), cx);
@@ -334,6 +342,7 @@ impl Bots {
         }
         this.open_report_chats(cx);
         this.restore_unread_habit_chats(cx);
+        this.recover_tasks(cx);
         this
     }
     pub(crate) fn is_bot_session(&self, id: i64) -> bool {
@@ -727,9 +736,12 @@ impl Bots {
         if matches!(event, SessionChanged::Draft) {
             return;
         }
-        let Some(view) = self.chats.get(id) else {
+        let Some(view) = self.chats.get(id).cloned() else {
             return;
         };
+        if matches!(event, SessionChanged::Loaded | SessionChanged::Settled) {
+            self.deliver_task_results(id, cx);
+        }
         if self.active.as_deref() != Some(id)
             && self
                 .roster
@@ -995,7 +1007,6 @@ impl Bots {
     pub(crate) fn render_bot_pane(
         &mut self,
         id: &str,
-        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> vorkui::AnyElement {
@@ -1015,45 +1026,29 @@ impl Bots {
         );
         // Shell owns focus; only the selected Bot can paint settings and other overlays.
         let owns_overlays = self.active.as_deref() == Some(id);
-        let wide = width >= island::ISLAND_BREAKPOINT;
-        let show_island = !self.creating();
-        let overlay = show_island && !wide && self.open_islands.contains(id);
-        let escape_id = id.to_string();
-        let header_action: Option<crate::bot_header::Activate> =
-            (show_island && !wide).then(|| {
-                let manager = cx.weak_entity();
-                let id = id.to_string();
-                std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = manager.update(cx, |manager, cx| manager.toggle_island(&id, cx));
-                }) as crate::bot_header::Activate
-            });
+        let header_action: Option<crate::bot_header::Activate> = (!self.creating()).then(|| {
+            let manager = cx.weak_entity();
+            std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = manager.update(cx, |_, cx| cx.emit(TaskPanelToggled));
+            }) as crate::bot_header::Activate
+        });
         div()
             .size_full()
             .min_w_0()
             .flex()
             .relative()
-            .on_key_down(
-                cx.listener(move |this, event: &vorkui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape"
-                        && overlay
-                        && this.open_islands.remove(&escape_id)
-                    {
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
-                    if event.keystroke.key == "escape"
-                        && this.settings.is_some()
-                        && this.picker.is_none()
-                        && this.menu.is_none()
-                    {
-                        this.save_open_file(cx);
-                        this.settings = None;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }),
-            )
+            .on_key_down(cx.listener(|this, event: &vorkui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape"
+                    && this.settings.is_some()
+                    && this.picker.is_none()
+                    && this.menu.is_none()
+                {
+                    this.save_open_file(cx);
+                    this.settings = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .capture_any_mouse_down(|_, window, _| {
                 window.focus_content();
             })
@@ -1078,17 +1073,6 @@ impl Bots {
                         d.child(div().flex_1().min_h_0().child(chat))
                     }),
             )
-            .when(show_island && wide, |d| d.child(self.island_lane(&bot, cx)))
-            .when(show_island && !wide && !overlay, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_3()
-                        .right_3()
-                        .child(self.island_trigger(&bot, cx)),
-                )
-            })
-            .when(overlay, |d| d.child(self.island_overlay(&bot, width, cx)))
             .when(owns_overlays, |d| {
                 d.children(self.settings_modal(&bot, window, cx))
             })

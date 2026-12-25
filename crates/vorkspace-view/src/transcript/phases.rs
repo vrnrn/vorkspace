@@ -25,13 +25,6 @@ pub(crate) fn collect(rows: &[Row], from: usize) -> Phases {
     let mut result = Phases::default();
     let mut members = Vec::new();
     let mut calls = Vec::new();
-    let turn = rows[..from]
-        .iter()
-        .rposition(Row::is_prompt)
-        .map_or(0, |i| i + 1);
-    let mut leading = !rows[turn..from]
-        .iter()
-        .any(|r| r.role == "tool" || (r.role == "assistant" && !r.text.trim().is_empty()));
     let flush = |end, members: &mut Vec<usize>, calls: &mut Vec<ToolCall>, result: &mut Phases| {
         if let (Some(&start), Some(&last)) = (members.first(), members.last()) {
             for &at in members.iter() {
@@ -62,6 +55,12 @@ pub(crate) fn collect(rows: &[Row], from: usize) -> Phases {
         } else if role == "tool"
             && let Ok(mut call) = serde_json::from_str::<ToolCall>(&rows[at].text)
         {
+            // The list pinned above the message box already shows these.
+            if call.is_todo_list() {
+                result.hidden.insert(at);
+                at = end;
+                continue;
+            }
             // Keep compaction visible as its own step instead of burying it in
             // an unrelated group of reads, commands or private reasoning.
             let compaction = call.is_compaction();
@@ -72,21 +71,11 @@ pub(crate) fn collect(rows: &[Row], from: usize) -> Phases {
             // Summaries never need command output; do not retain another copy.
             call.output = String::new();
             calls.push(call);
-            leading = false;
             if compaction {
                 flush(end, &mut members, &mut calls, &mut result);
             }
         } else {
-            // The first assistant message replaces the initial private think.
-            if role == "assistant" && leading && calls.is_empty() {
-                result.hidden.extend(members.drain(..));
-            }
             flush(at, &mut members, &mut calls, &mut result);
-            if rows[at].is_prompt() {
-                leading = true;
-            } else if role != "system" {
-                leading = false;
-            }
         }
         at = end;
     }
@@ -154,16 +143,27 @@ mod tests {
         assert_eq!(phases.at(5).unwrap().start, 5);
     }
     #[test]
-    fn initial_placeholder_is_replaced_by_prose_but_not_by_tools() {
+    fn the_opening_thought_stays_above_the_answer() {
         let phases = build(&[
             row("user", "Check"),
             row("reasoning", "Plan"),
             row("assistant", "Inspecting"),
             tool(),
         ]);
-        assert!(phases.hidden.contains(&1));
-        assert!(phases.at(1).is_none());
+        assert!(phases.hidden.is_empty());
+        assert_eq!(phases.at(1).unwrap().steps, 1);
         let phases = build(&[row("user", "Check"), row("reasoning", "Plan"), tool()]);
+        assert_eq!(phases.at(1).unwrap().steps, 2);
+    }
+
+    #[test]
+    fn to_do_updates_leave_no_step_behind() {
+        let update = row(
+            "tool",
+            &serde_json::to_string(&ToolCall::new("list", "TaskUpdate")).unwrap(),
+        );
+        let phases = build(&[row("user", "Check"), tool(), update, tool()]);
+        assert!(phases.hidden.contains(&2));
         assert_eq!(phases.at(1).unwrap().steps, 2);
     }
 

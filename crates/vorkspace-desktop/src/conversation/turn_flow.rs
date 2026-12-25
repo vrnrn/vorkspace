@@ -347,6 +347,65 @@ impl Conversation {
         }
         launched
     }
+    /// Give a delegated task its instructions or a follow-up. `Ok(false)` means
+    /// the conversation is still opening and the caller should try again.
+    pub(crate) fn send_task_prompt(
+        &mut self,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let kind = self.execution_provider()?;
+        if self.settings.usage_limit.is_some() {
+            return Err("This task reached its usage limit".into());
+        }
+        if self.composer_draft.submitting() {
+            return Err("The user is sending this task a message".into());
+        }
+        if self.turn_in_flight() {
+            self.live_delivery_available(kind, cx)?;
+            return if self.offer_live_input(LiveInput {
+                id: vorkspace_core::bot::new_id(),
+                text: prompt,
+                attachments: Vec::new(),
+                internal: false,
+                peer_hop: 0,
+            }) {
+                Ok(true)
+            } else {
+                Err("The task's turn ended before sending".into())
+            };
+        }
+        if !self.loaded || self.history_unloaded || self.history_loading() {
+            self.load(cx);
+            return Ok(false);
+        }
+        if self.launch_turn(prompt, PromptSource::Direct, cx) {
+            Ok(true)
+        } else {
+            Err(self.status.clone())
+        }
+    }
+
+    /// Continue an idle Bot with what its tasks reported. The receipt closes
+    /// unanswered if the provider never takes the message.
+    pub(crate) fn launch_task_results(
+        &mut self,
+        prompt: String,
+        receipt: async_channel::Sender<Result<(), String>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let launched = !self.composer_draft.submitting()
+            && self.settings.usage_limit.is_none()
+            && self.launch_turn(prompt, PromptSource::Internal(0), cx);
+        if launched {
+            self.bot_ui.peer_delivery = Some(super::bot::PeerDelivery {
+                live_id: None,
+                receipt,
+            });
+        }
+        launched
+    }
+
     pub(super) fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         self.launch_turn(prompt, PromptSource::Direct, cx);
     }

@@ -316,7 +316,22 @@ impl TranscriptView {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let open = self.expanded.contains(&message_start);
+        let open = self.thought_open(message_start);
+        let live = self
+            .live_thought
+            .filter(|(at, _)| *at == message_start)
+            .map(|(_, began)| began);
+        let took = live
+            .map(|began| began.elapsed())
+            .or_else(|| self.thought_times.get(&message_start).copied())
+            .filter(|time| time.as_secs() > 0)
+            .map(|time| vorkspace_core::time::short_duration(time.as_millis() as u64));
+        let label = match (live.is_some(), took) {
+            (true, Some(took)) => format!("Thinking {took}"),
+            (true, None) => "Thinking".into(),
+            (false, Some(took)) => format!("Thought for {took}"),
+            (false, None) => "Thought".into(),
+        };
         div()
             .id(("thinking", message_start))
             .debug_selector(move || format!("thinking-{message_start}"))
@@ -327,6 +342,7 @@ impl TranscriptView {
                 if open { "Hide" } else { "Show" }
             ))
             .aria_expanded(open)
+            .group("thought")
             .flex()
             .items_center()
             .gap_1p5()
@@ -335,13 +351,40 @@ impl TranscriptView {
             .text_size(px(14.))
             .text_color(content(0.5))
             .hover(|s| s.text_color(content(0.8)))
-            .when(!nested_phase, |d| d.child(icon("minus", 14.)))
-            .child(div().min_w_0().flex_1().truncate().child(if open {
-                "Thinking".into()
-            } else {
-                summary
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(message_start, cx)))
+            .when(!nested_phase, |d| d.child(icon("thought", 14.)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(if live.is_some() && self.visible {
+                        crate::activity::shimmer(label)
+                    } else {
+                        div().child(label).into_any_element()
+                    }),
+            )
+            .when(!open, |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .italic()
+                        .text_color(content(0.4))
+                        .child(summary),
+                )
+            })
+            .child(
+                icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    12.,
+                )
+                .flex_shrink_0()
+                .opacity(if open { 1. } else { 0. })
+                .group_hover("thought", |s| s.opacity(1.)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_thought(message_start, cx)))
             .into_any_element()
     }
     pub(super) fn markdown_row(
@@ -393,13 +436,18 @@ impl TranscriptView {
             .w_full()
             .flex()
             .pt(px(if first_prose {
-                if after_receipt || row.work { 4. } else { 12. }
+                if after_receipt || row.work || reasoning {
+                    4.
+                } else {
+                    12.
+                }
             } else if row.work {
                 md.gap.min(12.)
             } else {
                 md.gap
             }))
             .pl(px(md.indent.saturating_sub(1) as f32 * 24.))
+            .when(reasoning, |d| d.italic())
             .when(md.quote > 0, |d| {
                 d.ml(px(4.)).pl_4().border_l_4().border_color(content(0.2))
             })

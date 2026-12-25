@@ -59,6 +59,10 @@ impl vorkui::EventEmitter<QuoteBotResponse> for TranscriptView {}
 pub struct StorageHistoryStale;
 impl vorkui::EventEmitter<StorageHistoryStale> for TranscriptView {}
 
+/// The to-do list or the tool in use changed, for surfaces outside this chat.
+pub struct Progressed;
+impl vorkui::EventEmitter<Progressed> for TranscriptView {}
+
 fn work_title(model: Option<&str>, elapsed_ms: Option<u64>, live: bool) -> String {
     let model = model.map(str::trim).filter(|model| !model.is_empty());
     let verb = match (live, model.is_some()) {
@@ -428,6 +432,13 @@ pub struct TranscriptView {
     document: bool,
     pub file_source: crate::file_link::Origin,
     expanded: HashSet<usize>,
+    /// Live thoughts open by themselves until the reader folds them.
+    folded_thoughts: HashSet<usize>,
+    /// The thought being written, and how long finished ones took.
+    live_thought: Option<(usize, Instant)>,
+    thought_times: HashMap<usize, std::time::Duration>,
+    todos: vorkspace_core::tool::Todos,
+    latest_tool: Option<usize>,
     tool_details: HashSet<usize>,
     /// User messages opened past their four-line clamp, by start.
     expanded_prompts: HashSet<usize>,
@@ -740,6 +751,11 @@ impl TranscriptView {
             document: false,
             file_source: None,
             expanded: HashSet::new(),
+            folded_thoughts: HashSet::new(),
+            live_thought: None,
+            thought_times: HashMap::new(),
+            todos: Default::default(),
+            latest_tool: None,
             tool_details: HashSet::new(),
             expanded_prompts: HashSet::new(),
             clamped_prompts: HashSet::new(),
@@ -888,6 +904,78 @@ impl TranscriptView {
             }
         }
         vorkspace_core::response::clip_body(&text)
+    }
+
+    /// The current request's to-do list.
+    pub fn todos(&self) -> Option<&vorkspace_core::tool::Todos> {
+        self.todos.is_current(&self.source).then_some(&self.todos)
+    }
+
+    /// The latest tool in the current turn, captioned like its row.
+    pub fn activity(&self) -> Option<String> {
+        let row = self.source.get(self.latest_tool?)?;
+        let call: ToolCall = serde_json::from_str(&row.text).ok()?;
+        if call.is_todo_list() {
+            return None;
+        }
+        let (action, target) = call.summary();
+        let target = target.rsplit('/').next().unwrap_or_default();
+        Some(format!("{action} {target}").trim().to_owned())
+    }
+
+    /// Recompute only what the changed rows can affect.
+    fn track_progress(&mut self, start: usize, cx: &mut Context<Self>) {
+        use vorkspace_core::tool::{Todos, is_todo_row};
+        let changed = &self.source[start.min(self.source.len())..];
+        let prompt = changed.iter().any(|row| row.first && row.is_prompt());
+        let listed = changed.iter().any(is_todo_row);
+        let tool = self
+            .source
+            .iter()
+            .rposition(|row| row.is_prompt() || row.role == "tool")
+            .filter(|&at| self.source[at].role == "tool");
+        let moved = tool != self.latest_tool;
+        self.latest_tool = tool;
+        if listed || start == 0 {
+            self.todos = Todos::read(&self.source);
+        }
+        if moved || prompt || listed {
+            cx.emit(Progressed);
+        }
+    }
+
+    fn track_thought(&mut self) {
+        let live = self
+            .streaming
+            .then(|| self.source.iter().rposition(|row| row.first))
+            .flatten()
+            .filter(|&at| self.source[at].role == "reasoning");
+        if self.live_thought.map(|(at, _)| at) == live {
+            return;
+        }
+        let now = Instant::now();
+        if let Some((at, began)) = self.live_thought.take() {
+            self.thought_times
+                .insert(at, now.saturating_duration_since(began));
+        }
+        self.live_thought = live.map(|at| (at, now));
+    }
+
+    fn thought_open(&self, start: usize) -> bool {
+        self.expanded.contains(&start)
+            || (self.live_thought.is_some_and(|(at, _)| at == start)
+                && !self.folded_thoughts.contains(&start))
+    }
+
+    fn toggle_thought(&mut self, start: usize, cx: &mut Context<Self>) {
+        if self.thought_open(start) {
+            self.expanded.remove(&start);
+            self.folded_thoughts.insert(start);
+        } else {
+            self.expanded.insert(start);
+        }
+        self.list.pause_following_tail();
+        self.rebuild(start, cx);
     }
 
     fn toggle(&mut self, start: usize, cx: &mut Context<Self>) {

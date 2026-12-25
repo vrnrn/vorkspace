@@ -9,6 +9,7 @@ mod pane_placement;
 mod pane_tree;
 mod session_rows;
 mod tab_strip;
+mod task_panel;
 mod titlebar;
 mod workspace_commands;
 pub(crate) use app_core::{AppCore, PreparedCore, bot_write_barriers};
@@ -131,6 +132,7 @@ actions!(
 enum ChromeKind {
     Sidebar,
     ProjectRail,
+    TaskPanel,
     Tabs,
 }
 struct Chrome {
@@ -146,6 +148,7 @@ impl Render for Chrome {
             .update(cx, |shell, cx| match kind {
                 ChromeKind::Sidebar => shell.sidebar(cx),
                 ChromeKind::Tabs => shell.tabs(window, cx),
+                ChromeKind::TaskPanel => shell.task_panel(cx),
                 ChromeKind::ProjectRail => shell.classic_project_rail(window, cx),
             })
             .unwrap_or_else(|_| div().into_any())
@@ -321,6 +324,8 @@ pub(crate) struct Shell {
     resources: Entity<ResourceMonitor>,
     sidebar_frame: Entity<Chrome>,
     project_rail_frame: Entity<Chrome>,
+    task_panel_frame: Entity<Chrome>,
+    task_panel: task_panel::TaskPanelState,
     sidebar_search: Entity<input::Input>,
     tabs_frame: Entity<Chrome>,
     store: Database,
@@ -445,6 +450,11 @@ impl Shell {
             kind: ChromeKind::Tabs,
             renders: 0,
         });
+        let task_panel_frame = cx.new_entity(|_| Chrome {
+            owner: owner.clone(),
+            kind: ChromeKind::TaskPanel,
+            renders: 0,
+        });
         let project_rail_frame = cx.new_entity(|_| Chrome {
             owner,
             kind: ChromeKind::ProjectRail,
@@ -485,6 +495,8 @@ impl Shell {
             resources,
             sidebar_frame,
             project_rail_frame,
+            task_panel_frame,
+            task_panel: Default::default(),
             sidebar_search,
             tabs_frame,
             store,
@@ -524,7 +536,6 @@ impl Shell {
             rail: ProjectRailState {
                 time_refresh: None,
                 drag: None,
-                sessions_expanded: false,
                 list: vorkui::ListState::new(0, vorkui::ListAlignment::Top, px(96.)),
                 list_ids: Default::default(),
                 search_open: false,
@@ -661,6 +672,11 @@ impl Shell {
                 .detach();
             },
         ));
+        this.observations.push(
+            cx.subscribe(bots, |this, _, _: &crate::bots::TaskPanelToggled, cx| {
+                this.toggle_task_panel(cx)
+            }),
+        );
         let mut bot_error = bots.read(cx).error.clone();
         this.observations.push(cx.observe(bots, move |_, bots, cx| {
             let error = &bots.read(cx).error;
@@ -972,16 +988,17 @@ impl Shell {
     }
     fn refresh_rail_times(&self, cx: &mut Context<Self>) {
         if self.window.active
-            && self.classic_rail_width() > 0.
+            && self.task_panel_visible()
             && !self.directory.ordered().is_empty()
             && self.pages.settings.is_none()
         {
-            self.project_rail_frame.update(cx, |_, cx| cx.notify());
+            self.task_panel_frame.update(cx, |_, cx| cx.notify());
         }
     }
     fn redraw_sidebar(&self, cx: &mut Context<Self>) {
         self.sidebar_frame.update(cx, |_, cx| cx.notify());
         self.project_rail_frame.update(cx, |_, cx| cx.notify());
+        self.task_panel_frame.update(cx, |_, cx| cx.notify());
     }
     fn invalidate_chrome(&self, cx: &mut Context<Self>) {
         self.notify_sidebar(cx);

@@ -9,7 +9,10 @@ pub fn text(v: &Value, key: &str, max: usize) -> Result<String, String> {
 /// Reject misspelled fields and ambiguous types before any app mutation.
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let fields = match action {
-        "models.list" | "soul.read" | "habits.list" | "bots.list" => "",
+        "models.list" | "soul.read" | "habits.list" | "bots.list" | "tasks.list" => "",
+        "tasks.start" => "title instructions project harness model",
+        "tasks.read" | "tasks.stop" => "id",
+        "tasks.send" => "id message",
         "bots.send" => "to message",
         "folders.list" => "project",
         "workspace.list" => "project",
@@ -172,6 +175,8 @@ pub fn is_read_only(action: &str) -> bool {
         action,
         "models.list"
             | "bots.list"
+            | "tasks.list"
+            | "tasks.read"
             | "workspace.list"
             | "folders.list"
             | "artifacts.list"

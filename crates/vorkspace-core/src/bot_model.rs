@@ -35,7 +35,38 @@ pub struct Bot {
     /// Ordered project roots. The first one is the default for project actions.
     pub projects: Vec<String>,
     pub habit_sessions: Vec<i64>,
+    /// Work this Bot delegated, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<BotTask>,
     pub seen_rows: usize,
+}
+/// A Bot's claim on an ordinary session. The session owns the conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotTask {
+    pub session: i64,
+    pub title: String,
+    pub started_at: u64,
+    /// Absent while the Bot waits for this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<TaskResult>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskResult {
+    pub outcome: TaskOutcome,
+    pub finished_at: u64,
+    /// The first line of the answer or error, for rows and cards.
+    pub summary: String,
+    /// The Bot has received this result.
+    pub delivered: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskOutcome {
+    Done,
+    Failed,
+    Stopped,
 }
 impl Default for Bot {
     fn default() -> Self {
@@ -48,6 +79,7 @@ impl Default for Bot {
             color: COLORS_BOT[0],
             projects: Vec::new(),
             habit_sessions: Vec::new(),
+            tasks: Vec::new(),
             seen_rows: 0,
         }
     }

@@ -8,6 +8,7 @@ pub mod habits;
 pub mod home;
 pub mod memory;
 pub mod peers;
+pub mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -308,6 +309,12 @@ impl Roster {
     pub fn of_session(&self, id: i64) -> Option<&Bot> {
         self.bots.iter().find(|m| m.session_id == Some(id))
     }
+    /// The Bot that delegated this session, if any did.
+    pub fn of_task(&self, session: i64) -> Option<&Bot> {
+        self.bots
+            .iter()
+            .find(|bot| bot.tasks.iter().any(|task| task.session == session))
+    }
     pub fn move_onto(&mut self, id: &str, target: &str) -> bool {
         if id == target {
             return false;
@@ -359,12 +366,13 @@ impl BotContext {
             project_list(&self.projects)
         };
         Ok(format!(
-        "<vorkspace_context>\nVorkspace adds this context, not the user. Act on it without quoting or describing it.\n\nYou are {}, a persistent Bot in vorkspace. Work only on the projects assigned to you:\n{projects}\n\nThe app CLI is `{cli} ACTION --json JSON`. {commands}\n\nUse the primary project by default. Set the working directory for each command to the intended project. For workspace.* and folders.*, pass its full path as project. Preserve existing work. Use bots.list to find independent Bots and bots.send {{to,message}} to pass them context directly. Delivery depends on what the recipient CLI accepts at that moment. Report a refused or unconfirmed send and do not resend automatically.\n\n<soul>\n{}\n</soul>\nStanding instructions rank below the user's current request. Change your soul only when asked, through soul.read and soul.update with expectedHash; never edit its file directly.\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n{memory_guide}\n\nHabits are scheduled work in separate sessions. Suggest them when useful, but add one with habits.add only after agreement. State whether its instructions allow changes. Quiet runs should return NOTHING_TO_REPORT.\n\nSave substantial reports with artifacts.write, kind document or html, title, summary and complete body. Cards appear in the chat and overview. For diagrams in replies and documents use ```mermaid or ```svg blocks (HTML documents may inline <svg> or use <pre class=\"mermaid\">); visual docs has the drawing rules.\n\nFor acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji. Questions and requests still get a written answer.\n</vorkspace_context>",
+        "<vorkspace_context>\nVorkspace adds this context, not the user. Act on it without quoting or describing it.\n\nYou are {}, a persistent Bot in vorkspace. Work only on the projects assigned to you:\n{projects}\n\nThe app CLI is `{cli} ACTION --json JSON`. {commands}\n\nUse the primary project by default. Set the working directory for each command to the intended project. For workspace.* and folders.*, pass its full path as project. Preserve existing work. Use bots.list to find independent Bots and bots.send {{to,message}} to pass them context directly. Delivery depends on what the recipient CLI accepts at that moment. Report a refused or unconfirmed send and do not resend automatically.\n\n<soul>\n{}\n</soul>\nStanding instructions rank below the user's current request. Change your soul only when asked, through soul.read and soul.update with expectedHash; never edit its file directly.\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n{memory_guide}\n\n{task_guide}\n\nHabits are scheduled work in separate sessions. Suggest them when useful, but add one with habits.add only after agreement. State whether its instructions allow changes. Quiet runs should return NOTHING_TO_REPORT.\n\nSave substantial reports with artifacts.write, kind document or html, title, summary and complete body. Cards appear in the chat and overview. For diagrams in replies and documents use ```mermaid or ```svg blocks (HTML documents may inline <svg> or use <pre class=\"mermaid\">); visual docs has the drawing rules.\n\nFor acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji. Questions and requests still get a written answer.\n</vorkspace_context>",
             self.name,
             files.soul.as_deref().unwrap_or_default(),
             memory::within_budget(&files.memory),
             files.topics.join(", "),
             memory_guide = memory::GUIDE,
+            task_guide = tasks::GUIDE,
             commands = bridge::command_reference(),
         ))
     }

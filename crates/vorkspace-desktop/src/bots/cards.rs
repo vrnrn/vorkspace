@@ -126,6 +126,9 @@ impl Bots {
     }
 
     pub(super) fn card_action(&mut self, bot: &str, value: &Value, cx: &mut Context<Self>) {
+        if value["type"] == "task" {
+            return self.show_task(value, cx);
+        }
         if value["type"] != "choice" {
             self.set_workspace_context(Some(bot), cx);
             if let Some(handle) = self.parent_window {

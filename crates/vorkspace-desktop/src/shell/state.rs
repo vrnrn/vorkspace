@@ -53,7 +53,6 @@ pub(crate) struct WindowState {
 pub(super) struct ProjectRailState {
     pub(super) time_refresh: Option<(u64, vorkui::Task<()>)>,
     pub(super) drag: Option<(Pixels, f32)>,
-    pub(super) sessions_expanded: bool,
     pub(super) list: vorkui::ListState,
     pub(super) list_ids: std::rc::Rc<Vec<i64>>,
     /// The rail's title search field is showing.
