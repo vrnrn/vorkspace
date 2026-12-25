@@ -122,25 +122,16 @@ impl Shell {
                     .when(sidebar_width > 0., |d| {
                         d.border_l_1().border_color(crate::panel_kit::stroke())
                     })
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .when(rail_open, |d| {
-                                d.rounded_tl(px(radius::SURFACE)).bg(pane_fill())
-                            })
-                            .child(tab_bar),
-                    )
+                    .when(rail_open, |d| d.bg(pane_fill()))
+                    .child(tab_bar)
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
                             .flex()
                             .relative()
-                            .child(
-                                card.min_w_0()
-                                    .when(rail_open, |d| d.rounded_bl(px(radius::SURFACE)))
-                                    .bg(pane_fill()),
-                            )
+                            .when(!rail_open, |d| d.bg(pane_fill()))
+                            .child(card.min_w_0())
                             .children(docked_panel)
                             .children(floating_panel),
                     ),

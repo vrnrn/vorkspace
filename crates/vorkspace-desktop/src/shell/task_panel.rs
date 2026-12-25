@@ -336,13 +336,15 @@ impl Shell {
             .cached(StyleRefinement::default().size_full())
     }
 
-    /// Beside the panes, under the title row. It leaves out their fill, so it
-    /// has the left sidebar's shade.
+    /// Beside the panes, under the title row. Its tint and curved edge set it
+    /// apart from them, as the left sidebar's do.
     pub(super) fn docked_task_panel(&self) -> Option<AnyElement> {
         (self.docked_task_panel_width() > 0.).then(|| {
             div()
                 .debug_selector(|| "task-panel-frame".into())
                 .w(px(WIDTH))
+                .rounded_l(px(radius::SURFACE))
+                .bg(content(0.03))
                 .border_l_1()
                 .border_color(crate::panel_kit::divider())
                 .h_full()
