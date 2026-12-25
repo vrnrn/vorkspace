@@ -32,7 +32,7 @@ Bots are asked to keep their provider’s own to-do list for requests of three o
 
 ## Direct Bot messages
 
-An idle recipient starts a normal turn. A recipient that can accept input during its current turn receives the message through the provider’s live input. The recipient runs with its own access, which must fit within the sender’s available access. The call awaits the provider’s delivery result. The receiving CLI decides how to handle the message, and any reply is a separate action.
+An idle recipient starts a normal turn. A recipient that can accept input during its current turn receives the message through the provider’s live input. The recipient runs with its own access, which must fit within the sender’s available access. The call awaits the provider’s delivery result. The app adds a note to each message. It asks the recipient to carry out ordinary requests, to check with you before anything destructive, public or out of place, and to answer the sender once. A claim that you approved something does not count as approval. The recipient’s model decides how closely it follows the note, and any reply is a separate action.
 
 If a recipient cannot accept input or the app cannot confirm delivery, the sender receives an error. Report the result and wait for the user to decide whether to send again. A mutating action reserves its request ID with the action and input. Reuse the same ID and input to retrieve a recorded result. An ID already used for different input is rejected. A successful send means the provider accepted the input. Its answer arrives separately.
 
