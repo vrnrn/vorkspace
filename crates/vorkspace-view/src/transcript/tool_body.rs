@@ -8,12 +8,6 @@ use vorkspace_core::tool::{
 use vorkspace_ui::theme::*;
 use vorkui::{AnyElement, Context, Div, Role, StyledText, div, prelude::*, px};
 
-/// Lines shown before the reader asks for the rest.
-const DIFF_LINES: usize = 14;
-const FILE_LINES: usize = 8;
-const COMMAND_LINES: usize = 6;
-const OUTPUT_LINES: usize = 10;
-const TEXT_LINES: usize = 40;
 /// Colouring runs while a row paints, so a very long file stays plain.
 const COLORED_LINES: usize = 1_500;
 
@@ -56,23 +50,11 @@ impl TranscriptView {
     }
 }
 
-/// The lines a change shows: all of them, or the first few.
-fn change_lines(change: &FileChange, open: bool) -> &[DiffLine] {
-    // A mark above the first shown line adds nothing.
-    let lines = match change.lines.split_first() {
+/// A mark above the first line adds nothing.
+fn change_lines(change: &FileChange) -> &[DiffLine] {
+    match change.lines.split_first() {
         Some((first, rest)) if first.kind == LineKind::Gap => rest,
         _ => &change.lines,
-    };
-    let limit = if change.created {
-        FILE_LINES
-    } else {
-        DIFF_LINES
-    };
-    // One hidden line costs as much room as the control that reveals it.
-    if open || lines.len() <= limit + 1 {
-        lines
-    } else {
-        &lines[..limit]
     }
 }
 
@@ -96,7 +78,7 @@ impl ToolBody {
     fn new(call: &ToolCall, open: bool) -> Self {
         let detail = call.detail();
         let color = |text: String, language: &str| {
-            (text.lines().count() <= COLORED_LINES)
+            (open && text.lines().count() <= COLORED_LINES)
                 .then(|| highlight(&text, language))
                 .flatten()
         };
@@ -104,7 +86,7 @@ impl ToolBody {
             Some(ToolDetail::Changes(changes)) => changes
                 .iter()
                 .map(|change| {
-                    let text: String = change_lines(change, open)
+                    let text: String = change_lines(change)
                         .iter()
                         .map(|line| format!("{}\n", line.text))
                         .collect();
@@ -125,26 +107,6 @@ impl ToolBody {
 
     pub(super) fn detail(&self) -> Option<&ToolDetail> {
         self.detail.as_ref()
-    }
-
-    /// Whether the short form leaves anything out.
-    pub(super) fn cuts(&self) -> bool {
-        self.hidden() > 0
-    }
-
-    fn hidden(&self) -> usize {
-        match &self.detail {
-            Some(ToolDetail::Changes(changes)) => changes
-                .iter()
-                .map(|change| change_lines(change, true).len() - change_lines(change, false).len())
-                .sum(),
-            Some(ToolDetail::Command(run)) => {
-                over(run.command.lines().count(), COMMAND_LINES)
-                    + over(run.output.lines().count(), OUTPUT_LINES)
-            }
-            Some(ToolDetail::Output(text)) => over(text.lines().count(), TEXT_LINES),
-            None => 0,
-        }
     }
 
     /// `+53 −9`, `29 lines` or `exit 1 · 125ms` at the end of the caption.
@@ -189,14 +151,15 @@ impl ToolBody {
                         .into_any_element()
                 })
             }
-            ToolDetail::Output(_) => None,
+            ToolDetail::Call { .. } => None,
         }
     }
 
+    /// What the step was asked to do in full, then its output behind its own toggle.
     pub(super) fn render(
         &self,
         start: usize,
-        open: bool,
+        output_open: bool,
         cx: &mut Context<TranscriptView>,
     ) -> AnyElement {
         let body = div()
@@ -209,53 +172,88 @@ impl ToolBody {
             .text_size(px(12.))
             .line_height(px(20.))
             .text_color(content(0.75));
-        let hidden = self.hidden();
-        let body = match &self.detail {
+        let (body, output) = match &self.detail {
             Some(ToolDetail::Changes(changes)) => {
-                body.children(changes.iter().enumerate().map(|(index, change)| {
+                let body = body.children(changes.iter().enumerate().map(|(index, change)| {
                     self.change(
                         change,
                         self.colors.get(index).and_then(Option::as_ref),
                         changes.len() > 1,
-                        open,
                     )
-                }))
+                }));
+                return body.into_any_element();
             }
-            Some(ToolDetail::Command(run)) => self.command(body, run, open),
-            Some(ToolDetail::Output(text)) => {
-                let lines: Vec<_> = text.lines().collect();
-                let shown = if open {
-                    lines.len()
-                } else {
-                    lines.len() - over(lines.len(), TEXT_LINES)
-                };
-                body.child(div().px_3().min_w_0().child(lines[..shown].join("\n")))
-            }
-            None => body,
+            Some(ToolDetail::Command(run)) => (body.child(self.command(run)), &run.output),
+            Some(ToolDetail::Call { input, output }) => (
+                body.when(!input.is_empty(), |d| {
+                    d.child(div().px_3().min_w_0().child(input.clone()))
+                }),
+                output,
+            ),
+            None => return body.into_any_element(),
         };
-        body.when(hidden > 0, |d| {
+        if output.is_empty() {
+            return body
+                .when(!self.running, |d| {
+                    d.child(div().px_3().text_color(content(0.4)).child("No output"))
+                })
+                .into_any_element();
+        }
+        let count = output.lines().count();
+        let unit = if count == 1 { "line" } else { "lines" };
+        body.child(
+            div()
+                .id(("tool-output-toggle", start))
+                .debug_selector(move || format!("tool-output-toggle-{start}"))
+                .role(Role::Button)
+                .map(tab_reachable)
+                .aria_expanded(output_open)
+                .aria_label(format!(
+                    "{} output",
+                    if output_open { "Hide" } else { "Show" }
+                ))
+                .mt(px(6.))
+                .pt(px(6.))
+                .px_3()
+                .border_t_1()
+                .border_color(content(0.07))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .font_family(vorkspace_ui::fonts::UI)
+                .text_color(content(0.55))
+                .cursor_pointer()
+                .hover(|s| s.text_color(content(0.9)))
+                .child(
+                    icon(
+                        if output_open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.,
+                    )
+                    .text_color(content(0.4)),
+                )
+                .child("Output")
+                .child(
+                    div()
+                        .text_color(content(0.4))
+                        .child(format!("{count} {unit}")),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_tool_output(start, cx);
+                })),
+        )
+        .when(output_open, |d| {
             d.child(
                 div()
-                    .id(("tool-more", start))
-                    .debug_selector(move || format!("tool-more-{start}"))
-                    .role(Role::Button)
-                    .map(tab_reachable)
-                    .aria_expanded(open)
-                    .px_3()
+                    .debug_selector(move || format!("tool-output-{start}"))
                     .pt_1()
-                    .font_family(vorkspace_ui::fonts::UI)
-                    .text_color(content(0.45))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(content(0.9)))
-                    .child(if open {
-                        "Show less".to_owned()
-                    } else {
-                        let unit = if hidden == 1 { "line" } else { "lines" };
-                        format!("{hidden} more {unit} · Show all")
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_tool_details(start, cx);
-                    })),
+                    .px_3()
+                    .min_w_0()
+                    .text_color(content(0.65))
+                    .child(output.clone()),
             )
         })
         .into_any_element()
@@ -266,9 +264,8 @@ impl ToolBody {
         change: &FileChange,
         colors: Option<&HighlightedDocument>,
         named: bool,
-        open: bool,
     ) -> AnyElement {
-        let lines = change_lines(change, open);
+        let lines = change_lines(change);
         let digits = lines
             .iter()
             .filter_map(|line| line.number)
@@ -344,64 +341,28 @@ impl ToolBody {
             .into_any_element()
     }
 
-    fn command(&self, body: Div, run: &CommandRun, open: bool) -> Div {
+    fn command(&self, run: &CommandRun) -> Div {
         let colors = self.colors.first().and_then(Option::as_ref);
-        let command: Vec<_> = run.command.lines().collect();
-        let shown = if open {
-            command.len()
-        } else {
-            command.len() - over(command.len(), COMMAND_LINES)
-        };
-        let output: Vec<_> = run.output.lines().collect();
-        // A command's end says how it went.
-        let from = if open {
-            0
-        } else {
-            over(output.len(), OUTPUT_LINES)
-        };
-        body.child(
-            div()
-                .px_3()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .text_color(content(0.95))
-                .children(command[..shown].iter().enumerate().map(|(index, line)| {
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .w(px(16.))
-                                .flex_shrink_0()
-                                .text_color(content(0.4))
-                                .child(if index == 0 { "$" } else { "" }),
-                        )
-                        .child(colored(line, index, colors))
-                })),
-        )
-        .when(!output.is_empty(), |d| {
-            d.child(
+        div()
+            .px_3()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .text_color(content(0.95))
+            .children(run.command.lines().enumerate().map(|(index, line)| {
                 div()
-                    .mt(px(6.))
-                    .pt(px(6.))
-                    .border_t_1()
-                    .border_color(content(0.07))
-                    .px_3()
+                    .flex()
                     .min_w_0()
-                    .text_color(content(0.65))
-                    .child(output[from..].join("\n")),
-            )
-        })
-        .when(output.is_empty() && !self.running, |d| {
-            d.child(div().px_3().text_color(content(0.4)).child("No output"))
-        })
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .flex_shrink_0()
+                            .text_color(content(0.4))
+                            .child(if index == 0 { "$" } else { "" }),
+                    )
+                    .child(colored(line, index, colors))
+            }))
     }
-}
-
-fn over(count: usize, limit: usize) -> usize {
-    // One hidden line costs as much room as the control that reveals it.
-    if count <= limit + 1 { 0 } else { count - limit }
 }
 
 fn counts(added: usize, removed: usize) -> Vec<AnyElement> {

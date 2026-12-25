@@ -45,7 +45,11 @@ pub struct CommandRun {
 pub enum ToolDetail {
     Changes(Vec<FileChange>),
     Command(CommandRun),
-    Output(String),
+    /// Any other tool: its arguments and what came back.
+    Call {
+        input: String,
+        output: String,
+    },
 }
 
 /// Providers attach patches in this form when a call finishes.
@@ -65,6 +69,24 @@ pub(crate) fn file_patches(files: impl IntoIterator<Item = (String, String, bool
             json!({"path": path, "patch": patch, "created": created})
         })
         .collect::<Vec<_>>()})
+}
+
+/// Arguments as `name: value` lines, with text left as it was written.
+fn arguments(input: &Value) -> String {
+    let plain = |value: &Value| match value {
+        Value::String(text) => text.trim_end().to_owned(),
+        value => serde_json::to_string_pretty(value).unwrap_or_default(),
+    };
+    match input {
+        Value::Null => String::new(),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(name, value)| format!("{name}: {}", plain(value)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        value => plain(value),
+    }
 }
 
 fn hunk_start(header: &str) -> Option<(u32, u32)> {
@@ -246,8 +268,15 @@ impl ToolCall {
         if let Some(command) = self.presentation().command {
             return Some(ToolDetail::Command(self.command_run(command, &input)));
         }
-        let output = self.output.trim_end();
-        (!output.trim().is_empty()).then(|| ToolDetail::Output(output.into()))
+        let output = match self.output.trim_end() {
+            blank if blank.trim().is_empty() => "",
+            output => output,
+        };
+        let input = arguments(&input);
+        (!input.is_empty() || !output.is_empty()).then(|| ToolDetail::Call {
+            input,
+            output: output.into(),
+        })
     }
 
     fn command_run(&self, command: String, input: &Value) -> CommandRun {
@@ -380,6 +409,23 @@ mod tests {
             assert_eq!(run.exit, Some(1));
             assert!(run.duration_ms.is_none_or(|ms| ms == 8));
         }
+    }
+
+    #[test]
+    fn any_other_tool_shows_its_arguments_apart_from_its_result() {
+        let mut search = call(
+            "mcp__docs__search",
+            json!({"query":"two\nlines","limit":5,"cursor":null}),
+        );
+        search.output = "found\n".into();
+        let Some(ToolDetail::Call { input, output }) = search.detail() else {
+            panic!("expected a call");
+        };
+        let mut lines: Vec<_> = input.lines().collect();
+        lines.sort();
+        assert_eq!(lines, ["limit: 5", "lines", "query: two"]);
+        assert_eq!(output, "found");
+        assert_eq!(call("tool", Value::Null).detail(), None);
     }
 
     #[test]

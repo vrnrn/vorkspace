@@ -72,6 +72,7 @@ struct RowState {
     live_start: usize,
     expanded: HashSet<usize>,
     tool_details: HashSet<usize>,
+    tool_outputs: HashSet<usize>,
     expanded_prompts: HashSet<usize>,
     clamped_prompts: HashSet<usize>,
     work_folds: HashMap<usize, bool>,
@@ -99,6 +100,7 @@ impl RowState {
             live_start: self.live_start.saturating_add_signed(by),
             expanded: set(self.expanded),
             tool_details: set(self.tool_details),
+            tool_outputs: set(self.tool_outputs),
             expanded_prompts: set(self.expanded_prompts),
             clamped_prompts: set(self.clamped_prompts),
             work_folds: map(self.work_folds, by),
@@ -178,6 +180,7 @@ impl TranscriptView {
             live_start: self.live_start,
             expanded: std::mem::take(&mut self.expanded),
             tool_details: std::mem::take(&mut self.tool_details),
+            tool_outputs: std::mem::take(&mut self.tool_outputs),
             expanded_prompts: std::mem::take(&mut self.expanded_prompts),
             clamped_prompts: std::mem::take(&mut self.clamped_prompts),
             work_folds: std::mem::take(&mut self.work_folds),
@@ -191,6 +194,7 @@ impl TranscriptView {
         self.live_start = state.live_start;
         self.expanded = state.expanded;
         self.tool_details = state.tool_details;
+        self.tool_outputs = state.tool_outputs;
         self.expanded_prompts = state.expanded_prompts;
         self.clamped_prompts = state.clamped_prompts;
         self.work_folds = state.work_folds;
@@ -616,6 +620,7 @@ impl TranscriptView {
         self.motions = HashMap::new();
         self.entrances = HashMap::new();
         self.tool_details.clear();
+        self.tool_outputs.clear();
         self.hover_rows = HashMap::new();
         self.hovered_turn = None;
         self.hovered_prompt = None;

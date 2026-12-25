@@ -409,6 +409,8 @@ pub struct TranscriptView {
     tool_bodies: HashMap<usize, tools::CachedBody>,
     latest_tool: Option<usize>,
     tool_details: HashSet<usize>,
+    /// Opened steps whose output is open too.
+    tool_outputs: HashSet<usize>,
     /// User messages opened past their four-line clamp, by start.
     expanded_prompts: HashSet<usize>,
     /// Collapsed user messages whose later chunks are hidden, by start.
@@ -702,6 +704,7 @@ impl TranscriptView {
             tool_bodies: HashMap::new(),
             latest_tool: None,
             tool_details: HashSet::new(),
+            tool_outputs: HashSet::new(),
             expanded_prompts: HashSet::new(),
             clamped_prompts: HashSet::new(),
             work_folds: HashMap::new(),

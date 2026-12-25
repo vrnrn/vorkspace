@@ -1,4 +1,4 @@
-//! One step of work: a caption, then the edit, command or file itself.
+//! One step of work: a caption that opens to the edit, command or arguments.
 use super::row_bodies::{GUTTER, GUTTER_LINE};
 use super::{TranscriptView, tool_body};
 use vorkspace_core::tool::{CommandStep, ToolCall, ToolDetail, ToolPresentation, ToolState};
@@ -97,15 +97,7 @@ impl TranscriptView {
         let failed = matches!(call.state, ToolState::Failed | ToolState::Cancelled);
         let open = self.tool_details.contains(&start);
         let body = self.tool_body(call, start);
-        // Lookups stay one line until opened. Changes, commands and failures
-        // are the work itself, so they show without a click.
-        let quiet = !failed
-            && matches!(body.detail(), Some(detail) if match detail {
-                ToolDetail::Changes(_) => false,
-                ToolDetail::Command(_) => shown.action != "Run",
-                ToolDetail::Output(_) => true,
-            });
-        let expandable = body.detail().is_some() && (quiet || body.cuts());
+        let expandable = body.detail().is_some();
         let ink = if failed { danger() } else { content(0.5) };
         let title = self.tool_title(&shown, &body, start);
         let caption = format!("{} {}", shown.action, title.1);
@@ -178,14 +170,13 @@ impl TranscriptView {
                         this.toggle_tool_details(start, cx);
                     }))
             });
-        let shows_body = body.detail().is_some() && (!quiet || open);
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
             .child(header)
-            .when(shows_body, |d| {
+            .when(expandable && open, |d| {
                 d.child(
                     div()
                         .debug_selector(move || format!("tool-body-{start}"))
@@ -200,7 +191,7 @@ impl TranscriptView {
                         .rounded_r(px(radius::CONTAINER))
                         .bg(content(0.035))
                         .overflow_hidden()
-                        .child(body.render(start, open, cx)),
+                        .child(body.render(start, self.tool_outputs.contains(&start), cx)),
                 )
             })
             .into_any_element()
@@ -234,14 +225,17 @@ impl TranscriptView {
         }
         match shown.action.as_str() {
             "Run" => {
-                let label = shown.description.clone().unwrap_or_else(|| {
-                    if shown.steps.is_empty() {
-                        String::new()
-                    } else {
-                        chain_label(&shown.steps)
+                let label = shown
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| chain_label(&shown.steps));
+                // A command of only plumbing still says what it ran.
+                quiet(match (label.is_empty(), body.detail()) {
+                    (true, Some(ToolDetail::Command(run))) => {
+                        run.command.lines().next().unwrap_or_default().to_owned()
                     }
-                });
-                quiet(label)
+                    _ => label,
+                })
             }
             "Read" | "Edit" | "Write" | "List" => {
                 let (folder, name) = match shown.target.trim_end_matches('/').rsplit_once('/') {
@@ -309,6 +303,17 @@ impl TranscriptView {
         if !self.tool_details.remove(&start) {
             self.tool_details.insert(start);
         }
+        self.tool_resized(start, cx);
+    }
+
+    pub(super) fn toggle_tool_output(&mut self, start: usize, cx: &mut Context<Self>) {
+        if !self.tool_outputs.remove(&start) {
+            self.tool_outputs.insert(start);
+        }
+        self.tool_resized(start, cx);
+    }
+
+    fn tool_resized(&mut self, start: usize, cx: &mut Context<Self>) {
         self.list.pause_following_tail();
         for (ix, row) in self.rows.iter().enumerate() {
             if row.key.0 == start {

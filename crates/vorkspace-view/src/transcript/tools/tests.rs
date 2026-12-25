@@ -45,7 +45,7 @@ fn click(visual: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[test]
-fn changes_and_commands_show_their_work_and_lookups_wait_for_a_click() {
+fn every_step_is_one_line_that_opens_to_its_call_and_then_its_output() {
     let cx = &mut TestAppContext::new();
     let long = "line\n".repeat(60);
     let window = open(
@@ -82,29 +82,36 @@ fn changes_and_commands_show_their_work_and_lookups_wait_for_a_click() {
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(vorkui::size(px(900.), px(3_000.)));
     visual.run_until_parked();
-    // A finished turn keeps its work open.
-    assert!(visual.debug_bounds("tool-body-1").is_some());
-    assert!(
-        visual.debug_bounds("tool-more-1").is_none(),
-        "nothing was cut"
-    );
-    let short = visual.debug_bounds("tool-body-2").unwrap().size.height;
-    assert!(visual.debug_bounds("tool-body-3").is_none());
-    assert!(
-        visual.debug_bounds("tool-body-4").is_some(),
-        "a failure explains itself"
-    );
+    for step in ["tool-1", "tool-2", "tool-3", "tool-4"] {
+        let height = visual.debug_bounds(step).unwrap().size.height;
+        assert!(height <= px(28.), "{step} takes one line: {height:?}");
+    }
+    for body in ["tool-body-1", "tool-body-2", "tool-body-3", "tool-body-4"] {
+        assert!(visual.debug_bounds(body).is_none(), "{body} waits");
+    }
 
-    click(visual, "tool-more-2");
+    // A change has no output of its own to open.
+    click(visual, "tool-toggle-1");
+    assert!(visual.debug_bounds("tool-body-1").is_some());
+    assert!(visual.debug_bounds("tool-output-toggle-1").is_none());
+
+    click(visual, "tool-toggle-2");
+    let command = visual.debug_bounds("tool-body-2").unwrap().size.height;
+    assert!(visual.debug_bounds("tool-output-2").is_none());
+    click(visual, "tool-output-toggle-2");
     let full = visual.debug_bounds("tool-body-2").unwrap().size.height;
-    assert!(full > short + px(800.), "every line is there to read");
-    click(visual, "tool-more-2");
+    assert!(full > command + px(1_100.), "every line is there to read");
+    click(visual, "tool-output-toggle-2");
     assert_eq!(
         visual.debug_bounds("tool-body-2").unwrap().size.height,
-        short
+        command
     );
-    click(visual, "tool-toggle-3");
-    assert!(visual.debug_bounds("tool-body-3").is_some());
+    click(visual, "tool-toggle-2");
+    assert!(visual.debug_bounds("tool-body-2").is_none());
+
+    click(visual, "tool-toggle-4");
+    click(visual, "tool-output-toggle-4");
+    assert!(visual.debug_bounds("tool-output-4").is_some());
 }
 
 #[test]
@@ -133,6 +140,8 @@ fn a_long_command_wraps_inside_its_card_at_any_width() {
             ],
         );
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        click(visual, "tool-toggle-1");
         let mut heights = Vec::new();
         for width in [900., 320.] {
             visual.simulate_resize(vorkui::size(px(width), px(1_200.)));

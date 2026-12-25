@@ -16,7 +16,7 @@ The panel on the right follows the active pane. For a Bot, or a task that Bot st
 
 ## Work in a chat
 
-Each turn shows its work in order. Thinking appears in full. An edit shows its changed lines with their numbers, a new file its first lines, and a command its text and the end of its output. **Show all** reveals the rest. Reads and searches take one line until opened. A failure always shows its output. **Worked for** above the steps folds them away and is remembered while the chat stays open.
+Each turn shows its work in order. Thinking appears in full. Every step takes one line, with the lines an edit changed or a failed command’s exit code at the end. Click a step to open its numbered diff, full command or arguments. Its **Output** line opens the result. **Worked for** above the steps folds them away and is remembered while the chat stays open.
 
 Vorkspace keeps up to 64 KB of changes for each call. Edits recorded by earlier versions show what their saved arguments still hold.
 

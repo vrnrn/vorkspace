@@ -10,7 +10,7 @@ Click a Bot, and the same panel switches to the tasks that Bot started. Its **Do
 
 ## Follow the work
 
-A chat shows what the agent thinks, the lines it changes and the commands it runs, in the order they happen. Long ones show the first or last few lines. Click **Show all** to see the rest. Click **Worked for** above the steps to fold them away.
+A chat shows what the agent thinks, the files it changes and the commands it runs, in the order they happen. Each step is one line. Click it to see the changes or the full command, then click **Output** to see what came back. Click **Worked for** above the steps to fold them away.
 
 Pin a conversation to keep it handy. To group conversations, use the folder action on a conversation to create a folder or move it into an existing one. These folders organize chats in the app. Your project files stay where they are.
 
