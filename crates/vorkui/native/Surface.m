@@ -76,6 +76,12 @@ static NSString *VKPlain(id value) {
     return NO;
 }
 
+// AppKit moves the window from any non-opaque view under the titlebar. When
+// the app owns that drag, a press on a tab must reach the tab instead.
+- (BOOL)mouseDownCanMoveWindow {
+    return self.window.movableByWindowBackground;
+}
+
 - (CALayer *)makeBackingLayer {
     CAMetalLayer *layer = CAMetalLayer.layer;
     layer.opaque = NO;
