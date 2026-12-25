@@ -624,20 +624,6 @@ impl Conversation {
                     .pt(px(24.))
                     .pb(px(6.))
                     .child(div().flex_grow(1.).flex_basis(px(0.)))
-                    .when(!docked && !short, |d| {
-                        // A still, printed field above the prompt: the page is
-                        // empty, not blank.
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .h(px(132.))
-                                .mx(px(10.))
-                                .mb_6()
-                                .child(vorkspace_ui::fluid::field("empty-session-field")),
-                        )
-                    })
-                    // Docked beside a pane the field gives way, but the pane
-                    // still says what it is for rather than standing blank.
                     .child(
                         div()
                             .id("empty-session-title")

@@ -354,42 +354,25 @@ impl Shell {
             )
             .into_any_element()
     }
-    /// The pane tree: absolutely placed panes, sashes on shared edges and a
-    /// drop hint on the pane under a drag.
-    pub(super) fn chat_with_background(
+    pub(super) fn chat_pane(
         &mut self,
-        id: i64,
         chat: Option<Entity<Conversation>>,
         cx: &mut Context<Self>,
     ) -> vorkui::Div {
         let Some(chat) = chat else {
             return div().flex_1().min_h_0();
         };
-        let empty = !chat.read(cx).summary.has_messages;
         chat.update(cx, |session, cx| session.set_classic_layout(cx));
-        let background = crate::chat_background::for_chat(
-            &mut self.backgrounds,
-            &id,
-            &self.workspace.preferences,
-            empty,
-            cx,
-        );
         div()
             .flex_1()
             .min_h_0()
             .relative()
             .overflow_hidden()
-            .when_some(background, |d, background| {
-                d.child(background.cached(StyleRefinement::default().absolute().size_full()))
-            })
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .child(chat.cached(StyleRefinement::default().size_full())),
-            )
+            .child(chat.cached(StyleRefinement::default().size_full()))
     }
 
+    /// The pane tree: absolutely placed panes, sashes on shared edges and a
+    /// drop hint on the pane under a drag.
     pub(super) fn pane_tree(
         &mut self,
         tab: i64,
@@ -620,11 +603,9 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        // Where the pane will land: a sparse accent dither, so the content
+        // Where the pane will land: a light accent wash, so the content
         // underneath still reads through the hint.
-        let wash = div()
-            .absolute()
-            .bg(vorkspace_ui::fluid::hint_in(accent_color(), 0.15));
+        let wash = div().absolute().bg(accent_color().opacity(0.15));
         let line = div().absolute().bg(accent_color());
         let (wash, line) = match edge {
             Edge::Left => (
@@ -774,7 +755,7 @@ impl Shell {
                 .when_some(split.filter(|p| *p > 0.), |d, p| {
                     d.child(self.split_header(id, p, true, cx))
                 })
-                .child(self.chat_with_background(id, chat, cx))
+                .child(self.chat_pane(chat, cx))
                 .into_any_element();
         };
         let state = file_pane.read(cx).state.clone();
@@ -847,7 +828,7 @@ impl Shell {
                                 .cached(StyleRefinement::default().size_full())
                                 .into_any_element()
                         } else {
-                            self.chat_with_background(id, chat, cx).into_any_element()
+                            self.chat_pane(chat, cx).into_any_element()
                         }),
                 )
                 .into_any_element();
@@ -917,7 +898,7 @@ impl Shell {
                             }),
                         )
                         .child(self.split_header(id, header_shown, in_split, cx))
-                        .child(self.chat_with_background(id, chat, cx)),
+                        .child(self.chat_pane(chat, cx)),
                 )
             })
             .child(

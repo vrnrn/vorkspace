@@ -128,16 +128,6 @@ pub enum Background {
         start: Stop,
         end: Stop,
     },
-    Field {
-        ink: Hsla,
-        pitch: f32,
-    },
-    Dots {
-        ink: Hsla,
-        top: f32,
-        bottom: f32,
-        pitch: f32,
-    },
 }
 impl Default for Background {
     fn default() -> Self {
@@ -166,17 +156,6 @@ pub fn linear_gradient(degrees: f32, start: Stop, end: Stop) -> Background {
         start,
         end,
     }
-}
-pub fn vertical_dither(ink: Hsla, top: f32, bottom: f32, pitch: f32) -> Background {
-    Background::Dots {
-        ink,
-        top,
-        bottom,
-        pitch,
-    }
-}
-pub fn dither(ink: Hsla, weight: f32, pitch: f32) -> Background {
-    vertical_dither(ink, weight, weight, pitch)
 }
 
 impl Background {

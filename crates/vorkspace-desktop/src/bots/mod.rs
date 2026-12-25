@@ -165,7 +165,6 @@ pub(crate) struct Bots {
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
     menu_anchor: Anchor,
     rail: rail::Rail,
-    backgrounds: HashMap<String, Entity<crate::chat_background::ChatBackground>>,
     failed_reports: HashSet<String>,
     report_reloads: HashSet<String>,
     delivering_results: HashSet<String>,
@@ -326,7 +325,6 @@ impl Bots {
             menu: None,
             menu_anchor: Anchor::Point(vorkui::Point::default()),
             rail: rail::Rail::default(),
-            backgrounds: HashMap::new(),
             failed_reports: HashSet::new(),
             report_reloads: HashSet::new(),
             delivering_results: HashSet::new(),
@@ -362,9 +360,6 @@ impl Bots {
         prefs: vorkspace_ui::preferences::Preferences,
         cx: &mut Context<Self>,
     ) {
-        if self.prefs.chat_background != prefs.chat_background {
-            self.backgrounds.clear();
-        }
         for chat in self.chats.values() {
             chat.update(cx, |chat, cx| chat.apply_preferences(&prefs, cx));
         }
@@ -528,7 +523,6 @@ impl Bots {
         }
         for id in deleted {
             self.rail.bounds.remove(&id);
-            self.backgrounds.remove(&id);
             self.stop_deleted_bot(&id, cx);
         }
         // A queued snapshot still needs its original editor's save baseline.
@@ -1005,16 +999,6 @@ impl Bots {
             return div().into_any_element();
         };
         let chat = self.chats.get(id).cloned();
-        let empty = chat
-            .as_ref()
-            .is_none_or(|view| !view.read(cx).summary.has_messages);
-        let background = crate::chat_background::for_chat(
-            &mut self.backgrounds,
-            &bot.id,
-            &self.prefs,
-            empty,
-            cx,
-        );
         // Shell owns focus; only the selected Bot can paint settings and other overlays.
         let owns_overlays = self.active.as_deref() == Some(id);
         let header_action: Option<crate::bot_header::Activate> = (!self.creating()).then(|| {
@@ -1051,7 +1035,6 @@ impl Bots {
                     .flex()
                     .flex_col()
                     .relative()
-                    .children(background)
                     .children(
                         self.attention_views(&bot.id, cx)
                             .into_iter()

@@ -355,7 +355,6 @@ pub(crate) struct Shell {
     pub(crate) menu: Option<ShellMenu>,
     app_core: Entity<AppCore>,
     rail: ProjectRailState,
-    backgrounds: HashMap<i64, Entity<crate::chat_background::ChatBackground>>,
     history: VisitHistory,
     /// User navigation invalidates pending requests that would otherwise
     /// focus a new session in a tab or project the user has already left.
@@ -540,7 +539,6 @@ impl Shell {
                 list_ids: Default::default(),
                 search_open: false,
             },
-            backgrounds: HashMap::new(),
             history: VisitHistory::default(),
             navigation_revision: 0,
             pending_project_creations: HashMap::new(),
@@ -777,12 +775,6 @@ impl Shell {
     /// Availability changes can affect what is drawn without taking over navigation.
     fn refresh_pane_visibility(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown_panes(cx);
-        // Hidden tabs keep their prepared image and any in-flight load. Only
-        // closing a tab/pane should discard its background.
-        if !self.backgrounds.is_empty() {
-            let open: HashSet<_> = self.workspace.open_sessions().into_iter().collect();
-            self.backgrounds.retain(|id, _| open.contains(id));
-        }
         let mut visible_chats = HashSet::with_capacity(shown.len());
         for &id in &shown {
             if self.ensure_session(id, cx).is_some() {

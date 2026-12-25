@@ -2,7 +2,6 @@ mod accounts;
 mod app_menu;
 mod bot_header;
 mod bots;
-mod chat_background;
 mod composer;
 mod conversation;
 mod dev_reload;
@@ -27,8 +26,8 @@ mod sound;
 mod workspace;
 
 use vorkspace_view::{
-    activity, assets, avatar, color_picker, controls, diagrams, file_link, image_lightbox,
-    image_source, input, markdown, native_view, panel_kit, popover, response_actions, transcript,
+    activity, assets, avatar, color_picker, controls, diagrams, file_link, image_lightbox, input,
+    markdown, native_view, panel_kit, popover, response_actions, transcript,
 };
 use vorkui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,

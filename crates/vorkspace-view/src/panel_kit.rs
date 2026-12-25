@@ -119,7 +119,7 @@ pub fn icon_action(
         )
 }
 
-/// The busy indicator: Loader, three printed cells counting up,
+/// The busy indicator: Loader, three cells counting up,
 /// sized to the icon slot it replaces.
 pub fn spinner(id: impl Into<vorkui::ElementId>, side: f32) -> AnyElement {
     Loader {
@@ -189,7 +189,7 @@ fn loader_cells(side: f32, shown: usize) -> vorkui::Div {
             div()
                 .size(px(cell))
                 .when(index < shown, |d| d.bg(content(0.6)))
-                .when(index >= shown, |d| d.bg(vorkspace_ui::fluid::track(0.1)))
+                .when(index >= shown, |d| d.bg(content(0.1)))
         }))
 }
 

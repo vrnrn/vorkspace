@@ -1,6 +1,6 @@
-//! Opt-in captures of printed surfaces: the shell with several projects and
-//! sessions, the tool-heavy chat fixture, and pointer hovers that show the
-//! dithered states. Each scene gets disposable fixture data.
+//! Opt-in captures of app surfaces: the shell with several projects and
+//! sessions, the tool-heavy chat fixture, and pointer hovers that show their
+//! hover states. Each scene gets disposable fixture data.
 use super::*;
 use vorkspace_core::store::Store;
 
@@ -107,7 +107,7 @@ fn fluid_capture() {
         let mut store = locked(&store).unwrap();
         let titles = [
             "Review regression tests",
-            "Dither hover states",
+            "Tune hover states",
             "Spring the sidebar thumb",
             "Obel Mono in code blocks",
             "Fix scroll anchor on resize",

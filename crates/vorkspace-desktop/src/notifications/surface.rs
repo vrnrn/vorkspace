@@ -1,4 +1,4 @@
-//! Compact notifications retain the distorted glass of small menus.
+//! Notifications sit on the same blurred glass as menus and dialogs.
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
 use vorkui::{Div, canvas, div, prelude::*, px};
@@ -7,8 +7,8 @@ pub(crate) fn backdrop(radius: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let quad = vorkui::fill(bounds, content(0.02))
-                .effect(notification_glass(window.scale_factor()));
+            let quad =
+                vorkui::fill(bounds, content(0.02)).effect(surface_blur(window.scale_factor()));
             window.paint_quad(quad.corner_radii(px(radius)));
         },
     )

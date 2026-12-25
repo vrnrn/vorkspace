@@ -23,14 +23,6 @@ pub fn horizontal_fade(begin: bool, width: f32) -> Effect {
 pub fn radial_cutout(begin: bool, inner: f32) -> Effect {
     Effect::Radial { begin, inner }
 }
-pub fn background_mask(begin: bool, empty: bool, haze: bool, opacity: f32) -> Effect {
-    Effect::Artwork {
-        begin,
-        empty,
-        haze,
-        opacity,
-    }
-}
 
 #[repr(C, align(16))]
 #[derive(Default)]
@@ -119,21 +111,6 @@ impl VKItem {
                 self.end = ink(end.color);
                 self.ramp = [x, -y, start.offset, end.offset];
             }
-            Background::Dots {
-                ink: c,
-                top,
-                bottom,
-                pitch,
-            } => {
-                self.tags[1] = 2;
-                self.ink = ink(c);
-                self.ramp = [pitch, top, bottom, 0.];
-            }
-            Background::Field { ink: c, pitch } => {
-                self.tags[1] = 3;
-                self.ink = ink(c);
-                self.ramp = [pitch, 0., 0., 0.];
-            }
         }
     }
     fn quad(&mut self, q: &Quad) {
@@ -152,10 +129,6 @@ impl VKItem {
                 // tile. A 24pt blur on Retina needs 1/576 of a full copy.
                 self.extra[0] = (radius * 0.25).round().clamp(1., 12.) * 2.;
             }
-            Effect::DistortedGlass { spacing } => {
-                self.tags[2] = 2;
-                self.extra[0] = spacing;
-            }
             Effect::EdgeFade { begin, top, bottom } => {
                 self.tags[2] = group(begin, 0);
                 self.extra = [top, bottom, 0., 0.];
@@ -167,15 +140,6 @@ impl VKItem {
             Effect::Radial { begin, inner } => {
                 self.tags[2] = group(begin, 2);
                 self.extra[0] = inner;
-            }
-            Effect::Artwork {
-                begin,
-                empty,
-                haze,
-                opacity,
-            } => {
-                self.tags[2] = group(begin, 3);
-                self.extra = [empty as u8 as f32, haze as u8 as f32, opacity, 0.];
             }
         }
     }

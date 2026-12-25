@@ -82,7 +82,6 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "grip-vertical" => glyph!(
             "<circle cx='9' cy='5' r='1'/><circle cx='9' cy='12' r='1'/><circle cx='9' cy='19' r='1'/><circle cx='15' cy='5' r='1'/><circle cx='15' cy='12' r='1'/><circle cx='15' cy='19' r='1'/>"
         ),
-        "image-add" => include_bytes!("../assets/hugeicons/image-add.svg"),
         "keyboard" => include_bytes!("../assets/hugeicons/keyboard.svg"),
         "message-multiple" => {
             include_bytes!("../assets/hugeicons/message-multiple.svg")

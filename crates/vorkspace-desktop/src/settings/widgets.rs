@@ -434,13 +434,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .child(track.bounds.layout_probe())
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(vorkspace_ui::fluid::track(0.15)),
-                    )
+                    .child(div().w_full().h(px(4.)).rounded_full().bg(content(0.15)))
                     // solid ink where the value is, dots ahead of it.
                     .child(
                         div()

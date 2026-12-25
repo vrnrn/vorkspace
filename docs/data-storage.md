@@ -25,7 +25,7 @@ The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require de
 | Conversation display history and provider binding | SQLite stores the provider and model selection, the native session reference and the transcript recorded in Vorkspace. Transcript blocks have indexed positions and revision checks. |
 | Native conversation context, history and credentials | The provider CLI keeps these in its own configuration and storage. Development data uses the same CLI sign-ins as the desktop. Project files stay in their original folders. |
 | Bot files | `bots/<id>/` holds `SOUL.md`, `MEMORY.md`, topic notes and `habits.json`. A named entry in `bot-workspaces/` points to the same files. `SESSION.md` records the provider reference and resume command when available. |
-| Images | Pasted images are private files in `composer-attachments/`. An imported chat background lives in `backgrounds/`. |
+| Images | Pasted images are private files in `composer-attachments/`. |
 
 ## Drafts, delivery and Habits
 

@@ -272,8 +272,6 @@ type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 const MENU_IN: f32 = 0.17;
 const MENU_TRAVEL: f32 = 8.;
 const SUBMENU_GAP: f32 = 4.;
-// GlassBackdrop's backdrop-blur-xl.
-const BLUR: f32 = 24.;
 
 fn entrance(elapsed: f32) -> f32 {
     vorkspace_ui::reveal::ease_entrance((elapsed / MENU_IN).clamp(0., 1.))
@@ -490,7 +488,7 @@ impl Popover {
                 if self.tip {
                     d.bg(vorkspace_ui::fluid::tip_fill())
                 } else {
-                    d.child(glass(tint, radius, self.modal))
+                    d.child(glass(tint, radius))
                 }
             })
             .child(
@@ -534,19 +532,11 @@ fn tint() -> Hsla {
     content(0.02)
 }
 // On macOS the renderer blurs what is already drawn behind this quad.
-fn glass(tint: Hsla, radius: f32, modal: bool) -> impl IntoElement {
+fn glass(tint: Hsla, radius: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let scale = window.scale_factor();
-            // Wide editors, tall pickers and dialogs need a quiet reading surface.
-            let effect =
-                if !modal && bounds.size.width <= px(400.) && bounds.size.height <= px(440.) {
-                    notification_glass(scale)
-                } else {
-                    vorkui::render::backdrop_blur(BLUR * scale)
-                };
-            let quad = vorkui::fill(bounds, tint).effect(effect);
+            let quad = vorkui::fill(bounds, tint).effect(surface_blur(window.scale_factor()));
             window.paint_quad(quad.corner_radii(px(radius)));
         },
     )

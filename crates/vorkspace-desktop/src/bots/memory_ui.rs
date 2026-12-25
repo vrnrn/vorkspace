@@ -198,7 +198,7 @@ impl Bots {
                                 .h(px(4.))
                                 .rounded_full()
                                 .overflow_hidden()
-                                .bg(vorkspace_ui::fluid::track(0.08))
+                                .bg(content(0.08))
                                 .child(
                                     div()
                                         .h_full()

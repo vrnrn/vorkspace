@@ -454,8 +454,7 @@ pub(crate) fn prepare(
             validate_svg(source)?;
             Ok(with_default_color(source, palette))
         }
-        // Node surfaces stay flat: a printed fill behind a label costs it
-        // legibility at diagram sizes.
+        // Node surfaces stay flat so labels read at diagram sizes.
         DiagramKind::Mermaid => Ok(sans(&themed(&mermaid_svg(source)?, palette))),
     }
 }

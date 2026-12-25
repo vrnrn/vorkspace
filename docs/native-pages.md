@@ -32,7 +32,7 @@ Settings uses Providers as the layout reference. The navigation groups are **App
 
 **Shortcuts** filters the built-in keyboard reference by command, group or key. **General → Notifications** alerts you when a Bot or task finishes or needs input, in any folder.
 
-Appearance settings adjust sidebar opacity, blur and main pane glass. One wallpaper applies to regular and Bot chats. The preview and chat panes share prepared images for the current wallpaper. Changing opacity, scope or pane size reuses the same image. Replacing or clearing it releases the cached effects.
+Appearance settings adjust sidebar opacity, blur and main pane glass. Menus, dialogs and notices blur what is behind them.
 
 ## Layout and continuity
 

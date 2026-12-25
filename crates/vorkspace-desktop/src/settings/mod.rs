@@ -13,7 +13,6 @@ pub(crate) use model::Section;
 pub(crate) use vorkspace_ui::preferences::Preferences;
 
 use crate::{
-    chat_background::ChatBackground,
     input::{self, Input},
     popover::{Align, Anchor, AnchorSlot, Side, popover},
 };
@@ -41,54 +40,42 @@ pub(crate) enum SettingsEvent {
         after: Box<Preferences>,
     },
     Section(Section),
-    ChooseBackground,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SliderKind {
     SidebarOpacity,
     SidebarBlur,
-    BackgroundEmpty,
-    BackgroundSession,
 }
 impl SliderKind {
     fn id(self) -> &'static str {
         match self {
             SliderKind::SidebarOpacity => "sidebar-opacity",
             SliderKind::SidebarBlur => "blur",
-            SliderKind::BackgroundEmpty => "background-empty",
-            SliderKind::BackgroundSession => "background-session",
         }
     }
     fn label(self) -> &'static str {
         match self {
             SliderKind::SidebarOpacity => "Sidebar opacity",
             SliderKind::SidebarBlur => "Blur radius",
-            SliderKind::BackgroundEmpty => "Empty chat background visibility",
-            SliderKind::BackgroundSession => "Session background visibility",
         }
     }
     fn range(self) -> (u32, u32) {
         match self {
             SliderKind::SidebarOpacity => (15, 100),
             SliderKind::SidebarBlur => (0, 100),
-            SliderKind::BackgroundEmpty | SliderKind::BackgroundSession => (5, 65),
         }
     }
     fn get(self, p: &Preferences) -> u32 {
         match self {
             SliderKind::SidebarOpacity => p.sidebar_opacity,
             SliderKind::SidebarBlur => p.sidebar_blur,
-            SliderKind::BackgroundEmpty => p.chat_background_empty,
-            SliderKind::BackgroundSession => p.chat_background_session,
         }
     }
     fn set(self, p: &mut Preferences, value: u32) {
         match self {
             SliderKind::SidebarOpacity => p.sidebar_opacity = value,
             SliderKind::SidebarBlur => p.sidebar_blur = value,
-            SliderKind::BackgroundEmpty => p.chat_background_empty = value,
-            SliderKind::BackgroundSession => p.chat_background_session = value,
         }
     }
 }
@@ -141,7 +128,6 @@ pub(crate) struct SettingsView {
     discovery_scope: Option<String>,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
-    chat_background_preview: Entity<ChatBackground>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -154,7 +140,6 @@ impl Focusable for SettingsView {
 struct SettingsInputs {
     search: Entity<Input>,
     keybinding_filter: Entity<Input>,
-    chat_background_preview: Entity<ChatBackground>,
     model_filter: Entity<Input>,
 }
 
@@ -170,7 +155,6 @@ impl SettingsInputs {
             input.set_font_size(12.);
             input
         });
-        let chat_background_preview = cx.new_entity(|_| ChatBackground::preview());
         let model_filter = cx.new_entity(|cx| {
             let mut input = Input::field("Search models", "Search models", content(0.35), cx);
             input.set_font_size(12.);
@@ -179,7 +163,6 @@ impl SettingsInputs {
         Self {
             search,
             keybinding_filter,
-            chat_background_preview,
             model_filter,
         }
     }
@@ -236,7 +219,6 @@ impl SettingsView {
         let SettingsInputs {
             search,
             keybinding_filter,
-            chat_background_preview,
             model_filter,
         } = inputs;
         let mut this = Self {
@@ -277,7 +259,6 @@ impl SettingsView {
             discovery_scope: None,
             discovery_loading: false,
             discovery_task: None,
-            chat_background_preview,
             _subscriptions: subscriptions,
         };
         if this.prefs.notifications {

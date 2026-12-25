@@ -47,12 +47,6 @@ impl AppCore {
         let changed = |diff: fn(&Preferences, &Preferences) -> bool| {
             previous.as_ref().is_none_or(|old| diff(old, prefs))
         };
-        if let Some(old) = previous.as_ref()
-            && old.chat_background != prefs.chat_background
-            && let Some(path) = &old.chat_background
-        {
-            crate::chat_background::forget(path, cx);
-        }
         cx.set_global(prefs.clone());
         if changed(|a, b| a.file_word_wrap != b.file_word_wrap) {
             crate::menu_bar::refresh(prefs, cx);

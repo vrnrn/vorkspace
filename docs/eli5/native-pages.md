@@ -6,10 +6,8 @@ Use tabs and splits to arrange a chat beside a file or a search. Search remember
 
 In Settings, search **Shortcuts** for a key or command. To hear when a Bot or task finishes or needs you, turn on **General → Notifications**.
 
-Your chat wallpaper also appears in Bot chats. Changing the opacity leaves the image in place. Clearing it releases the saved effects from memory.
-
 A Bot's documents and settings button sit in the panel on the right. In a small pane, click the Bot face or the button at the top right to see them. Click outside or press Escape to return to the conversation.
 
-The app uses one dark palette. Appearance settings let you adjust glass and choose one background image for regular and Bot chats.
+The app uses one dark palette. Appearance settings let you adjust the glass. Menus and dialogs blur whatever is behind them.
 
 [Technical guide](../native-pages.md)

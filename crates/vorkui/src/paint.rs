@@ -9,10 +9,6 @@ pub enum Effect {
     #[default]
     None,
     Blur(f32),
-    /// Samples the original pixels at spaced intervals, leaving visible echoes.
-    DistortedGlass {
-        spacing: f32,
-    },
     EdgeFade {
         begin: bool,
         top: f32,
@@ -25,12 +21,6 @@ pub enum Effect {
     Radial {
         begin: bool,
         inner: f32,
-    },
-    Artwork {
-        begin: bool,
-        empty: bool,
-        haze: bool,
-        opacity: f32,
     },
 }
 #[derive(Clone, Copy, Debug)]
@@ -71,13 +61,6 @@ impl PaintQuad {
     }
 }
 impl Background {
-    fn scaled(mut self, scale: f32) -> Self {
-        match &mut self {
-            Self::Field { pitch, .. } | Self::Dots { pitch, .. } => *pitch *= scale,
-            _ => {}
-        }
-        self
-    }
     pub fn opacity(self, alpha: f32) -> Self {
         if alpha == 1. {
             return self;
@@ -97,21 +80,6 @@ impl Background {
                     end,
                 }
             }
-            Self::Field { ink, pitch } => Self::Field {
-                ink: ink.opacity(alpha),
-                pitch,
-            },
-            Self::Dots {
-                ink,
-                top,
-                bottom,
-                pitch,
-            } => Self::Dots {
-                ink: ink.opacity(alpha),
-                top,
-                bottom,
-                pitch,
-            },
         }
     }
 }
@@ -267,7 +235,7 @@ impl Window {
             content_mask: ContentMask {
                 bounds: self.mask.bounds.scale(sc),
             },
-            background: quad.background.scaled(sc).opacity(self.opacity),
+            background: quad.background.opacity(self.opacity),
             border_color: quad.border_color.opacity(self.opacity),
             border_widths: quad.border_widths.scale(sc),
             corner_radii: quad.corner_radii.scale(sc),
@@ -311,7 +279,7 @@ impl Window {
         let sc = self.scale_factor();
         let drawing = path.scaled(
             sc,
-            color.into().scaled(sc).opacity(self.opacity),
+            color.into().opacity(self.opacity),
             self.mask.bounds.scale(sc),
         );
         self.frame.scene.push(Primitive::Path(drawing));

@@ -329,7 +329,7 @@ fn native_bot_header_three_state_capture() {
                     vorkui::canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _| {
-                            // Diagnostic wallpaper stays visible through the cutout.
+                            // A diagnostic grid stays visible through the cutout.
                             let color = rgb(0xbc629b).opacity(0.2);
                             for x in (0..bounds.size.width.as_f32().ceil() as usize).step_by(8) {
                                 window.paint_quad(vorkui::fill(

@@ -157,7 +157,7 @@ static id<MTLTexture> VKSave(VKRenderer *r, id<MTLCommandBuffer> commands, id<MT
 }
 
 // Expose a small, area-filtered copy for broad blurs. The GPU reads the
-// drawable directly. Ordinary glass and grouped effects keep exact pixels.
+// drawable directly. Grouped effects keep exact pixels.
 static id<MTLTexture> VKFrost(VKRenderer *r, id<MTLCommandBuffer> commands, id<MTLTexture> screen,
                               const VKItem *item) {
     vector_uint4 bounds = VKPixelBounds(screen, item->rect);
@@ -193,7 +193,6 @@ static id<MTLRenderCommandEncoder> VKPass(VKRenderer *r, id<MTLCommandBuffer> co
     [encoder setVertexBytes:&viewport length:sizeof(viewport) atIndex:1];
     [encoder setFragmentBuffer:records offset:0 atIndex:0];
     [encoder setFragmentTexture:r.fallback atIndex:1];
-    [encoder setFragmentTexture:r.fallback atIndex:2];
     return encoder;
 }
 
@@ -231,8 +230,7 @@ bool vk_render(void *renderer, uint32_t width, uint32_t height, const VKItem *it
             const VKItem item = items[b.first];
             uint32_t effect = item.tags.z;
             id<MTLTexture> saved = nil;
-            id<MTLTexture> artwork = nil;
-            if (effect == 1 || effect == 2 || (effect >= 10 && effect < 20)) {
+            if (effect == 1 || (effect >= 10 && effect < 20)) {
                 [encoder endEncoding];
                 encoder = nil;
                 saved = effect == 1 ? VKFrost(r, commands, screen, &item)
@@ -247,17 +245,11 @@ bool vk_render(void *renderer, uint32_t width, uint32_t height, const VKItem *it
                 saved = backdrops.lastObject;
                 [backdrops removeLastObject];
                 if (saved == r.fallback) continue;
-                if (effect == 23 && item.extra.y > 0) {
-                    [encoder endEncoding];
-                    encoder = nil;
-                    artwork = VKSave(r, commands, screen, item.rect);
-                }
             }
             if (!encoder) encoder = VKPass(r, commands, screen, records, false);
             [encoder setFragmentTexture:b.texture ? (__bridge id<MTLTexture>)b.texture : r.fallback
                                 atIndex:0];
             if (saved) [encoder setFragmentTexture:saved atIndex:1];
-            if (artwork) [encoder setFragmentTexture:artwork atIndex:2];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip
                         vertexStart:0
                         vertexCount:4

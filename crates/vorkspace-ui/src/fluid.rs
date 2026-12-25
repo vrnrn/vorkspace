@@ -1,8 +1,7 @@
-//! Vorkspace's printed surfaces, typography and motion.
+//! Vorkspace's shared surfaces, typography and motion.
 use crate::theme::{black, content};
 use vorkui::{App, Background, Global};
 
-const CELL: f32 = 2.;
 pub(crate) const LONGEST_STEP: f64 = 1. / 30.;
 pub(crate) const GLIDE: f64 = 38.;
 
@@ -41,9 +40,7 @@ impl Spring {
     }
 }
 
-/// A hover wash: a flat tint of content ink. Hover stays quiet and solid; the
-/// printed look belongs to surfaces that carry meaning (tracks, charts, empty
-/// pages, scrims), never to the pointer passing over a row.
+/// A hover wash: a flat tint of content ink.
 pub fn hover(weight: f32) -> Background {
     content(weight).into()
 }
@@ -54,99 +51,9 @@ pub fn wash(tint: vorkui::Hsla) -> Background {
     tint.into()
 }
 
-/// The empty part of a slider, meter or progress track: a dotted rule. A
-/// quarter tone of the Bayer matrix inks every other cell on every other row,
-/// so a thin track prints as evenly spaced dots, never a checkerboard. The
-/// filled part stays solid, so the value reads at a glance.
-pub fn track(weight: f32) -> Background {
-    vorkui::dither(content((weight * 4.).min(1.)), 0.25, CELL)
-}
-
-/// The unfilled ring of a gauge, drawn as a path: the same dotted quarter
-/// tone in 1pt cells, so a 2pt stroke prints as a ring of dots.
-pub fn ring_track(color: vorkui::Hsla) -> Background {
-    let ink = vorkui::Hsla {
-        a: (color.a * 4.).min(1.),
-        ..color
-    };
-    vorkui::dither(ink, 0.25, 1.)
-}
-
-/// Shading under a line in an area chart: solid ink right under the line,
-/// dithering out to nothing at the baseline, as area charts do.
-pub fn area(color: vorkui::Hsla) -> Background {
-    vorkui::vertical_dither(color, 1., 0., CELL)
-}
-
-/// A bar in a bar chart: full strength at its top, printing down to three
-/// quarter tone at its base. The ramp stops short of half tone, where the
-/// Bayer matrix prints a checkerboard; the base reads as solid ink with holes.
-pub fn bar(color: vorkui::Hsla) -> Background {
-    vorkui::vertical_dither(color, 1., 0.75, CELL)
-}
-
-/// The printed ground under an empty state's icon: a quarter-tone dot grid
-/// right beneath it that fades to paper, like a shadow cast on newsprint. It
-/// never passes quarter tone, where the dots would join into a checker.
-pub(crate) fn plate() -> Background {
-    vorkui::vertical_dither(content(0.8), 0.25, 0., CELL)
-}
-
-/// An empty state's mark: the icon on clean paper, standing above its
-/// printed ground, so no dots run through the glyph. `side` is the mark's
-/// width; the icon keeps its own size.
-pub fn empty_mark(icon: impl vorkui::IntoElement, side: f32) -> vorkui::Div {
-    use vorkui::{ParentElement, Styled, px};
-    vorkui::div()
-        .w(px(side))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            vorkui::div()
-                .h(px(side * 0.55))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon),
-        )
-        .child(
-            vorkui::div()
-                .w_full()
-                .h(px(side * 0.5))
-                .rounded(px(3.))
-                .bg(plate()),
-        )
-}
-
-/// Dotted color wash for a drop target. The weight is its equivalent flat opacity.
-pub fn hint_in(color: vorkui::Hsla, weight: f32) -> Background {
-    let ink = vorkui::Hsla {
-        a: (weight * 6.).min(1.),
-        ..color
-    };
-    vorkui::dither(ink, 0.25, CELL)
-}
-
-/// The screen behind a dialog: a flat dim at `weight`. A printed scrim
-/// reads as a checkerboard over the text it covers and garbles it, so the
-/// dialog's own surface carries the texture instead.
+/// The screen behind a dialog: a flat dim at `weight`.
 pub fn scrim(weight: f32) -> Background {
     black(weight).into()
-}
-
-/// A timeless field of scattered ink behind the empty page heading.
-pub fn field(id: impl Into<vorkui::ElementId>) -> impl vorkui::IntoElement {
-    use vorkui::Styled;
-    vorkui::div()
-        .id(id)
-        .size_full()
-        .bg(Background::Field {
-            ink: content(0.3),
-            pitch: 2.,
-        })
-        .rounded(vorkui::px(crate::radius::SURFACE))
 }
 
 /// A keyboard shortcut on a tinted pill. Obel Mono has no macOS key symbols
@@ -272,8 +179,7 @@ pub fn knob(on: bool) -> vorkui::Hsla {
 /// square knob sits in a shape of its own kind rather than inside a pill.
 pub const SWITCH_RADIUS: f32 = 5.;
 
-/// A switch's off track: a flat tint, so the knob sits on a calm field
-/// instead of a checker of printed cells.
+/// A switch's off track: a flat tint.
 pub fn switch_off() -> vorkui::Hsla {
     content(0.16)
 }
@@ -325,13 +231,10 @@ pub fn tip() -> vorkui::Div {
         .line_height(px(16.))
 }
 
-/// A horizontal rule printed as a line of dots, for Markdown's `---`.
+/// A horizontal rule, for Markdown's `---`.
 pub fn rule() -> vorkui::Div {
     use vorkui::{Styled, px};
-    vorkui::div()
-        .w_full()
-        .h(px(2.))
-        .bg(vorkui::dither(content(0.7), 0.25, 1.))
+    vorkui::div().w_full().h(px(1.)).bg(content(0.15))
 }
 
 /// Code, keyboard hints and numeric readouts. Prose and controls stay on the
@@ -400,7 +303,6 @@ mod tests {
         for weight in [0.05_f32, 0.08, 0.1] {
             assert_eq!(hover(weight).as_solid(), Some(content(weight)));
         }
-        assert!(track(0.1).as_solid().is_none());
     }
 
     #[test]

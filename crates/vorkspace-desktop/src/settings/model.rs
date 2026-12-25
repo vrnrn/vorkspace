@@ -52,7 +52,7 @@ impl Section {
     pub(crate) fn description(self) -> &'static str {
         match self {
             Section::General => "App behavior, notifications, and updates.",
-            Section::Appearance => "Translucency, chat background, and interface layout.",
+            Section::Appearance => "Translucency and interface layout.",
             Section::Keybindings => {
                 "Find the built-in keyboard shortcuts for each part of Vorkspace."
             }
@@ -66,7 +66,7 @@ impl Section {
         match self {
             Section::General => "version update sounds notifications rail",
 
-            Section::Appearance => "dark glass blur zoom scale wallpaper rail sidebar",
+            Section::Appearance => "dark glass blur zoom scale rail sidebar",
             Section::Keybindings => "shortcut hotkey keyboard binding",
             Section::Chat => "transcript thinking prompt message layout",
             Section::Providers => "sign in login model harness claude codex omp cli default hooks",
@@ -146,12 +146,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Appearance,
         "Show excluded files",
         "explorer gitignore ignored hidden files tree",
-    ),
-    (
-        "chat-background",
-        Section::Appearance,
-        "Chat background",
-        "wallpaper image picture opacity backdrop",
     ),
     (
         "transcript-layout",

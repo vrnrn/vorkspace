@@ -102,16 +102,13 @@ pub fn empty(
         .text_center()
         .text_color(secondary_ink())
         .child(
-            vorkspace_ui::fluid::empty_mark(
-                div()
-                    .size(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon),
-                48.,
-            )
-            .mb(px(8.)),
+            div()
+                .size(px(24.))
+                .mb(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon),
         )
         .child(label().font_weight(FontWeight::MEDIUM).child(title.into()))
         .when(!detail.is_empty(), |d| {

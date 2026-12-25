@@ -50,7 +50,6 @@ impl Shell {
                         prefs.apply_edits(before, after)
                     });
                 }
-                SettingsEvent::ChooseBackground => this.choose_chat_background(cx),
             },
         ));
         self.pages.settings = Some(view.clone());
@@ -157,9 +156,6 @@ impl Shell {
             self.sync_settings_preferences(cx);
             return;
         }
-        if self.workspace.preferences.chat_background != before.chat_background {
-            self.backgrounds.clear();
-        }
         self.apply_preference_changes(Some(&before), window, cx);
         self.publish_layout(cx);
         self.sync_settings_preferences(cx);
@@ -203,51 +199,6 @@ impl Shell {
     }
     pub(crate) fn initialize_scale(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.set_ui_scale(self.workspace.preferences.interface_scale(), cx);
-    }
-    fn choose_chat_background(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.clone();
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = prompt.await
-                && let Some(path) = paths.first()
-            {
-                let source = path.clone();
-                let work = cx.background_executor().spawn(async move {
-                    let directory = locked(&store)?
-                        .data_dir()
-                        .map(|path| path.join("backgrounds"))
-                        .ok_or("Background images need a database on disk.")?;
-                    vorkspace_core::project_appearance::import_image(&source, &directory, "global")
-                });
-                let result = work.await;
-                let _ = this.update_in(cx, |this, window, cx| match result {
-                    Ok(path) => {
-                        this.edit_preferences(Some(window), cx, |prefs| {
-                            prefs.chat_background = Some(path);
-                        });
-                    }
-                    Err(error) => {
-                        let prompt = window.prompt(
-                            vorkui::PromptLevel::Critical,
-                            "Cannot use this image",
-                            Some(&error),
-                            &["OK"],
-                            cx,
-                        );
-                        cx.spawn(async move |_, _| {
-                            let _ = prompt.await;
-                        })
-                        .detach();
-                    }
-                });
-            }
-        })
-        .detach();
     }
 }
 fn this_update(this: &mut Shell, cx: &mut Context<Shell>) {

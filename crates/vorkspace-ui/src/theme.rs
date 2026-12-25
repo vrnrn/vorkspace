@@ -120,11 +120,9 @@ pub fn floating_fill() -> Hsla {
     surface(1.)
 }
 
-/// The echo behind brief notices and compact menus, in device pixels.
-pub fn notification_glass(scale: f32) -> vorkui::Effect {
-    vorkui::Effect::DistortedGlass {
-        spacing: (12. * scale).min(16.),
-    }
+/// The blur behind menus, dialogs and notices, in device pixels.
+pub fn surface_blur(scale: f32) -> vorkui::Effect {
+    vorkui::render::backdrop_blur(24. * scale)
 }
 
 pub fn text_selection() -> Hsla {

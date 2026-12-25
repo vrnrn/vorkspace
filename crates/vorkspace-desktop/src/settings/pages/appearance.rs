@@ -1,22 +1,15 @@
-//! Settings for translucency, the global chat background, and interface layout.
-use crate::settings::{
-    Preferences, SettingsEvent, SettingsView, SliderKind, widgets::secondary_button,
-};
-use vorkspace_core::project_appearance::Effect;
+//! Settings for translucency and interface layout.
+use crate::settings::{Preferences, SettingsView, SliderKind};
 use vorkspace_ui::preferences::UI_SCALE_PERCENTS;
-use vorkspace_ui::radius;
-use vorkspace_ui::theme::*;
-use vorkui::{AnyElement, Context, Role, SharedString, div, prelude::*, px, rgb};
+use vorkui::{AnyElement, Context, SharedString};
 
 impl SettingsView {
     pub(super) fn appearance_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
         let translucency = self.appearance_translucency_rows(&p, cx);
-        let background = self.chat_background_card(cx);
         let layout = self.appearance_layout_rows(&p, cx);
         vec![
             self.group(None, true, "Translucency", None, None, translucency),
-            background,
             self.group(None, false, "Layout", None, None, layout),
         ]
     }
@@ -129,183 +122,15 @@ impl SettingsView {
             ),
         ]
     }
-
-    /// The global image behind chat panes.
-    fn chat_background_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.prefs.clone();
-        let empty = p.chat_background_empty;
-        let session = p.chat_background_session;
-        let settings = crate::chat_background::settings(&p);
-        let configured = settings.is_some();
-        let effect = settings
-            .as_ref()
-            .map_or(Effect::None, |settings| settings.effect);
-        let preview = self.chat_background_preview.clone();
-        preview.update(cx, |preview, cx| preview.configure(settings, true, cx));
-        let preview = self
-            .chat_background_preview_card(configured, effect, empty, cx)
-            .into_any_element();
-        let mut rows = vec![preview];
-        if configured {
-            rows.push(self.row(
-                None,
-                false,
-                "Background effect",
-                Some(effect.description().into()),
-                vec![self.segmented(
-                    "background-effect",
-                    "Background effect",
-                    effect.id(),
-                    &Effect::ALL.map(|effect| (effect.id(), effect.label())),
-                    cx,
-                    |this, v, cx| this.update(cx, |p| p.chat_background_effect = v.into()),
-                )],
-            ));
-            rows.push(self.row(
-                None,
-                false,
-                "Show on",
-                None,
-                vec![self.segmented(
-                    "background-scope",
-                    "Show background on",
-                    &p.chat_background_scope,
-                    &[("empty", "Empty only"), ("all", "All sessions")],
-                    cx,
-                    |this, v, cx| this.update(cx, |p| p.chat_background_scope = v.into()),
-                )],
-            ));
-            rows.push(self.row(
-                None,
-                false,
-                "Empty chat opacity",
-                None,
-                vec![self.slider(SliderKind::BackgroundEmpty, format!("{empty}%"), false, cx)],
-            ));
-            rows.push(self.row(
-                None,
-                false,
-                "Opacity in chats with messages",
-                None,
-                vec![self.slider(
-                    SliderKind::BackgroundSession,
-                    format!("{session}%"),
-                    false,
-                    cx,
-                )],
-            ));
-        }
-        self.group(
-            Some("chat-background"),
-            false,
-            "Chat background",
-            Some(
-                "Use one image across regular and Bot chats. The image stays on this device."
-                    .into(),
-            ),
-            None,
-            rows,
-        )
-    }
-
-    fn chat_background_preview_card(
-        &self,
-        configured: bool,
-        effect: Effect,
-        empty: u32,
-        cx: &mut Context<Self>,
-    ) -> vorkui::Div {
-        div()
-            .p_4()
-            .child(
-                div()
-                    .overflow_hidden()
-                    .rounded(px(radius::CONTAINER))
-                    .border_1()
-                    .border_color(content(0.1))
-                    .map(|d| {
-                        if configured {
-                            d.child(
-                                div()
-                                    .relative()
-                                    .h(px(144.))
-                                    .bg(if effect == Effect::GradientBlur {
-                                        rgb(0x171717).into()
-                                    } else {
-                                        content(0.05)
-                                    })
-                                    .child(self.chat_background_preview.clone())
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .bottom_2()
-                                            .left_2()
-                                            .text_size(px(11.))
-                                            .text_color(content(0.4))
-                                            .child(format!("Empty chat preview at {empty}%")),
-                                    ),
-                            )
-                        } else {
-                            d.child(
-                                div()
-                                    .id("choose-chat-background")
-                                    .role(Role::Button)
-                                    .map(vorkspace_ui::theme::tab_reachable)
-                                    .aria_label("Choose an image")
-                                    .h(px(144.))
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_2()
-                                    .text_color(content(0.68))
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(vorkspace_ui::fluid::hover(0.05))
-                                            .text_color(content(0.85))
-                                    })
-                                    .child(icon("image-add", 20.))
-                                    .child(div().text_size(px(12.)).child("Choose an image"))
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(SettingsEvent::ChooseBackground)
-                                    })),
-                            )
-                        }
-                    }),
-            )
-            .when(configured, |d| {
-                d.child(
-                    div()
-                        .mt_3()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            secondary_button("change-chat-background", "Change", false, false)
-                                .child("Change")
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(SettingsEvent::ChooseBackground)
-                                })),
-                        )
-                        .child(
-                            secondary_button("remove-chat-background", "Remove", true, false)
-                                .child("Remove")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.update(cx, |p| p.chat_background = None)
-                                })),
-                        ),
-                )
-            })
-    }
 }
 
 #[cfg(test)]
 mod continuity_tests {
     use super::*;
     use crate::settings::{Preferences, Section, SettingsContext};
-    use vorkui::{Bounds, VisualTestContext, WindowBounds, WindowOptions, point, size};
+    use vorkui::{
+        Bounds, VisualTestContext, WindowBounds, WindowOptions, point, prelude::*, px, size,
+    };
 
     #[test]
     fn translucency_controls_edit_saved_blur_without_changing_opacity() {

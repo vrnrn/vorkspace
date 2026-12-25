@@ -342,13 +342,7 @@ impl VisualView {
                                     .absolute()
                                     .size_full(),
                             )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(vorkspace_ui::fluid::track(0.12)),
-                            )
+                            .child(div().w_full().h(px(4.)).rounded_full().bg(content(0.12)))
                             .child(
                                 div()
                                     .absolute()
@@ -1086,7 +1080,7 @@ fn paint_path(
         window.paint_path(path, color);
     }
 }
-/// A closed area under a line, shaded with fading dither.
+/// A closed area under a line, shaded from its line down to nothing.
 fn paint_area(points: &[[f32; 2]], origin: Point<Pixels>, color: Hsla, window: &mut Window) {
     let mut path = PathBuilder::fill();
     for (i, p) in points.iter().enumerate() {
@@ -1099,7 +1093,12 @@ fn paint_area(points: &[[f32; 2]], origin: Point<Pixels>, color: Hsla, window: &
     }
     path.close();
     if let Ok(path) = path.build() {
-        window.paint_path(path, vorkspace_ui::fluid::area(color));
+        let shade = vorkui::linear_gradient(
+            180.,
+            vorkui::linear_color_stop(color.opacity(0.35), 0.),
+            vorkui::linear_color_stop(color.opacity(0.), 1.),
+        );
+        window.paint_path(path, shade);
     }
 }
 fn paint_label(
@@ -1338,7 +1337,7 @@ fn chart(kind: ChartKind, series: Vec<Series>, labels: Vec<String>, height: f32)
                                                 px((y(*value) - y(0.)).abs().max(1.)),
                                             ),
                                         ),
-                                        vorkspace_ui::fluid::bar(color(&s.color)),
+                                        color(&s.color),
                                     ));
                                 }
                             } else {

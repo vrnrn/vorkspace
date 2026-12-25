@@ -120,10 +120,7 @@ pub(super) fn empty_state(glyph: &'static str, message: &str) -> AnyElement {
         .px_6()
         .py_10()
         .text_center()
-        .child(vorkspace_ui::fluid::empty_mark(
-            icon(glyph, 18.).text_color(content(0.55)),
-            40.,
-        ))
+        .child(icon(glyph, 18.).text_color(content(0.55)))
         .child(
             div()
                 .max_w(px(288.))

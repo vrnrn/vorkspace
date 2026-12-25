@@ -15,11 +15,6 @@ pub struct Preferences {
     pub sidebar_opacity: u32,
     pub sidebar_blur: u32,
     pub body_glass: bool,
-    pub chat_background: Option<String>,
-    pub chat_background_effect: String,
-    pub chat_background_scope: String,
-    pub chat_background_empty: u32,
-    pub chat_background_session: u32,
     pub collapsed_project_rail: String,
     #[serde(deserialize_with = "deserialize_ui_scale")]
     pub ui_scale: u32,
@@ -80,11 +75,6 @@ impl Default for Preferences {
             sidebar_opacity: 85,
             sidebar_blur: 24,
             body_glass: true,
-            chat_background: None,
-            chat_background_effect: "none".into(),
-            chat_background_scope: "all".into(),
-            chat_background_empty: 24,
-            chat_background_session: 24,
             collapsed_project_rail: "compact".into(),
             ui_scale: 100,
             show_excluded_files: false,
@@ -156,11 +146,6 @@ impl Preferences {
         self.sidebar_blur = d.sidebar_blur;
         self.body_glass = d.body_glass;
         self.show_excluded_files = d.show_excluded_files;
-        self.chat_background_empty = d.chat_background_empty;
-        self.chat_background_session = d.chat_background_session;
-        self.chat_background_scope = d.chat_background_scope;
-        self.chat_background_effect = d.chat_background_effect;
-        self.chat_background = d.chat_background;
         self.ui_scale = d.ui_scale;
         self.collapsed_project_rail = d.collapsed_project_rail;
     }
