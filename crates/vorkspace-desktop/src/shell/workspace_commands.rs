@@ -371,6 +371,9 @@ impl Shell {
             _ => return Err("placement must be tab, right or down".into()),
         };
 
+        if kind == "task" {
+            return self.app_open_task(project, input, target, window, cx);
+        }
         let content = self.app_workspace_content(kind, project, input, cx)?;
 
         let existing = content.as_ref().and_then(|content| {
@@ -420,13 +423,16 @@ impl Shell {
             {
                 return Err("File path must stay within the project folder".into());
             }
-            let owner = target
-                .map(|(target, _)| target)
-                .or(self.workspace.active)
-                .and_then(|pane| self.workspace.session_for_pane(pane))
-                .filter(|&id| self.app_pane_in_project(id, project, cx))
-                .ok_or("Open a session in this project before opening a file")?;
-            self.check_live_app_target(owner, cx)?;
+            // The file joins the conversation it opens beside. Beside a Bot, or
+            // in an empty window, it gets a pane of its own.
+            let beside = target.map(|(target, _)| target).or(self.workspace.active);
+            let owner = beside.and_then(|pane| self.workspace.session_for_pane(pane));
+            if let Some(owner) = owner {
+                if !self.app_pane_in_project(owner, project, cx) {
+                    return Err("The file would open beside another project's task".into());
+                }
+                self.check_live_app_target(owner, cx)?;
+            }
             let cwd = self.workspace.project.clone();
             let root = std::path::Path::new(&cwd)
                 .canonicalize()
@@ -446,16 +452,33 @@ impl Shell {
                         .into(),
                 );
             }
-            self.open(owner, window, cx);
+            if let Some(beside) = owner.or(beside) {
+                self.open(beside, window, cx);
+            }
             self.open_file(
                 crate::file_tools::file_pane::FileTab { cwd, path },
                 window,
                 cx,
             );
-            let pane = self
-                .independent_file_pane(owner, cx)
-                .ok_or("File pane could not be detached")?;
-            self.open_file_pane(pane, window, cx);
+            let pane = match owner {
+                Some(owner) => {
+                    let pane = self
+                        .independent_file_pane(owner, cx)
+                        .ok_or("File pane could not be detached")?;
+                    self.open_file_pane(pane, window, cx);
+                    pane
+                }
+                None => self
+                    .workspace
+                    .active
+                    .filter(|id| {
+                        matches!(
+                            self.workspace.app_panes.get(id),
+                            Some(AppPane::Files { .. })
+                        )
+                    })
+                    .ok_or("The file could not be opened")?,
+            };
             Some(pane)
         } else {
             None
@@ -494,7 +517,8 @@ impl Shell {
                 "The requested pane moved outside the selected project while opening".into(),
             );
         }
-        if let Some((target, edge)) = target {
+        // Files opened beside one Bot share a pane, which can be the target itself.
+        if let Some((target, edge)) = target.filter(|&(target, _)| target != id) {
             self.check_workspace_pane(target, project, cx)?;
             if !self.placement_allowed(DragSource::Pane(id), target, edge) {
                 return Err(
@@ -505,6 +529,44 @@ impl Shell {
             self.finish_workspace_layout(target_before.unwrap(), id, window, cx);
         }
         Ok(json!({"paneId":id,"tabId":self.workspace.tab_of(id),"kind":kind,"opened":true}))
+    }
+
+    /// Show a conversation in its own tab or beside another pane.
+    fn app_open_task(
+        &mut self,
+        project: &str,
+        input: &Value,
+        target: Option<(i64, Edge)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Value, String> {
+        let id = workspace_id(input, "id")?;
+        self.check_live_app_target(id, cx)?;
+        if !self.has_session(id, cx)
+            || path_key(&self.session_metadata(id, cx).summary.cwd) != path_key(project)
+        {
+            return Err("No such task in this project. Pass the project it runs in".into());
+        }
+        if let Some((target, edge)) = target {
+            self.check_workspace_pane(target, project, cx)?;
+            if target == id || !self.placement_allowed(DragSource::Session(id), target, edge) {
+                return Err(PANE_LIMIT_MESSAGE.into());
+            }
+            self.ensure_session(id, cx)
+                .ok_or("The task could not be opened")?;
+            let before = self
+                .workspace
+                .layout(self.workspace.tab_of(target).unwrap())
+                .leaves();
+            self.workspace.place(id, target, edge);
+            self.finish_workspace_layout(before, id, window, cx);
+        } else {
+            self.open(id, window, cx);
+        }
+        if self.workspace.active != Some(id) {
+            return Err("The task could not be opened".into());
+        }
+        Ok(json!({"paneId":id,"tabId":self.workspace.tab_of(id),"kind":"task","opened":true}))
     }
 
     fn app_workspace_content(

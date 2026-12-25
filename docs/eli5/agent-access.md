@@ -6,7 +6,7 @@ For work in another service, such as looking up an issue, the Bot uses the tools
 
 ## Hand work to tasks
 
-Ask for something big, and a Bot can split it into tasks that run at the same time. Each task gets a card in the chat that shows its result when it finishes, and the panel on the right shows what it is doing. Click either one to open the task and talk to it directly.
+Ask for something big, and a Bot can split it into tasks that run at the same time. Each task gets a card in the chat that shows its result when it finishes, and the panel on the right shows what it is doing. Click either one to open the task and talk to it directly. You can also ask the Bot to arrange its tasks beside the chat so you can watch them work.
 
 When a task finishes, its result goes back to the Bot by itself. The Bot checks it and tells you what matters. If you stop the Bot, finished results wait until you talk to it again.
 

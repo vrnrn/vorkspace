@@ -132,3 +132,60 @@ fn stopping_a_task_needs_no_result_message_and_deleting_it_drops_the_claim() {
         assert!(m.shared_roster.read(cx).task_owner(session).is_none());
     });
 }
+
+#[test]
+fn a_bot_arranges_its_tasks_and_files_beside_its_chat() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let s = setup(cx);
+    vorkui::VisualTestContext::from_window(s.window.into(), cx)
+        .simulate_resize(vorkui::size(px(1600.), px(1000.)));
+    let tasks = ["one", "two", "three", "four"].map(|request| start(&s, request, cx));
+    let chat = s
+        .window
+        .update(cx, |shell, _, _| shell.workspace.active.unwrap())
+        .unwrap();
+    let show = |request: &str, input: Value, cx: &mut TestAppContext| {
+        call(&s, request, "workspace.open", input, cx)
+            .try_recv()
+            .unwrap()
+    };
+    let beside = |id: i64, placement: &str, target: i64| json!({"kind":"task","id":id,"placement":placement,"targetPaneId":target});
+    show("a", beside(tasks[0], "right", chat), cx).unwrap();
+    show("b", beside(tasks[1], "down", tasks[0]), cx).unwrap();
+    show("c", beside(tasks[2], "down", tasks[1]), cx).unwrap();
+    let leaves = |cx: &mut TestAppContext| {
+        s.window
+            .update(cx, |shell, _, _| {
+                let tab = shell.workspace.tab_of(chat).unwrap();
+                shell.workspace.layout(tab).leaves()
+            })
+            .unwrap()
+    };
+    let shown = leaves(cx);
+    assert_eq!(
+        shown.iter().map(|leaf| leaf.id).collect::<Vec<_>>(),
+        [chat, tasks[0], tasks[1], tasks[2]]
+    );
+    assert!(shown[1..].iter().all(|leaf| leaf.rect.x > 0.));
+    // A full column refuses a fourth and leaves the layout alone.
+    assert!(show("d", beside(tasks[3], "down", tasks[2]), cx).is_err());
+    assert_eq!(leaves(cx), shown);
+    let missing = show("e", json!({"kind":"task","id":999_999}), cx);
+    assert!(missing.unwrap_err().contains("No such task"));
+    // Without a placement the task gets its own tab.
+    show("f", json!({"kind":"task","id":tasks[3]}), cx).unwrap();
+    assert_eq!(leaves(cx), shown);
+
+    // A file needs no open task: the Bot's own chat is enough.
+    let focus = call(&s, "g", "workspace.focus", json!({"paneId":chat}), cx);
+    focus.try_recv().unwrap().unwrap();
+    std::fs::write(Path::new(&s.project).join("one.log"), "one").unwrap();
+    std::fs::write(Path::new(&s.project).join("two.log"), "two").unwrap();
+    let file = |path: &str, target: i64| json!({"kind":"file","path":path,"placement":"down","targetPaneId":target});
+    let first = show("h", file("one.log", chat), cx).unwrap()["paneId"]
+        .as_i64()
+        .unwrap();
+    assert!(leaves(cx).iter().any(|leaf| leaf.id == first));
+    let again = show("i", file("two.log", first), cx).unwrap();
+    assert_eq!(again["paneId"], first, "files beside one Bot share a pane");
+}

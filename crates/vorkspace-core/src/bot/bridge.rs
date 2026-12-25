@@ -28,7 +28,7 @@ tasks.read {id}
 tasks.send {id,message}
 tasks.stop {id}
 workspace.list {project?}
-workspace.open {kind,bot?,document?,path?,placement?,targetPaneId?,project?}
+workspace.open {kind:task|bot|botDocument|file|search,id?,bot?,document?,path?,placement?:tab|right|down,targetPaneId?,project?}
 workspace.focus {paneId,project?}
 workspace.close {paneId,project?}
 workspace.move {paneId?,tabId?,targetPaneId,edge,project?}
@@ -61,7 +61,7 @@ fn help() -> String {
     format!(
         "vorkspace app access\nUsage: vorkspace-desktop app ACTION --json '{{...}}' [--request-id ID]\nPass --input FILE or --input - to read a JSON object instead.\nActions:\n{ACTIONS}\n\
          bots.send delivers directly to the recipient CLI and returns its delivery result. If delivery fails or is unconfirmed, report it and do not retry automatically.\n\
-         Workspace actions apply to the caller's assigned project. Open kinds are bot, botDocument, search and file. Split with placement right/down and targetPaneId. Move a pane or tab with targetPaneId and edge. Resize with the listed sashPath/index and a normalized ratio.\n\
+         Workspace actions apply to the caller's assigned project. Open kinds are task (with the id from tasks.start), bot, botDocument, search and file. Split with placement right/down and targetPaneId. Move a pane or tab with targetPaneId and edge. Resize with the listed sashPath/index and a normalized ratio.\n\
          {COMMAND_NOTES}\n"
     )
 }

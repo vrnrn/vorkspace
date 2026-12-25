@@ -16,7 +16,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.send" => "to message",
         "folders.list" => "project",
         "workspace.list" => "project",
-        "workspace.open" => "project kind bot document path placement targetPaneId",
+        "workspace.open" => "project kind id bot document path placement targetPaneId",
         "workspace.focus" => "project paneId",
         "workspace.close" => "project paneId",
         "workspace.move" => "project paneId tabId targetPaneId edge",
@@ -100,6 +100,7 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .ok_or("Provide kind")?;
             let required = match kind {
+                "task" => Some("id"),
                 "bot" | "botDocument" => Some("bot"),
                 "file" => Some("path"),
                 "search" => None,
@@ -109,6 +110,12 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 if input.get(key).is_none() {
                     return Err(format!("Provide {key}"));
                 }
+            }
+            if input
+                .get("id")
+                .is_some_and(|id| crate::session::id(id).is_none())
+            {
+                return Err("id must be a task number from tasks.start or tasks.list".into());
             }
             if kind == "botDocument" && input.get("document").is_none() {
                 return Err("Provide document".into());
@@ -121,6 +128,7 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 return Err("targetPaneId requires placement right or down, and split placement requires targetPaneId".into());
             }
             let allowed: &[&str] = match kind {
+                "task" => &["id"],
                 "bot" => &["bot"],
                 "botDocument" => &["bot", "document"],
                 "file" => &["path"],
@@ -216,6 +224,18 @@ mod tests {
             &json!({"kind":"botDocument","bot":"bot-id","document":"doc-id"})
         )
         .is_ok());
+        for (input, valid) in [
+            (json!({"kind":"task","id":3}), true),
+            (
+                json!({"kind":"task","id":3,"placement":"right","targetPaneId":-4}),
+                true,
+            ),
+            (json!({"kind":"task"}), false),
+            (json!({"kind":"task","id":"3"}), false),
+            (json!({"kind":"search","id":3}), false),
+        ] {
+            assert_eq!(validate("workspace.open", &input).is_ok(), valid, "{input}");
+        }
         assert!(validate(
             "workspace.open",
             &json!({"kind":"file","path":"key","bot":"other"})
