@@ -197,9 +197,11 @@ impl Shell {
         let Some(index) = tabs.iter().position(|entry| *entry == tab) else {
             return;
         };
-        if action == "close" {
-            self.close(tab, window, cx);
-            return;
+        match action {
+            "close" => return self.close(tab, window, cx),
+            "split-right" => return self.split_with_tab(tab, Edge::Right, window, cx),
+            "split-down" => return self.split_with_tab(tab, Edge::Bottom, window, cx),
+            _ => {}
         }
         let closing = tabs
             .into_iter()

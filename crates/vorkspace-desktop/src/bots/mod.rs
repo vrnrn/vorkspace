@@ -366,10 +366,7 @@ impl Bots {
             self.backgrounds.clear();
         }
         for chat in self.chats.values() {
-            chat.read(cx)
-                .transcript
-                .clone()
-                .update(cx, |view, cx| view.apply_preferences(&prefs, cx));
+            chat.update(cx, |chat, cx| chat.apply_preferences(&prefs, cx));
         }
         self.prefs = prefs;
         cx.notify();

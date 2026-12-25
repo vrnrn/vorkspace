@@ -387,7 +387,7 @@ pub struct TranscriptView {
     rows: Vec<UiRow>,
     streaming: bool,
     streaming_clock: Option<vorkui::Task<()>>,
-    chat_layout: bool,
+    full_width: bool,
     /// Whether finished work stays open until the reader folds it.
     expand_work: bool,
     search_match: Option<(usize, String)>,
@@ -686,7 +686,7 @@ impl TranscriptView {
             rows: Vec::new(),
             streaming: false,
             streaming_clock: None,
-            chat_layout: true,
+            full_width: false,
             expand_work: false,
             search_match: None,
             highlights: highlights::Highlights::default(),
@@ -745,11 +745,11 @@ impl TranscriptView {
         p: &vorkspace_ui::preferences::Preferences,
         cx: &mut Context<Self>,
     ) {
-        let chat = p.transcript_layout == "chat";
-        if self.chat_layout == chat && self.expand_work == p.expand_work {
+        let full_width = p.full_width_chat();
+        if self.full_width == full_width && self.expand_work == p.expand_work {
             return;
         }
-        self.chat_layout = chat;
+        self.full_width = full_width;
         self.expand_work = p.expand_work;
         if self.visible {
             self.rebuild(0, cx);
@@ -908,14 +908,13 @@ impl TranscriptView {
     }
     /// Wrapped lines of a user message's text at the bubble's text width.
     fn prompt_lines(&self, text: &str, window: &Window) -> usize {
-        let column = self.viewport.size.width.min(px(COLUMN));
-        // Row padding (`pl-14 pr-4` in the chat layout, `px-4` otherwise),
-        // the bubble's 36rem cap and its `px-3`.
-        let bubble = if self.chat_layout {
-            (column - px(72.)).min(px(576.))
+        let column = if self.full_width {
+            self.viewport.size.width
         } else {
-            column - px(32.)
+            self.viewport.size.width.min(px(COLUMN))
         };
+        // Row padding (`pl-14 pr-4`), the bubble's 36rem cap and its `px-3`.
+        let bubble = (column - px(72.)).min(px(576.));
         let text = SharedString::from(text.trim_end().to_owned());
         let run = vorkui::TextRun {
             len: text.len(),

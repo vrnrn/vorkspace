@@ -194,11 +194,7 @@ impl Shell {
             old.transcript_layout != prefs.transcript_layout || old.expand_work != prefs.expand_work
         }) {
             for session in self.sessions.values() {
-                session
-                    .read(cx)
-                    .transcript
-                    .clone()
-                    .update(cx, |view, cx| view.apply_preferences(prefs, cx));
+                session.update(cx, |session, cx| session.apply_preferences(prefs, cx));
             }
         }
         if let Some(bots) = &self.bots {

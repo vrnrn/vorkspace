@@ -4,7 +4,9 @@ Vorkspace has one main window. Its rail lists the Bots and one **Tasks** entry f
 
 ## Tabs and splits
 
-The title strip shows all open tabs in one order. A project switch can change focus without hiding tabs. Selecting a conversation selects its project. A Bot has one chat and one tab identity, independent of the project picker. If a Bot shares a split with a project session, reopening the split restores its project context. An open file keeps its original path when you change projects.
+The title strip shows all open tabs in one order. A project switch can change focus without hiding tabs. Selecting a conversation selects its project. A Bot has one chat and one tab identity, independent of the project picker. A split can hold chats from different folders, and the focused pane selects the project. An open file keeps its original path when you change projects.
+
+Drag a tab down onto the view to split it. The highlighted half shows where it lands. Dragging the tab on screen splits it with the tab you visited last, which is named in the other half. **Split Right** and **Split Down** in a tab’s menu do the same. Drag a pane’s header back to the strip to give it its own tab. A side-by-side split needs 420 px for each pane.
 
 Closing a tab selects its right neighbor, then its left. Close Others and Close All Tabs operate on the visible strip. Closing the last tab leaves a composer in the selected project. Closing the window hides it. The Dock icon restores it. Quit exits the interface. The runner keeps ownership of accepted work and Vorkspace reconnects on reopening.
 
@@ -16,7 +18,7 @@ The panel on the right follows the active pane. For a Bot, or a task that Bot st
 
 ## Work in a chat
 
-Each turn shows its work in order. Thinking appears in full. Every step takes one line, with the lines an edit changed or a failed command’s exit code at the end. Click a step to open its numbered diff, full command or arguments. Its **Output** line opens the result. Work stays open while a turn runs and folds behind **Worked for** when it ends. Click that line to open or close it. **Settings → Chat → Keep finished work open** leaves it open. **Your messages** on the same page shows prompts at full width or as bubbles, in Bot and task chats alike.
+Each turn shows its work in order. Thinking appears in full. Every step takes one line, with the lines an edit changed or a failed command’s exit code at the end. Click a step to open its numbered diff, full command or arguments. Its **Output** line opens the result. Work stays open while a turn runs and folds behind **Worked for** when it ends. Click that line to open or close it. **Settings → Chat → Keep finished work open** leaves it open. **Chat width** on the same page keeps each chat and its message box in a centred column or stretches both across the pane.
 
 Vorkspace keeps up to 64 KB of changes for each call. Edits recorded by earlier versions show what their saved arguments still hold.
 

@@ -587,7 +587,10 @@ fn rich_inline(
     infer_file_links: bool,
     origin: &Origin,
 ) -> AnyElement {
-    let mut children = Vec::new();
+    let mut children: Vec<AnyElement> = Vec::new();
+    // A space belongs to what comes before it, so it can never start a line.
+    let space = px(font_size * 0.25);
+    let mut line_start = true;
     let has_links = runs.iter().any(|run| {
         if run.style.code {
             code_link(run, infer_file_links).is_some()
@@ -665,6 +668,7 @@ fn rich_inline(
                     .into_any_element(),
             );
             offset += run.text.len();
+            line_start = false;
             continue;
         }
         if let Some(url) = &style.link {
@@ -672,6 +676,7 @@ fn rich_inline(
         }
         for (part_ix, part) in run.text.split_inclusive(char::is_whitespace).enumerate() {
             let text = part.trim_end_matches(char::is_whitespace);
+            let spaced = part.len() > text.len() && !part.ends_with('\n');
             if !text.is_empty() {
                 let color = if style.link.is_some() {
                     vorkspace_ui::theme::accent_color()
@@ -722,6 +727,7 @@ fn rich_inline(
                         .id(SharedString::from(format!("{id}-{run_ix}-{part_ix}")))
                         .text_size(px(font_size))
                         .line_height(px(24.))
+                        .when(spaced, |d| d.mr(space))
                         .child(child)
                         .when_some(link, |d, url| {
                             let menu_url = url.clone();
@@ -743,8 +749,17 @@ fn rich_inline(
             offset += part.len();
             if part.ends_with('\n') {
                 children.push(div().w_full().h(px(0.)).into_any_element());
-            } else if part.len() > text.len() {
-                children.push(div().w(px(font_size * 0.25)).h(px(1.)).into_any_element());
+                line_start = true;
+            } else if !text.is_empty() {
+                line_start = false;
+            } else if !line_start && let Some(before) = children.pop() {
+                children.push(
+                    div()
+                        .max_w_full()
+                        .mr(space)
+                        .child(before)
+                        .into_any_element(),
+                );
             }
         }
     }

@@ -54,7 +54,7 @@ use vorkspace_runtime::runtime::TurnOutcome;
 use vorkspace_ui::clock::Instant;
 use vorkspace_ui::{composer_motion::ComposerMotion, theme::*};
 use vorkui::{
-    AnyElement, Context, CursorStyle, Entity, EventEmitter, Focusable, MouseButton, Role,
+    AnyElement, App, Context, CursorStyle, Entity, EventEmitter, Focusable, MouseButton, Role,
     SharedString, StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
 };
 // Keep empty and docked composers aligned with the transcript column. Below
@@ -571,7 +571,7 @@ impl Render for Conversation {
                 // A column, as in a Bot chat, so the shared column's auto
                 // margins centre it.
                 div().flex_shrink_0().w_full().flex().flex_col().child(
-                    composer_column()
+                    composer_column(cx)
                         .when_some(
                             self.questions.front().filter(|_| self.can_answer()),
                             |d, (card, _)| d.child(card.clone()),
@@ -604,11 +604,15 @@ fn tool_pill(id: &'static str, label: &'static str) -> vorkui::Div {
         .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.15)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
+fn full_width_chat(cx: &App) -> bool {
+    cx.try_global::<vorkspace_ui::preferences::Preferences>()
+        .is_some_and(|prefs| prefs.full_width_chat())
+}
 /// The column a composer sits in, shared by sessions and Bots.
-pub(super) fn composer_column() -> vorkui::Div {
+pub(super) fn composer_column(cx: &App) -> vorkui::Div {
     div()
         .w_full()
-        .max_w(px(COMPOSER_COLUMN))
+        .when(!full_width_chat(cx), |d| d.max_w(px(COMPOSER_COLUMN)))
         .mx_auto()
         .px(px(10.))
         .pb(px(6.))

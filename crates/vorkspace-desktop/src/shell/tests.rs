@@ -3231,6 +3231,62 @@ fn panes_split_resize_and_take_drops_from_panes_tabs_and_the_sidebar() {
         .unwrap();
 }
 #[test]
+fn the_tab_on_screen_splits_with_the_last_one_even_across_projects() {
+    let cx = &mut vorkui::TestAppContext::new();
+    use vorkui::Modifiers;
+    let (window, a, b) = window(cx);
+    cx.update(|cx| vorkspace_ui::clock::use_test_clock(cx));
+    window
+        .update(cx, |shell, w, cx| {
+            let folders = [a, b].map(|id| shell.session_metadata(id, cx).summary.cwd.clone());
+            assert_ne!(folders[0], folders[1]);
+            shell.open(a, w, cx);
+            shell.open(b, w, cx);
+        })
+        .unwrap();
+    let cx = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(vorkui::size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    vorkspace_ui::clock::settle_animations(window, cx);
+    let tab = cx
+        .debug_bounds(Box::leak(format!("title-tab-{b}").into_boxed_str()))
+        .unwrap()
+        .center();
+    let body = window
+        .update(cx, |shell, _, _| shell.panes.bounds.get().unwrap())
+        .unwrap();
+    let right = vorkui::point(body.right() - px(40.), body.center().y);
+    cx.simulate_mouse_down(tab, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(right, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    assert!(cx.debug_bounds("split-partner").is_some());
+    cx.simulate_mouse_up(right, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    vorkspace_ui::clock::settle_animations(window, cx);
+    window
+        .update(cx, |shell, w, cx| {
+            let tab = shell.workspace.active_tab().unwrap();
+            assert_eq!(shell.workspace.layout(tab).leaf_ids(), [a, b]);
+            assert_eq!(shell.workspace.tabs.len(), 1);
+            assert_eq!(shell.workspace.active, Some(b));
+            assert!(shell.error.is_none(), "{:?}", shell.error);
+            // Each pane still selects its own project.
+            let folder = shell.session_metadata(b, cx).summary.cwd.clone();
+            assert_eq!(shell.workspace.project, folder);
+
+            // The menu does the same without a drag.
+            shell.workspace.detach(b, 1);
+            shell.open(a, w, cx);
+            shell.run_menu(MenuTarget::Tab(b), "split-down", None, w, cx);
+            let tab = shell.workspace.active_tab().unwrap();
+            let leaves = shell.workspace.layout(tab).leaves();
+            assert_eq!([leaves[0].id, leaves[1].id], [a, b]);
+            assert!(leaves[1].rect.y > leaves[0].rect.y);
+        })
+        .unwrap();
+}
+#[test]
 fn a_split_pane_slides_in_from_its_edge_then_settles() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, b) = window(cx);

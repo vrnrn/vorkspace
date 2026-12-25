@@ -396,16 +396,17 @@ impl Shell {
             (drag.offset, drag.to) = tab_drag::reorder_slot(&drag.bounds, drag.from, delta);
         }
         let (id, armed) = (drag.id, drag.armed);
-        // The active tab has no other pane to land on, but its title still
-        // follows the pointer.
-        let own = self.workspace.active_tab() == Some(id);
+        // The tab on screen splits with another tab. Once it holds several
+        // panes, its title only follows the pointer.
+        let stuck = self.workspace.active_tab() == Some(id)
+            && (self.workspace.layout(id).is_split() || self.split_partner(id, cx).is_none());
         let was = self.panes.drag.is_some();
         self.panes.drag = armed.then(|| PaneDrag {
             source: DragSource::Tab(id),
             start: event.position,
             position: event.position,
             active: true,
-            over: if own {
+            over: if stuck {
                 None
             } else {
                 self.pane_hit(event.position)

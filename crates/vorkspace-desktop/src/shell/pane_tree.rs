@@ -594,9 +594,8 @@ impl Shell {
         if target != id {
             return None;
         }
-        if !self.placement_project_fits(drag.source, target, cx)
-            || !self.placement_allowed(drag.source, target, edge)
-        {
+        let landing = self.drop_target(drag.source, target, cx);
+        if !self.placement_allowed(drag.source, landing, edge) {
             return Some(
                 div()
                     .absolute()
@@ -662,8 +661,41 @@ impl Shell {
                 })
                 .child(wash)
                 .child(line)
+                .children((landing != target).then(|| self.partner_hint(landing, edge, cx)))
                 .into_any_element(),
         )
+    }
+    /// Names the tab that will fill the half the dragged one leaves.
+    fn partner_hint(&self, pane: i64, edge: Edge, cx: &App) -> AnyElement {
+        let tab = self.workspace.tab_of(pane).unwrap_or(pane);
+        div()
+            .absolute()
+            .map(|d| match edge {
+                Edge::Left => d.top_0().bottom_0().right_0().w_1_2(),
+                Edge::Right => d.top_0().bottom_0().left_0().w_1_2(),
+                Edge::Top => d.left_0().right_0().bottom_0().h_1_2(),
+                Edge::Bottom => d.left_0().right_0().top_0().h_1_2(),
+            })
+            .bg(pane_fill().opacity(0.6))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .debug_selector(|| "split-partner".into())
+                    .max_w(px(240.))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(radius::CONTROL))
+                    .bg(pane_fill())
+                    .border_1()
+                    .border_color(crate::panel_kit::stroke())
+                    .text_size(px(12.))
+                    .text_color(content(0.8))
+                    .truncate()
+                    .child(self.tab_copy(tab, cx).headline),
+            )
+            .into_any_element()
     }
     /// One session's surface: its chat, with its file pane beside it.
     /// `split` is the split header's progress while this is a pane of a

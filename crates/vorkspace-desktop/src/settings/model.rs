@@ -56,7 +56,7 @@ impl Section {
             Section::Keybindings => {
                 "Find the built-in keyboard shortcuts for each part of Vorkspace."
             }
-            Section::Chat => "Conversation layout and finished work.",
+            Section::Chat => "Chat width and finished work.",
             Section::Providers => {
                 "Agent CLIs vorkspace can drive, and the model new sessions start with."
             }
@@ -156,8 +156,8 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "transcript-layout",
         Section::Chat,
-        "Transcript layout",
-        "full width chat bubble message",
+        "Chat width",
+        "full width centred centered column layout space wide narrow",
     ),
     (
         "expand-work",

@@ -25,6 +25,7 @@ pub struct Preferences {
     pub ui_scale: u32,
     pub show_excluded_files: bool,
     // Chat
+    /// `chat` keeps a readable centred column; `full` uses the whole pane.
     pub transcript_layout: String,
     /// Finished turns keep their thinking and steps open.
     pub expand_work: bool,
@@ -135,6 +136,10 @@ impl Preferences {
 
     pub const MIN_UI_SCALE_PERCENT: u32 = 60;
     pub const MAX_UI_SCALE_PERCENT: u32 = 160;
+
+    pub fn full_width_chat(&self) -> bool {
+        self.transcript_layout == "full"
+    }
 
     pub fn interface_scale(&self) -> f32 {
         self.ui_scale

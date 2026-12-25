@@ -301,7 +301,7 @@ impl TranscriptView {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(COLUMN))
+                            .when(!self.full_width, |d| d.max_w(px(COLUMN)))
                             .min_w_0()
                             .px_4()
                             .pt(px(if first && !is_tool && !prose {
@@ -327,16 +327,13 @@ impl TranscriptView {
                             }))
                             .text_size(px(14.))
                             .line_height(px(24.))
-                            .when(user && self.chat_layout, |d| {
-                                d.pl(px(56.)).flex().justify_end()
-                            })
+                            .when(user, |d| d.pl(px(56.)).flex().justify_end())
                             .when(user && self.bot, |d| d.pr(px(16.)))
                             .child(
                                 div()
                                     .relative()
                                     .min_w_0()
-                                    .when(user && self.chat_layout, |d| d.max_w(px(576.)))
-                                    .when(user && !self.chat_layout, |d| d.w_full())
+                                    .when(user, |d| d.max_w(px(576.)))
                                     .when(!user, |d| d.w_full())
                                     .child(body),
                             ),

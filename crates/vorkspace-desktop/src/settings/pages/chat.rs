@@ -10,13 +10,13 @@ impl SettingsView {
             self.row(
                 Some("transcript-layout"),
                 true,
-                "Your messages",
-                Some("Show them across the full width or as chat bubbles on the right.".into()),
+                "Chat width",
+                Some("Keep chats in a centred column or use the whole pane.".into()),
                 vec![self.segmented(
                     "transcript-layout",
-                    "Your messages",
+                    "Chat width",
                     &p.transcript_layout,
-                    &[("full", "Full width"), ("chat", "Chat")],
+                    &[("chat", "Centred"), ("full", "Full width")],
                     cx,
                     |this, v, cx| this.update(cx, |p| p.transcript_layout = v.into()),
                 )],

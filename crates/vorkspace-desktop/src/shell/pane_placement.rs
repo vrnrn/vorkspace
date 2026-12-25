@@ -4,7 +4,6 @@ use vorkspace_core::files::path_key;
 
 // A proposed detached file pane does not have a layout ID yet.
 const REVIEW_PLACEMENT_PLACEHOLDER: i64 = i64::MIN;
-const SPLIT_PROJECT_MISMATCH: &str = "Choose a pane in this layout's project before splitting.";
 
 impl Shell {
     /// A click anywhere in a pane focuses it (PaneTree's onFocus).
@@ -162,11 +161,6 @@ impl Shell {
         };
         let before = self.workspace.layout(tab);
         let project = self.focused_folder(cx);
-        if !self.split_project_fits(&before, project, cx) {
-            self.error = Some(SPLIT_PROJECT_MISMATCH.into());
-            cx.notify();
-            return;
-        }
         if !self.split_allowed(&before, focused, dir, i64::MAX) {
             self.reject_pane_placement(cx);
             return;
@@ -213,7 +207,8 @@ impl Shell {
         .detach();
     }
 
-    /// A tab may be keyed by a global pane such as a Bot while one of its
+    /// Whether a placement the user did not make themself keeps the layout in
+    /// one project. A tab may be keyed by a global pane such as a Bot while one of its
     /// siblings binds the layout to a project. Check the entire dragged tab.
     pub(super) fn placement_project_fits(&self, source: DragSource, target: i64, cx: &App) -> bool {
         let Some(project) = self.app_layout_scope(target, cx) else {
@@ -280,9 +275,8 @@ impl Shell {
             return;
         };
         let layout = self.workspace.layout(tab);
-        let compatible = self.split_project_fits(&layout, &project, cx);
         let fits = self.split_allowed(&layout, target, dir, id);
-        let before = if compatible && fits {
+        let before = if fits {
             let before = self.active_leaves();
             self.workspace.split(id, dir);
             Some(before)
@@ -298,10 +292,7 @@ impl Shell {
             self.begin_pane_motion(before);
         }
         self.activate_session(id, window, cx);
-        if !compatible {
-            self.error = Some(SPLIT_PROJECT_MISMATCH.into());
-            cx.notify();
-        } else if !fits {
+        if !fits {
             self.reject_pane_placement(cx);
         }
     }
@@ -390,6 +381,56 @@ impl Shell {
             slide: PaneSlide::new(0., 1., travel),
         });
     }
+    /// The tab that shares the view when the tab on screen is dropped onto it:
+    /// the last one visited, or else its neighbour in the strip.
+    pub(super) fn split_partner(&self, tab: TabId, cx: &App) -> Option<TabId> {
+        let tabs = self.visible_tabs(cx);
+        let visited = self
+            .history
+            .back
+            .iter()
+            .rev()
+            .filter_map(|id| self.workspace.tab_of(*id))
+            .find(|other| *other != tab && tabs.contains(other));
+        visited.or_else(|| {
+            let at = tabs.iter().position(|other| *other == tab)?;
+            tabs[..at].last().or_else(|| tabs.get(at + 1)).copied()
+        })
+    }
+
+    /// A tab dropped on its own pane splits with its partner instead.
+    pub(super) fn drop_target(&self, source: DragSource, target: i64, cx: &App) -> i64 {
+        match source {
+            DragSource::Tab(tab) if self.workspace.tab_of(target) == Some(tab) => self
+                .split_partner(tab, cx)
+                .map_or(target, |partner| self.workspace.tab_focus(partner)),
+            _ => target,
+        }
+    }
+
+    /// Split Right and Split Down in a tab's menu: the drop, without the drag.
+    pub(super) fn split_with_tab(
+        &mut self,
+        tab: TabId,
+        edge: Edge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.workspace.active else {
+            return;
+        };
+        self.leave_settings(window, cx);
+        self.panes.drag = Some(PaneDrag {
+            source: DragSource::Tab(tab),
+            start: Point::default(),
+            position: Point::default(),
+            active: true,
+            over: Some((target, edge)),
+            insert: None,
+        });
+        self.finish_pane_drag(window, cx);
+    }
+
     /// The pane under a point and the edge it would take, in the active tab.
     pub(super) fn pane_hit(&self, position: Point<Pixels>) -> Option<(i64, Edge)> {
         if self
@@ -510,7 +551,7 @@ impl Shell {
         }
     }
     pub(super) fn finish_pane_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.panes.drag.take() else {
+        let Some(mut drag) = self.panes.drag.take() else {
             return;
         };
         self.tabs_frame.update(cx, |_, cx| cx.notify());
@@ -518,18 +559,15 @@ impl Shell {
         if !drag.active {
             return;
         }
+        if let Some((target, _)) = &mut drag.over {
+            *target = self.drop_target(drag.source, *target, cx);
+        }
         if let Some((target, edge)) = drag.over
             && drag.insert.is_none()
+            && !self.placement_allowed(drag.source, target, edge)
         {
-            if !self.placement_project_fits(drag.source, target, cx) {
-                self.error = Some(SPLIT_PROJECT_MISMATCH.into());
-                cx.notify();
-                return;
-            }
-            if !self.placement_allowed(drag.source, target, edge) {
-                self.reject_pane_placement(cx);
-                return;
-            }
+            self.reject_pane_placement(cx);
+            return;
         }
         let mut before = self.active_leaves();
         let id = drag.source.session();

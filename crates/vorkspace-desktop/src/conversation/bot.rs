@@ -72,6 +72,16 @@ impl Conversation {
         self.settings.bot = Some(launch);
         cx.notify();
     }
+    /// The transcript and the composer under it share one width.
+    pub(crate) fn apply_preferences(
+        &mut self,
+        prefs: &vorkspace_ui::preferences::Preferences,
+        cx: &mut Context<Self>,
+    ) {
+        self.transcript
+            .update(cx, |view, cx| view.apply_preferences(prefs, cx));
+        cx.notify();
+    }
     pub(crate) fn bot_history_loading(&self) -> bool {
         self.history_loading()
     }
@@ -479,7 +489,7 @@ impl Conversation {
                 )
             })
             .child(
-                composer_column()
+                composer_column(cx)
                     .when_some(
                         self.questions.front().filter(|_| self.can_answer()),
                         |d, (card, _)| d.child(card.clone()),

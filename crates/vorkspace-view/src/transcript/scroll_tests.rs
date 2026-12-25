@@ -977,3 +977,43 @@ fn labels_that_fit_stay_on_one_line_at_every_interface_scale() {
         }
     }
 }
+
+#[test]
+fn a_wrapped_line_never_starts_with_a_space() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new_entity(|_| TranscriptView::new())
+        })
+        .unwrap()
+    });
+    window
+        .update(cx, |view, _, cx| {
+            let text = "Words `one` and `two` then `three` more, `four` or `five` and `six`.";
+            view.patch(0, vec![row("assistant", text)], cx)
+        })
+        .unwrap();
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    let mut wrapped = 0;
+    for width in 150..330 {
+        visual.simulate_resize(size(px(width as f32), px(600.)));
+        visual.run_until_parked();
+        let lefts = window
+            .update(visual, |_, w, _| {
+                let scale = w.scale_factor();
+                w.painted_quads()
+                    .iter()
+                    .filter(|q| (q.bounds.size.height.0 / scale - 24.).abs() < 0.5)
+                    .map(|q| q.bounds.left().0 / scale - 16.)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(lefts.len(), 6, "width {width}");
+        wrapped += lefts.iter().filter(|left| left.abs() < 1.).count();
+        assert!(
+            lefts.iter().all(|left| left.abs() < 1. || *left > 10.),
+            "width {width}: {lefts:?}"
+        );
+    }
+    assert!(wrapped > 0, "some chips do start a line");
+}

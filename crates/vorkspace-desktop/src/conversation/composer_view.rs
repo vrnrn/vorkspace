@@ -617,7 +617,7 @@ impl Conversation {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(COMPOSER_COLUMN))
+                    .when(!full_width_chat(cx), |d| d.max_w(px(COMPOSER_COLUMN)))
                     .flex()
                     .flex_col()
                     .px(px(10.))

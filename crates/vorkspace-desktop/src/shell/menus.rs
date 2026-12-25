@@ -119,6 +119,15 @@ impl Shell {
                         .disabled(count < 2 && !closable)
                         .into(),
                 ];
+                items.extend([
+                    MenuItem::Separator,
+                    MenuAction::new("split-right", "Split Right")
+                        .disabled(count < 2)
+                        .into(),
+                    MenuAction::new("split-down", "Split Down")
+                        .disabled(count < 2)
+                        .into(),
+                ]);
                 // Closing a tab keeps its session.
                 if self.has_session(tab, cx) && self.session_metadata(tab, cx).summary.has_messages
                 {
