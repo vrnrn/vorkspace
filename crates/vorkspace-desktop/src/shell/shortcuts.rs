@@ -87,6 +87,9 @@ fn workspace_action(action: &dyn Action) -> bool {
             name,
             "application::Quit"
                 | "application::CloseWindow"
+                | "file_viewer::Find"
+                | "file_viewer::FindNext"
+                | "file_viewer::FindPrevious"
                 | "image_lightbox::ZoomIn"
                 | "image_lightbox::ZoomOut"
                 | "image_lightbox::ResetZoom"

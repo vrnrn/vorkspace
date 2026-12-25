@@ -14,7 +14,7 @@ Vorkspace saves the conversations you have in the app. Your provider keeps the s
 
 ## Reading and navigating
 
-Chats load recent messages first and fetch older ones as you scroll or open a search result. Explorer follows changes in expanded folders while you are using it. Files open for reading and previewing.
+Chats load recent messages first and fetch older ones as you scroll or open a search result. Press ⌘F in a project chat to find text in it, even in messages that are not loaded yet. Return goes back to older matches and Esc closes the bar. Explorer follows changes in expanded folders while you are using it. Files open for reading and previewing.
 
 Find built-in keyboard shortcuts in **Settings → Shortcuts**. Use Tab to reach common controls such as tabs and Send. VoiceOver can read the conversation and activate links. It can also announce when a turn finishes or needs your input. Vorkspace follows the Mac’s Reduce Motion setting.
 

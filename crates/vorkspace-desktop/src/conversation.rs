@@ -6,6 +6,7 @@ pub(crate) mod bot_settings;
 mod commands;
 mod composer_draft;
 pub(crate) mod composer_features;
+mod find;
 mod notices;
 
 mod composer_view;
@@ -226,6 +227,7 @@ pub(crate) struct Conversation {
     response_events: Option<Subscription>,
     response_menu: Option<ResponseMenu>,
     response_request: Option<(usize, Instant)>,
+    find: Option<find::Find>,
 }
 impl Conversation {
     pub(crate) fn settings_models(&self) -> Vec<(String, String)> {
@@ -439,6 +441,7 @@ impl Conversation {
             response_events: None,
             response_menu: None,
             response_request: None,
+            find: None,
             summary,
         };
         conversation.load_composer(cx);
@@ -541,11 +544,16 @@ impl Render for Conversation {
                 )
             })
             .child(
-                div().flex_1().min_h_0().child(
-                    self.transcript
-                        .clone()
-                        .cached(StyleRefinement::default().size_full()),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        self.transcript
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    )
+                    .children(self.find_bar(cx)),
             )
             .child(
                 // A column, as in a Bot chat, so the shared column's auto

@@ -47,7 +47,15 @@ actions!(
 
 pub(crate) fn bind(cx: &mut App) {
     let viewer = Some("FileViewer");
+    // The Shell offers the same commands to the open chat.
+    let workspace = Some("Workspace");
+    let chat = Some("ChatFind");
     cx.bind_keys([
+        KeyBinding::new("cmd-f", Find, workspace),
+        KeyBinding::new("cmd-g", FindNext, workspace),
+        KeyBinding::new("cmd-shift-g", FindPrevious, workspace),
+        KeyBinding::new("shift-enter", FindPrevious, chat),
+        KeyBinding::new("escape", DismissSearch, chat),
         KeyBinding::new("cmd-f", Find, viewer),
         KeyBinding::new("alt-z", ToggleWordWrap, viewer),
         KeyBinding::new("alt-c", MatchCase, viewer),

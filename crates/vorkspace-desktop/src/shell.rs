@@ -55,7 +55,7 @@ mod ui_parity_tests;
 use crate::popover::titlebar_drag_area;
 use crate::{
     conversation::{Conversation, SessionChanged},
-    file_tools::explorer::Explorer,
+    file_tools::{explorer::Explorer, file_viewer},
     input,
     pickers::{ProjectPicked, ProjectPicker},
     popover::{
@@ -2046,6 +2046,25 @@ impl Shell {
         ))
     }
 
+    /// The chat in front, unless a page or a file covers it.
+    fn chat_to_search(&self, cx: &App) -> Option<Entity<Conversation>> {
+        if self.pages.settings.is_some() || self.pages.search.is_some() || self.files.focused {
+            return None;
+        }
+        let chat = self.sessions.get(&self.workspace.active?)?;
+        chat.read(cx).summary.has_messages.then(|| chat.clone())
+    }
+
+    fn step_chat_search(&mut self, step: isize, cx: &mut Context<Self>) {
+        match self
+            .chat_to_search(cx)
+            .filter(|chat| chat.read(cx).finding())
+        {
+            Some(chat) => chat.update(cx, |chat, cx| chat.step_find(step, cx)),
+            None => cx.propagate(),
+        }
+    }
+
     fn shell_panel_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
         workspace
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_project_rail(cx)))
@@ -2060,6 +2079,18 @@ impl Shell {
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &file_viewer::Find, window, cx| {
+                match this.chat_to_search(cx) {
+                    Some(chat) => chat.update(cx, |chat, cx| chat.open_find(window, cx)),
+                    None => cx.propagate(),
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &file_viewer::FindNext, _, cx| this.step_chat_search(1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &file_viewer::FindPrevious, _, cx| {
+                this.step_chat_search(-1, cx)
+            }))
     }
 
     fn shell_pane_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
@@ -2202,7 +2233,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) fn workspace_target(cx: &App) -> Option<vorkui::AnyWindowHandle> {
     cx.windows()

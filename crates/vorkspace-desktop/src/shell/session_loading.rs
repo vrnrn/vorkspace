@@ -99,6 +99,26 @@ impl Shell {
             draft: self.directory.get(id).is_some_and(|row| row.draft),
         }
     }
+    /// Replace a fixture chat's saved history and open it as a user would.
+    #[cfg(test)]
+    pub(crate) fn seed_chat_for_test(
+        &mut self,
+        id: i64,
+        rows: &[vorkspace_core::transcript::Row],
+        cx: &mut Context<Self>,
+    ) -> Entity<Conversation> {
+        locked(&self.store)
+            .unwrap()
+            .write_rows(id, 0, rows)
+            .unwrap();
+        let mut summary = self.session_metadata(id, cx).summary.clone();
+        summary.has_messages = true;
+        self.release_live_session(id, cx);
+        self.directory.set(summary, false);
+        let view = self.ensure_session(id, cx).unwrap();
+        self.publish_layout(cx);
+        view
+    }
     #[cfg(test)]
     pub(super) fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
         self.workspace.restore_project(&summary.cwd);

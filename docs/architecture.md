@@ -20,7 +20,7 @@ Operator checks the calling Bot, active turn and current access before performin
 
 ## History and files
 
-SQLite stores ordered transcript blocks and uses revisions to protect committed history. A conversation loads its ten most recent turns and reads earlier ones from storage when scrolling or following a search result, including while a turn is running. A long chat therefore does not stay in memory in full. Hidden, settled chats beyond a small cache release their rows and load them again when shown. A handoff reads the earlier turns it needs in the background. Incoming changes can be combined within a frame. Status-only updates can leave transcript layout alone.
+SQLite stores ordered transcript blocks and uses revisions to protect committed history. A conversation loads its ten most recent turns and reads earlier ones from storage when scrolling or following a search result, including while a turn is running. A long chat therefore does not stay in memory in full. Hidden, settled chats beyond a small cache release their rows and load them again when shown. A handoff reads the earlier turns it needs in the background. Find (⌘F) searches the whole conversation, newest message first, and loads earlier turns when a match needs them. It covers project chats. Incoming changes can be combined within a frame. Status-only updates can leave transcript layout alone.
 
 Explorer watches its visible, expanded directories. Quick Open and Search use bounded, cancellable walks. Explorer opens the shared Search pane for file contents. Search builds only the visible result rows and nearby scroll margin. File panes support source and rendered previews. Local HTML runs in an isolated WebKit view with a limited resource policy. [File viewer](file-viewer.md)
 

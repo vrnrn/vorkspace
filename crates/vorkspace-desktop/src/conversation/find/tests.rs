@@ -1,0 +1,100 @@
+use crate::shell::tests::window as fixture;
+use vorkspace_core::transcript::Row;
+use vorkui::{TestAppContext, VisualTestContext};
+
+fn row(role: &str, text: String) -> Row {
+    Row {
+        role: role.into(),
+        text,
+        first: true,
+        sent_at: None,
+    }
+}
+
+#[test]
+fn find_steps_back_through_a_whole_chat_and_returns_to_the_composer() {
+    let cx = &mut TestAppContext::new();
+    vorkspace_ui::clock::use_test_clock(cx);
+    cx.update(|cx| {
+        crate::input::bind(cx);
+        crate::shell::bind_keys(cx);
+        crate::file_tools::file_viewer::bind(cx);
+    });
+    let (window, _, id) = fixture(cx);
+    // 25 turns: only the last ten are loaded.
+    let mut rows = Vec::new();
+    for turn in 0..25 {
+        rows.push(row("user", format!("Question {turn}")));
+        let word = if [2, 20, 24].contains(&turn) {
+            "Harbour"
+        } else {
+            "Answer"
+        };
+        rows.push(row("assistant", format!("{word} {turn}")));
+    }
+    let chat = window
+        .update(cx, |shell, _, cx| shell.seed_chat_for_test(id, &rows, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let settle = |visual: &mut VisualTestContext| {
+        for _ in 0..12 {
+            visual
+                .background_executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            visual.run_until_parked();
+        }
+    };
+    let shown = |visual: &mut VisualTestContext| {
+        chat.update(visual, |chat, cx| {
+            let find = chat.find.as_ref().unwrap();
+            let view = chat.transcript.read(cx);
+            let origin = view.storage_origin().unwrap_or(0);
+            let at = view
+                .search_match_row()
+                .map(|at| view.source_rows()[at].text.clone());
+            (find.index, find.hits.len(), origin, at)
+        })
+    };
+    settle(visual);
+    visual.simulate_keystrokes("cmd-f");
+    settle(visual);
+    assert!(visual.debug_bounds("chat-find").is_some());
+    visual.simulate_input("harbour");
+    settle(visual);
+    assert_eq!(shown(visual), (0, 3, 30, Some("Harbour 24".into())));
+    visual.simulate_keystrokes("enter");
+    settle(visual);
+    assert_eq!(shown(visual), (1, 3, 30, Some("Harbour 20".into())));
+    visual.simulate_keystrokes("cmd-g");
+    settle(visual);
+    let (index, _, origin, at) = shown(visual);
+    assert_eq!((index, at), (2, Some("Harbour 2".into())));
+    assert!(origin <= 5, "earlier turns load to reach it: {origin}");
+    visual.simulate_keystrokes("cmd-shift-g");
+    settle(visual);
+    assert_eq!(shown(visual).3, Some("Harbour 20".into()));
+    // A longer query keeps the place while it still matches.
+    visual.simulate_input(" 2");
+    settle(visual);
+    assert_eq!(shown(visual).3, Some("Harbour 20".into()));
+    visual.simulate_input("zz");
+    settle(visual);
+    assert_eq!((shown(visual).1, shown(visual).3), (0, None));
+
+    visual.simulate_keystrokes("escape");
+    settle(visual);
+    assert!(visual.debug_bounds("chat-find").is_none());
+    window
+        .update(visual, |_, window, cx| {
+            use vorkui::Focusable;
+            let input = chat.read(cx).input.clone();
+            assert!(input.focus_handle(cx).is_focused(window));
+            assert_eq!(
+                input.read(cx).content,
+                "",
+                "the query never reached the composer"
+            );
+        })
+        .unwrap();
+}

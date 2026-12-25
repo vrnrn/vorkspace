@@ -587,8 +587,20 @@ impl TranscriptView {
                 item_ix,
                 offset_in_item: px(0.),
             });
+            // Clear the Find bar, and show a little of what came before.
+            self.list.scroll_by(px(-56.));
         }
         cx.notify();
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn search_match_row(&self) -> Option<usize> {
+        self.search_match.as_ref().map(|(row, _)| *row)
+    }
+    pub fn clear_search_match(&mut self, cx: &mut Context<Self>) {
+        self.pending_search = None;
+        if self.search_match.take().is_some() {
+            cx.notify();
+        }
     }
     pub fn source_rows(&self) -> &[Row] {
         &self.source

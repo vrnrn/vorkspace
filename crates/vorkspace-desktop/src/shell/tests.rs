@@ -2405,7 +2405,7 @@ fn selected_file_reference_preserves_the_live_draft_and_requests_focus() {
         })
         .unwrap();
 }
-pub(super) fn window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
+pub(crate) fn window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
     window_with_scale(cx, 100)
 }
 
