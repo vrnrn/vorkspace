@@ -115,7 +115,7 @@ fn mixed_panes_use_existing_width_and_vertical_limits() {
                         .unwrap(),
                 );
             }
-            let one = PaneNode::Leaf { id: session };
+            let one = vorkspace_model::pane_layout::leaf(session);
             let two = one.split_pane(session, SplitDir::Down, leaves[1]);
             let three = two.split_pane(leaves[1], SplitDir::Down, leaves[2]);
             let four = three.split_pane(leaves[2], SplitDir::Down, leaves[3]);

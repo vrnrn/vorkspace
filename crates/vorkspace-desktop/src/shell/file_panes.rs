@@ -92,6 +92,7 @@ impl Shell {
                             active: false,
                             over: None,
                             insert: None,
+                            join: None,
                         });
                     }
                 }

@@ -28,7 +28,12 @@ pub(crate) enum Place {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum PaneNode {
     Leaf {
+        /// The pane on show.
         id: i64,
+        /// Every pane sharing this spot as tabs, in order and including `id`.
+        /// Empty for a lone pane. Spots hold panes, never other splits.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tabs: Vec<i64>,
     },
     Split {
         dir: SplitDir,
@@ -94,7 +99,17 @@ pub struct LayoutSash {
 const MIN_SIZE: f32 = 0.08;
 
 pub fn leaf(id: i64) -> PaneNode {
-    PaneNode::Leaf { id }
+    PaneNode::Leaf {
+        id,
+        tabs: Vec::new(),
+    }
+}
+/// A spot for `ids` that shows `shown`.
+pub fn spot(shown: i64, ids: Vec<i64>) -> PaneNode {
+    PaneNode::Leaf {
+        id: shown,
+        tabs: if ids.len() > 1 { ids } else { Vec::new() },
+    }
 }
 fn split(dir: SplitDir, children: Vec<PaneNode>) -> PaneNode {
     let sizes = equal_sizes(children.len());
@@ -276,40 +291,99 @@ impl PaneNode {
     }
     pub fn leaf_ids(&self) -> Vec<i64> {
         match self {
-            PaneNode::Leaf { id } => vec![*id],
+            PaneNode::Leaf { id, tabs } if tabs.is_empty() => vec![*id],
+            PaneNode::Leaf { tabs, .. } => tabs.clone(),
             PaneNode::Split { children, .. } => children.iter().flat_map(Self::leaf_ids).collect(),
+        }
+    }
+    fn holds(&self, pane: i64) -> bool {
+        matches!(self, PaneNode::Leaf { id, tabs } if *id == pane || tabs.contains(&pane))
+    }
+    fn spot_of(&self, id: i64) -> Option<&PaneNode> {
+        match self {
+            PaneNode::Leaf { .. } => self.holds(id).then_some(self),
+            PaneNode::Split { children, .. } => children.iter().find_map(|c| c.spot_of(id)),
+        }
+    }
+    /// The panes sharing a spot with `id`, itself included. Empty when it is alone.
+    pub fn spot_tabs(&self, id: i64) -> Vec<i64> {
+        match self.spot_of(id) {
+            Some(PaneNode::Leaf { tabs, .. }) => tabs.clone(),
+            _ => Vec::new(),
+        }
+    }
+    /// Bring a pane to the front of its spot.
+    pub fn show(&mut self, pane: i64) {
+        match self {
+            PaneNode::Leaf { id, tabs } if tabs.contains(&pane) => *id = pane,
+            PaneNode::Leaf { .. } => {}
+            PaneNode::Split { children, .. } => children.iter_mut().for_each(|c| c.show(pane)),
+        }
+    }
+    /// Move panes into the spot holding `to`, showing `shown`.
+    pub fn join(&self, ids: &[i64], shown: i64, to: i64) -> PaneNode {
+        if ids.contains(&to) {
+            return self.clone();
+        }
+        let Some(mut tree) = ids
+            .iter()
+            .try_fold(self.clone(), |tree, id| tree.remove(*id))
+        else {
+            return self.clone();
+        };
+        tree.join_spot(ids, shown, to);
+        tree
+    }
+    fn join_spot(&mut self, ids: &[i64], shown: i64, to: i64) {
+        if self.holds(to) {
+            let mut tabs = self.leaf_ids();
+            tabs.extend(ids);
+            *self = spot(shown, tabs);
+        } else if let PaneNode::Split { children, .. } = self {
+            for child in children {
+                child.join_spot(ids, shown, to);
+            }
+        }
+    }
+    /// Take one pane out of its spot and place it beside another, or beside
+    /// the panes it leaves behind.
+    pub fn pull_out(&self, id: i64, to: i64, edge: Edge) -> PaneNode {
+        let to = if to == id { self.sibling(id) } else { Some(to) };
+        match to.zip(self.remove(id)) {
+            Some((to, tree)) if tree.contains(to) => tree.place_layout(leaf(id), to, edge),
+            _ => self.clone(),
         }
     }
     pub fn contains(&self, id: i64) -> bool {
         match self {
-            PaneNode::Leaf { id: leaf } => *leaf == id,
+            PaneNode::Leaf { .. } => self.holds(id),
             PaneNode::Split { children, .. } => children.iter().any(|c| c.contains(id)),
         }
     }
     pub fn first_leaf(&self) -> i64 {
         match self {
-            PaneNode::Leaf { id } => *id,
+            PaneNode::Leaf { id, .. } => *id,
             PaneNode::Split { children, .. } => children[0].first_leaf(),
         }
     }
+    /// Whether this holds more than one pane, side by side or in one spot.
     pub fn is_split(&self) -> bool {
-        matches!(self, PaneNode::Split { .. })
+        !matches!(self, PaneNode::Leaf { tabs, .. } if tabs.is_empty())
     }
 
     /// cmd-d / shift-cmd-d: a new pane after the focused one.
     pub fn split_pane(&self, focused: i64, dir: SplitDir, new: i64) -> PaneNode {
         match self {
-            PaneNode::Leaf { id } if *id == focused => split(dir, vec![self.clone(), leaf(new)]),
+            PaneNode::Leaf { .. } if self.holds(focused) => {
+                split(dir, vec![self.clone(), leaf(new)])
+            }
             PaneNode::Leaf { .. } => self.clone(),
             PaneNode::Split {
                 dir: own,
                 children,
                 sizes,
             } => {
-                if let Some(ix) = children
-                    .iter()
-                    .position(|c| matches!(c, PaneNode::Leaf { id } if *id == focused))
-                {
+                if let Some(ix) = children.iter().position(|c| c.holds(focused)) {
                     let mut children = children.clone();
                     if *own == dir {
                         children.insert(ix + 1, leaf(new));
@@ -337,7 +411,10 @@ impl PaneNode {
     /// Swap one leaf for another, keeping the tree intact.
     pub fn replace_leaf(&self, from: i64, to: i64) -> PaneNode {
         match self {
-            PaneNode::Leaf { id } if *id == from => leaf(to),
+            PaneNode::Leaf { id, tabs } if self.holds(from) => {
+                let swap = |id: &i64| if *id == from { to } else { *id };
+                spot(swap(id), tabs.iter().map(swap).collect())
+            }
             PaneNode::Leaf { .. } => self.clone(),
             PaneNode::Split {
                 dir,
@@ -354,7 +431,14 @@ impl PaneNode {
     /// Drop a leaf; a parent left with one child collapses to it.
     pub fn remove(&self, target: i64) -> Option<PaneNode> {
         match self {
-            PaneNode::Leaf { id } => (*id != target).then(|| self.clone()),
+            PaneNode::Leaf { .. } if !self.holds(target) => Some(self.clone()),
+            PaneNode::Leaf { id, tabs } => {
+                let at = tabs.iter().position(|tab| *tab == target)?;
+                let mut tabs = tabs.clone();
+                tabs.remove(at);
+                let next = *tabs.get(at).or(tabs.last())?;
+                Some(spot(if *id == target { next } else { *id }, tabs))
+            }
             PaneNode::Split {
                 dir,
                 children,
@@ -381,15 +465,20 @@ impl PaneNode {
         }
     }
 
-    /// The pane to focus after closing `id`: a neighbour's first leaf.
+    /// The pane to focus after closing `id`: the one its spot shows next, or
+    /// a neighbour's first leaf.
     pub fn sibling(&self, id: i64) -> Option<i64> {
         let PaneNode::Split { children, .. } = self else {
-            return None;
+            return self
+                .holds(id)
+                .then(|| self.remove(id))
+                .flatten()
+                .map(|rest| rest.first_leaf());
         };
-        if let Some(ix) = children
-            .iter()
-            .position(|c| matches!(c, PaneNode::Leaf { id: l } if *l == id))
-        {
+        if let Some(ix) = children.iter().position(|c| c.holds(id)) {
+            if let Some(next) = children[ix].sibling(id) {
+                return Some(next);
+            }
             let neighbour = if ix > 0 {
                 children.get(ix - 1)
             } else {
@@ -513,7 +602,7 @@ impl PaneNode {
     }
     fn collect_leaves(&self, rect: Rect, axis: SplitDir, out: &mut Vec<LayoutLeaf>) {
         match self {
-            PaneNode::Leaf { id } => out.push(LayoutLeaf {
+            PaneNode::Leaf { id, .. } => out.push(LayoutLeaf {
                 id: *id,
                 rect,
                 axis,
@@ -610,7 +699,7 @@ impl PaneNode {
                 return None;
             };
             for (ix, child) in children.iter().enumerate() {
-                if matches!(child, PaneNode::Leaf { id } if *id == target) {
+                if child.holds(target) {
                     return Some((path.clone(), ix, *dir));
                 }
                 path.push(ix);
@@ -642,10 +731,7 @@ impl PaneNode {
         else {
             return self.clone();
         };
-        if let Some(ix) = children
-            .iter()
-            .position(|c| matches!(c, PaneNode::Leaf { id } if *id == target))
-        {
+        if let Some(ix) = children.iter().position(|c| c.holds(target)) {
             let mut children = children.clone();
             let mut sizes = sizes.clone();
             let share = sizes[ix] / 2.;
@@ -676,7 +762,7 @@ impl PaneNode {
         place: Place,
     ) -> PaneNode {
         match self {
-            PaneNode::Leaf { id } if *id == target => {
+            PaneNode::Leaf { .. } if self.holds(target) => {
                 let children = if place == Place::Before {
                     vec![incoming, self.clone()]
                 } else {
@@ -735,13 +821,18 @@ impl PaneNode {
             }
             return next;
         }
-        let Some(tree) = self.remove(from) else {
+        // The whole spot moves, with every pane it holds.
+        let Some(moving) = self.spot_of(from).filter(|spot| !spot.holds(to)) else {
             return self.clone();
         };
-        if !tree.contains(to) {
+        let Some(tree) = moving
+            .leaf_ids()
+            .into_iter()
+            .try_fold(self.clone(), |tree, id| tree.remove(id))
+        else {
             return self.clone();
-        }
-        tree.place_layout(leaf(from), to, edge)
+        };
+        tree.place_layout(moving.clone(), to, edge)
     }
 
     /// Open `id` on `to`'s edge, or move it there when already present.
@@ -770,7 +861,15 @@ impl PaneNode {
     /// Drop unknown or repeated leaves, as restore does. None when empty.
     pub fn retain(&self, keep: &mut impl FnMut(i64) -> bool) -> Option<PaneNode> {
         match self {
-            PaneNode::Leaf { id } => keep(*id).then(|| self.clone()),
+            PaneNode::Leaf { id, .. } => {
+                let kept: Vec<_> = self.leaf_ids().into_iter().filter(|id| keep(*id)).collect();
+                let shown = if kept.contains(id) {
+                    *id
+                } else {
+                    *kept.first()?
+                };
+                Some(spot(shown, kept))
+            }
             PaneNode::Split {
                 dir,
                 children,

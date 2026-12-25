@@ -140,19 +140,17 @@ impl Shell {
                     .border_b_1()
                     .border_color(crate::panel_kit::stroke()),
             )
-            .when(self.docked_task_panel_width() == 0., |d| {
-                d.child(
-                    div()
-                        .w(px(self.task_panel_button_width()))
-                        .h_full()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(crate::panel_kit::stroke())
-                        .child(self.task_panel_toggle(cx)),
-                )
-            })
+            .child(
+                div()
+                    .w(px(super::task_panel::BUTTON_ROOM))
+                    .h_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(crate::panel_kit::stroke())
+                    .child(self.task_panel_toggle(cx)),
+            )
             .into_any_element()
     }
 }

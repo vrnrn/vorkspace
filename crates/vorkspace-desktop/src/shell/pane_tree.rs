@@ -47,11 +47,26 @@ impl Shell {
     ) -> AnyElement {
         let title = self.pane_title(id, cx);
         let focused = self.workspace.active == Some(id) && !self.files.focused;
+        let dot = div()
+            .size(px(8.))
+            .flex_shrink_0()
+            .rounded_full()
+            .when(focused, |d| d.bg(accent_color()));
+        let shared = match self.workspace.spot(id) {
+            tabs if tabs.len() > 1 => tabs,
+            _ => Vec::new(),
+        };
+        let joining = self
+            .panes
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.active && drag.join == Some(id));
         div()
             .id(("split-chat-header", id as usize))
             .debug_selector(move || format!("split-header-{id}"))
             .h(px(36. * shown))
             .opacity(shown)
+            .relative()
             .overflow_hidden()
             .flex_shrink_0()
             .flex()
@@ -74,6 +89,7 @@ impl Shell {
                         active: false,
                         over: None,
                         insert: None,
+                        join: None,
                     });
                     cx.notify();
                 }),
@@ -98,22 +114,33 @@ impl Shell {
                     })
                     .child(icon("grip-vertical", 14.)),
             )
-            .child(
-                div()
-                    .size(px(8.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .when(focused, |d| d.bg(accent_color())),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(content(1.))
-                    .child(title),
-            )
+            .child(dot)
+            .map(|d| {
+                if shared.is_empty() {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(content(1.))
+                            .child(title),
+                    )
+                } else {
+                    d.child(self.spot_titles(id, shared, cx))
+                }
+            })
+            .when(joining, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "join-hint".into())
+                        .absolute()
+                        .inset_0()
+                        .bg(accent_color().opacity(0.15))
+                        .border_b_2()
+                        .border_color(accent_color()),
+                )
+            })
             .child(
                 div()
                     .id(("close-chat-pane", id as usize))
@@ -149,6 +176,66 @@ impl Shell {
                         }
                     })),
             )
+            .into_any_element()
+    }
+    /// The titles of the panes sharing one spot. Each shows its pane, and
+    /// drags it out on its own.
+    fn spot_titles(&self, shown: i64, tabs: Vec<i64>, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(("spot-titles", shown as usize))
+            .role(Role::TabList)
+            .aria_label("Panes in this spot")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .overflow_hidden()
+            .children(tabs.into_iter().map(|id| {
+                let active = id == shown;
+                let title = self.pane_title(id, cx);
+                div()
+                    .id(("spot-title", id as usize))
+                    .debug_selector(move || format!("spot-title-{id}"))
+                    .role(Role::Tab)
+                    .aria_label(title.clone())
+                    .aria_selected(active)
+                    .map(vorkspace_ui::theme::tab_reachable)
+                    .h(px(24.))
+                    .min_w_0()
+                    .max_w(px(200.))
+                    .px_2()
+                    .rounded(px(radius::CONTROL))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .text_color(content(if active { 1. } else { 0.55 }))
+                    .when(active, |d| d.bg(content(0.1)))
+                    .hover(|s| s.text_color(content(1.)))
+                    .child(div().min_w_0().truncate().child(title))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.files.focused = false;
+                            this.focus_pane(id, window, cx);
+                            this.tabs.drag = None;
+                            this.panes.drag = Some(PaneDrag {
+                                source: DragSource::Title(id),
+                                start: event.position,
+                                position: event.position,
+                                active: false,
+                                over: None,
+                                insert: None,
+                                join: None,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_pane(id, window, cx);
+                    }))
+            }))
             .into_any_element()
     }
     pub(super) fn split_width(&self) -> f32 {
@@ -438,7 +525,7 @@ impl Shell {
                 .overflow_hidden()
                 .flex()
                 .flex_col()
-                .border_color(crate::panel_kit::stroke())
+                .border_color(crate::panel_kit::divider())
                 .when(rect.x > 0.001, |d| d.border_l_1())
                 .when(rect.y > 0.001, |d| d.border_t_1())
         };
@@ -468,8 +555,29 @@ impl Shell {
             };
             // Once the last neighbour has left, render the lone-pane header
             // state on this frame too, rather than flashing a full header.
-            let split = (leaves.len() > 1 || motion.is_some()).then_some(shown);
+            let shared = self.workspace.spot(id).len() > 1;
+            let split = (leaves.len() > 1 || shared || motion.is_some()).then_some(shown);
             let surface = self.session_surface(id, split, window, cx);
+            // A file on its own brings its own header, which has no room for
+            // the titles of the panes behind it.
+            let surface = if shared
+                && self
+                    .workspace
+                    .file_panes
+                    .get(&id)
+                    .is_some_and(|files| files.chat_hidden)
+            {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.split_header(id, 1., true, cx))
+                    .child(div().flex_1().min_h_0().child(surface))
+                    .into_any_element()
+            } else {
+                surface
+            };
+            let inactive = leaves.len() > 1 && self.workspace.active != Some(id);
             let content = match entering {
                 Some(edge) => pinned(leaf, edge, surface),
                 None => div().size_full().flex().flex_col().child(surface),
@@ -495,6 +603,15 @@ impl Shell {
                         },
                     ))
                     .child(content)
+                    .when(inactive, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("pane-dim-{id}"))
+                                .absolute()
+                                .inset_0()
+                                .bg(black(0.25)),
+                        )
+                    })
                     .children(self.drop_hint(id, cx))
                     .into_any_element(),
             );
@@ -912,7 +1029,7 @@ impl Shell {
                     .overflow_hidden()
                     .when(moving, |d| d.opacity(0.4))
                     .when(!chat_hidden, |d| {
-                        d.border_l_1().border_color(crate::panel_kit::stroke())
+                        d.border_l_1().border_color(crate::panel_kit::divider())
                     })
                     .on_mouse_down(
                         MouseButton::Left,

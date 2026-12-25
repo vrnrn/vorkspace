@@ -196,6 +196,14 @@ impl Shell {
                     }
                     _ => return Err("Provide exactly one of paneId or tabId".into()),
                 };
+                if input["edge"] == "tab" {
+                    if !self.join_allowed(source, target) {
+                        return Err("Only a single pane can join another pane's spot".into());
+                    }
+                    self.join_panes(source, target, window, cx);
+                    let id = source.session();
+                    return Ok(json!({"paneId":id,"tabId":self.workspace.tab_of(id),"moved":true}));
+                }
                 let edge = workspace_edge(input.get("edge").and_then(Value::as_str))?;
                 if source.session() == target || !self.placement_allowed(source, target, edge) {
                     return Err(PANE_LIMIT_MESSAGE.into());

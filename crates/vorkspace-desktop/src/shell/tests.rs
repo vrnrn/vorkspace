@@ -890,13 +890,16 @@ fn crowded_tabs_fit_and_open_or_close_without_moving_the_new_tab_button() {
         .unwrap();
     cx.run_until_parked();
     let strip = cx.debug_bounds("title-tab-strip").unwrap();
-    // The left sidebar's header holds project tools, leaving a 6px gap and
-    // the pane's own edge beside the task panel.
+    // The left sidebar's header holds project tools, leaving a 6px gap
+    // before the task panel's button.
     let sidebar = cx.debug_bounds("sidebar-frame").unwrap();
     let pane = cx.debug_bounds("main-pane-frame").unwrap();
     assert_eq!(sidebar.right(), pane.left());
     assert!(strip.left() >= pane.left());
-    assert_eq!(strip.right(), pane.right() - px(7.));
+    assert_eq!(
+        strip.right(),
+        pane.right() - px(6. + task_panel::BUTTON_ROOM)
+    );
     let settled = cx.debug_bounds("new-tab").unwrap();
     assert!(settled.right() <= strip.right(), "every tab fits");
     let last = window
@@ -1087,10 +1090,10 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
     );
     assert_eq!(main.left(), sidebar.right());
     let tasks = visual.debug_bounds("task-panel-frame").unwrap();
-    assert_eq!(main.right(), tasks.left());
+    assert_eq!(main.right(), px(1600.));
     assert_eq!(tasks.right(), px(1600.));
-    assert_eq!(tasks.top(), px(0.));
-    assert_eq!(tasks.size.height, rail.size.height);
+    assert_eq!(tasks.top(), px(TITLE_BAR_HEIGHT));
+    assert_eq!(tasks.bottom(), rail.bottom());
     assert_eq!(rail.top(), px(0.));
     assert_eq!(sidebar.top(), px(0.));
     assert_eq!(main.top(), px(0.));
@@ -1157,12 +1160,12 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
                     0.
                 })
         );
-        assert_eq!(
-            main.right(),
-            // Split panes and the explorer together leave no room to dock it.
+        assert_eq!(main.right(), px(1600.));
+        // Split panes and the explorer together leave no room to dock it.
+        assert!(
             visual
                 .debug_bounds("task-panel-frame")
-                .map_or(px(1600.), |tasks| tasks.left())
+                .is_none_or(|tasks| tasks.right() == main.right())
         );
         window
             .update(visual, |shell, _, cx| {
@@ -1856,6 +1859,7 @@ fn pane_limit_rejects_a_fourth_session_and_preserves_the_source() {
                 active: true,
                 over: Some((target, Edge::Bottom)),
                 insert: None,
+                join: None,
             });
             shell.finish_pane_drag(w, cx);
             assert_eq!(shell.workspace.tabs, before.tabs);
@@ -1985,6 +1989,7 @@ fn pane_limit_rejected_chat_drop_keeps_attached_file() {
                 active: true,
                 over: Some((target, Edge::Bottom)),
                 insert: None,
+                join: None,
             });
             shell.finish_pane_drag(w, cx);
             assert_eq!(shell.workspace.layout(target), before);
@@ -2812,6 +2817,98 @@ fn native_find_menu_uses_retained_viewer_focus() {
         assert_eq!(editor.input.read(cx).content.as_str(), source)
     });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+}
+
+#[test]
+fn panes_share_a_spot_by_their_titles_and_leave_it_again() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, b) = same_project_window(cx);
+    cx.update(|cx| {
+        bind_keys(cx);
+        vorkspace_ui::clock::use_test_clock(cx);
+    });
+    let cx = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(vorkui::size(px(1700.), px(900.)));
+    window
+        .update(cx, |shell, w, cx| {
+            shell.workspace.place(a, b, Edge::Right);
+            shell.open(a, w, cx);
+        })
+        .unwrap();
+    let settle = |cx: &mut vorkui::VisualTestContext| {
+        cx.run_until_parked();
+        vorkspace_ui::clock::settle_animations(window, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+    };
+    settle(cx);
+    let at = |cx: &mut vorkui::VisualTestContext, name: String| {
+        cx.debug_bounds(Box::leak(name.into_boxed_str()))
+    };
+    // Only the pane without focus is dimmed.
+    assert!(at(cx, format!("pane-dim-{a}")).is_none());
+    assert!(at(cx, format!("pane-dim-{b}")).is_some());
+
+    let drag = |cx: &mut vorkui::VisualTestContext, from, to| {
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+    };
+    let grip = at(cx, format!("drag-session-pane-{a}")).unwrap().center();
+    let title = at(cx, format!("split-header-{b}")).unwrap().center();
+    drag(cx, grip, title);
+    assert!(at(cx, "join-hint".into()).is_some());
+    cx.simulate_mouse_up(title, MouseButton::Left, Default::default());
+    settle(cx);
+    let tab = window
+        .update(cx, |shell, _, _| {
+            let tab = shell.workspace.tab_of(b).unwrap();
+            assert_eq!(shell.workspace.layout(tab).spot_tabs(b), [b, a]);
+            assert_eq!(shell.workspace.active, Some(a));
+            assert_eq!(shell.shown_panes_for_test(), [a]);
+            tab
+        })
+        .unwrap();
+
+    // Its neighbour's title shows it again. A small slip there moves nothing.
+    let other = at(cx, format!("spot-title-{b}")).unwrap().center();
+    drag(cx, other, other + vorkui::point(px(9.), px(0.)));
+    cx.simulate_mouse_up(other, MouseButton::Left, Default::default());
+    settle(cx);
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.workspace.active, Some(b));
+            assert_eq!(shell.workspace.layout(tab).spot_tabs(b), [b, a]);
+            let saved = serde_json::to_string(&shell.workspace).unwrap();
+            let sessions = [(a, "/work/vorkspace".into()), (b, "/work/vorkspace".into())];
+            let restored = Workspace::restore(Some(&saved), &sessions, "/work/vorkspace");
+            assert_eq!(restored.layout(tab), shell.workspace.layout(tab));
+        })
+        .unwrap();
+
+    // Dragged off by its title, it takes half of the spot it leaves.
+    let from = at(cx, format!("spot-title-{a}")).unwrap().center();
+    let spot = at(cx, format!("pane-{b}")).unwrap();
+    let below = vorkui::point(spot.center().x, spot.bottom() - px(20.));
+    drag(cx, from, below);
+    cx.simulate_mouse_up(below, MouseButton::Left, Default::default());
+    settle(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            let layout = shell.workspace.layout(tab);
+            assert_eq!(shell.shown_panes_for_test(), [b, a]);
+            assert!(layout.spot_tabs(a).is_empty());
+            // Closing one of two leaves the other in the same place.
+            shell.workspace.join(&[a], a, b);
+            shell.close_pane(a, w, cx);
+            assert_eq!(shell.shown_panes_for_test(), [b]);
+            assert_eq!(shell.workspace.active, Some(b));
+            // A tab that already holds several panes stays out of a spot.
+            shell.workspace.join(&[a], a, b);
+            let new = shell.workspace.active_tab().unwrap();
+            assert!(!shell.join_allowed(DragSource::Tab(new), i64::MAX));
+        })
+        .unwrap();
 }
 
 #[test]

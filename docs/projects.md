@@ -6,13 +6,15 @@ Vorkspace has one main window. Its rail lists the Bots and one **Tasks** entry f
 
 The title strip shows all open tabs in one order. A project switch can change focus without hiding tabs. Selecting a conversation selects its project. A Bot has one chat and one tab identity, independent of the project picker. A split can hold chats from different folders, and the focused pane selects the project. An open file keeps its original path when you change projects.
 
-Drag a tab down onto the view to split it. The highlighted half shows where it lands. Dragging the tab on screen splits it with the tab you visited last, which is named in the other half. **Split Right** and **Split Down** in a tab’s menu do the same. Drag a pane’s header back to the strip to give it its own tab. A side-by-side split needs 420 px for each pane.
+Drag a tab down onto the view to split it. The highlighted half shows where it lands. Dragging the tab on screen splits it with the tab you visited last, which is named in the other half. **Split Right** and **Split Down** in a tab’s menu do the same. Drag a pane’s header back to the strip to give it its own tab. A side-by-side split needs 420 px for each pane. Panes without focus are dimmed.
+
+Drop a pane on another pane’s title to share its spot. The titles sit side by side and a click shows that pane. Drag a title to move that pane alone, or the grip to move every pane in the spot. Dropping one shared spot on another merges them. A spot holds panes and never another split, so a tab that already has several panes cannot be dropped on a title.
 
 Closing a tab selects its right neighbor, then its left. Close Others and Close All Tabs operate on the visible strip. Closing the last tab leaves a composer in the selected project. Closing the window hides it. The Dock icon restores it. Quit exits the interface. The runner keeps ownership of accepted work and Vorkspace reconnects on reopening.
 
 ## Task panel
 
-The panel on the right follows the active pane. For a Bot, or a task that Bot started, it lists the Bot’s tasks and, on a second tab, its documents. For anything else it lists the tasks you started without a Bot, across all saved projects. Working and blocked tasks come first, then the latest. A working task shows its current to-do step or tool. A Bot’s finished task shows the first line of its result.
+The panel on the right sits under the title row and follows the active pane. For a Bot, or a task that Bot started, it lists the Bot’s tasks and, on a second tab, its documents. For anything else it lists the tasks you started without a Bot, across all saved projects. Working and blocked tasks come first, then the latest. A working task shows its current to-do step or tool. A Bot’s finished task shows the first line of its result.
 
 **Tasks** in the rail opens a blank task beside your own list, reusing an empty one in the current project. Search, filters, multiple selection, renaming, pinning, deleting and dragging to a split all work from the panel. The button at the top right, or ⌥⌘B, shows or hides it. It docks while the chat keeps enough room. Splits take that room first. When the panel cannot dock, the button opens it over the chat.
 

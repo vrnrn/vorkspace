@@ -6,7 +6,7 @@ mod panes;
 pub(crate) use panes::AppPane;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf};
+use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf, spot};
 
 /// A tab is keyed by one of its panes, including for non-session surfaces.
 pub(crate) type TabId = i64;
@@ -285,6 +285,11 @@ impl Workspace {
                 state.active = None;
             }
         }
+        if let Some(active) = state.active {
+            for layout in state.layouts.values_mut() {
+                layout.show(active);
+            }
+        }
         if state.is_project_available(&state.project) {
             state.add_project(&state.project.clone());
         } else {
@@ -351,7 +356,8 @@ impl Workspace {
     pub fn open(&mut self, id: i64) {
         match self.tab_of(id) {
             Some(tab) => {
-                if self.layouts.contains_key(&tab) {
+                if let Some(layout) = self.layouts.get_mut(&tab) {
+                    layout.show(id);
                     self.focused.insert(tab, id);
                 }
             }
@@ -513,6 +519,43 @@ impl Workspace {
         self.focused.insert(key, id);
         self.active = Some(id);
     }
+    /// One of several panes sharing a spot, dropped on a pane edge.
+    pub fn pull_out(&mut self, id: i64, target: i64, edge: Edge) {
+        let Some(tab) = self
+            .tab_of(id)
+            .filter(|tab| self.tab_of(target) == Some(*tab))
+        else {
+            return;
+        };
+        let key = self.set_layout(tab, self.layout(tab).pull_out(id, target, edge));
+        self.focused.insert(key, id);
+        self.active = Some(id);
+    }
+    /// Panes dropped on another pane's title share its spot. `id` is in front.
+    pub fn join(&mut self, ids: &[i64], id: i64, target: i64) {
+        let Some(tab) = self.tab_of(target).filter(|_| !ids.contains(&target)) else {
+            return;
+        };
+        for &moving in ids {
+            if self.tab_of(moving) != Some(tab) {
+                self.take_out(moving);
+            }
+        }
+        let Some(tab) = self.tab_of(target) else {
+            return;
+        };
+        let key = self.set_layout(tab, self.layout(tab).join(ids, id, target));
+        self.focused.insert(key, id);
+        self.active = Some(id);
+    }
+    /// The panes that move with `id`: every pane in its spot.
+    pub fn spot(&self, id: i64) -> Vec<i64> {
+        let tabs = self
+            .tab_of(id)
+            .map(|tab| self.layout(tab).spot_tabs(id))
+            .unwrap_or_default();
+        if tabs.is_empty() { vec![id] } else { tabs }
+    }
     /// A whole title tab dropped on a pane edge: its tree moves intact.
     pub fn place_tab(&mut self, source: i64, target: i64, edge: Edge) {
         let Some(target_tab) = self.tab_of(target) else {
@@ -537,6 +580,22 @@ impl Workspace {
         }
         self.focused.insert(key, focus);
         self.active = Some(focus);
+    }
+    /// A spot dragged onto the tab strip becomes its own tab at `to`.
+    pub fn detach_spot(&mut self, id: i64, to: usize) {
+        let ids = self.spot(id);
+        let Some(tab) = self.tab_of(id) else {
+            return;
+        };
+        if self.layout(tab).leaf_ids().len() == ids.len() {
+            return;
+        }
+        for other in ids.iter().filter(|other| **other != id) {
+            self.take_out(*other);
+        }
+        self.detach(id, to);
+        self.set_layout(id, spot(id, ids));
+        self.open(id);
     }
     /// A pane dragged onto the tab strip becomes its own tab at `to`.
     pub fn detach(&mut self, id: i64, to: usize) {

@@ -223,11 +223,13 @@ struct TabDrag {
     armed: bool,
 }
 
-/// What a pane drop carries: a split pane by its header, a title tab
-/// pulled down out of the strip, or a sidebar session.
+/// What a pane drop carries: a split pane by its header (with every pane in its
+/// spot), one pane by its title there, a title tab pulled down out of the
+/// strip, or a sidebar session.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DragSource {
     Pane(i64),
+    Title(i64),
     File(i64),
     Tab(i64),
     Session(i64),
@@ -236,6 +238,7 @@ impl DragSource {
     fn session(self) -> i64 {
         match self {
             DragSource::Pane(id)
+            | DragSource::Title(id)
             | DragSource::File(id)
             | DragSource::Tab(id)
             | DragSource::Session(id) => id,
@@ -251,6 +254,8 @@ struct PaneDrag {
     over: Option<(i64, Edge)>,
     /// A pane pulled onto the title strip becomes a tab at this index.
     insert: Option<usize>,
+    /// Over this pane's title, the drop shares its spot.
+    join: Option<i64>,
 }
 struct SashDrag {
     tab: i64,
@@ -759,8 +764,9 @@ impl Shell {
             .map(|tab| {
                 self.workspace
                     .layout(tab)
-                    .leaf_ids()
+                    .leaves()
                     .into_iter()
+                    .map(|leaf| leaf.id)
                     .filter(|id| {
                         self.workspace
                             .app_panes
@@ -1535,7 +1541,7 @@ impl Shell {
 fn resize_border(vertical: bool, dragging: bool) -> vorkui::Div {
     div()
         .absolute()
-        .bg(content(0.12))
+        .bg(content(0.3))
         .opacity(if dragging { 1. } else { 0. })
         .group_hover("resize-handle", |s| s.opacity(1.))
         .map(|d| {

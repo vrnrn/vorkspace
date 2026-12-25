@@ -222,3 +222,46 @@ fn a_pane_joining_an_even_column_shares_it_evenly() {
     uneven.even_out(5);
     assert_eq!(uneven, before);
 }
+
+#[test]
+fn panes_share_a_spot_as_tabs_one_level_deep() {
+    let row = leaf(1)
+        .place_pane(2, 1, Edge::Right)
+        .place_pane(3, 2, Edge::Right);
+    let shown = |tree: &PaneNode| tree.leaves().iter().map(|leaf| leaf.id).collect::<Vec<_>>();
+    // Pane 1 joins 3: one spot fewer, and the newcomer is in front.
+    let joined = row.join(&[1], 1, 3);
+    assert_eq!(shown(&joined), [2, 1]);
+    assert_eq!(joined.leaf_ids(), [2, 3, 1]);
+    assert_eq!(joined.spot_tabs(3), [3, 1]);
+    assert!(joined.spot_tabs(2).is_empty());
+    // A spot joining another merges the tabs. There is nothing to nest.
+    let all = joined.join(&[3, 1], 1, 2);
+    assert_eq!(all.spot_tabs(2), [2, 3, 1]);
+    assert_eq!(all.leaves().len(), 1);
+    assert!(all.is_split(), "it still holds several panes");
+    // Showing, closing and focusing stay within the spot.
+    let mut front = joined.clone();
+    front.show(3);
+    assert_eq!(shown(&front), [2, 3]);
+    assert_eq!(front.sibling(3), Some(1));
+    let closed = front.remove(3).unwrap();
+    assert_eq!(shown(&closed), [2, 1]);
+    assert!(closed.spot_tabs(1).is_empty());
+    // Moving a spot keeps its tabs. Pulling one out leaves the others.
+    let moved = joined.place_pane(1, 2, Edge::Bottom);
+    assert_eq!(moved.spot_tabs(1), [3, 1]);
+    let pulled = joined.pull_out(1, 1, Edge::Bottom);
+    assert_eq!(shown(&pulled), [2, 3, 1]);
+    assert!(pulled.spot_tabs(3).is_empty());
+    assert_eq!(joined.replace_leaf(1, 9).spot_tabs(3), [3, 9]);
+    // Older saves have no tabs, and lone panes still save as they did.
+    assert_eq!(
+        serde_json::to_string(&leaf(1)).unwrap(),
+        r#"{"type":"leaf","id":1}"#
+    );
+    let saved = serde_json::to_string(&joined).unwrap();
+    assert_eq!(serde_json::from_str::<PaneNode>(&saved).unwrap(), joined);
+    let kept = joined.retain(&mut |id| id != 1).unwrap();
+    assert_eq!(kept.leaf_ids(), [2, 3]);
+}

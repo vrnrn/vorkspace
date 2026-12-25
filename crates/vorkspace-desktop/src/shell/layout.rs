@@ -27,6 +27,7 @@ impl Shell {
         let card = self.workspace_content(window, cx);
         let floating_panel = self.floating_task_panel(cx);
         let docked_panel = self.docked_task_panel();
+        let rail_open = self.workspace.project_rail_open;
         // Every workspace destination shares the title row. Settings keeps
         // its own header above the parked workspace.
         // Collapsed navigation can extend past the rail. Keep its drag row
@@ -121,26 +122,29 @@ impl Shell {
                     .when(sidebar_width > 0., |d| {
                         d.border_l_1().border_color(crate::panel_kit::stroke())
                     })
-                    // The task panel mirrors the left sidebar, edge and corners.
-                    .when(docked_panel.is_some(), |d| {
-                        d.rounded_r(px(radius::SURFACE))
-                            .border_r_1()
-                            .border_color(crate::panel_kit::stroke())
-                    })
-                    .when(self.workspace.project_rail_open, |d| d.bg(pane_fill()))
-                    .child(tab_bar)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .when(rail_open, |d| {
+                                d.rounded_tl(px(radius::SURFACE)).bg(pane_fill())
+                            })
+                            .child(tab_bar),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
                             .flex()
                             .relative()
-                            .when(!self.workspace.project_rail_open, |d| d.bg(pane_fill()))
-                            .child(card.min_w_0())
+                            .child(
+                                card.min_w_0()
+                                    .when(rail_open, |d| d.rounded_bl(px(radius::SURFACE)))
+                                    .bg(pane_fill()),
+                            )
+                            .children(docked_panel)
                             .children(floating_panel),
                     ),
             )
-            .children(docked_panel)
             .children(self.sidebar_resize(cx))
             .child(div().absolute().top_0().left_0().child(navigation))
             .into_any_element()

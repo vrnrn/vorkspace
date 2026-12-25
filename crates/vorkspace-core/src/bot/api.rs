@@ -155,9 +155,9 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
             }
             if !matches!(
                 input.get("edge").and_then(Value::as_str),
-                Some("left" | "right" | "top" | "bottom")
+                Some("left" | "right" | "top" | "bottom" | "tab")
             ) {
-                return Err("edge must be left, right, top or bottom".into());
+                return Err("edge must be left, right, top, bottom or tab".into());
             }
         }
         "workspace.reorder" => {

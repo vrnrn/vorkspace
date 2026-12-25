@@ -7,6 +7,10 @@ use vorkui::{AnyElement, FontFeatures, FontWeight, Hsla, Role, SharedString, div
 pub fn stroke() -> Hsla {
     content(0.04)
 }
+/// The line between panes, stronger than the rules inside one.
+pub fn divider() -> Hsla {
+    content(0.14)
+}
 pub fn selection() -> Hsla {
     content(0.1)
 }

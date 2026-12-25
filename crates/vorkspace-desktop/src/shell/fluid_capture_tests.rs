@@ -25,6 +25,7 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("add-menu", Some(0), (1390., 890.)),
     ("split", Some(0), (1390., 890.)),
     ("split-down", Some(0), (1390., 890.)),
+    ("shared-spot", Some(0), (1390., 890.)),
     ("tooltip", Some(0), (551., 271.)),
     ("explorer", Some(0), (1390., 890.)),
     ("first-run", None, (1390., 890.)),
@@ -367,6 +368,13 @@ fn fluid_capture() {
                 "split" => shell.split_session(vorkspace_model::pane_layout::SplitDir::Right, cx),
                 "split-down" => {
                     shell.split_session(vorkspace_model::pane_layout::SplitDir::Down, cx)
+                }
+                "shared-spot" => {
+                    let [chat, two, three, four] = [0, 1, 2, 3].map(|at| sessions[at].id);
+                    shell.workspace.place(two, chat, Edge::Right);
+                    shell.workspace.place(three, two, Edge::Bottom);
+                    shell.workspace.join(&[four], four, two);
+                    shell.open(chat, window, cx);
                 }
                 "approval-inline" => {
                     let view = shell.sessions[&sessions[0].id].clone();

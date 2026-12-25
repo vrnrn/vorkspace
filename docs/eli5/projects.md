@@ -1,6 +1,6 @@
 # Projects and Bots
 
-Open a folder with **⌘O**. The project picker chooses the files you see and where new project chats start. Your open tabs stay in place. Use a split to keep two chats, or a chat and its files, side by side: drag a tab down onto the chat, or right-click it and pick **Split Right**. To use the whole window for a chat, choose **Full width** in **Settings → Chat**.
+Open a folder with **⌘O**. The project picker chooses the files you see and where new project chats start. Your open tabs stay in place. Use a split to keep two chats, or a chat and its files, side by side: drag a tab down onto the chat, or right-click it and pick **Split Right**. To stack chats in one place, drag a pane by its dots onto another pane’s title, then click the titles to switch. To use the whole window for a chat, choose **Full width** in **Settings → Chat**.
 
 ## Find your tasks
 

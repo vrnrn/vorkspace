@@ -897,7 +897,8 @@ fn file_pane_grip_places_an_embedded_file_on_each_edge() {
         let end = match edge {
             Edge::Left => point(target.left() + px(12.), target.center().y),
             Edge::Right => point(target.right() - px(12.), target.center().y),
-            Edge::Top => point(target.center().x, target.top() + px(12.)),
+            // Below the title, where a drop would share the spot instead.
+            Edge::Top => point(target.center().x, target.top() + px(48.)),
             Edge::Bottom => point(target.center().x, target.bottom() - px(12.)),
         };
         visual.simulate_mouse_down(grip, MouseButton::Left, Default::default());

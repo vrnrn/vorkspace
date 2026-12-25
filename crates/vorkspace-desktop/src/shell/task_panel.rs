@@ -3,9 +3,10 @@ use super::*;
 use vorkspace_ui::radius;
 
 const WIDTH: f32 = 300.;
-/// The toggle keeps this place whether the panel or the tabs hold it.
 const BUTTON: f32 = 24.;
 const EDGE: f32 = 8.;
+/// Room the title row keeps for the toggle.
+pub(super) const BUTTON_ROOM: f32 = BUTTON + EDGE;
 /// Docking leaves the chat at least this much room. Below it, the panel floats.
 const DOCKED_CHAT: f32 = 480.;
 
@@ -51,15 +52,6 @@ impl Shell {
         });
         self.window.viewport_width - self.classic_rail_width() - self.docked_sidebar_width() - WIDTH
             >= panes.max(DOCKED_CHAT)
-    }
-
-    /// Room the title row keeps for the button while the panel is away.
-    pub(super) fn task_panel_button_width(&self) -> f32 {
-        if self.docked_task_panel_width() > 0. {
-            0.
-        } else {
-            BUTTON + EDGE
-        }
     }
 
     pub(super) fn docked_task_panel_width(&self) -> f32 {
@@ -286,12 +278,10 @@ impl Shell {
             .flex_col()
             .child(
                 div()
-                    .h(px(TITLE_BAR_HEIGHT))
+                    .h(px(PANE_HEADER_HEIGHT))
                     .flex_shrink_0()
                     .pl_2()
                     .pr(px(EDGE))
-                    // The title row beside it centres above its own rule.
-                    .pb(px(1.))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -308,7 +298,7 @@ impl Shell {
                             cx,
                         ))
                     })
-                    .child(titlebar_drag_area().flex_1().h_full())
+                    .child(div().flex_1())
                     .when_some(settings, |d, (bot, bots)| {
                         d.child(
                             icon_button("task-panel-settings", "Bot settings", "settings")
@@ -320,8 +310,7 @@ impl Shell {
                                     });
                                 })),
                         )
-                    })
-                    .child(self.task_panel_toggle(cx)),
+                    }),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .into_any_element()
@@ -347,14 +336,15 @@ impl Shell {
             .cached(StyleRefinement::default().size_full())
     }
 
-    /// Beside the pane and as tall as the window, like the left sidebar. The
-    /// pane's own rounded edge separates them.
+    /// Beside the panes, under the title row. It leaves out their fill, so it
+    /// has the left sidebar's shade.
     pub(super) fn docked_task_panel(&self) -> Option<AnyElement> {
         (self.docked_task_panel_width() > 0.).then(|| {
             div()
                 .debug_selector(|| "task-panel-frame".into())
-                // The pane beside it draws the last pixel, its rounded edge.
-                .w(px(WIDTH - 1.))
+                .w(px(WIDTH))
+                .border_l_1()
+                .border_color(crate::panel_kit::divider())
                 .h_full()
                 .flex_shrink_0()
                 .child(self.task_panel_view())

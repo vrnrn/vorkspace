@@ -31,7 +31,7 @@ workspace.list {}: tabs {tabId,panes:[{paneId,kind,title,...}],sashes:[{sashPath
 workspace.open {kind,placement?,targetPaneId?}: kind task {id}, bot {bot}, botDocument {bot,document}, file {path} relative to the project, or search {}. placement right or down splits targetPaneId; omit both for a tab. Returns paneId
 workspace.focus {paneId}
 workspace.close {paneId}
-workspace.move {paneId|tabId,targetPaneId,edge}: edge left, right, top or bottom
+workspace.move {paneId|tabId,targetPaneId,edge}: edge left, right, top or bottom, or tab to share that pane's spot
 workspace.detach {paneId,index?}: gives a pane its own tab
 workspace.reorder {tabId,index}
 workspace.resize {tabId,sashPath,index,ratio}: moves a listed sash. ratio is its position along its row or column from 0 to 1, so three even panes are 0.333 at index 0 and 0.667 at index 1

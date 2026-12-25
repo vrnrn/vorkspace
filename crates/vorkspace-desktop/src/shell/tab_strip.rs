@@ -400,18 +400,22 @@ impl Shell {
         // panes, its title only follows the pointer.
         let stuck = self.workspace.active_tab() == Some(id)
             && (self.workspace.layout(id).is_split() || self.split_partner(id, cx).is_none());
+        let source = DragSource::Tab(id);
+        let title = self.title_hit(event.position).filter(|_| armed);
+        let join = title.filter(|target| self.join_allowed(source, *target));
         let was = self.panes.drag.is_some();
         self.panes.drag = armed.then(|| PaneDrag {
-            source: DragSource::Tab(id),
+            source,
             start: event.position,
             position: event.position,
             active: true,
-            over: if stuck {
+            over: if stuck || join.is_some() {
                 None
             } else {
                 self.pane_hit(event.position)
             },
             insert: None,
+            join,
         });
         if armed || was {
             cx.notify();
@@ -423,7 +427,7 @@ impl Shell {
             let onto_pane = self.panes.drag.as_ref().is_some_and(|d| {
                 d.source.session() == drag.id
                     && matches!(d.source, DragSource::Tab(_))
-                    && d.over.is_some()
+                    && (d.over.is_some() || d.join.is_some())
             });
             if onto_pane {
                 self.tabs.skip_tab_click = true;
@@ -447,7 +451,7 @@ impl Shell {
         let sidebar = self.docked_sidebar_width();
         let divider = if sidebar > 0. { 1. } else { 0. };
         let lead = self.classic_rail_width() + sidebar + divider + self.strip_lead(window);
-        let trail = self.docked_task_panel_width() + self.task_panel_button_width();
+        let trail = super::task_panel::BUTTON_ROOM;
         (window.viewport_size().width.as_f32() - lead - STRIP_TRAIL - trail).max(0.)
     }
     pub(super) fn tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

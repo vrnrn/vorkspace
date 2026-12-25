@@ -55,12 +55,18 @@ fn the_panel_follows_the_bot_in_view_and_floats_when_the_window_is_narrow() {
     click(visual, "bot-settings-close");
 
     // One button closes and reopens it from the same place.
-    let pane = |visual: &mut VisualTestContext| visual.debug_bounds("main-pane-frame").unwrap();
     let toggle = visual.debug_bounds("task-panel-toggle").unwrap();
-    assert!(pane(visual).right() < px(1440.));
+    let panel = visual.debug_bounds("task-panel-frame").unwrap();
+    assert_eq!(panel.right(), px(1440.));
+    assert_eq!(
+        panel.top(),
+        px(TITLE_BAR_HEIGHT),
+        "the title row is above it"
+    );
+    assert!(toggle.bottom() <= panel.top());
     click(visual, "task-panel-toggle");
     assert_eq!(visual.debug_bounds("task-panel-toggle").unwrap(), toggle);
-    assert_eq!(pane(visual).right(), px(1440.));
+    assert!(visual.debug_bounds("task-panel-frame").is_none());
     click(visual, "task-panel-toggle");
     assert!(visual.debug_bounds("task-panel-frame").is_some());
 
