@@ -344,6 +344,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(tab) = self.workspace.tab_of(id)
+            && let Some(layout) = self.workspace.layouts.get_mut(&tab)
+        {
+            layout.even_out(id);
+        }
         self.fit_active_pane_width();
         self.begin_pane_motion(before);
         self.open(id, window, cx);

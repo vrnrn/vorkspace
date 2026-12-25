@@ -17,59 +17,52 @@ use std::{
     time::Duration,
 };
 
-// One action per line lets the CLI and a Bot's scoped reference share the
-// same signatures. Keep explanatory help separate from the action catalog.
-const ACTIONS: &str = r#"models.list {}
-bots.list {}
-bots.send {to,message}
-tasks.start {title,instructions,project?,harness?,model?}
-tasks.list {}
-tasks.read {id}
+// The Bot's whole manual for the app, sent with its context. One action per
+// line: its fields, then only what the names do not say.
+const ACTIONS: &str = r#"models.list {}: harness IDs and their models
+bots.list {}: other Bots {id,name,status}
+bots.send {to,message}: to is an ID or name
+tasks.start {title,instructions,project?,harness?,model?}: returns id; six can run at once
+tasks.list {}: your tasks {id,title,status,detail}
+tasks.read {id}: its full answer
 tasks.send {id,message}
 tasks.stop {id}
-workspace.list {project?}
-workspace.open {kind:task|bot|botDocument|file|search,id?,bot?,document?,path?,placement?:tab|right|down,targetPaneId?,project?}
-workspace.focus {paneId,project?}
-workspace.close {paneId,project?}
-workspace.move {paneId?,tabId?,targetPaneId,edge,project?}
-workspace.detach {paneId,index?,project?}
-workspace.reorder {tabId,index,project?}
-workspace.resize {tabId,sashPath,index,ratio,project?}
-folders.list {project?}
-folders.move {sessionId,folderId?,newFolderName?,project?}
-artifacts.list {kind?,limit?,offset?}  (metadata only, use artifacts.read for the body)
+workspace.list {}: tabs {tabId,panes:[{paneId,kind,title,...}],sashes:[{sashPath,index,ratio}]}, activePaneId, availableBots, availableBotDocuments. A task's pane has its id as sessionId
+workspace.open {kind,placement?,targetPaneId?}: kind task {id}, bot {bot}, botDocument {bot,document}, file {path} relative to the project, or search {}. placement right or down splits targetPaneId; omit both for a tab. Returns paneId
+workspace.focus {paneId}
+workspace.close {paneId}
+workspace.move {paneId|tabId,targetPaneId,edge}: edge left, right, top or bottom
+workspace.detach {paneId,index?}: gives a pane its own tab
+workspace.reorder {tabId,index}
+workspace.resize {tabId,sashPath,index,ratio}: moves a listed sash. ratio is its position along its row or column from 0 to 1, so three even panes are 0.333 at index 0 and 0.667 at index 1
+folders.list {}: {id,name,sessionIds}
+folders.move {sessionId,folderId?|newFolderName?}: neither takes it out of its folder
+artifacts.list {kind?,limit?,offset?}: without bodies
 artifacts.read {id}
-artifacts.write {id?,kind,title,body,summary?}
-soul.read {}
+artifacts.write {title,body,kind?,summary?,id?}: kind document (Markdown) or html; a used id replaces that one
+soul.read {}: {text,hash} of SOUL.md
 soul.update {text,expectedHash}
-memory.read {topic?}
-memory.search {query,since?}
-memory.add {fact,topic?,until?}
-memory.replace {find,fact,topic?,until?}
+memory.read {topic?}: {text,hash} of MEMORY.md, memory/<topic>.md, or memory/archive.md for topic archive; null text means no file
+memory.search {query,since?}: since is 24h, 7d, 2w or YYYY-MM-DD
+memory.add {fact,topic?,until?}: until is YYYY-MM-DD
+memory.replace {find,fact,topic?,until?}: find is text in exactly one entry
 memory.remove {find,topic?}
 habits.list {}
-habits.add {name,instructions,schedule:{kind,time?,minute?,dayOfWeek?}}
+habits.add {name,instructions,schedule}: schedule is {kind:"hourly",minute}, {kind:"daily" or "weekdays",time:"HH:MM"} or {kind:"weekly",dayOfWeek,time}, Sunday 0
 habits.update {id,name?,instructions?,schedule?,enabled?}
 habits.run {id}
 habits.remove {id}
-chat.card {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
+chat.card {type:"choices",options}: one to four reply buttons. Or {type:"habit",name,instructions,schedule} to suggest one
 "#;
 
-const COMMAND_NOTES: &str = "The CLI returns {ok,result,requestId}. Reuse the request ID to check a previous action. Never replay an unconfirmed action. Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.";
+const COMMAND_NOTES: &str = "? marks an optional field. workspace.* and folders.* also take project, one of your assigned projects by path or folder name; the default is the first. Use --input FILE or --input - for long JSON. Replies are {ok,result or error,requestId}. If a reply is unconfirmed, report it and never resend; the same action with --request-id ID returns the earlier result. Never print the credentials in the environment.";
 
 fn help() -> String {
-    format!(
-        "vorkspace app access\nUsage: vorkspace-desktop app ACTION --json '{{...}}' [--request-id ID]\nPass --input FILE or --input - to read a JSON object instead.\nActions:\n{ACTIONS}\n\
-         bots.send delivers directly to the recipient CLI and returns its delivery result. If delivery fails or is unconfirmed, report it and do not retry automatically.\n\
-         Workspace actions apply to the caller's assigned project. Open kinds are task (with the id from tasks.start), bot, botDocument, search and file. Split with placement right/down and targetPaneId. Move a pane or tab with targetPaneId and edge. Resize with the listed sashPath/index and a normalized ratio.\n\
-         {COMMAND_NOTES}\n"
-    )
+    format!("vorkspace app access\nUsage: vorkspace-desktop app ACTION --json '{{...}}' [--request-id ID]\nActions:\n{ACTIONS}{COMMAND_NOTES}\n")
 }
 
 pub(super) fn command_reference() -> String {
-    format!(
-        "Operator is built in. For external services, discover the MCP tools and resources your provider exposes. Respect project scope and required approvals. In a read-only or planning turn, use only read actions. If a required tool is missing or denied, report which action is blocked and what access is needed.\nA question mark marks an optional JSON field. Pass --input FILE or --input - for larger JSON.\nAvailable app actions:\n{ACTIONS}{COMMAND_NOTES}\nFor a requested copy of your saved files, soul.read {{}} returns SOUL.md in result.text. memory.read {{}} returns MEMORY.md in result.text. Use memory.read with each listed topic name for memory/<topic>.md, and with topic archive for memory/archive.md. A null text means the file is absent."
-    )
+    format!("This list is complete, so call actions directly; do not look up how they work:\n{ACTIONS}{COMMAND_NOTES} In a read-only or planning turn use only the reading actions. For external services, use the MCP tools your provider offers. If something you need is missing or denied, say what is blocked and what access it needs.")
 }
 
 #[derive(Serialize, Deserialize)]

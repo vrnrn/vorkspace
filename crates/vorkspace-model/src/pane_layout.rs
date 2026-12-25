@@ -479,6 +479,33 @@ impl PaneNode {
         }
     }
 
+    /// A new pane takes half of the one it joins. When its row or column was
+    /// even before, share the space evenly again.
+    pub fn even_out(&mut self, id: i64) {
+        let Some((path, ix, _)) = self.leaf_parent(id) else {
+            return;
+        };
+        let Some(sizes) = self.sizes_mut(&path) else {
+            return;
+        };
+        let same = |a: f32, b: f32| (a - b).abs() < 0.001;
+        let half = sizes[ix];
+        let was_even = [ix.checked_sub(1), Some(ix + 1)]
+            .into_iter()
+            .flatten()
+            .filter(|&other| sizes.get(other).is_some_and(|size| same(*size, half)))
+            .any(|other| {
+                sizes
+                    .iter()
+                    .enumerate()
+                    .all(|(at, size)| at == ix || at == other || same(*size, half * 2.))
+            });
+        if was_even {
+            let share = 1. / sizes.len() as f32;
+            sizes.fill(share);
+        }
+    }
+
     pub fn leaves(&self) -> Vec<LayoutLeaf> {
         let mut out = Vec::new();
         self.collect_leaves(Rect::FULL, SplitDir::Right, &mut out);

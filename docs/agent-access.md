@@ -6,7 +6,7 @@ Operator is the built-in interface to Vorkspace. It gives active Bot turns scope
 
 The local runner authenticates each request for the calling session. Vorkspace checks the active turn, the action and the Bot’s current access before carrying it out. Planning and read-only turns can use read queries. Project actions use the Bot’s first assigned folder by default. Pass `project` with an assigned absolute path or a unique assigned folder name to choose another.
 
-Run the executable supplied in the Bot context with `app ACTION --json '{...}'`. Use `--input FILE` or `--input -` for larger objects. Run `app --help` for action fields. Responses include `ok` and `requestId` with a result or error. Keep the environment credentials private.
+Run the executable supplied in the Bot context with `app ACTION --json '{...}'`. Use `--input FILE` or `--input -` for larger objects. The Bot context lists every action with its fields, so a Bot does not need to look them up. `app --help` prints the same list. Responses include `ok` and `requestId` with a result or error. Keep the environment credentials private.
 
 | Task | Actions and constraints |
 | --- | --- |
@@ -14,7 +14,7 @@ Run the executable supplied in the Bot context with `app ACTION --json '{...}'`.
 | Message another Bot | `bots.list` lists independent Bots and their status. `bots.send` takes `to` and `message`. Use the Bot ID when names are ambiguous. |
 | Delegate work | `tasks.start` takes `title` and `instructions`, with optional `project`, `harness` and `model`. `tasks.list` and `tasks.read` report on the Bot’s own tasks. `tasks.send` continues one and `tasks.stop` ends one. |
 | Organize conversations | `folders.list` lists a project's saved folders. `folders.move` moves a conversation to an existing folder, creates a folder or takes the conversation out of its folder. |
-| Arrange the window | `workspace.list` supplies the IDs and resize coordinates for the project. `workspace.open` accepts `task`, `bot`, `botDocument`, `search` or `file`. A `task` takes the `id` from `tasks.start` or any conversation in the project. A file opened beside a Bot gets a pane of its own. Use `placement` and `targetPaneId` to open a split. The `workspace.focus`, `workspace.move`, `workspace.detach`, `workspace.reorder`, `workspace.resize` and `workspace.close` actions operate on the current layout. |
+| Arrange the window | `workspace.list` supplies the IDs and resize coordinates for the project. `workspace.open` accepts `task`, `bot`, `botDocument`, `search` or `file`. A `task` takes the `id` from `tasks.start` or any conversation in the project. A file opened beside a Bot gets a pane of its own. Use `placement` and `targetPaneId` to open a split. A pane that joins an even row or column shares it evenly. The `workspace.focus`, `workspace.move`, `workspace.detach`, `workspace.reorder`, `workspace.resize` and `workspace.close` actions operate on the current layout. |
 | Manage Bot materials | `soul.read` and `soul.update` manage standing instructions. An update requires the current hash. `memory.*` manages notes and topics. `artifacts.*` manages documents. `chat.card` offers choices or suggests a habit. |
 | Schedule recurring work | `habits.*` manages the Bot’s schedules or requests a run. A scheduled run can list its Bot’s habits. |
 

@@ -167,6 +167,12 @@ fn a_bot_arranges_its_tasks_and_files_beside_its_chat() {
         [chat, tasks[0], tasks[1], tasks[2]]
     );
     assert!(shown[1..].iter().all(|leaf| leaf.rect.x > 0.));
+    assert!(
+        shown[1..]
+            .iter()
+            .all(|leaf| (leaf.rect.h - 1. / 3.).abs() < 0.001),
+        "the column is shared evenly: {shown:?}"
+    );
     // A full column refuses a fourth and leaves the layout alone.
     assert!(show("d", beside(tasks[3], "down", tasks[2]), cx).is_err());
     assert_eq!(leaves(cx), shown);

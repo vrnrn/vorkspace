@@ -202,3 +202,23 @@ fn serialized_trees_round_trip_and_restore_prunes_leaves() {
     assert_eq!(pruned.leaf_ids(), [1, 3]);
     assert_eq!(tree.retain(&mut |id| id == 3).unwrap(), leaf(3));
 }
+
+#[test]
+fn a_pane_joining_an_even_column_shares_it_evenly() {
+    let mut tree = leaf(1);
+    for (id, target) in [(2, 1), (3, 2), (4, 1)] {
+        tree = tree.place_pane(id, target, Edge::Bottom);
+        tree.even_out(id);
+    }
+    assert!(
+        rects(&tree)
+            .iter()
+            .all(|rect| (rect[3] - 0.25).abs() < 0.001)
+    );
+    // Sizes the user chose stay as they are.
+    tree.place_sash(&[], 0, 0.4);
+    let mut uneven = tree.place_pane(5, 4, Edge::Bottom);
+    let before = uneven.clone();
+    uneven.even_out(5);
+    assert_eq!(uneven, before);
+}

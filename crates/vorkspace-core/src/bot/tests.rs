@@ -499,9 +499,11 @@ fn bot_prompt_explains_memory_file_reads_without_discovery() {
         .prompt_context()
         .unwrap();
     assert!(context.contains("'/Applications/Vork Space/vorkspace-desktop' app ACTION --json JSON"));
-    assert!(context.contains("soul.read {} returns SOUL.md in result.text"));
-    assert!(context.contains("memory.read {} returns MEMORY.md in result.text"));
+    assert!(context.contains("{text,hash} of SOUL.md"));
+    assert!(context.contains("{text,hash} of MEMORY.md"));
     assert!(context.contains("Topic notes: release-notes"));
     assert!(context.contains("memory/archive.md"));
     assert!(!context.contains("app help"));
+    // Every Bot pays for this text, so additions must stay short.
+    assert!(context.len() < 6_800, "{} bytes", context.len());
 }
