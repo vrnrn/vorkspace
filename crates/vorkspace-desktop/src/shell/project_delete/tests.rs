@@ -136,28 +136,6 @@ fn confirmed_empty_project_removal_survives_workspace_restore() {
         .unwrap();
 }
 #[test]
-fn archiving_selected_project_requires_another_open_project() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, _, _) = crate::shell::tests::window(cx);
-    window
-        .update(cx, |shell, window, cx| {
-            let current = shell.workspace.project.clone();
-            let other = "/work/another-project";
-            shell.workspace.projects.retain(|p| p == &current);
-            assert!(shell.workspace.is_project_available(other));
-            shell.archive_project(&current, window, cx);
-            assert_eq!(shell.workspace.project, current);
-            assert!(shell.workspace.is_project_available(&current));
-
-            shell.workspace.add_project(other);
-            shell.archive_project(&current, window, cx);
-            assert_eq!(shell.workspace.project, other);
-            assert!(!shell.workspace.is_project_available(&current));
-        })
-        .unwrap();
-}
-
-#[test]
 fn failed_project_delete_does_not_close_a_split() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = crate::shell::tests::window(cx);

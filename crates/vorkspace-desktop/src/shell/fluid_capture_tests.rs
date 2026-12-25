@@ -37,7 +37,6 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("settings-providers", None, (1390., 890.)),
     ("settings-chat", None, (1390., 890.)),
     ("settings-bots", None, (1390., 890.)),
-    ("settings-archive", None, (1390., 890.)),
     ("file", Some(0), (1390., 890.)),
     ("search", Some(0), (1390., 890.)),
     ("typed", Some(0), (1390., 890.)),
@@ -335,7 +334,6 @@ fn fluid_capture() {
                 "settings-chat" => Section::Chat,
 
                 "settings-bots" => Section::Bots,
-                "settings-archive" => Section::Archive,
                 _ => Section::Appearance,
             };
             window

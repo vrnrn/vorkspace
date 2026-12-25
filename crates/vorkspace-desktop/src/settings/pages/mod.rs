@@ -1,6 +1,5 @@
 //! One file per Settings page.
 mod appearance;
-mod archive;
 mod bots;
 mod chat;
 mod general;
@@ -19,7 +18,6 @@ impl SettingsView {
             Section::Chat => self.chat_page(cx),
             Section::Providers => self.providers_page(cx),
             Section::Bots => self.bots_page(cx),
-            Section::Archive => self.archive_page(cx),
         }
     }
 }

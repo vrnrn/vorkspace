@@ -73,7 +73,6 @@ impl Shell {
         }
         if !self.notification_state.responding.remove(&id)
             || chat.notification_was_cancelled()
-            || chat.summary.archived
             || self
                 .bots
                 .as_ref()
@@ -184,7 +183,7 @@ impl Shell {
             self.observations.push(cx.subscribe(
                 &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
-                    if !event.was_cancelled && !event.habit && !event.summary.archived {
+                    if !event.was_cancelled && !event.habit {
                         this.deliver_session_notice(
                             &event.summary,
                             "agentFinished",

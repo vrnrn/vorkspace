@@ -184,14 +184,6 @@ impl Store {
     pub fn write_rows(&mut self, session: i64, start: usize, rows: &[Row]) -> Result<(), String> {
         self.write_history_rows(self.write_transaction()?, session, start, rows, None, None)
     }
-    /// Archiving preserves the transcript, provider context and configuration.
-    pub fn set_archived(&self, id: i64, archived: bool) -> Result<(), String> {
-        self.update_session(
-            "UPDATE sessions SET archived=?2 WHERE id=?1",
-            params![id, archived],
-        )
-    }
-
     /// Deletes the conversation and its settings.
     pub fn delete(&mut self, id: i64) -> Result<(), String> {
         self.delete_checked(id)

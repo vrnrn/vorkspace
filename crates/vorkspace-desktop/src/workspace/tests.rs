@@ -1,26 +1,21 @@
 use super::*;
 
 #[test]
-fn archived_project_is_not_reopened_by_active_session() {
+fn projects_archived_by_older_versions_are_listed_again() {
     let saved = serde_json::json!({
-        "projects": ["/work/old", "/work/other"], "project": "/work/old", "active": 42,
-        "tabs": [42], "project_archive": {"/work/old": true}
+        "projects": ["/work/other"], "project": "/work/other", "active": 42, "tabs": [42],
+        "project_archive": {"/work/old": true, "/work/kept": false, "/work/gone": true},
+        "deleted_projects": ["/work/gone"]
     })
     .to_string();
-    let mut state = Workspace::restore(Some(&saved), &[(42, "/work/old".into())], "/work/old");
-    assert_eq!(state.project, "/work/other");
-    assert!(!state.projects.contains(&"/work/old".into()));
+    let sessions = [(42, "/work/old".into())];
+    let state = Workspace::restore(Some(&saved), &sessions, "/work/other");
+    assert_eq!(state.projects, ["/work/other", "/work/old"]);
     assert!(state.tabs.contains(&42));
-    state.add_project("/work/old/");
     let saved = serde_json::to_string(&state).unwrap();
-    let state = Workspace::restore(Some(&saved), &[(42, "/work/old".into())], "/work/other");
-    assert!(state.is_project_available("/work/old"));
-    assert!(
-        state
-            .projects
-            .iter()
-            .any(|p| vorkspace_core::files::path_key(p) == "/work/old")
-    );
+    assert!(!saved.contains("project_archive"));
+    let state = Workspace::restore(Some(&saved), &sessions, "/work/other");
+    assert_eq!(state.projects, ["/work/other", "/work/old"]);
 }
 
 #[test]

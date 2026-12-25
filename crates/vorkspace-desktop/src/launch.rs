@@ -352,12 +352,9 @@ fn launch_cwd(
                     .filter(|project| !project.is_empty())
                     .map(str::to_owned)
             });
-        if let Some(project) = saved_project.or_else(|| {
-            sessions
-                .iter()
-                .find(|session| !session.archived)
-                .map(|session| session.cwd.clone())
-        }) {
+        if let Some(project) =
+            saved_project.or_else(|| sessions.first().map(|session| session.cwd.clone()))
+        {
             return project;
         }
     }

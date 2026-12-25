@@ -39,7 +39,6 @@ impl Shell {
                             done: self.unseen_finished.contains(&id),
                         },
                         start,
-                        self.workspace.preferences.show_archived,
                     )
                     && (self.sidebar.query.is_empty()
                         || s.display_title()

@@ -289,7 +289,7 @@ fn closing_a_chat_from_settings_stays_there_when_a_page_is_next() {
             let search = s.workspace.active.unwrap();
             s.close(a, w, cx);
             s.open(b, w, cx);
-            s.open_settings(crate::settings::Section::Archive, w, cx);
+            s.open_settings(crate::settings::Section::General, w, cx);
             s.close_pane(b, w, cx);
             assert_eq!(s.workspace.active, Some(search));
             let settings = s.pages.settings.as_ref().expect("Settings stays open");

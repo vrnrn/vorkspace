@@ -199,9 +199,6 @@ impl Shell {
         let all_pinned = ids
             .iter()
             .all(|id| self.session_metadata(*id, cx).summary.pinned);
-        let all_archived = ids
-            .iter()
-            .all(|id| self.session_metadata(*id, cx).summary.archived);
         let mut items = Vec::new();
         items.push(
             MenuAction::new("pin", if all_pinned { "Unpin" } else { "Pin" })
@@ -227,12 +224,6 @@ impl Shell {
         items.extend(self.session_folder_menu(&ids, &summary.cwd, cx));
         items.extend([
             MenuItem::Separator,
-            MenuAction::new(
-                "archive",
-                if all_archived { "Unarchive" } else { "Archive" },
-            )
-            .icon("archive")
-            .into(),
             MenuAction::new("delete", "Delete")
                 .icon("trash")
                 .shortcut("⌫")
@@ -290,16 +281,6 @@ impl Shell {
             ),
             "folder-unfile" if self.one_folder_project(&ids, &summary.cwd, cx) => {
                 self.move_session_folder(summary.cwd, ids, FolderDestination::Unfiled, cx);
-            }
-            "archive" => {
-                let archived = !ids
-                    .iter()
-                    .all(|id| self.session_metadata(*id, cx).summary.archived);
-                for id in ids {
-                    if self.session_metadata(id, cx).summary.archived != archived {
-                        self.toggle_archive(id, cx);
-                    }
-                }
             }
             "delete" => self.request_delete_sessions(ids, window, cx),
             _ => {

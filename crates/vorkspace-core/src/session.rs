@@ -9,7 +9,6 @@ pub struct Session {
     pub has_messages: bool,
     /// Unix milliseconds.
     pub updated_at: u64,
-    pub archived: bool,
     pub pinned: bool,
 }
 

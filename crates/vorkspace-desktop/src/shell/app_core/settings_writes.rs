@@ -11,15 +11,8 @@ impl SettingsWrites {
         self.pending.lock().unwrap().is_some()
     }
 
-    fn commit(&self, store: &Database, layout: &str) -> Result<(), String> {
-        let store = locked(store)?;
-        store.save_ui_state(layout)?;
-        *self.pending.lock().unwrap() = None;
-        Ok(())
-    }
-
     pub(super) fn flush(&self, store: &Database) -> Result<(), String> {
-        // Read the pending value under the same store lock as durable commits.
+        // Read the pending value under the store lock, as project removal clears it.
         // Never clear a newer layout staged while the disk write was in flight.
         let store = locked(store)?;
         let Some(layout) = self.pending.lock().unwrap().clone() else {
@@ -54,38 +47,23 @@ impl Shell {
 
     pub(in crate::shell) fn save_window_state(
         &mut self,
-        next: Option<Workspace>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let durable = next.is_some();
-        // The completion path publishes the latest navigation in either outcome.
+        // Project removal publishes the latest navigation when it completes.
         if self.deleting_project.is_some() {
-            return if durable {
-                Err("Wait for project removal to finish.".into())
-            } else {
-                Ok(())
-            };
+            return Ok(());
         }
-        let workspace = next.as_ref().unwrap_or(&self.workspace);
-        let layout = serde_json::to_string(workspace).map_err(|error| error.to_string())?;
+        let layout = serde_json::to_string(&self.workspace).map_err(|error| error.to_string())?;
         self.app_core.update(cx, |core, cx| {
-            if durable {
-                core.writes.commit(&core.store, &layout)?;
-            } else if core.last_layout.as_deref() == Some(&layout) {
-                return Ok::<_, String>(());
+            if core.last_layout.as_deref() == Some(&layout) {
+                return;
             }
             let layout = Arc::new(layout);
-            if !durable {
-                *core.writes.pending.lock().unwrap() = Some(layout.clone());
-                core.flush_settings(cx);
-            }
+            *core.writes.pending.lock().unwrap() = Some(layout.clone());
+            core.flush_settings(cx);
             core.last_layout = Some(layout);
-            core.publish_preferences(&workspace.preferences, false, cx);
-            Ok(())
-        })?;
-        if let Some(next) = next {
-            self.workspace = next;
-        }
+            core.publish_preferences(&self.workspace.preferences, false, cx);
+        });
         Ok(())
     }
 
@@ -133,27 +111,5 @@ impl AppCore {
                 }
             });
         }));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_durable_archive_supersedes_the_queued_layout() {
-        let database = Arc::new(Mutex::new(
-            vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap(),
-        ));
-        let writes = SettingsWrites::default();
-        *writes.pending.lock().unwrap() = Some(Arc::new(r#"{"project":"/old"}"#.into()));
-        let current = r#"{"project":"/new"}"#;
-        writes.commit(&database, current).unwrap();
-        writes.flush(&database).unwrap();
-        assert_eq!(
-            locked(&database).unwrap().ui_state().unwrap().as_deref(),
-            Some(current)
-        );
-        assert!(!writes.has_pending());
     }
 }

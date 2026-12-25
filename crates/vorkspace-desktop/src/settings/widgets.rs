@@ -58,19 +58,6 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-/// An empty list in a settings section: the shared empty-state mark, a
-/// title and what to do next, in a bordered card where the list would be.
-pub(super) fn empty_card(
-    glyph: &'static str,
-    title: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-) -> Div {
-    empty_inline(glyph, title, detail)
-        .rounded(px(vorkspace_ui::radius::SURFACE))
-        .border_1()
-        .border_color(content(0.1))
-}
-
 /// The empty state for a list that already sits inside a group's card.
 pub(super) fn empty_inline(
     glyph: &'static str,

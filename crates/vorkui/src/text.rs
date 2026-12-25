@@ -841,6 +841,18 @@ impl MeasuredText {
         }
         text
     }
+    /// Bounds are snapped to device pixels, which can leave them slightly narrower
+    /// than the width this text was measured for. Keep the measured width then, so a
+    /// label that fits never wraps at a fractional interface scale.
+    fn settle(&self, snapped: Pixels, device_pixel: Pixels) {
+        let measured = self.last.borrow().and_then(|(limit, size)| {
+            limit
+                .into_iter()
+                .chain([size.width])
+                .find(|width| (*width - snapped).abs() <= device_pixel)
+        });
+        self.fit(Some(measured.unwrap_or(snapped)));
+    }
     fn fit(&self, limit: Option<Pixels>) -> Size<Pixels> {
         let limit = if self.style.nowrap && self.style.truncate == Truncate::None {
             None
@@ -906,9 +918,9 @@ impl Element for StyledText {
         let id = w.measure_content(style, move |width| spec.fit(width));
         (id, ())
     }
-    fn prepaint(&mut self, b: Bounds<Pixels>, _: &mut (), _: &mut Window, _: &mut App) {
+    fn prepaint(&mut self, b: Bounds<Pixels>, _: &mut (), w: &mut Window, _: &mut App) {
         if let Some(spec) = &self.resolved {
-            spec.fit(Some(b.size.width));
+            spec.settle(b.size.width, px(1. / w.scale_factor()));
         }
         self.layout.place(b);
     }

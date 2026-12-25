@@ -52,6 +52,7 @@ pub(super) fn encode<T: serde::Serialize>(value: &T) -> Result<String, String> {
     HISTORY_ENCODE_BYTES.with(|count| count.set(count.get() + encoded.len()));
     Ok(encoded)
 }
+/// `sessions.archived` is left alone: older versions wrote it and still read it.
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id: row.get(0)?,
@@ -61,8 +62,7 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         provider_id: row.get(4)?,
         updated_at: row.get::<_, i64>(5)?.max(0) as u64,
         has_messages: row.get(6)?,
-        archived: row.get(7)?,
-        pinned: row.get(8)?,
+        pinned: row.get(7)?,
     })
 }
 
@@ -177,17 +177,23 @@ impl Store {
 
     pub(super) fn read_sessions(&self) -> Result<Vec<Session>, String> {
         let mut query = sql(self.conn.prepare(
-            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_messages,archived,pinned
-             FROM sessions"
+            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_messages,pinned
+             FROM sessions",
         ))?;
         let rows = sql(query.query_map([], read_session))?;
         sql(rows.collect())
     }
 
     pub fn session(&self, id: i64) -> Result<Option<Session>, String> {
-        sql(self.conn.query_row(
-            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_messages,archived,pinned
-             FROM sessions WHERE id=?1", [id], read_session).optional())
+        sql(self
+            .conn
+            .query_row(
+                "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_messages,pinned
+             FROM sessions WHERE id=?1",
+                [id],
+                read_session,
+            )
+            .optional())
     }
     pub fn create(&self, provider: &str, cwd: &str) -> Result<Session, String> {
         self.create_configured(provider, cwd, None, &Settings::default())
@@ -223,7 +229,6 @@ impl Store {
             provider_id: None,
             has_messages: false,
             updated_at: now as u64,
-            archived: false,
             pinned: false,
         })
     }

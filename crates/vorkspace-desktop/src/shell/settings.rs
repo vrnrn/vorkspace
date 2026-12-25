@@ -1,28 +1,11 @@
 //! The settings surface replaces the rail body and the workspace, preserving
 //! open conversations. Its breadcrumb/actions occupy the inset title bar.
 use super::*;
-use crate::settings::{ArchivedSession, Section, SettingsContext, SettingsEvent, SettingsView};
+use crate::settings::{Section, SettingsContext, SettingsEvent, SettingsView};
 use vorkspace_ui::preferences::Preferences;
 
 impl Shell {
-    fn settings_context(&self, section: Section, cx: &App) -> SettingsContext {
-        let mut archived = Vec::new();
-        if section == Section::Archive {
-            archived = self
-                .directory
-                .ordered()
-                .iter()
-                .filter_map(|&id| self.session_summary(id, cx))
-                .filter(|s| s.archived && s.cwd == self.workspace.project)
-                .map(|s| ArchivedSession {
-                    id: s.id,
-                    title: s.title.clone(),
-                    provider: s.provider.clone(),
-                    updated_at: s.updated_at,
-                })
-                .collect();
-            archived.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-        }
+    fn settings_context(&self, cx: &App) -> SettingsContext {
         SettingsContext {
             bots: self
                 .bots
@@ -43,20 +26,6 @@ impl Shell {
                 .unwrap_or_default(),
             cwd: self.workspace.project.clone(),
             project_label: self.project_label(&self.workspace.project),
-            archived,
-            archived_projects: if section == Section::Archive {
-                let mut paths: Vec<_> = self
-                    .workspace
-                    .project_archive
-                    .iter()
-                    .filter(|(_, archived)| **archived)
-                    .map(|(path, _)| path.clone())
-                    .collect();
-                paths.sort();
-                paths
-            } else {
-                Vec::new()
-            },
             projects: self
                 .workspace
                 .projects
@@ -78,7 +47,7 @@ impl Shell {
             return;
         }
         self.navigation_revision += 1;
-        let context = self.settings_context(section, cx);
+        let context = self.settings_context(cx);
         let prefs = self.workspace.preferences.clone();
         let view = cx.new_entity(|cx| SettingsView::new(section, prefs, context, cx));
         self.pages.settings_events = Some(cx.subscribe_in(
@@ -105,24 +74,6 @@ impl Shell {
                         prefs.apply_edits(before, after)
                     });
                 }
-                SettingsEvent::OpenSession(id) => {
-                    this.close_settings(window, cx);
-                    this.open(*id, window, cx);
-                }
-                SettingsEvent::Archive(id, archived) => {
-                    if this.has_session(*id, cx)
-                        && this.session_metadata(*id, cx).summary.archived != *archived
-                    {
-                        this.toggle_archive(*id, cx);
-                    }
-                }
-                SettingsEvent::RestoreProject(path) => {
-                    let mut next = this.workspace.clone();
-                    next.restore_project(path);
-                    this.commit_project_archive(next, cx);
-                    this.sync_settings(cx);
-                }
-                SettingsEvent::Delete(id) => this.request_delete_sessions(vec![*id], window, cx),
                 SettingsEvent::ChooseBackground => this.choose_chat_background(cx),
                 SettingsEvent::ResetBot(id) => {
                     if let Some(m) = this.bots.clone() {
@@ -157,7 +108,7 @@ impl Shell {
     }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.pages.settings.clone() {
-            let context = self.settings_context(view.read(cx).section(), cx);
+            let context = self.settings_context(cx);
             view.update(cx, |v, cx| {
                 v.set_context(context, cx);
                 v.set_preferences(&self.workspace.preferences, cx);
@@ -167,7 +118,7 @@ impl Shell {
 
     pub(super) fn sync_settings_context(&self, cx: &mut Context<Self>) {
         if let Some(view) = self.pages.settings.clone() {
-            let context = self.settings_context(view.read(cx).section(), cx);
+            let context = self.settings_context(cx);
             view.update(cx, |v, cx| v.set_context(context, cx));
         }
     }
@@ -180,7 +131,7 @@ impl Shell {
         }
     }
     /// The user asked to go somewhere else. Opening a pane is not enough reason:
-    /// archiving a chat from Settings, or an agent, can open the next one.
+    /// an agent closing one can open the next.
     pub(super) fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.settings.is_some() {
             self.close_settings(window, cx);

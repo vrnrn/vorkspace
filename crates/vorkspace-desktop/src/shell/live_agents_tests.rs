@@ -155,7 +155,7 @@ fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
 }
 
 #[test]
-fn fast_completion_archive_and_cancellation_follow_semantic_notifications() {
+fn fast_completion_and_cancellation_follow_semantic_notifications() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = fixture(cx);
     window
@@ -179,12 +179,7 @@ fn fast_completion_archive_and_cancellation_follow_semantic_notifications() {
     cx.run_until_parked();
     assert!(snapshot(window, cx).contains(&(a, Status::Done)));
     window
-        .update(cx, |shell, _, cx| {
-            shell.sessions[&a].update(cx, |view, cx| {
-                view.summary.archived = true;
-                cx.emit(SessionChanged::Loaded);
-            });
-        })
+        .update(cx, |shell, w, cx| shell.open(a, w, cx))
         .unwrap();
     cx.run_until_parked();
     assert!(snapshot(window, cx).is_empty());

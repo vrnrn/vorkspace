@@ -91,57 +91,6 @@ impl Shell {
             .ok_or_else(|| "Open another project before removing this one.".into())
     }
 
-    /// Selects another project if `path` is selected, so the project being
-    /// removed can be the one on screen.
-    fn leave_project(
-        &mut self,
-        path: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if vorkspace_core::files::path_key(&self.workspace.project)
-            == vorkspace_core::files::path_key(path)
-        {
-            let other = self.other_project(path)?;
-            let destination = vorkspace_core::files::path_key(&other);
-            self.select_project(other, window, cx);
-            if vorkspace_core::files::path_key(&self.workspace.project) != destination {
-                return Err("Could not switch to another project. Try again.".into());
-            }
-        }
-        Ok(())
-    }
-
-    /// Archiving hides a project; its idle tabs stay, hidden with it, and
-    /// return when it is restored. A project with running work cannot be archived.
-    pub(super) fn archive_project(
-        &mut self,
-        path: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = vorkspace_core::files::path_key(path);
-        let busy = self.directory.summaries().any(|summary| {
-            within(&summary.cwd, path) && self.session_metadata(summary.id, cx).busy
-        });
-        if busy {
-            self.error =
-                Some("Stop this project's running conversations before archiving it.".into());
-            cx.notify();
-            return;
-        }
-        if let Err(error) = self.leave_project(path, window, cx) {
-            self.error = Some(error);
-            cx.notify();
-            return;
-        }
-        let mut next = self.workspace.clone();
-        next.projects
-            .retain(|p| vorkspace_core::files::path_key(p) != key);
-        next.project_archive.insert(key, true);
-        self.commit_project_archive(next, cx);
-    }
-
     pub(super) fn confirm_delete_project(
         &mut self,
         path: String,

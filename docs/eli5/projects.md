@@ -22,7 +22,7 @@ Pin a conversation to keep it handy. To group conversations, use the folder acti
 
 You can now ask the same Bot to change an API in one project and update its client in the other. You keep one conversation. If both folders have the same name, give the full path.
 
-Removing a folder from one Bot leaves it on your Mac and available to other Bots. Removing the primary makes the next folder primary. Archiving a project hides it from the list. To take it off a Bot’s list too, remove it in Bot settings.
+Removing a folder from one Bot leaves it on your Mac and available to other Bots. Removing the primary makes the next folder primary.
 
 **⌘W** closes a tab. A Bot keeps its draft and running work. **⇧⌘W** hides the window. Click the Dock icon to bring it back. **⌘Q** quits the app. Accepted turns can keep running, and Vorkspace reconnects to them when you reopen it.
 

@@ -74,13 +74,7 @@ fn saved_search_rejoins_messages_is_literal_and_survives_reopening() {
     );
     assert!(hits[0].title.contains("café and 100%_literal"));
     assert!(store
-        .search_sessions("100Xliteral", cancel.clone())
-        .unwrap()
-        .0
-        .is_empty());
-    store.set_archived(session.id, true).unwrap();
-    assert!(store
-        .search_sessions("100%_literal", cancel)
+        .search_sessions("100Xliteral", cancel)
         .unwrap()
         .0
         .is_empty());
@@ -236,9 +230,6 @@ fn an_empty_query_offers_recent_conversations_files_and_projects() {
     let mut blank = older.clone();
     blank.id += 2;
     blank.has_messages = false;
-    let mut archived = older.clone();
-    archived.id += 3;
-    archived.archived = true;
     let file = |name: &str| ProjectFile {
         name: name.into(),
         path: format!("/project/{name}"),
@@ -252,7 +243,7 @@ fn an_empty_query_offers_recent_conversations_files_and_projects() {
         "/project/a.rs".into(),
     ];
     let hits = recents(
-        &[older, newer, blank, archived],
+        &[older, newer, blank],
         &files,
         &recent,
         &["/project".into()],

@@ -19,7 +19,9 @@ pub(crate) struct Workspace {
     pub scope_focus: HashMap<String, TabId>,
     pub active: Option<i64>,
     pub projects: Vec<String>,
-    pub project_archive: HashMap<String, bool>,
+    /// Projects hidden by versions that could archive them. Restoring lists them again.
+    #[serde(rename = "project_archive", skip_serializing)]
+    formerly_archived: HashMap<String, bool>,
     /// Explicit native removals suppress stale project lists.
     pub deleted_projects: HashSet<String>,
     pub project: String,
@@ -52,7 +54,7 @@ impl Default for Workspace {
             scope_focus: HashMap::new(),
             active: None,
             projects: Vec::new(),
-            project_archive: HashMap::new(),
+            formerly_archived: HashMap::new(),
             deleted_projects: HashSet::new(),
             project: String::new(),
             project_focus: HashMap::new(),
@@ -104,26 +106,15 @@ impl Workspace {
             .transpose()
             .map_err(|error| format!("Cannot open the workspace settings: {error}"))?
             .unwrap_or_default();
-        state.projects.retain(|p| {
-            state
-                .project_archive
-                .get(&vorkspace_core::files::path_key(p))
-                != Some(&true)
-        });
-        if state
-            .project_archive
-            .get(&vorkspace_core::files::path_key(&state.project))
-            == Some(&true)
-        {
-            state.project = state.projects.first().cloned().unwrap_or_default();
-            state.active = None;
+        let mut formerly_archived: Vec<_> = std::mem::take(&mut state.formerly_archived)
+            .into_iter()
+            .filter_map(|(path, archived)| archived.then_some(path))
+            .collect();
+        formerly_archived.sort();
+        for path in formerly_archived {
+            state.add_project(&path);
         }
-        if state.project.is_empty()
-            && state
-                .project_archive
-                .get(&vorkspace_core::files::path_key(cwd))
-                != Some(&true)
-        {
+        if state.project.is_empty() {
             state.project = cwd.into();
         }
         let mut first_in_project = None;
@@ -328,9 +319,7 @@ impl Workspace {
     }
     pub(crate) fn is_project_available(&self, path: &str) -> bool {
         let key = vorkspace_core::files::path_key(path);
-        !path.is_empty()
-            && !self.deleted_projects.contains(&key)
-            && self.project_archive.get(&key) != Some(&true)
+        !path.is_empty() && !self.deleted_projects.contains(&key)
     }
 
     pub(crate) fn has_project(&self, path: &str) -> bool {
@@ -345,7 +334,6 @@ impl Workspace {
         if path.is_empty() || self.deleted_projects.contains(&key) {
             return;
         }
-        self.project_archive.remove(&key);
         if !self.has_project(path) {
             self.projects.push(path.into());
         }

@@ -12,7 +12,6 @@ struct RailSession {
     busy: bool,
     needs_input: bool,
     pinned: bool,
-    archived: bool,
     updated_at: u64,
 }
 
@@ -268,7 +267,6 @@ impl Shell {
             busy: meta.responding(),
             needs_input: meta.needs_approval(),
             pinned: meta.summary.pinned,
-            archived: meta.summary.archived,
             updated_at: meta.summary.updated_at,
         };
         if let Some(row) = self.rename_row(id, cx) {
@@ -343,7 +341,6 @@ impl Shell {
             }
             div()
                 .text_color(content(0.45))
-                .when(s.archived, |d| d.child("Archived · "))
                 .child(vorkspace_core::time::relative(s.updated_at, now))
                 .into_any_element()
         };
@@ -353,8 +350,6 @@ impl Shell {
             "Working"
         } else if unread {
             "Unread reply"
-        } else if s.archived {
-            "Archived"
         } else {
             "Idle"
         };

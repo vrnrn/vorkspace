@@ -264,16 +264,20 @@ fn writes_are_visible_in_session_tables_and_preserve_rich_history() {
     assert_eq!(&blocks[..5], original.as_array().unwrap());
     store.title(id, "Renamed").unwrap();
     store.set_pinned(&[id], true).unwrap();
-    store.set_archived(id, true).unwrap();
     let mut settings = store.agent_preferences(id).unwrap().unwrap();
     assert_eq!(settings.model.as_deref(), Some("model-one"));
     settings.effort = Some("low".into());
     store.save_agent_preferences(id, &settings).unwrap();
-    let (title,pinned,archived,controls,provider,model):(String,bool,bool,String,String,String)=store.conn.query_row(
-        "SELECT title,pinned,archived,preferences,provider_session_id,model FROM sessions WHERE id=?1",[id],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
+    let (title, pinned, controls, provider, model): (String, bool, String, String, String) = store
+        .conn
+        .query_row(
+            "SELECT title,pinned,preferences,provider_session_id,model FROM sessions WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
     assert_eq!(title, "Renamed");
-    assert!(pinned && archived);
+    assert!(pinned);
     assert_eq!(provider, "provider-thread");
     assert_eq!(model, "model-one");
     let controls: Value = parse(&controls).unwrap();

@@ -12,7 +12,7 @@ Closing a tab selects its right neighbor, then its left. Close Others and Close 
 
 The panel on the right follows the active pane. For a Bot, or a task that Bot started, it lists the Bot’s tasks and, on a second tab, its documents. For anything else it lists the tasks you started without a Bot, across all saved projects. Working and blocked tasks come first, then the latest. A working task shows its current to-do step or tool. A Bot’s finished task shows the first line of its result.
 
-**Tasks** in the rail opens a blank task beside your own list, reusing an empty one in the current project. Search, filters, multiple selection, renaming, pinning, archiving, deleting and dragging to a split all work from the panel. The button at the top right, or ⌥⌘B, shows or hides it. It docks while the chat keeps enough room. Splits take that room first. When the panel cannot dock, the button opens it over the chat.
+**Tasks** in the rail opens a blank task beside your own list, reusing an empty one in the current project. Search, filters, multiple selection, renaming, pinning, deleting and dragging to a split all work from the panel. The button at the top right, or ⌥⌘B, shows or hides it. It docks while the chat keeps enough room. Splits take that room first. When the panel cannot dock, the button opens it over the chat.
 
 ## Work in a chat
 
@@ -34,6 +34,6 @@ Assignments guide the app’s project commands and provider context. Provider pe
 
 ## Storage and lifecycle
 
-The app saves one layout that includes tab order, splits, active selection, the project list and preferences. Bot assignments live in the roster. Archive hides a project while retaining its conversations and Bot assignments. Remove the folder from Bot settings to withdraw an assignment. Project deletion removes confirmed conversations and their folder memberships from the app. It checks Bot assignments and conversation ownership again when it commits. The project folder and its files stay on disk.
+The app saves one layout that includes tab order, splits, active selection, the project list and preferences. Bot assignments live in the roster. Remove the folder from Bot settings to withdraw an assignment. Project deletion removes confirmed conversations and their folder memberships from the app. It checks Bot assignments and conversation ownership again when it commits. The project folder and its files stay on disk.
 
 [Plain English guide](eli5/projects.md) · [Agent commands](agent-access.md)

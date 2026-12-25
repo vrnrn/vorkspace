@@ -232,10 +232,10 @@ impl Render for LiveAgents {
 
 impl Shell {
     /// Why a session belongs in the sidebar's activity: running, waiting on an
-    /// approval, or finished unseen. Archived and deleting sessions never do.
+    /// approval, or finished unseen. Deleting sessions never do.
     pub(super) fn sidebar_status(&self, id: i64, cx: &App) -> Option<Status> {
         let metadata = self.session_metadata(id, cx);
-        if metadata.summary.archived || self.deleting.contains(&id) {
+        if self.deleting.contains(&id) {
             return None;
         }
         if metadata.needs_approval() {

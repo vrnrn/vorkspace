@@ -72,22 +72,14 @@ pub struct Filters {
     pub hidden_projects: Vec<String>,
 }
 impl Filters {
-    pub fn active(&self, show_archived: bool) -> bool {
-        show_archived
-            || !self.hidden_providers.is_empty()
+    pub fn active(&self) -> bool {
+        !self.hidden_providers.is_empty()
             || !self.hidden_projects.is_empty()
             || self.time != TimeFilter::All
             || self.status.active()
     }
-    pub fn matches(
-        &self,
-        session: &Session,
-        state: Status,
-        start: u64,
-        show_archived: bool,
-    ) -> bool {
-        (!session.archived || show_archived)
-            && !self.hidden_providers.contains(&session.provider)
+    pub fn matches(&self, session: &Session, state: Status, start: u64) -> bool {
+        !self.hidden_providers.contains(&session.provider)
             && !self
                 .hidden_projects
                 .contains(&crate::files::path_key(&session.cwd))
@@ -120,11 +112,11 @@ mod tests {
     #[test]
     fn project_filters_narrow_and_count_as_active() {
         let mut filters = Filters::default();
-        assert!(!filters.active(false));
+        assert!(!filters.active());
         filters.toggle_project("/work/a");
-        assert!(filters.active(false));
+        assert!(filters.active());
         filters.toggle_project("/work/a");
-        assert!(!filters.active(false));
+        assert!(!filters.active());
     }
 
     #[test]
@@ -156,7 +148,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut session = Session {
+        let session = Session {
             id: 1,
             title: "Test".into(),
             provider: "codex".into(),
@@ -164,23 +156,21 @@ mod tests {
             provider_id: None,
             has_messages: true,
             updated_at: 100,
-            archived: false,
             pinned: false,
         };
         let working = Status {
             working: true,
             ..Default::default()
         };
-        assert!(filters.matches(&session, working, 100, false));
-        assert!(!filters.matches(&session, working, 101, false));
+        assert!(filters.matches(&session, working, 100));
+        assert!(!filters.matches(&session, working, 101));
         assert!(filters.matches(
             &session,
             Status {
                 done: true,
                 ..Default::default()
             },
-            100,
-            false
+            100
         ));
         assert!(!filters.matches(
             &session,
@@ -188,15 +178,11 @@ mod tests {
                 needs_approval: true,
                 ..Default::default()
             },
-            100,
-            false
+            100
         ));
         filters.toggle_provider("codex");
-        assert!(!filters.matches(&session, working, 100, true));
+        assert!(!filters.matches(&session, working, 100));
         filters.toggle_provider("codex");
-        session.archived = true;
-        assert!(!filters.matches(&session, working, 100, false));
-        assert!(filters.matches(&session, working, 100, true));
         let restored: Filters =
             serde_json::from_str(&serde_json::to_string(&filters).unwrap()).unwrap();
         assert_eq!(restored, filters);

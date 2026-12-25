@@ -118,7 +118,6 @@ impl Shell {
         let blank = self.directory.ordered().iter().copied().find(|id| {
             let session = self.session_metadata(*id, cx);
             session.summary.cwd == self.workspace.project
-                && !session.summary.archived
                 && !session.summary.has_messages
                 && !session.busy
                 && self.workspace.tab_of(*id).is_some()

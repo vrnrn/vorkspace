@@ -34,11 +34,6 @@ fn project_sidebar_lists_current_sessions_without_materializing_them() {
         expected.insert(summary.id);
         summaries.push(summary);
     }
-    let archived = store.create("codex", "/work/project").unwrap();
-    let mut archived = archived;
-    archived.has_messages = true;
-    archived.archived = true;
-    summaries.push(archived);
     let mut other = store
         .create("codex", "/work/unlisted-other-project")
         .unwrap();

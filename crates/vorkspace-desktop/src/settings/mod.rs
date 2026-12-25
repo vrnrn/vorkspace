@@ -26,15 +26,6 @@ use vorkui::{
     px,
 };
 
-/// A session the Archive page lists.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ArchivedSession {
-    pub id: i64,
-    pub title: String,
-    pub provider: String,
-    pub updated_at: u64,
-}
-
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SettingsContext {
@@ -42,8 +33,6 @@ pub(crate) struct SettingsContext {
     /// The selected project, or empty outside one.
     pub cwd: String,
     pub project_label: String,
-    pub archived: Vec<ArchivedSession>,
-    pub archived_projects: Vec<String>,
     pub projects: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -63,10 +52,6 @@ pub(crate) enum SettingsEvent {
         after: Box<Preferences>,
     },
     Section(Section),
-    OpenSession(i64),
-    Archive(i64, bool),
-    RestoreProject(String),
-    Delete(i64),
     ChooseBackground,
     ResetBot(String),
 }
@@ -411,10 +396,6 @@ impl SettingsView {
     fn search_results(&self) -> Vec<model::SearchResult> {
         model::search(&self.search_query)
     }
-    pub(crate) fn section(&self) -> Section {
-        self.section
-    }
-
     pub(crate) fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
             let was_providers = self.section == Section::Providers;

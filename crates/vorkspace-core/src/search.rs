@@ -229,19 +229,16 @@ pub fn recents(
     projects: &[String],
     scope: Scope,
 ) -> Vec<Hit> {
-    let conversations = rows
-        .iter()
-        .filter(|s| s.has_messages && !s.archived)
-        .map(|s| Hit {
-            id: format!("conversation:{}", s.id),
-            target: Target::Conversation(s.id),
-            title: crate::session::display_title(&s.title, &s.provider).into(),
-            meta: project_name(&s.cwd),
-            provider: s.provider.clone(),
-            highlights: vec![],
-            score: 0,
-            updated_at: s.updated_at,
-        });
+    let conversations = rows.iter().filter(|s| s.has_messages).map(|s| Hit {
+        id: format!("conversation:{}", s.id),
+        target: Target::Conversation(s.id),
+        title: crate::session::display_title(&s.title, &s.provider).into(),
+        meta: project_name(&s.cwd),
+        provider: s.provider.clone(),
+        highlights: vec![],
+        score: 0,
+        updated_at: s.updated_at,
+    });
     let opened = recent.iter().enumerate().filter_map(|(ix, path)| {
         let file = files.iter().find(|f| &f.path == path)?;
         Some(Hit {

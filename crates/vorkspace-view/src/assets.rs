@@ -35,7 +35,6 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "annotation-save-icon" => {
             glyph!("<path d='M5 3h12l3 3v15H4V3h1Z'/><path d='M8 3v6h8V3M8 21v-8h8v8'/>")
         }
-        "archive" => include_bytes!("../assets/hugeicons/archive.svg"),
         "arrow-down" => glyph!("<path d='M12 5v14m-6-6 6 6 6-6'/>"),
         "arrow-left" => include_bytes!("../assets/hugeicons/arrow-left.svg"),
         "bot" => include_bytes!("../assets/hugeicons/bot.svg"),

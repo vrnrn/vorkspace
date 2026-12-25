@@ -19,19 +19,12 @@ impl Shell {
     }
 
     pub(super) fn session_filters_active(&self) -> bool {
-        self.effective_session_filters()
-            .active(self.workspace.preferences.show_archived)
+        self.effective_session_filters().active()
     }
 
     pub(super) fn filter_menu_items(&self, cx: &App) -> Vec<MenuItem> {
         let filters = self.effective_session_filters();
-        let mut items = vec![
-            MenuAction::new("archived", "Archived")
-                .checked(self.workspace.preferences.show_archived)
-                .keep_open()
-                .into(),
-            MenuItem::Header("Status".into()),
-        ];
+        let mut items = vec![MenuItem::Header("Status".into())];
         for (id, label, checked) in [
             ("working", "Working", filters.status.working),
             ("approval", "Needs approval", filters.status.needs_approval),
@@ -104,16 +97,10 @@ impl Shell {
     pub(super) fn change_session_filter(&mut self, action: &str, cx: &mut Context<Self>) {
         let filters = &mut self.workspace.session_filters;
         match action {
-            "archived" => {
-                self.workspace.preferences.show_archived = !self.workspace.preferences.show_archived
-            }
             "working" => filters.status.working = !filters.status.working,
             "approval" => filters.status.needs_approval = !filters.status.needs_approval,
             "done" => filters.status.done = !filters.status.done,
-            "clear" => {
-                *filters = Default::default();
-                self.workspace.preferences.show_archived = false;
-            }
+            "clear" => *filters = Default::default(),
             _ => {
                 if let Some(provider) = action.strip_prefix("provider:") {
                     filters.toggle_provider(provider);

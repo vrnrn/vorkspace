@@ -341,7 +341,6 @@ pub(crate) struct Shell {
     notification_state: notifications::State,
     unseen_finished: HashSet<i64>,
     sidebar: SidebarState,
-    archiving: HashSet<i64>,
     deleting: HashSet<i64>,
     session_removal_epoch: u64,
     /// Canonical views for open Bot conversations.
@@ -511,7 +510,6 @@ impl Shell {
             notification_state,
             unseen_finished: HashSet::new(),
             sidebar: Self::initial_sidebar(&workspace, sidebar_metadata, live_agents),
-            archiving: HashSet::new(),
             deleting: HashSet::new(),
             session_removal_epoch: 0,
             bot_conversations: Default::default(),
@@ -827,10 +825,10 @@ impl Shell {
             // only finishing its save, so it must not announce a completed turn.
             self.busy_sessions.remove(&id);
             self.unseen_finished.remove(&id);
-        } else if self.busy_sessions.remove(&id) && !focused && !session.summary.archived {
+        } else if self.busy_sessions.remove(&id) && !focused {
             self.unseen_finished.insert(id);
         }
-        if focused || session.summary.archived {
+        if focused {
             self.unseen_finished.remove(&id);
         }
         let state = if busy {
@@ -862,58 +860,6 @@ impl Shell {
             mark.set_color(color, cx);
             mark.set(&provider, tab_state, cx)
         });
-    }
-    fn toggle_archive(&mut self, id: i64, cx: &mut Context<Self>) {
-        if !self.session_available_here(id, cx) {
-            self.error =
-                Some("Open the conversation in its window to change its archive status.".into());
-            cx.notify();
-            return;
-        }
-        if !self.archiving.insert(id) {
-            return;
-        }
-        self.begin_session_metadata(&[id], cx);
-        let archived = !self.session_metadata(id, cx).summary.archived;
-        let store = self.store.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { locked(&store)?.set_archived(id, archived) });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.archiving.remove(&id);
-                this.finish_session_metadata(&[id], cx);
-                match result {
-                    Ok(()) => {
-                        this.directory
-                            .edit(id, |row| row.summary.archived = archived);
-                        if let Some(view) = this.sessions.get(&id) {
-                            view.update(cx, |session, cx| {
-                                session.summary.archived = archived;
-                                if archived {
-                                    session.stop_if_busy(cx);
-                                }
-                            });
-                        }
-                        this.refresh_session_mark(id, cx);
-                        if archived && this.workspace.tab_of(id).is_some() {
-                            this.close_pane(id, window, cx);
-                        } else {
-                            this.invalidate_chrome(cx);
-                            cx.notify();
-                        }
-                    }
-                    Err(error) => {
-                        this.error = Some(format!("Could not update archive: {error}"));
-                        this.invalidate_chrome(cx);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-        self.invalidate_chrome(cx);
     }
     fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
         use vorkspace_core::{
@@ -1077,7 +1023,7 @@ impl Shell {
         self.save_layout(cx);
     }
     fn save_layout(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.save_window_state(None, cx) {
+        if let Err(error) = self.save_window_state(cx) {
             self.error = Some(format!("Could not save workspace: {error}"));
             cx.notify();
         }
@@ -1415,7 +1361,6 @@ impl Shell {
             let s = self.session_metadata(*id, cx);
             self.session_available_here(*id, cx)
                 && s.summary.cwd == self.workspace.project
-                && !s.summary.archived
                 && !s.summary.has_messages
                 && !s.busy
                 && !s.has_saved_draft()
@@ -1479,7 +1424,7 @@ impl Shell {
         project_name(path)
     }
 
-    /// Access from history and search must not silently unarchive a folder.
+    /// Access from history and search must not silently bring back a deleted project.
     fn route_project(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
         if path.is_empty() {
             return true;
@@ -1488,7 +1433,7 @@ impl Shell {
             return false;
         }
         if !self.workspace.is_project_available(path) {
-            self.error = Some("Restore this project before opening its conversations.".into());
+            self.error = Some("Open this project's folder again to use its conversations.".into());
             cx.notify();
             return false;
         }

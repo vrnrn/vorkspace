@@ -12,18 +12,12 @@ pub(crate) enum Section {
     Chat,
     Providers,
     Bots,
-    Archive,
 }
 
 pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
     (
         "App",
-        &[
-            Section::General,
-            Section::Appearance,
-            Section::Keybindings,
-            Section::Archive,
-        ],
+        &[Section::General, Section::Appearance, Section::Keybindings],
     ),
     (
         "Agents",
@@ -32,14 +26,13 @@ pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 7] = [
+    pub(crate) const ALL: [Section; 6] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
         Section::Providers,
         Section::Bots,
-        Section::Archive,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -50,8 +43,6 @@ impl Section {
             Section::Chat => "chat",
             Section::Providers => "providers",
             Section::Bots => "bots",
-
-            Section::Archive => "archive",
         }
     }
     pub(crate) fn label(self) -> &'static str {
@@ -63,8 +54,6 @@ impl Section {
             Section::Chat => "Chat",
             Section::Providers => "Providers",
             Section::Bots => "Bots",
-
-            Section::Archive => "Archive",
         }
     }
     pub(crate) fn description(self) -> &'static str {
@@ -79,8 +68,6 @@ impl Section {
                 "Provider accounts, agent CLIs vorkspace can drive, and the model new sessions start with."
             }
             Section::Bots => "Persistent agents for your projects.",
-
-            Section::Archive => "Projects and conversations you have archived.",
         }
     }
     fn keywords(self) -> &'static str {
@@ -94,8 +81,6 @@ impl Section {
                 "account sign in login model harness claude codex omp cli default hooks"
             }
             Section::Bots => "bot resident agent mascot claim project title bar",
-
-            Section::Archive => "archived restore delete hidden",
         }
     }
     /// The page's icon in the Settings rail.
@@ -108,8 +93,6 @@ impl Section {
             Section::Chat => "message-square",
             Section::Providers => "bot",
             Section::Bots => "ghost",
-
-            Section::Archive => "archive",
         }
     }
 }
@@ -248,12 +231,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "Project notifications",
         "sounds banners categories approvals questions agent",
     ),
-    (
-        "show-archived",
-        Section::Archive,
-        "Show archived in the sidebar",
-        "hidden conversations list",
-    ),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -326,12 +303,7 @@ mod tests {
         );
         assert_eq!(
             GROUPS[0].1,
-            &[
-                Section::General,
-                Section::Appearance,
-                Section::Keybindings,
-                Section::Archive,
-            ]
+            &[Section::General, Section::Appearance, Section::Keybindings,]
         );
         let pages: Vec<_> = GROUPS
             .iter()
@@ -382,11 +354,10 @@ mod tests {
                 .any(|r| r.setting == Some("main-pane-glass"))
         );
         assert!(search("hue").is_empty());
-        let pages = search("archive");
         assert!(
-            pages
+            search("shortcuts")
                 .iter()
-                .any(|r| r.section == Section::Archive && r.setting.is_none())
+                .any(|r| r.section == Section::Keybindings && r.setting.is_none())
         );
     }
 }

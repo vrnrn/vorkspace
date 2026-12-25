@@ -1079,3 +1079,51 @@ fn a_turn_without_work_never_opens_even_when_a_search_marks_it() {
         .unwrap();
     assert!(fold.size.height > vorkui::px(0.));
 }
+
+#[test]
+fn labels_that_fit_stay_on_one_line_at_every_interface_scale() {
+    struct Labels(Pixels, vorkui::TextLayout);
+    impl Render for Labels {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let label = vorkui::StyledText::new("Scroll to bottom");
+            self.1 = label.layout().clone();
+            div().size_full().flex().justify_center().pl(self.0).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .child(div().size(px(14.)))
+                    .child(label),
+            )
+        }
+    }
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new_entity(|_| Labels(px(0.), vorkui::StyledText::new("").layout().clone()))
+        })
+        .unwrap()
+    });
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    for scale in [0.6, 0.7, 0.8, 0.9, 1., 1.1, 1.5] {
+        for step in 0..12 {
+            window
+                .update(visual, |view, w, cx| {
+                    view.0 = px(step as f32 * 0.37);
+                    w.set_ui_scale(scale, cx);
+                    cx.notify();
+                })
+                .unwrap();
+            visual.run_until_parked();
+            let rows = window
+                .update(visual, |view, _, _| {
+                    view.1.line_layouts()[0].visual_rows().count()
+                })
+                .unwrap();
+            assert_eq!(rows, 1, "scale {scale}, step {step}");
+        }
+    }
+}

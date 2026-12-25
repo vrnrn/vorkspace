@@ -52,7 +52,7 @@ fn rounded_background(
 }
 
 #[test]
-fn hovering_keeps_card_size_and_menu_archive_preserves_history() {
+fn hovering_keeps_card_size() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = window(cx);
     window
@@ -74,44 +74,6 @@ fn hovering_keeps_card_size_and_menu_archive_preserves_history() {
     visual.refresh().unwrap();
     // Hover reveals nothing on the card, so passing over cards never moves them.
     assert_eq!(visual.debug_bounds(selector).unwrap(), row);
-    window
-        .update(visual, |shell, window, cx| {
-            shell.run_menu(MenuTarget::Session(a), "archive", None, window, cx);
-        })
-        .unwrap();
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, window, cx| {
-            assert_eq!(
-                shell.workspace.active,
-                Some(b),
-                "archiving from the menu must not select its row"
-            );
-            assert!(!shell.workspace.tabs.contains(&a));
-            assert!(shell.sessions[&a].read(cx).summary.archived);
-            assert!(!shell.sidebar_session_ids(cx).contains(&a));
-            assert!(
-                !locked(&shell.store)
-                    .unwrap()
-                    .load(a)
-                    .unwrap()
-                    .rows
-                    .is_empty()
-            );
-            shell.run_menu(MenuTarget::SessionFilter, "archived", None, window, cx);
-            assert!(shell.sidebar_session_ids(cx).contains(&a));
-            shell.toggle_archive(a, cx);
-        })
-        .unwrap();
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, window, cx| {
-            assert!(!shell.sessions[&a].read(cx).summary.archived);
-            shell.run_menu(MenuTarget::SessionFilter, "clear", None, window, cx);
-            assert!(shell.sidebar_session_ids(cx).contains(&a));
-            assert_eq!(shell.workspace.active, Some(b));
-        })
-        .unwrap();
 }
 #[test]
 fn working_marks_animate_independently_and_completed_replies_clear_when_seen() {

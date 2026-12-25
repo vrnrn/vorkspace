@@ -49,7 +49,7 @@ fn related_settings_roll_back_together_if_one_write_fails() {
 }
 
 #[test]
-fn archive_and_activity_time_survive_restart_without_changing_history() {
+fn activity_time_survives_restart_and_archived_sessions_from_older_versions_stay_listed() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("native.db");
     let mut store = Store::test(&path).unwrap();
@@ -69,19 +69,17 @@ fn archive_and_activity_time_survive_restart_without_changing_history() {
     store.provider_id(session.id, "resume-this-thread").unwrap();
     let updated_at = store.sessions().unwrap()[0].updated_at;
     assert!(updated_at > 1);
-    store.set_archived(session.id, true).unwrap();
+    // Older versions could archive a session.
+    store
+        .conn
+        .execute("UPDATE sessions SET archived=1 WHERE id=?1", [session.id])
+        .unwrap();
     drop(store);
     let store = Store::test(&path).unwrap();
     let saved = &store.sessions().unwrap()[0];
-    assert!(saved.archived);
-    assert_eq!(
-        saved.updated_at, updated_at,
-        "archiving does not make an old session look new"
-    );
+    assert_eq!(saved.updated_at, updated_at);
     assert_eq!(saved.provider_id.as_deref(), Some("resume-this-thread"));
     assert_eq!(store.load(session.id).unwrap().rows, rows);
-    store.set_archived(session.id, false).unwrap();
-    assert!(!store.sessions().unwrap()[0].archived);
 }
 #[test]
 fn pins_and_groups_survive_restart_and_delete_clears_membership() {

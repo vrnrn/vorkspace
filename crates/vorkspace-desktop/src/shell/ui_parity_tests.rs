@@ -42,9 +42,6 @@ const SURFACES: &[(&str, Open)] = &[
     ("settings-bots", |shell, window, cx| {
         shell.open_settings(Section::Bots, window, cx)
     }),
-    ("settings-archive", |shell, window, cx| {
-        shell.open_settings(Section::Archive, window, cx)
-    }),
 ];
 
 #[test]

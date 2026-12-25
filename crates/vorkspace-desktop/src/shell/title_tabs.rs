@@ -27,10 +27,6 @@ impl Shell {
             .filter(|tab| {
                 let id = **tab;
                 self.available_tab_focus(id, cx).is_some()
-                    && (self.workspace.project_archive.is_empty()
-                        || self
-                            .tab_layout_scope(id, cx)
-                            .is_none_or(|project| self.workspace.is_project_available(project)))
             })
             .cloned()
             .collect()

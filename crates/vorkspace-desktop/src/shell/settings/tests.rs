@@ -2,88 +2,6 @@ use super::*;
 use crate::shell::tests::window;
 
 #[test]
-fn settings_only_project_archived_sessions_on_the_archive_page() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, _, saved) = window(cx);
-    window
-        .update(cx, |shell, _, cx| {
-            let project = shell.session_summary(saved, cx).unwrap().cwd.clone();
-            shell.workspace.project = project.clone();
-            shell.directory.edit(saved, |row| {
-                row.summary.archived = true;
-            });
-            let general = shell.settings_context(Section::General, cx);
-            assert!(general.archived.is_empty());
-            let archive = shell.settings_context(Section::Archive, cx);
-            assert_eq!(
-                archive
-                    .archived
-                    .iter()
-                    .map(|session| session.id)
-                    .collect::<Vec<_>>(),
-                [saved]
-            );
-        })
-        .unwrap();
-}
-
-#[test]
-fn project_archive_leaves_the_selected_project_and_refuses_running_work() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let (window, a, _) = window(cx);
-    window
-        .update(cx, |shell, w, cx| {
-            // Running work in a project refuses its archive.
-            shell.sessions[&a].update(cx, |view, _| view.set_running_for_test(true));
-            let busy_project = shell.session_metadata(a, cx).summary.cwd.clone();
-            shell.archive_project(&busy_project, w, cx);
-            assert!(
-                shell
-                    .error
-                    .as_deref()
-                    .is_some_and(|e| e.contains("running conversations"))
-            );
-            assert_ne!(
-                shell.workspace.project_archive.get(&busy_project),
-                Some(&true)
-            );
-            shell.sessions[&a].update(cx, |view, _| view.set_running_for_test(false));
-            // The selected project can be archived: another one is selected.
-            shell.workspace.add_project("/work/archive");
-            shell.workspace.project = "/work/archive".into();
-            shell.archive_project("/work/archive", w, cx);
-            assert_eq!(
-                shell.workspace.project_archive.get("/work/archive"),
-                Some(&true)
-            );
-            assert!(!shell.workspace.projects.contains(&"/work/archive".into()));
-            assert_ne!(shell.workspace.project, "/work/archive");
-        })
-        .unwrap();
-    window
-        .update(cx, |shell, w, cx| {
-            shell.open_settings(Section::Archive, w, cx)
-        })
-        .unwrap();
-    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    let restore = visual
-        .debug_bounds("restore-project-/work/archive")
-        .expect("restore control");
-    visual.simulate_click(restore.center(), Default::default());
-    visual.run_until_parked();
-    window
-        .update(visual, |shell, _, _| {
-            assert_eq!(shell.workspace.project_archive.get("/work/archive"), None);
-            assert!(shell.workspace.projects.contains(&"/work/archive".into()));
-            let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
-            let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
-            assert!(saved["project_archive"].get("/work/archive").is_none());
-        })
-        .unwrap();
-}
-
-#[test]
 fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session() {
     let cx = &mut vorkui::TestAppContext::new();
     cx.update(super::super::bind_keys);
@@ -127,7 +45,6 @@ fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session() {
         "settings-nav-chat",
         "settings-nav-providers",
         "settings-nav-bots",
-        "settings-nav-archive",
     ];
     assert_eq!(selectors.len(), Section::ALL.len());
     for (section, selector) in Section::ALL.into_iter().zip(selectors) {

@@ -47,8 +47,6 @@ pub struct Preferences {
     pub provider_efforts: HashMap<String, String>,
     // Bots
     pub bots: bool,
-    // Archive
-    pub show_archived: bool,
 }
 
 pub const UI_SCALE_PERCENTS: [u32; 11] = [
@@ -117,7 +115,6 @@ impl Default for Preferences {
             default_access: None,
             provider_efforts: HashMap::new(),
             bots: true,
-            show_archived: false,
         }
     }
 }

@@ -39,8 +39,7 @@ impl Store {
                  WHERE session_id=?1 AND row_count>0 ORDER BY position",
             ))?;
             if let Some(pattern) = crate::search::literal(query) {
-                'sessions: for summary in summaries.iter().filter(|s| !s.archived && s.has_messages)
-                {
+                'sessions: for summary in summaries.iter().filter(|s| s.has_messages) {
                     let mut records = sql(statement.query([summary.id]))?;
                     while let Some(row) = sql(records.next())? {
                         if cancel.load(Ordering::Acquire) {

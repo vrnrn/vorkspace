@@ -119,21 +119,11 @@ impl Shell {
                         .disabled(count < 2 && !closable)
                         .into(),
                 ];
-                // Closing a tab keeps its session; archive also hides it from
-                // the active history while preserving everything on disk.
+                // Closing a tab keeps its session.
                 if self.has_session(tab, cx) && self.session_metadata(tab, cx).summary.has_messages
                 {
                     items.extend([
                         MenuItem::Separator,
-                        MenuAction::new(
-                            "archive",
-                            if self.session_metadata(tab, cx).summary.archived {
-                                "Unarchive"
-                            } else {
-                                "Archive"
-                            },
-                        )
-                        .into(),
                         MenuAction::new("delete", "Delete").danger().into(),
                     ]);
                 }
@@ -194,7 +184,6 @@ impl Shell {
                         .icon("folder-open")
                         .into(),
                     MenuItem::Separator,
-                    MenuAction::new("archive", "Archive").icon("archive").into(),
                     MenuAction::new("delete", "Delete")
                         .icon("trash")
                         .danger()
@@ -217,12 +206,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if action == "archive"
-            && let MenuTarget::Tab(id) = target
-        {
-            self.toggle_archive(id, cx);
-            return;
-        }
         if action == "delete"
             && let MenuTarget::Tab(id) = target
         {
@@ -254,24 +237,12 @@ impl Shell {
                 }
             }
             MenuTarget::Project(path) => {
-                if action == "archive" {
-                    self.archive_project(&path, window, cx);
-                } else if action == "delete" {
+                if action == "delete" {
                     self.confirm_delete_project(path, window, cx);
                 } else if action == "reveal" {
                     cx.reveal_path(std::path::Path::new(&path));
                 }
             }
         }
-    }
-    // Archive only after the workspace has been durably saved. Existing tabs and
-    // processes remain owned by their current lifecycle and are never closed here.
-    pub(super) fn commit_project_archive(&mut self, next: Workspace, cx: &mut Context<Self>) {
-        if let Err(error) = self.save_window_state(Some(next), cx) {
-            self.error = Some(format!("Could not save project archive: {error}"));
-        } else {
-            self.invalidate_chrome(cx);
-        }
-        cx.notify();
     }
 }
