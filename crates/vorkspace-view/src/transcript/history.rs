@@ -535,10 +535,6 @@ impl TranscriptView {
         self.bot_groups.get_mut().clear();
         self.active_provider_turn_id = None;
         self.search_match = None;
-        self.anchor_turn = None;
-        self.prompt_rise = None;
-        self.prompt_rise_pending = false;
-        self.introduced_prompt = None;
         self.turns.retain(|&start, _| start < len);
         self.elapsed.retain(|&start, _| start < len);
         self.expanded.retain(|&start| start < len);

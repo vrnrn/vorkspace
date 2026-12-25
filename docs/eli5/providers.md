@@ -12,7 +12,7 @@ With omp, choose **Supervised** to review writes and commands. **Read-only** and
 
 When a turn finishes, its agent program closes. Send another message to continue the same conversation. Manage skills in the agent’s own CLI.
 
-## Accounts and tools
+## Sign-in and tools
 
 Each agent uses the same signed-in account across your projects. When it reports a usage limit, the chat shows the reset time if available. Use **Send** if your message is still in the box. With an empty box, **Retry now** asks the agent to continue its last conversation. Use the agent’s own settings to configure tools.
 

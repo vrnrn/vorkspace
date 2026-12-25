@@ -134,10 +134,6 @@ fn retained_row_measurements_skip_unchanged_layout_and_match_fresh_heights() {
         );
         view.begin_measurements(window);
         view.update_follow(window, cx);
-        let after_follow = view.measurements.fresh;
-        let first_footer = view.footer_height(window, cx);
-        assert_eq!(view.footer_height(window, cx), first_footer);
-        assert_eq!(view.measurements.fresh, after_follow);
     });
 }
 

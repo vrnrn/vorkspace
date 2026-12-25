@@ -35,9 +35,6 @@ impl Shell {
             .is_some_and(|pane| matches!(pane, crate::workspace::AppPane::Bot(_)))
     }
     pub(super) fn workspace_bot_context(&self) -> Option<String> {
-        if !self.workspace.preferences.bots {
-            return None;
-        }
         let tab = self.workspace.active_tab()?;
         let mut leaves = self.workspace.layout(tab).leaf_ids();
         if let Some(active) = self.workspace.active {

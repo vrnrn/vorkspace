@@ -6,7 +6,6 @@ mod layout_tests;
 mod management;
 mod model;
 mod notification_preferences;
-pub(crate) use notification_preferences::ProjectNotifications;
 mod pages;
 pub(crate) mod widgets;
 
@@ -29,18 +28,8 @@ use vorkui::{
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SettingsContext {
-    pub bots: Vec<BotSetting>,
     /// The selected project, or empty outside one.
     pub cwd: String,
-    pub project_label: String,
-    pub projects: Vec<(String, String)>,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct BotSetting {
-    pub id: String,
-    pub name: String,
-    pub look: crate::avatar::BotLookConfig,
-    pub projects: Vec<String>,
 }
 
 pub(crate) enum SettingsEvent {
@@ -53,7 +42,6 @@ pub(crate) enum SettingsEvent {
     },
     Section(Section),
     ChooseBackground,
-    ResetBot(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -243,9 +231,6 @@ impl SettingsView {
         ctx: SettingsContext,
         cx: &mut Context<Self>,
     ) -> Self {
-        if let Some(center) = crate::accounts::get(cx) {
-            center.update(cx, |center, _| center.hide_emails());
-        }
         let inputs = SettingsInputs::create(cx);
         let subscriptions = inputs.subscribe(cx);
         let SettingsInputs {
@@ -313,13 +298,6 @@ impl SettingsView {
             self.discovery_loading = false;
             return;
         };
-        if let Some(center) = crate::accounts::get(cx) {
-            center.update(cx, |center, cx| {
-                for kind in vorkspace_core::accounts::PROVIDERS {
-                    center.load_provider(kind, true, cx);
-                }
-            });
-        }
         self.discovery_loading = true;
         let work = cx.background_executor().spawn(async { data::discover() });
         self.discovery_task = Some(cx.spawn(async move |this, cx| {
@@ -399,9 +377,6 @@ impl SettingsView {
     pub(crate) fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
             let was_providers = self.section == Section::Providers;
-            if let Some(center) = crate::accounts::get(cx) {
-                center.update(cx, |center, _| center.hide_emails());
-            }
             self.management = None;
             self.management_generation += 1;
             self.section = section;

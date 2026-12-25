@@ -296,8 +296,8 @@ impl Shell {
             .filter(|look| !s.busy && !s.needs_input && look.took_ms.is_some());
         let progress = progress.or_else(|| {
             look.as_ref()
-                .map(|look| look.detail.clone())
-                .filter(|detail| !detail.is_empty())
+                .and_then(|look| look.detail.lines().next())
+                .map(str::to_owned)
         });
         let detail = match folder {
             Some(folder) => format!("{} · {}", folder.name, s.project),

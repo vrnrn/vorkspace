@@ -13,7 +13,6 @@ impl SettingsView {
         let about = self.general_about_rows(cx);
         vec![
             self.group(None, true, "Alerts", None, None, alerts),
-            self.project_notification_settings(cx),
             self.group(None, false, "Workspace", None, None, workspace),
             self.group(None, false, "About", None, None, about),
         ]

@@ -5,33 +5,9 @@ use crate::settings::{Section, SettingsContext, SettingsEvent, SettingsView};
 use vorkspace_ui::preferences::Preferences;
 
 impl Shell {
-    fn settings_context(&self, cx: &App) -> SettingsContext {
+    fn settings_context(&self) -> SettingsContext {
         SettingsContext {
-            bots: self
-                .bots
-                .as_ref()
-                .map(|m| {
-                    m.read(cx)
-                        .roster
-                        .bots
-                        .iter()
-                        .map(|m| crate::settings::BotSetting {
-                            id: m.id.clone(),
-                            name: m.label(),
-                            look: crate::avatar::BotLookConfig::from_bot(m),
-                            projects: m.projects.iter().map(|p| self.project_label(p)).collect(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
             cwd: self.workspace.project.clone(),
-            project_label: self.project_label(&self.workspace.project),
-            projects: self
-                .workspace
-                .projects
-                .iter()
-                .map(|path| (path.clone(), self.project_label(path)))
-                .collect(),
         }
     }
     pub(super) fn open_settings(
@@ -47,7 +23,7 @@ impl Shell {
             return;
         }
         self.navigation_revision += 1;
-        let context = self.settings_context(cx);
+        let context = self.settings_context();
         let prefs = self.workspace.preferences.clone();
         let view = cx.new_entity(|cx| SettingsView::new(section, prefs, context, cx));
         self.pages.settings_events = Some(cx.subscribe_in(
@@ -75,21 +51,6 @@ impl Shell {
                     });
                 }
                 SettingsEvent::ChooseBackground => this.choose_chat_background(cx),
-                SettingsEvent::ResetBot(id) => {
-                    if let Some(m) = this.bots.clone() {
-                        let reset = m.update(cx, |m, cx| m.reset_defaults(id, cx));
-                        cx.spawn(async move |this, cx| {
-                            let result = reset.await;
-                            let _ = this.update(cx, |this, cx| {
-                                if let Some(settings) = &this.pages.settings {
-                                    settings.update(cx, |s, cx| s.management_finished(result, cx));
-                                }
-                                this.sync_settings(cx);
-                            });
-                        })
-                        .detach();
-                    }
-                }
             },
         ));
         self.pages.settings = Some(view.clone());
@@ -108,7 +69,7 @@ impl Shell {
     }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.pages.settings.clone() {
-            let context = self.settings_context(cx);
+            let context = self.settings_context();
             view.update(cx, |v, cx| {
                 v.set_context(context, cx);
                 v.set_preferences(&self.workspace.preferences, cx);
@@ -118,7 +79,7 @@ impl Shell {
 
     pub(super) fn sync_settings_context(&self, cx: &mut Context<Self>) {
         if let Some(view) = self.pages.settings.clone() {
-            let context = self.settings_context(cx);
+            let context = self.settings_context();
             view.update(cx, |v, cx| v.set_context(context, cx));
         }
     }
@@ -175,9 +136,7 @@ impl Shell {
     }
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
         self.normalize_preference_scale();
-        if self.apply_preference_changes(None, None, cx) {
-            self.update_chat_visibility(cx);
-        }
+        self.apply_preference_changes(None, None, cx);
     }
 
     pub(super) fn edit_preferences(
@@ -219,7 +178,7 @@ impl Shell {
         before: Option<&Preferences>,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let prefs = &self.workspace.preferences;
         if before.is_none_or(|old| old.ui_scale != prefs.ui_scale) {
             if let Some(window) = window {
@@ -232,8 +191,7 @@ impl Shell {
             }
         }
         if before.is_none_or(|old| {
-            old.transcript_layout != prefs.transcript_layout
-                || old.anchor_prompts != prefs.anchor_prompts
+            old.transcript_layout != prefs.transcript_layout || old.expand_work != prefs.expand_work
         }) {
             for session in self.sessions.values() {
                 session
@@ -243,9 +201,9 @@ impl Shell {
                     .update(cx, |view, cx| view.apply_preferences(prefs, cx));
             }
         }
-        self.bots
-            .as_ref()
-            .is_some_and(|bots| bots.update(cx, |m, cx| m.set_preferences(prefs.clone(), cx)))
+        if let Some(bots) = &self.bots {
+            bots.update(cx, |m, cx| m.set_preferences(prefs.clone(), cx));
+        }
     }
     pub(crate) fn initialize_scale(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.set_ui_scale(self.workspace.preferences.interface_scale(), cx);

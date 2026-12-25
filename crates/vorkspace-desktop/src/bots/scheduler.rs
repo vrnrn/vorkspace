@@ -237,9 +237,6 @@ impl Bots {
     }
 
     pub(super) fn restore_unread_habit_chats(&mut self, cx: &mut Context<Self>) {
-        if !self.prefs.bots {
-            return;
-        }
         let chats: Vec<_> = self
             .roster
             .bots

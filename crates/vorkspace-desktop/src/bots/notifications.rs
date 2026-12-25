@@ -52,9 +52,6 @@ impl Bots {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.prefs.bots {
-            return false;
-        }
         let Some(bot) = self.roster.of_session(id).map(|bot| bot.id.clone()) else {
             return false;
         };

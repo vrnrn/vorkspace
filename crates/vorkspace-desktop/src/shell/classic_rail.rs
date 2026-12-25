@@ -263,7 +263,6 @@ impl Shell {
         let pinned_bots: Vec<_> = {
             self.bots
                 .as_ref()
-                .filter(|_| self.workspace.preferences.bots)
                 .map(|manager| {
                     let manager = manager.read(cx);
                     manager

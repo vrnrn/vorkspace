@@ -42,9 +42,7 @@ next chat leaves settings: a in another-project | tabs a b bot doc find detached
 project: a in another-project | tabs a b bot doc find detached | scope a | back b a b a b a b detached b detached alone b a b | forward  | focus a
 project with Bot last: b in vorkspace | tabs a b bot doc find detached | scope b | back b a b a b a b detached b detached alone b a b a | forward  | focus b
 cycle: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached alone b a b a | forward  | focus bot
-Bots turned off: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached alone b a b a | forward  | focus workspace
-unavailable Bot: bot in vorkspace | tabs a b bot doc find detached | scope bot | back b a b a b a b detached b detached alone b a b a | forward  | focus workspace
-close tab: find in vorkspace | tabs a b doc find detached | scope find | back b a b a b a b detached b detached b a b a | forward  | focus search
-settings before closing: find in vorkspace | tabs a b doc find detached | scope find | back b a b a b a b detached b detached b a b a | forward  | focus settings | settings
-closing the shown tab keeps settings: detached in vorkspace | tabs a b doc detached | scope detached | back b a b a b a b detached b detached b a b a b | forward  | focus settings | file | settings
-close others: detached in vorkspace | tabs doc detached | scope detached | back  | forward  | focus settings | file | settings
+close tab: doc in vorkspace | tabs a b doc find detached | scope doc | back b a b a b a b detached b detached b a b a | forward  | focus doc
+settings before closing: doc in vorkspace | tabs a b doc find detached | scope doc | back b a b a b a b detached b detached b a b a | forward  | focus settings | settings
+closing the shown tab keeps settings: find in vorkspace | tabs a b find detached | scope find | back b a b a b a b detached b detached b a b a | forward  | focus settings | settings
+close others: find in vorkspace | tabs find | scope find | back  | forward  | focus settings | settings

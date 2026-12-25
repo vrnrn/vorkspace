@@ -333,9 +333,7 @@ impl Bots {
         };
         this.restore_active(cx);
         this.scheduler.arm(!this.roster.bots.is_empty(), cx);
-        if this.prefs.bots
-            && let Some(id) = active.filter(|id| this.roster.get(id).is_some())
-        {
+        if let Some(id) = active.filter(|id| this.roster.get(id).is_some()) {
             this.active = Some(id.clone());
             this.ensure_chat(&id, cx);
             this.reload_files(&id, cx);
@@ -363,22 +361,18 @@ impl Bots {
         &mut self,
         prefs: vorkspace_ui::preferences::Preferences,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let was = self.prefs.bots;
-        if !prefs.bots || self.prefs.chat_background != prefs.chat_background {
+    ) {
+        if self.prefs.chat_background != prefs.chat_background {
             self.backgrounds.clear();
         }
+        for chat in self.chats.values() {
+            chat.read(cx)
+                .transcript
+                .clone()
+                .update(cx, |view, cx| view.apply_preferences(&prefs, cx));
+        }
         self.prefs = prefs;
-        if was && !self.prefs.bots {
-            self.active = None;
-            self.creation = None;
-            self.picker = None;
-        }
-        if !was && self.prefs.bots {
-            self.restore_unread_habit_chats(cx);
-        }
         cx.notify();
-        was != self.prefs.bots
     }
     pub(crate) fn current(&self) -> Option<&Bot> {
         self.active.as_deref().and_then(|id| self.roster.get(id))
@@ -813,7 +807,7 @@ impl Bots {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.prefs.bots || self.roster.get(id).is_none() {
+        if self.roster.get(id).is_none() {
             return false;
         }
         // A restored chat can finish loading before the shell's first paint.
@@ -832,7 +826,7 @@ impl Bots {
     /// changing the selected pane or claiming keyboard focus from a sibling.
     pub(crate) fn set_workspace_context(&mut self, bot: Option<&str>, cx: &mut Context<Self>) {
         let bot = bot
-            .filter(|id| self.prefs.bots && self.roster.get(id).is_some())
+            .filter(|id| self.roster.get(id).is_some())
             .map(str::to_owned);
         if self.active == bot {
             return;

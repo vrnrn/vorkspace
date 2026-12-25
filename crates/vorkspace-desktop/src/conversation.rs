@@ -107,8 +107,6 @@ enum ComposerMenu {
     Recent,
     Access,
     CompactSettings,
-    Effort,
-    ContextSize,
 }
 struct OpenMenu {
     kind: ComposerMenu,

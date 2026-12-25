@@ -105,9 +105,7 @@ impl Shell {
                 self.app_pane_in_project(id, project, cx) && self.pane_in_scope(id, cx)
             });
             let (available_bots, bots_truncated, available_documents, documents_truncated) =
-                if path_key(&self.workspace.project) == path_key(project)
-                    && self.workspace.preferences.bots
-                {
+                if path_key(&self.workspace.project) == path_key(project) {
                     self.bots.as_ref().map(|manager| {
                     let manager = manager.read(cx);
                     let bots = manager.roster.bots.iter().filter(|bot| bot.works_on(project)).collect::<Vec<_>>();
@@ -521,12 +519,11 @@ impl Shell {
             "bot" | "botDocument" => {
                 let bot = workspace_text(input, "bot", 256)?;
                 let manager = self.bots.as_ref().ok_or("Bots are unavailable")?;
-                if !self.workspace.preferences.bots
-                    || !manager
-                        .read(cx)
-                        .roster
-                        .get(&bot)
-                        .is_some_and(|entry| entry.works_on(project))
+                if !manager
+                    .read(cx)
+                    .roster
+                    .get(&bot)
+                    .is_some_and(|entry| entry.works_on(project))
                 {
                     return Err("Bot is unavailable in the selected project".into());
                 }

@@ -4,8 +4,8 @@ Install and sign in to a supported local CLI. Select a project and model in Vork
 
 | CLI | Sign-in |
 | --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/quickstart) | Run `claude auth login` or use **Sign in** in Settings. |
-| [Codex](https://learn.chatgpt.com/docs/codex/cli) | Run `codex login` or use **Sign in** in Settings. |
+| [Claude Code](https://code.claude.com/docs/en/quickstart) | Run `claude auth login`, or use **Sign in** when a chat asks for it. |
+| [Codex](https://learn.chatgpt.com/docs/codex/cli) | Run `codex login`, or use **Sign in** when a chat asks for it. |
 | [omp](https://omp.sh/docs) | Configure your provider account in omp. |
 
 ## Sending a message
@@ -24,9 +24,9 @@ Quitting Vorkspace leaves accepted turns with a local runner. Reopen to see the 
 
 For user-directed sharing, **Handoff** opens a new chat with another provider and includes a brief recap when you send your next instruction.
 
-## Accounts and limits
+## Sign-in and limits
 
-Each provider uses the same signed-in identity across projects. The CLI owns its credentials.
+Each provider uses the same signed-in identity across projects. The CLI owns its account and credentials. When a turn fails because the CLI is signed out, the chat offers **Sign in**, which starts the CLI’s own browser sign-in.
 
 When a CLI reports a rate limit, the conversation shows the reset time if supplied. If the refused prompt is in the composer, use **Send** to try it again. When the composer is empty and the provider session is still available, **Retry now** asks the agent to continue. Vorkspace does not schedule a retry.
 

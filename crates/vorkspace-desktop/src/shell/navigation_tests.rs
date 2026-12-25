@@ -233,10 +233,6 @@ fn every_kind_of_navigation_leaves_the_same_state() {
         s.open_project_from_user("/work/vorkspace".into(), w, cx);
     });
     walk.step("cycle", |s, w, cx| s.cycle(1, w, cx));
-    walk.step("Bots turned off", |s, _, cx| {
-        s.edit_preferences(None, cx, |prefs| prefs.bots = false)
-    });
-    walk.step("unavailable Bot", |s, w, cx| s.open(bot, w, cx));
     walk.step("close tab", |s, w, cx| s.close(bot, w, cx));
     walk.step("settings before closing", settings);
     walk.step("closing the shown tab keeps settings", |s, w, cx| {

@@ -184,8 +184,6 @@ struct FollowMeasure {
     bottom: Pixels,
     window_size: vorkui::Size<Pixels>,
     rows: Vec<((usize, usize), f32)>,
-    /// Regular chats fill the space below an anchored prompt before scrolling.
-    footer: f32,
     /// Regular chats only. Negative for spare height, positive for scrollable
     /// height in the measured tail. The first frame uses the list's own offset.
     overflow: f32,
@@ -230,8 +228,6 @@ impl FollowMeasure {
                 .iter()
                 .map(|(_, height)| height)
                 .sum::<f32>()
-            + self.footer
-            - previous.footer
             - previous.slack()
             - f32::from(self.bottom - previous.bottom)
     }
@@ -392,7 +388,8 @@ pub struct TranscriptView {
     streaming: bool,
     streaming_clock: Option<vorkui::Task<()>>,
     chat_layout: bool,
-    anchor_prompts: bool,
+    /// Whether finished work stays open until the reader folds it.
+    expand_work: bool,
     search_match: Option<(usize, String)>,
     highlights: highlights::Highlights,
     source_revision: u64,
@@ -423,10 +420,6 @@ pub struct TranscriptView {
     frame_scheduled: bool,
     visible: bool,
     viewport: Bounds<Pixels>,
-    anchor_turn: Option<usize>,
-    prompt_rise: Option<(usize, Instant)>,
-    prompt_rise_pending: bool,
-    introduced_prompt: Option<usize>,
     show_jump: bool,
     jump_anchor: crate::popover::AnchorSlot,
     scroll_bound: bool,
@@ -454,8 +447,17 @@ impl TranscriptView {
     fn file_link_base(&self) -> Option<&str> {
         self.file_source.as_ref().map(|source| source.base.as_str())
     }
+    /// Work folds once its turn is over, never while it is still changing.
+    fn turn_is_live(&self, turn: usize) -> bool {
+        self.streaming && turn >= self.live_start
+    }
     pub(super) fn work_open(&self, turn: usize, expandable: bool) -> bool {
-        expandable && self.work_folds.get(&turn).copied().unwrap_or(true)
+        expandable
+            && self
+                .work_folds
+                .get(&turn)
+                .copied()
+                .unwrap_or(self.expand_work || self.turn_is_live(turn))
     }
     /// Opens a finished turn's work, as clicking its receipt does. For tests
     /// in other modules, which cannot reach the fold state.
@@ -499,8 +501,6 @@ impl TranscriptView {
             return;
         }
         self.bot = true;
-        self.anchor_prompts = false;
-        self.chat_layout = true;
         // A short chat rests on the composer, like `justify-end`.
         self.list = ListState::new(self.rows.len() + 1, ListAlignment::Bottom, px(320.));
         self.list.follow_tail();
@@ -687,7 +687,7 @@ impl TranscriptView {
             streaming: false,
             streaming_clock: None,
             chat_layout: true,
-            anchor_prompts: true,
+            expand_work: false,
             search_match: None,
             highlights: highlights::Highlights::default(),
             source_revision: 0,
@@ -715,10 +715,6 @@ impl TranscriptView {
             frame_scheduled: false,
             visible: true,
             viewport: Bounds::default(),
-            anchor_turn: None,
-            prompt_rise: None,
-            prompt_rise_pending: false,
-            introduced_prompt: None,
             show_jump: false,
             jump_anchor: Default::default(),
             scroll_bound: false,
@@ -749,16 +745,12 @@ impl TranscriptView {
         p: &vorkspace_ui::preferences::Preferences,
         cx: &mut Context<Self>,
     ) {
-        let chat = p.transcript_layout == "chat" || self.bot;
-        let anchor_prompts = p.anchor_prompts && !self.bot;
-        if self.chat_layout == chat && self.anchor_prompts == anchor_prompts {
+        let chat = p.transcript_layout == "chat";
+        if self.chat_layout == chat && self.expand_work == p.expand_work {
             return;
         }
         self.chat_layout = chat;
-        self.anchor_prompts = anchor_prompts;
-        if !self.anchor_prompts {
-            self.anchor_turn = None;
-        }
+        self.expand_work = p.expand_work;
         if self.visible {
             self.rebuild(0, cx);
         } else {
@@ -790,8 +782,6 @@ impl TranscriptView {
                 }
             }
         }
-        self.prompt_rise = None;
-        self.prompt_rise_pending = false;
         self.entrances.clear();
         self.follow = Follow::default();
         self.visible = false;
@@ -973,13 +963,6 @@ impl Render for TranscriptView {
                 }));
         }
         self.update_follow(window, cx);
-        let now = self.frame_now;
-        if self.prompt_rise_pending {
-            self.prompt_rise_pending = false;
-            if let Some((_, born)) = self.prompt_rise.as_mut() {
-                *born = now;
-            }
-        }
         self.rendered = 0;
         self.render_passes += 1;
         let view = cx.entity().downgrade();
@@ -1063,7 +1046,7 @@ impl Render for TranscriptView {
                     self.list.clone(),
                     cx.processor(|this, ix: usize, window, cx| {
                         if ix == this.footer_ix() {
-                            this.footer(window, cx)
+                            div().h(px(BOTTOM_INSET)).w_full().into_any_element()
                         } else {
                             let row = this.row(ix, window, cx);
                             this.reflow.wrap(this.rows[ix].key, row, this.follow.offset)

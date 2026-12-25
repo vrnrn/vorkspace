@@ -44,7 +44,6 @@ fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session() {
         "settings-nav-keybindings",
         "settings-nav-chat",
         "settings-nav-providers",
-        "settings-nav-bots",
     ];
     assert_eq!(selectors.len(), Section::ALL.len());
     for (section, selector) in Section::ALL.into_iter().zip(selectors) {

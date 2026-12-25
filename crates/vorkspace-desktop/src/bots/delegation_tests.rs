@@ -199,7 +199,7 @@ fn app(root: &Path) {
     for task in &tasks {
         let result = task.result.as_ref().unwrap();
         assert_eq!(result.outcome, TaskOutcome::Done);
-        assert_eq!(result.summary, "Check passed");
+        assert!(result.summary.starts_with("Check passed\nanswer-"));
     }
     // However the finishes were batched, every answer arrived exactly once.
     let text = prose(&rows);

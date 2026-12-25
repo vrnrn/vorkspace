@@ -39,9 +39,6 @@ const SURFACES: &[(&str, Open)] = &[
     ("settings-providers", |shell, window, cx| {
         shell.open_settings(Section::Providers, window, cx)
     }),
-    ("settings-bots", |shell, window, cx| {
-        shell.open_settings(Section::Bots, window, cx)
-    }),
 ];
 
 #[test]

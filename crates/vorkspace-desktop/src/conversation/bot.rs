@@ -12,10 +12,6 @@ pub(super) struct ChatState {
     pub(super) show_header: bool,
     pub(super) header_action: Option<crate::bot_header::Activate>,
     pub(super) peer_delivery: Option<PeerDelivery>,
-    /// ModelPicker with `hideSettings`: the model list opens on its own.
-    pub(super) models: Option<(Entity<ModelList>, Vec<Subscription>)>,
-    pub(super) effort_anchor: AnchorSlot,
-    pub(super) context_anchor: AnchorSlot,
 }
 pub(super) struct PeerDelivery {
     pub(super) live_id: Option<String>,
@@ -63,7 +59,12 @@ impl Conversation {
         // so an @ or / in Bot text cannot walk folders or launch a CLI probe.
         self.completion = None;
         let look = BotLookConfig::from_bot(bot);
-        self.transcript.update(cx, |t, _| {
+        let prefs = cx
+            .try_global::<vorkspace_ui::preferences::Preferences>()
+            .cloned()
+            .unwrap_or_default();
+        self.transcript.update(cx, |t, cx| {
+            t.apply_preferences(&prefs, cx);
             t.file_source = Some(crate::file_link::Source::bot(bot, self.summary.cwd.clone()));
             t.bot_mode_with_look(look, &launch.name)
         });
@@ -464,7 +465,6 @@ impl Conversation {
                         .side(Side::Top),
                 )
             })
-            .children(self.model_list_popover(cx))
             .child({
                 // Conversation owns the transcript/composer boundary. Keep the
                 // floating identity inside that viewport, including when a
@@ -493,171 +493,5 @@ impl Conversation {
                     .child(self.composer_tools(cx)),
             )
             .into_any_element()
-    }
-
-    /// Whether the model list and a composer menu are open.
-    #[cfg(test)]
-    pub(crate) fn bot_menus_open(&self) -> (bool, bool) {
-        (self.bot_ui.models.is_some(), self.menu.is_some())
-    }
-    /// `ModelPicker` with `hideSettings`: its trigger opens the model list.
-    pub(super) fn toggle_bot_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bot_ui.models.is_some() {
-            self.close_bot_models(window, cx);
-            return;
-        }
-        self.menu = None;
-        let provider = Kind::from_id(&self.summary.provider);
-        let list = cx.new_entity(|cx| ModelList::new_for(provider, self.bot_model(), cx));
-        let events = vec![cx.subscribe_in(
-            &list,
-            window,
-            |this, list, picked: &ModelPicked, window, cx| match this.apply_model_pick(picked, cx) {
-                Ok(()) => this.close_bot_models(window, cx),
-                Err(error) => list.update(cx, |list, cx| list.reject_pick(error, cx)),
-            },
-        )];
-        window.focus(&list.read(cx).search_focus(cx), cx);
-        self.bot_ui.models = Some((list, events));
-        cx.notify();
-    }
-    pub(super) fn model_list_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (list, _) = self.bot_ui.models.as_ref()?;
-        let this = cx.entity().downgrade();
-        Some(
-            popover("composer-models", Anchor::Slot(self.model_anchor.clone()))
-                .side(Side::Top)
-                .align(Align::End)
-                .width(310.)
-                .height(442.)
-                .on_dismiss(move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.close_bot_models(window, cx));
-                })
-                .child(list.clone())
-                .into_any_element(),
-        )
-    }
-    fn close_bot_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bot_ui.models = None;
-        window.focus(&self.input.focus_handle(cx), cx);
-        cx.notify();
-    }
-    pub(super) fn bot_effort_menu(&self) -> (&'static str, Vec<MenuItem>, f32, MenuStyle) {
-        let Some(model) = self.model_info() else {
-            return ("Model setting", Vec::new(), 210., MenuStyle::Explorer);
-        };
-        let mut items = Vec::new();
-        let group = |items: &mut Vec<MenuItem>, label: &str, rows: Vec<MenuAction>| {
-            if !items.is_empty() {
-                items.push(MenuItem::Separator);
-            }
-            items.push(MenuItem::Header(label.to_owned().into()));
-            items.extend(rows.into_iter().map(MenuItem::from));
-        };
-        if !model.efforts.is_empty() {
-            group(
-                &mut items,
-                bot_settings::effort_label(Kind::from_id(&self.summary.provider)),
-                bot_settings::effort_choices(model, &self.settings),
-            );
-        }
-        if model.fast {
-            group(
-                &mut items,
-                "Fast",
-                vec![
-                    MenuAction::new("fast:on", "On").checked(self.settings.fast),
-                    MenuAction::new("fast:off", "Off").checked(!self.settings.fast),
-                ],
-            );
-        }
-        if !model.tiers.is_empty() {
-            group(
-                &mut items,
-                "Service tier",
-                bot_settings::tier_choices(model, &self.settings),
-            );
-        }
-        if items
-            .iter()
-            .filter(|i| matches!(i, MenuItem::Header(_)))
-            .count()
-            == 1
-        {
-            items.retain(|i| !matches!(i, MenuItem::Header(_)));
-        }
-        ("Effort", items, 210., MenuStyle::Explorer)
-    }
-    pub(super) fn model_controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut pills: Vec<AnyElement> = Vec::new();
-        if let Some(model) = self.model_info() {
-            let grouped = !model.efforts.is_empty() || !model.tiers.is_empty();
-            if grouped {
-                let open = self.menu_is(ComposerMenu::Effort);
-                let (glyph, label, value) = if model.efforts.is_empty() {
-                    (
-                        "zap",
-                        "Service tier",
-                        bot_settings::tier_label(model, &self.settings).to_owned(),
-                    )
-                } else {
-                    (
-                        "gauge",
-                        bot_settings::effort_label(Kind::from_id(&self.summary.provider)),
-                        self.effort_label().to_string(),
-                    )
-                };
-                pills.push(
-                    quiet_control("model-effort", open)
-                        .debug_selector(|| "model-effort".into())
-                        .max_w(px(112.))
-                        .aria_label(format!("{label}: {value}"))
-                        .aria_expanded(open)
-                        .child(self.bot_ui.effort_anchor.probe())
-                        .child(icon(glyph, 14.).text_color(content(if open { 1. } else { 0.55 })))
-                        .child(div().min_w_0().truncate().child(value))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_menu(ComposerMenu::Effort, window, cx)
-                        }))
-                        .into_any_element(),
-                );
-            }
-            if model.fast && !grouped {
-                let on = self.settings.fast;
-                pills.push(
-                    quiet_control("model-fast", false)
-                        .aria_label(format!("Fast mode: {}", if on { "On" } else { "Off" }))
-                        .child(div().when(!on, |d| d.opacity(0.5)).child("Fast"))
-                        .on_click(cx.listener(|this, _, _, cx| this.menu_choice("fast", cx)))
-                        .into_any_element(),
-                );
-            }
-            if model.thinking {
-                let on = self.settings.thinking.unwrap_or(false);
-                pills.push(
-                    quiet_control("model-thinking", false)
-                        .aria_label(format!("Thinking: {}", if on { "On" } else { "Off" }))
-                        .child(div().when(!on, |d| d.opacity(0.5)).child("Thinking"))
-                        .on_click(cx.listener(|this, _, _, cx| this.menu_choice("thinking", cx)))
-                        .into_any_element(),
-                );
-            }
-            if model.long_context {
-                let open = self.menu_is(ComposerMenu::ContextSize);
-                let value = bot_settings::context_label(&self.settings);
-                pills.push(
-                    quiet_control("model-context", open)
-                        .aria_label(format!("Context: {value}"))
-                        .aria_expanded(open)
-                        .child(self.bot_ui.context_anchor.probe())
-                        .child(value)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_menu(ComposerMenu::ContextSize, window, cx)
-                        }))
-                        .into_any_element(),
-                );
-            }
-        }
-        pills
     }
 }

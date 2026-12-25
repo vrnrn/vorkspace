@@ -31,11 +31,6 @@ impl TranscriptView {
             bottom: self.viewport.bottom(),
             window_size: window.viewport_size(),
             rows,
-            footer: if self.bot {
-                0.
-            } else {
-                f32::from(footer.size.height)
-            },
             overflow: if self.bot {
                 0.
             } else {
@@ -97,7 +92,6 @@ impl TranscriptView {
                 .as_ref()
                 .map_or_else(|| window.viewport_size(), |m| m.window_size),
             rows: Vec::new(),
-            footer: 0.,
             overflow: 0.,
         };
         for ix in from..self.rows.len() {
@@ -105,9 +99,8 @@ impl TranscriptView {
             measured.rows.push((self.rows[ix].key, height));
         }
         if !self.bot {
-            measured.footer = f32::from(self.footer_height(window, cx));
             let mut height = TOP_INSET
-                + measured.footer
+                + BOTTOM_INSET
                 + measured.rows.iter().map(|(_, height)| height).sum::<f32>();
             // A short tail can still belong to a long conversation. Measure
             // preceding rows only until the viewport is filled, so underflow
@@ -124,26 +117,6 @@ impl TranscriptView {
             measured.rows = leading;
             measured.overflow = height - self.viewport.size.height.as_f32();
         }
-        // The spacer pins the prompt in native layout. A follow spring left
-        // over from taller content must never paint it below that position.
-        let prompt_overflow = self.anchor_row().and_then(|first| {
-            if measured.footer > BOTTOM_INSET {
-                Some(0.)
-            } else if first >= from {
-                Some(
-                    (TOP_INSET
-                        + BOTTOM_INSET
-                        + measured.rows[first - from..]
-                            .iter()
-                            .map(|(_, height)| height)
-                            .sum::<f32>()
-                        - f32::from(self.viewport.size.height))
-                    .max(0.),
-                )
-            } else {
-                None
-            }
-        });
         let resized = self.follow.measured.as_ref().is_some_and(|m| {
             measured.resized_from(m) || (!self.bot && measured.viewport.height != m.viewport.height)
         });
@@ -152,7 +125,7 @@ impl TranscriptView {
         });
         measured.rows.drain(..baseline - from);
         self.follow.measured = Some(measured);
-        if resized || prompt_overflow == Some(0.) || (!animated && shift.abs() > 0.) {
+        if resized || (!animated && shift.abs() > 0.) {
             self.follow.reset();
             return;
         }
@@ -183,9 +156,6 @@ impl TranscriptView {
             self.follow.settled_at = None;
             self.follow
                 .add_shift(shift, f32::from(self.viewport.size.height), self.bot);
-        }
-        if let Some(overflow) = prompt_overflow {
-            self.follow.offset = self.follow.offset.min(overflow);
         }
         // The first growth frame only
         // records distance. Sample its velocity after real frame time passes.
@@ -269,7 +239,7 @@ impl TranscriptView {
             .sum();
         // An anchored prompt's spacer absorbs closing height, so nothing
         // above moves. Only height beyond the spare space shifts the chat.
-        let spare = ((previous.footer - BOTTOM_INSET).max(0.) + previous.slack()).max(0.);
+        let spare = previous.slack().max(0.);
         if shrink < 0. {
             (shrink + spare).min(0.)
         } else {

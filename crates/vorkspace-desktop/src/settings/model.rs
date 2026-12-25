@@ -11,7 +11,6 @@ pub(crate) enum Section {
     Keybindings,
     Chat,
     Providers,
-    Bots,
 }
 
 pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
@@ -19,20 +18,16 @@ pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
         "App",
         &[Section::General, Section::Appearance, Section::Keybindings],
     ),
-    (
-        "Agents",
-        &[Section::Chat, Section::Providers, Section::Bots],
-    ),
+    ("Agents", &[Section::Chat, Section::Providers]),
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 6] = [
+    pub(crate) const ALL: [Section; 5] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
         Section::Providers,
-        Section::Bots,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -42,7 +37,6 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
             Section::Providers => "providers",
-            Section::Bots => "bots",
         }
     }
     pub(crate) fn label(self) -> &'static str {
@@ -53,7 +47,6 @@ impl Section {
             Section::Keybindings => "Shortcuts",
             Section::Chat => "Chat",
             Section::Providers => "Providers",
-            Section::Bots => "Bots",
         }
     }
     pub(crate) fn description(self) -> &'static str {
@@ -63,11 +56,10 @@ impl Section {
             Section::Keybindings => {
                 "Find the built-in keyboard shortcuts for each part of Vorkspace."
             }
-            Section::Chat => "Conversation layout and composer behavior.",
+            Section::Chat => "Conversation layout and finished work.",
             Section::Providers => {
-                "Provider accounts, agent CLIs vorkspace can drive, and the model new sessions start with."
+                "Agent CLIs vorkspace can drive, and the model new sessions start with."
             }
-            Section::Bots => "Persistent agents for your projects.",
         }
     }
     fn keywords(self) -> &'static str {
@@ -76,11 +68,8 @@ impl Section {
 
             Section::Appearance => "dark glass blur zoom scale wallpaper rail sidebar",
             Section::Keybindings => "shortcut hotkey keyboard binding",
-            Section::Chat => "transcript composer prompt message layout",
-            Section::Providers => {
-                "account sign in login model harness claude codex omp cli default hooks"
-            }
-            Section::Bots => "bot resident agent mascot claim project title bar",
+            Section::Chat => "transcript thinking prompt message layout",
+            Section::Providers => "sign in login model harness claude codex omp cli default hooks",
         }
     }
     /// The page's icon in the Settings rail.
@@ -92,25 +81,12 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
             Section::Providers => "bot",
-            Section::Bots => "ghost",
         }
     }
 }
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
-    (
-        "bots-enabled",
-        Section::Bots,
-        "Show bots",
-        "bot agent rail hide",
-    ),
-    (
-        "bot-list",
-        Section::Bots,
-        "Your bots",
-        "bot reset soul name projects sessions sidebar visibility hidden show",
-    ),
     (
         "update",
         Section::General,
@@ -184,34 +160,16 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "full width chat bubble message",
     ),
     (
-        "anchor-prompts",
+        "expand-work",
         Section::Chat,
-        "Anchor prompts to top",
-        "scroll position sticky message",
-    ),
-    (
-        "model-controls",
-        Section::Chat,
-        "Model controls",
-        "effort thinking reasoning fast service tier model picker composer",
+        "Keep finished work open",
+        "auto expand thinking steps tools reasoning collapse fold",
     ),
     (
         "agent-clis",
         Section::Providers,
         "Agent CLIs",
         "claude codex omp binary path",
-    ),
-    (
-        "provider-accounts",
-        Section::Providers,
-        "Provider accounts",
-        "account sign in login authenticate",
-    ),
-    (
-        "mask-emails",
-        Section::Providers,
-        "Mask account emails",
-        "email privacy blur hide screenshot account",
     ),
     (
         "claude-hooks",
@@ -224,12 +182,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Providers,
         "Automatically update CLIs",
         "upgrade install latest version launch",
-    ),
-    (
-        "project-notifications",
-        Section::General,
-        "Project notifications",
-        "sounds banners categories approvals questions agent",
     ),
 ];
 

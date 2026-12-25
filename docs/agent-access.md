@@ -24,7 +24,7 @@ A task is a separate conversation in one of the Bot’s assigned projects. It us
 
 The roster records each task before its first message is sent, so a restart cannot lose the claim. When a task’s turn ends, the outcome is saved first. The Bot then receives all undelivered results in one message, once it is idle. A result that arrives while other tasks run waits four seconds for theirs. It counts as delivered when the provider accepts the message, so a turn that fails to start leaves it for the Bot’s next finished turn. After you press **Stop** on a Bot, results wait for its next finished turn. A task that settles while the app is closed is recovered from its saved submission. A task the Bot stopped itself sends no result. Deleting a task’s conversation removes the claim.
 
-The chat shows a card for each task and one line for each result. Both open the task. The full answers go only to the Bot.
+The chat shows one card for each task. It follows the task’s progress, then shows the start of its answer, and opens the task. The full answers go only to the Bot.
 
 ## To-do lists
 

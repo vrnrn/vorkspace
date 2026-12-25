@@ -357,16 +357,6 @@ impl TranscriptView {
             .filter(|_| animate)
             .map(|m| m.value(self.frame_now));
         let mut opacity = motion.map_or(1., |(_, fade)| fade);
-        if let Some((prompt, born)) = self.prompt_rise
-            && message_start == prompt
-        {
-            let elapsed = self.frame_now.saturating_duration_since(born).as_secs_f32();
-            let rise = vorkspace_ui::reveal::ease_move((elapsed / 0.56).min(1.));
-            let fade = vorkspace_ui::reveal::ease_out((elapsed / 0.48).min(1.));
-            translate_y =
-                (f32::from(self.viewport.size.height) * 0.3 - TOP_INSET).max(0.) * (1. - rise);
-            opacity *= fade;
-        }
         if matches!(self.rows[ix].body, Body::Plain(_) | Body::Markdown(_))
             && let Some(born) = self.entrances.get(&message_start)
         {
@@ -409,40 +399,6 @@ impl TranscriptView {
             .line_height(px(60.))
             .child(text.trim().to_owned())
             .children(self.reaction_badge(message_start))
-            .into_any_element()
-    }
-
-    pub(super) fn anchor_row(&self) -> Option<usize> {
-        self.anchor_turn.and_then(|prompt| {
-            self.messages
-                .binary_search_by_key(&prompt, |m| m.start)
-                .ok()
-                .map(|message| self.message_display_start(message))
-        })
-    }
-    // Only measure enough of the live turn to fill the viewport. Older history
-    // stays virtualized, and a long reply needs no additional blank space.
-    pub(super) fn footer_height(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Pixels {
-        let mut remaining = 0.;
-        if let Some(first) = self.anchor_row() {
-            remaining = (f32::from(self.viewport.size.height) - TOP_INSET - BOTTOM_INSET).max(0.);
-            for ix in first..self.rows.len() {
-                if remaining <= 0. {
-                    break;
-                }
-                remaining -= f32::from(self.measure_row_height(ix, window, cx));
-            }
-        }
-        px(BOTTOM_INSET + remaining.max(0.))
-    }
-    pub(super) fn footer(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> vorkui::AnyElement {
-        div()
-            .h(self.footer_height(window, cx))
-            .w_full()
             .into_any_element()
     }
 }

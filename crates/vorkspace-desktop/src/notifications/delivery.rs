@@ -3,49 +3,12 @@
 
 use std::collections::HashSet;
 
-use vorkspace_ui::preferences::ProjectNotificationCategories;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Permission {
     Prompt,
     Granted,
     Denied,
     Unsupported,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProjectRule {
-    pub enabled: bool,
-    /// Last suppressed millisecond when a category was reenabled.
-    pub after: u64,
-}
-
-impl Default for ProjectRule {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            after: 0,
-        }
-    }
-}
-
-impl ProjectRule {
-    pub fn from_preferences(
-        preference: Option<&ProjectNotificationCategories>,
-        category: &str,
-    ) -> Self {
-        let Some(preference) = preference else {
-            return Self::default();
-        };
-        Self {
-            enabled: !preference.disabled.iter().any(|id| id == category),
-            after: preference.enabled_after.get(category).copied().unwrap_or(0),
-        }
-    }
-
-    pub fn allows(self, occurred_at: u64, now: u64) -> bool {
-        self.enabled && now > self.after && occurred_at > self.after
-    }
 }
 
 pub fn should_notify(

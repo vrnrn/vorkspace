@@ -28,9 +28,6 @@ pub(super) struct TaskPanelState {
 impl Shell {
     /// The Bot whose work the panel lists. A Bot's task keeps its Bot in view.
     pub(super) fn task_scope(&self, cx: &App) -> Option<String> {
-        if !self.workspace.preferences.bots {
-            return None;
-        }
         self.workspace
             .active
             .and_then(|id| self.workspace.session_for_pane(id))
@@ -44,7 +41,6 @@ impl Shell {
             .bot_roster
             .read(cx)
             .task_owner(session)
-            .filter(|_| self.workspace.preferences.bots)
             .map(str::to_owned)
     }
 

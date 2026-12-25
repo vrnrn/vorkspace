@@ -296,13 +296,10 @@ impl Shell {
 
     pub(super) fn app_pane_available(&self, pane: &AppPane, cx: &App) -> bool {
         match pane {
-            AppPane::Bot(id) | AppPane::BotDocument { bot: id, .. } => {
-                self.workspace.preferences.bots
-                    && self
-                        .bots
-                        .as_ref()
-                        .is_some_and(|m| m.read(cx).roster.get(id).is_some())
-            }
+            AppPane::Bot(id) | AppPane::BotDocument { bot: id, .. } => self
+                .bots
+                .as_ref()
+                .is_some_and(|m| m.read(cx).roster.get(id).is_some()),
 
             _ => true,
         }

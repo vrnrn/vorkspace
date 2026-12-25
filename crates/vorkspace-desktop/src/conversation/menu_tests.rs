@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use vorkspace_core::store::Store;
 use vorkui::{TestAppContext, WindowHandle, point};
 #[test]
-fn combined_picker_paints_effort_and_beside_mode_moves_it_to_its_own_control() {
+fn the_model_picker_includes_effort() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = conversation(cx);
     window
@@ -37,23 +37,6 @@ fn combined_picker_paints_effort_and_beside_mode_moves_it_to_its_own_control() {
         .update(visual, |view, _, _| view.model_anchor.get().unwrap())
         .unwrap();
     assert!(effort.left() > model.left() && effort.right() < model.right());
-    window
-        .update(visual, |_, _, cx| {
-            cx.global_mut::<vorkspace_ui::preferences::Preferences>()
-                .model_controls = "beside".into();
-            cx.notify();
-        })
-        .unwrap();
-    visual.refresh().unwrap();
-    assert!(visual.debug_bounds("composer-model-effort").is_none());
-    window
-        .update(visual, |view, _, _| {
-            assert!(
-                view.bot_ui.effort_anchor.get().is_some(),
-                "beside mode paints its effort control"
-            );
-        })
-        .unwrap();
 }
 
 #[test]

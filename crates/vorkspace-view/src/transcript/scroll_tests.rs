@@ -10,7 +10,6 @@ fn row(role: &str, text: &str) -> Row {
     }
 }
 fn settle(view: &mut TranscriptView, cx: &mut Context<TranscriptView>) {
-    view.prompt_rise = None;
     view.motions.clear();
     view.rebuild(0, cx);
 }
@@ -335,7 +334,6 @@ fn fresh_follow_ups_keep_provider_metrics_and_timing_on_the_original_turn() {
             !view.list.is_following_tail(),
             "moving a prompt is not a new Send"
         );
-        assert_eq!(view.anchor_turn, Some(3));
         assert!(!view.turns.contains_key(&3));
         view.metrics(vorkspace_core::agent::TurnMetrics {
             output_tokens: 20,
@@ -672,82 +670,7 @@ fn bot_chat_rests_on_the_composer_and_slides_sent_messages_in() {
 }
 
 #[test]
-fn prompt_rise_moves_the_painted_bubble_without_moving_its_scroll_anchor() {
-    let cx = &mut vorkui::TestAppContext::new();
-    vorkspace_ui::clock::use_test_clock(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.), px(0.)),
-                    size(px(900.), px(600.)),
-                ))),
-                ..Default::default()
-            },
-            |_, cx| cx.new_entity(|_| TranscriptView::new()),
-        )
-        .unwrap()
-    });
-    window
-        .update(cx, |view, _, cx| {
-            view.streaming(true, cx);
-            view.patch(
-                0,
-                vec![row("user", "A single line"), row("assistant", "")],
-                cx,
-            );
-            view.streaming(false, cx);
-            view.prompt_rise_pending = false;
-            view.prompt_rise = Some((0, Instant::now() - std::time::Duration::from_millis(40)));
-        })
-        .unwrap();
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-    let bubble_top = |w: &mut Window| {
-        // The activity dot can be painted before the bubble on a later frame.
-        let bubble = w
-            .painted_quads()
-            .into_iter()
-            .find(|q| {
-                q.bounds.size.width > q.bounds.size.height
-                    && q.corner_radii.top_left.0 * 2. == q.bounds.size.height.0
-            })
-            .expect("single-line bubble is fully rounded");
-        assert_eq!(bubble.bounds.size.height.0 / w.scale_factor(), 36.);
-        bubble.bounds.top().0 / w.scale_factor()
-    };
-    let (rising_y, scroll_anchor) = window
-        .update(cx, |view, w, cx| {
-            let position = bubble_top(w);
-            let anchor = view.list.logical_scroll_top();
-            view.prompt_rise = Some((0, Instant::now() - std::time::Duration::from_millis(900)));
-            cx.notify();
-            (position, anchor)
-        })
-        .unwrap();
-    cx.refresh().unwrap();
-    cx.run_until_parked();
-    window
-        .update(cx, |view, w, _| {
-            let settled_y = bubble_top(w);
-            assert!(
-                rising_y > settled_y + 30.,
-                "expected the prompt to rise, painted y changed from {rising_y} to {settled_y}"
-            );
-            assert_eq!(
-                view.list.logical_scroll_top().item_ix,
-                scroll_anchor.item_ix
-            );
-            assert_eq!(
-                view.list.logical_scroll_top().offset_in_item,
-                scroll_anchor.offset_in_item
-            );
-        })
-        .unwrap();
-}
-
-#[test]
-fn live_messages_take_the_top_anchor_without_restarting_the_provider_turn() {
+fn live_messages_resume_following_without_restarting_the_provider_turn() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = cx.update(|cx| {
         cx.open_window(
@@ -768,7 +691,7 @@ fn live_messages_take_the_top_anchor_without_restarting_the_provider_turn() {
                 0,
                 vec![
                     row("user", "Earlier question"),
-                    row("assistant", "Earlier answer"),
+                    row("assistant", &"Earlier answer.\n\n".repeat(60)),
                 ],
                 cx,
             );
@@ -802,8 +725,6 @@ fn live_messages_take_the_top_anchor_without_restarting_the_provider_turn() {
                     cx,
                 );
                 assert_eq!(view.live_start, 2, "the provider turn stays active");
-                assert_eq!(view.anchor_turn, Some(start));
-                assert_eq!(view.prompt_rise.map(|(at, _)| at), Some(start));
                 assert!(view.list.is_following_tail());
                 assert!(!view.show_jump);
                 settle(view, cx);
@@ -812,16 +733,7 @@ fn live_messages_take_the_top_anchor_without_restarting_the_provider_turn() {
         cx.refresh().unwrap();
         cx.run_until_parked();
         window
-            .update(cx, |view, window, cx| {
-                let prompt = view.messages.iter().find(|m| m.start == start).unwrap();
-                let bounds = view
-                    .list
-                    .bounds_for_item(prompt.display_start.unwrap())
-                    .unwrap();
-                assert!(
-                    (bounds.top() - view.viewport.top() - px(TOP_INSET)).abs() < px(1.),
-                    "each accepted message must replace the previous prompt's top anchor"
-                );
+            .update(cx, |_, window, cx| {
                 window.resize(size(px(700.), px(760.)));
                 cx.notify();
             })
@@ -832,12 +744,6 @@ fn live_messages_take_the_top_anchor_without_restarting_the_provider_turn() {
 
     window
         .update(cx, |view, _, cx| {
-            let prompt = view.messages.iter().find(|m| m.start == 7).unwrap();
-            let bounds = view
-                .list
-                .bounds_for_item(prompt.display_start.unwrap())
-                .unwrap();
-            assert!((bounds.top() - view.viewport.top() - px(TOP_INSET)).abs() < px(1.));
             view.list.scroll_by(px(-100.));
             let offset = view.list.logical_scroll_top();
             view.patch(0, view.source_rows().to_vec(), cx);
@@ -850,58 +756,25 @@ fn live_messages_take_the_top_anchor_without_restarting_the_provider_turn() {
                 view.list.logical_scroll_top().offset_in_item,
                 offset.offset_in_item
             );
-            assert!(
-                view.prompt_rise.is_none(),
-                "a replay must not repeat the entrance"
-            );
         })
         .unwrap();
 }
 
 #[test]
-fn live_prompt_anchors_respect_history_visibility_and_the_anchor_preference() {
+fn a_new_prompt_resumes_following_the_end() {
     let cx = &mut vorkui::TestAppContext::new();
     let entity = cx.new_entity(|_| TranscriptView::new());
     entity.update(cx, |view, cx| {
         view.patch(0, vec![row("user", "Restored history")], cx);
-        assert!(view.anchor_turn.is_none());
-        assert!(view.prompt_rise.is_none());
         view.streaming(true, cx);
-        view.visible(false, cx);
-        view.patch(1, vec![row("user", "A message while hidden")], cx);
-        assert_eq!(view.anchor_turn, Some(1));
-        assert!(view.prompt_rise.is_none());
-        view.visible(true, cx);
-        view.patch(1, vec![row("user", "A message while hidden")], cx);
-        assert!(
-            view.prompt_rise.is_none(),
-            "showing a tab must not replay a message"
-        );
-
-        view.apply_preferences(
-            &vorkspace_ui::preferences::Preferences {
-                anchor_prompts: false,
-                ..Default::default()
-            },
-            cx,
-        );
         view.list.pause_following_tail();
-        view.patch(
-            2,
-            vec![row("user", "A message with anchoring disabled")],
-            cx,
-        );
-        assert!(view.anchor_turn.is_none());
-        assert!(view.prompt_rise.is_none());
-        assert!(
-            view.list.is_following_tail(),
-            "a newly sent message still resumes following"
-        );
+        view.patch(1, vec![row("user", "A new message")], cx);
+        assert!(view.list.is_following_tail());
     });
 }
 
 #[test]
-fn sent_prompt_stays_at_the_top_then_long_replies_follow_until_scrolled_away() {
+fn long_replies_follow_until_scrolled_away_and_fades_stay_at_the_edges() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = cx.update(|cx| {
         cx.open_window(
@@ -964,16 +837,6 @@ fn sent_prompt_stays_at_the_top_then_long_replies_follow_until_scrolled_away() {
                     );
                 }
             }
-            let prompt = view
-                .rows
-                .iter()
-                .position(|r| view.messages[r.message].start == 2)
-                .unwrap();
-            let bounds = view.list.bounds_for_item(prompt).unwrap();
-            assert!(
-                (bounds.top() - view.viewport.top() - px(TOP_INSET)).abs() < px(1.),
-                "prompt row must stay at the top, below the list's fade padding"
-            );
             assert!(view.list.is_following_tail());
             w.resize(size(px(700.), px(760.)));
             cx.notify();
@@ -983,19 +846,6 @@ fn sent_prompt_stays_at_the_top_then_long_replies_follow_until_scrolled_away() {
     cx.run_until_parked();
     window
         .update(cx, |view, _, cx| {
-            let prompt = view
-                .rows
-                .iter()
-                .position(|r| view.messages[r.message].start == 2)
-                .unwrap();
-            assert!(
-                (view.list.bounds_for_item(prompt).unwrap().top()
-                    - view.viewport.top()
-                    - px(TOP_INSET))
-                .abs()
-                    < px(1.),
-                "resizing must retain the anchored prompt"
-            );
             view.patch(
                 3,
                 vec![row(

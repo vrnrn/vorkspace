@@ -306,32 +306,19 @@ impl TranscriptView {
                 }
             }
         }
-        // Pin on a change of the last user message, including input accepted during a turn
+        // Follow a change of the last user message, including input accepted during a turn
         // inside the current provider turn. Continuation rows and replayed
-        // snapshots must not move the anchor or resume following the tail.
+        // snapshots must not resume following the tail.
         if self.streaming
             && !self.bot
-            && let Some(prompt) = (fresh..self.source.len())
-                .rfind(|&ix| self.source[ix].first && self.source[ix].is_prompt())
+            && (fresh..self.source.len())
+                .any(|ix| self.source[ix].first && self.source[ix].is_prompt())
         {
-            self.anchor_turn = self.anchor_prompts.then_some(prompt);
             // The ordinary transcript introduces a sent prompt itself.
             // Start a fresh follow baseline instead of adding a second glide.
             self.follow = Follow::default();
             self.show_jump = false;
             self.list.follow_tail();
-        }
-        if let Some(prompt) = self.anchor_turn
-            && self.source.get(prompt).is_some_and(|r| r.is_prompt())
-            && self.introduced_prompt != Some(prompt)
-            && self.streaming
-            && start <= prompt
-        {
-            self.introduced_prompt = Some(prompt);
-            if self.visible {
-                self.prompt_rise = Some((prompt, Instant::now()));
-                self.prompt_rise_pending = true;
-            }
         }
         // Only a newly sent prompt enters. Replies and tool updates paint immediately.
         if self.bot && self.streaming && self.visible {
@@ -369,18 +356,6 @@ impl TranscriptView {
             }
             if let Some(born) = self.entrances.remove(&from) {
                 self.entrances.insert(to, born);
-            }
-            for prompt in [
-                self.anchor_turn.as_mut(),
-                self.introduced_prompt.as_mut(),
-                self.prompt_rise.as_mut().map(|(at, _)| at),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if *prompt == from {
-                    *prompt = to;
-                }
             }
         }
         fresh
@@ -634,9 +609,9 @@ impl TranscriptView {
                 self.source[i].role == "assistant" && self.source[i].first && self.answer_visible(i)
             });
             building.has_work = building.final_answer.is_some_and(|answer| {
-                self.source[building.turn..answer]
-                    .iter()
-                    .any(|r| r.role == "tool")
+                self.source[building.turn..answer].iter().any(|r| {
+                    r.role == "tool" || (r.role == "reasoning" && !r.text.trim().is_empty())
+                })
             });
             building.ready = building
                 .final_answer
@@ -804,27 +779,6 @@ impl TranscriptView {
         }
     }
 
-    /// One compact line per finished task. The Bot alone reads the full text.
-    fn rebuild_task_results(
-        &mut self,
-        results: &[vorkspace_core::bot::tasks::ResultRow],
-        draft: &RebuildMessage,
-    ) {
-        for result in results {
-            let mut value = serde_json::to_value(result).unwrap_or_default();
-            value["type"] = "task-result".into();
-            self.rows.push(UiRow {
-                key: (0, 0),
-                body: Body::BotCard(value),
-                message: draft.message,
-                first: false,
-                last: false,
-                work: false,
-                joined: Joined::default(),
-            });
-        }
-    }
-
     fn rebuild_reaction(&mut self, draft: &RebuildMessage, building: &Rebuilding) {
         // BotReactionBadge: the emoji sits on the message it answers.
         if let Some(emoji) = draft
@@ -901,10 +855,8 @@ impl TranscriptView {
     }
 
     fn rebuild_message_body(&mut self, draft: &mut RebuildMessage, building: &Rebuilding) {
-        if draft.role == "bot-system"
-            && let Some(results) = vorkspace_core::bot::tasks::presentation(&draft.text)
-        {
-            self.rebuild_task_results(&results, draft);
+        if draft.role == "bot-system" && vorkspace_core::bot::tasks::is_result(&draft.text) {
+            // The task's own card shows its result.
         } else if draft.role == "interjection" {
             self.rebuild_interjection(draft);
         } else if draft.role == "visual" {

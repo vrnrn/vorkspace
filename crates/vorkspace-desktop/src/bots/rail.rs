@@ -47,9 +47,6 @@ impl Bots {
     }
 
     pub(crate) fn rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.prefs.bots {
-            return div().into_any_element();
-        }
         let roster = &self.roster.bots;
         for bot in roster {
             if !self.rail.bounds.contains_key(&bot.id) {

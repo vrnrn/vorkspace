@@ -45,67 +45,7 @@ fn render(window: vorkui::WindowHandle<TranscriptView>, cx: &mut TestAppContext)
 }
 
 #[test]
-fn ordinary_send_keeps_the_previous_anchor_until_its_prompt_arrives() {
-    let cx = &mut vorkui::TestAppContext::new();
-    for reading_history in [false, true] {
-        let window = chat_mode(cx, false);
-        window
-            .update(cx, |view, _, cx| {
-                view.patch(
-                    0,
-                    vec![
-                        row("user", "Earlier question"),
-                        row("assistant", &"Earlier answer.\n\n".repeat(30)),
-                    ],
-                    cx,
-                );
-                view.streaming(true, cx);
-                view.visible = false;
-                view.patch(
-                    2,
-                    vec![row("user", "Previous prompt"), row("assistant", "Done.")],
-                    cx,
-                );
-                view.streaming(false, cx);
-                view.visible = true;
-            })
-            .unwrap();
-        render(window, cx);
-        let before = window
-            .update(cx, |view, _, cx| {
-                if reading_history {
-                    view.list.scroll_by(px(-80.));
-                }
-                let before = view.list.logical_scroll_top();
-                view.streaming(true, cx);
-                assert_eq!(view.anchor_turn, Some(2));
-                assert_eq!(view.list.is_following_tail(), !reading_history);
-                before
-            })
-            .unwrap();
-        // The background worker may not deliver the saved user row in the
-        // same frame as begin_turn. That intermediate frame must stay still.
-        render(window, cx);
-        window
-            .update(cx, |view, _, cx| {
-                let after = view.list.logical_scroll_top();
-                assert_eq!(after.item_ix, before.item_ix);
-                assert_eq!(after.offset_in_item, before.offset_in_item);
-                assert_eq!(view.follow.offset, 0.);
-                assert!(view.prompt_rise.is_none());
-                view.patch(4, vec![row("user", "New prompt")], cx);
-                assert_eq!(view.anchor_turn, Some(4));
-                assert_eq!(view.prompt_rise.map(|(at, _)| at), Some(4));
-                assert!(view.prompt_rise_pending);
-                assert!(view.list.is_following_tail());
-                assert!(view.follow.measured.is_none());
-            })
-            .unwrap();
-    }
-}
-
-#[test]
-fn accepted_prompt_anchors_once_when_settlement_repeats_it() {
+fn an_accepted_prompt_appears_once_when_settlement_repeats_it() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = chat_mode(cx, false);
     window
@@ -125,8 +65,6 @@ fn accepted_prompt_anchors_once_when_settlement_repeats_it() {
                 vec![row("user", "New question"), row("assistant", "")],
                 cx,
             );
-            assert_eq!(view.anchor_turn, Some(2));
-            assert_eq!(view.introduced_prompt, Some(2));
             assert!(
                 view.rows
                     .iter()
@@ -137,58 +75,9 @@ fn accepted_prompt_anchors_once_when_settlement_repeats_it() {
                     .iter()
                     .any(|row| matches!(row.body, Body::WorkLine { .. }))
             );
-            let entrance = view.prompt_rise;
-            assert!(entrance.is_some());
             let accepted = view.source[2..].to_vec();
             view.patch(2, accepted, cx);
             assert_eq!(view.source.len(), 4);
-            assert_eq!(
-                view.prompt_rise, entrance,
-                "saving must not restart the message animation"
-            );
-            assert_eq!(view.anchor_turn, Some(2));
-        })
-        .unwrap();
-}
-
-// Patch with row entrances disabled to isolate follow motion from disclosures.
-#[test]
-fn ordinary_short_replies_fill_the_prompt_spacer_without_moving_the_chat() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = chat_mode(cx, false);
-    window
-        .update(cx, |view, _, cx| {
-            view.streaming(true, cx);
-            view.visible = false;
-            view.patch(
-                0,
-                vec![row("user", "Prompt"), row("assistant", "Short reply.")],
-                cx,
-            );
-            view.visible = true;
-            view.prompt_rise = None;
-        })
-        .unwrap();
-    render(window, cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.visible = false;
-            view.patch(
-                1,
-                vec![row("assistant", "Short reply.\n\nAnother paragraph.")],
-                cx,
-            );
-            view.visible = true;
-        })
-        .unwrap();
-    render(window, cx);
-    window
-        .update(cx, |view, _, _| {
-            assert!(
-                view.follow.offset.abs() < 0.25,
-                "text should consume the spacer before the prompt moves"
-            );
-            assert!(view.follow.measured.as_ref().unwrap().footer > BOTTOM_INSET);
         })
         .unwrap();
 }
@@ -199,7 +88,6 @@ fn ordinary_overflow_glides_and_keeps_settling_after_streaming_ends() {
     let window = chat_mode(cx, false);
     window
         .update(cx, |view, _, cx| {
-            view.anchor_prompts = false;
             view.streaming(true, cx);
             view.visible = false;
             view.patch(
@@ -254,7 +142,6 @@ fn ordinary_height_collapse_eases_back_and_a_new_prompt_resets_follow() {
     let window = chat_mode(cx, false);
     window
         .update(cx, |view, _, cx| {
-            view.anchor_prompts = false;
             view.streaming(true, cx);
             view.visible = false;
             view.patch(
@@ -556,8 +443,6 @@ fn the_signature_keeps_its_opacity_and_position_when_the_reply_appears() {
             view.streaming(true, cx);
             view.patch(0, vec![row("user", "Hello"), row("assistant", "")], cx);
             view.entrances.clear();
-            view.prompt_rise = None;
-            view.prompt_rise_pending = false;
             view.follow.frame_elapsed = Some(0.);
             view.fixed_animation_time = Some(Instant::now());
         })
@@ -716,7 +601,6 @@ fn measurements_follow_surviving_rows_across_footer_changes_and_window_boundarie
         viewport: size(px(900.), px(600.)),
         bottom: px(600.),
         window_size: size(px(900.), px(600.)),
-        footer: 0.,
         overflow: 0.,
         rows: rows
             .iter()
@@ -1230,201 +1114,6 @@ fn long_user_messages_clamp_to_four_lines_until_shown_in_full() {
     render(window, cx);
     window
         .update(cx, |view, _, _| assert_eq!(height(view, 4), chunked))
-        .unwrap();
-}
-
-#[test]
-fn an_anchored_prompt_stays_put_while_new_prose_folds_the_work_above() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = chat_mode(cx, false);
-    window
-        .update(cx, |view, _, cx| {
-            view.visible = false;
-            view.patch(
-                0,
-                vec![
-                    row("user", "Earlier"),
-                    row("assistant", &"Earlier answer paragraph.\n\n".repeat(30)),
-                ],
-                cx,
-            );
-            view.streaming(true, cx);
-            view.visible = true;
-            view.patch(2, vec![row("user", "Fix the jitter")], cx);
-        })
-        .unwrap();
-    render(window, cx);
-    let prose = |s: &str| row("assistant", s);
-    let mut script: Vec<(u64, usize, Vec<Row>)> = Vec::new();
-    let mut at = 3;
-    for round in 0..3 {
-        let text =
-            format!("Round {round}: looking at how the transcript scrolls when rows toggle.");
-        let words: Vec<String> = text.split(' ').map(String::from).collect();
-        for n in (3..=words.len()).step_by(3) {
-            script.push((60, at, vec![prose(&words[..n].join(" "))]));
-        }
-        at += 1;
-        for ix in 0..3 {
-            script.push((150, at, vec![tool(round * 10 + ix, false)]));
-            script.push((200, at, vec![tool(round * 10 + ix, true)]));
-            at += 1;
-        }
-    }
-    let mut t = 0u64;
-    let mut events = script.into_iter().peekable();
-    let mut next_at = 0u64;
-    let mut prev: Option<f32> = None;
-    while t < 9000 {
-        if let Some((delay, _, _)) = events.peek() {
-            if t >= next_at + delay {
-                let (delay, start, rows) = events.next().unwrap();
-                next_at += delay;
-                window
-                    .update(cx, |view, _, cx| view.patch(start, rows, cx))
-                    .unwrap();
-            }
-        } else if t > next_at + 1500 {
-            break;
-        }
-        render(window, cx);
-        window
-            .update(cx, |view, _, _| {
-                let ix = view.rows.iter().position(|r| r.key.0 == 2).unwrap();
-                let top = view
-                    .list
-                    .bounds_for_item(ix)
-                    .map(|b| f32::from(b.top()) + view.follow.offset);
-                // The spacer below absorbs the fold, so the prompt never moves.
-                if let (Some(top), Some(previous)) = (top, prev) {
-                    assert!(
-                        (top - previous).abs() <= 0.5,
-                        "the prompt moved at {t}ms: {previous} -> {top}"
-                    );
-                }
-                prev = top;
-            })
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(16));
-        t += 16;
-    }
-}
-
-#[test]
-fn replacing_work_near_the_viewport_limit_keeps_the_prompt_anchored() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = chat_mode(cx, false);
-    window
-        .update(cx, |view, _, cx| {
-            view.visible = false;
-            view.patch(
-                0,
-                vec![
-                    row("user", "Earlier"),
-                    row("assistant", &"Earlier answer.\n\n".repeat(30)),
-                ],
-                cx,
-            );
-            // Folded work gives its room to each new answer.
-            view.work_folds.insert(3, false);
-            view.streaming(true, cx);
-            view.patch(2, vec![row("user", "Keep this prompt still")], cx);
-            view.patch(
-                3,
-                vec![
-                    row(
-                        "assistant",
-                        &"Checking the transcript layout.\n\n".repeat(6),
-                    ),
-                    tool(0, true),
-                    tool(1, true),
-                    tool(2, true),
-                ],
-                cx,
-            );
-            view.visible = true;
-        })
-        .unwrap();
-    render(window, cx);
-    let top = window
-        .update(cx, |view, _, cx| {
-            assert!(view.follow.measured.as_ref().unwrap().footer > BOTTOM_INSET);
-            let ix = view.rows.iter().position(|r| r.key.0 == 2).unwrap();
-            let top = f32::from(view.list.bounds_for_item(ix).unwrap().top());
-            view.patch(
-                7,
-                vec![row(
-                    "assistant",
-                    &"Now checking the replacement.\n\n".repeat(6),
-                )],
-                cx,
-            );
-            top
-        })
-        .unwrap();
-    for frame in 0..40 {
-        render(window, cx);
-        window
-            .update(cx, |view, _, _| {
-                let ix = view.rows.iter().position(|r| r.key.0 == 2).unwrap();
-                let actual = view
-                    .list
-                    .bounds_for_item(ix)
-                    .map(|b| f32::from(b.top()) + view.follow.offset);
-                assert!(
-                    actual.is_some_and(|actual| (actual - top).abs() < 0.5),
-                    "prompt moved at frame {frame}: {top} -> {actual:?}, follow {}, footer {}",
-                    view.follow.offset,
-                    view.follow.measured.as_ref().unwrap().footer,
-                );
-            })
-            .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(16));
-    }
-    window
-        .update(cx, |view, _, cx| {
-            view.patch(
-                7,
-                vec![row("assistant", &"A growing reply.\n\n".repeat(80))],
-                cx,
-            );
-        })
-        .unwrap();
-    render(window, cx);
-    window
-        .update(cx, |view, _, cx| {
-            assert!(view.list.is_following_tail());
-            assert_eq!(view.follow.measured.as_ref().unwrap().footer, BOTTOM_INSET);
-            assert!(
-                view.follow.offset > 0.,
-                "genuine overflow must still follow smoothly"
-            );
-            view.patch(8, vec![tool(3, true), tool(4, true), tool(5, true)], cx);
-        })
-        .unwrap();
-    render(window, cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.patch(
-                11,
-                vec![row(
-                    "assistant",
-                    "A short replacement after the long reply.",
-                )],
-                cx,
-            );
-        })
-        .unwrap();
-    render(window, cx);
-    window
-        .update(cx, |view, _, _| {
-            let ix = view.rows.iter().position(|r| r.key.0 == 2).unwrap();
-            assert!((f32::from(view.list.bounds_for_item(ix).unwrap().top()) - top).abs() < 0.5);
-            assert_eq!(
-                view.follow.offset, 0.,
-                "a reply that fits must not inherit a scroll animation"
-            );
-        })
         .unwrap();
 }
 

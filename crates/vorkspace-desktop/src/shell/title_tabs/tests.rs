@@ -274,7 +274,7 @@ fn deleting_a_bot_prunes_its_saved_tabs() {
 }
 
 #[test]
-fn bot_tab_reconciliation_preserves_hidden_and_unavailable_rosters() {
+fn bot_tab_reconciliation_preserves_unavailable_rosters() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = window(cx);
     window
@@ -289,7 +289,6 @@ fn bot_tab_reconciliation_preserves_hidden_and_unavailable_rosters() {
     window
         .update(cx, |shell, _, cx| {
             let selected = shell.workspace.active_tab().unwrap();
-            shell.workspace.preferences.bots = false;
             assert!(!shell.prune_deleted_bot_tabs(cx));
             assert!(shell.workspace.tabs.contains(&selected));
             let pane = shell

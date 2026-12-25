@@ -59,10 +59,7 @@ fn discovery_is_scoped_to_the_visible_settings_page() {
         SettingsView::new(
             Section::General,
             Preferences::default(),
-            SettingsContext {
-                cwd: cwd.clone(),
-                ..Default::default()
-            },
+            SettingsContext { cwd: cwd.clone() },
             cx,
         )
     });
@@ -81,47 +78,6 @@ fn discovery_is_scoped_to_the_visible_settings_page() {
         assert!(!view.discovery_loading);
         assert!(view.discovery.binaries.is_empty());
     });
-}
-
-#[test]
-fn bot_avatar_is_beside_name_and_show_bots_switch_stays_visible() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let window = window(Section::Bots, cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.ctx.bots = vec![BotSetting {
-                id: "layout-bot".into(),
-                name: "Big Boss".into(),
-                look: crate::avatar::BotLookConfig::from_bot(&vorkspace_core::bot::Bot {
-                    color: 0xee99bb,
-                    ..Default::default()
-                }),
-                projects: vec!["vorkspace".into(), "bot-web".into()],
-            }];
-            cx.notify();
-        })
-        .unwrap();
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    let avatar = visual.debug_bounds("settings-bot-mascot").unwrap();
-    let reset = visual.debug_bounds("settings-bot-reset").unwrap();
-    let switch = visual.debug_bounds("settings-toggle-bots-enabled").unwrap();
-    let name = visual.debug_bounds("settings-bot-name").unwrap();
-    assert!(avatar.right() < name.left());
-    assert!(reset.right() <= px(1200.) && switch.right() <= px(1200.));
-    visual.simulate_click(reset.center(), Default::default());
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("settings-management-dialog").is_some());
-    window
-        .update(visual, |view, window, cx| {
-            view.close_management(window, cx);
-            cx.notify();
-        })
-        .unwrap();
-    visual.simulate_resize(size(px(700.), px(800.)));
-    visual.run_until_parked();
-    let switch = visual.debug_bounds("settings-toggle-bots-enabled").unwrap();
-    assert!(switch.size.width > px(0.) && switch.right() <= px(700.));
 }
 
 #[test]

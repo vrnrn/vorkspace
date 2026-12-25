@@ -295,7 +295,13 @@ impl TranscriptView {
                     .into_any_element();
                 (element, shown.target.clone())
             }
-            _ => quiet(shown.target.clone()),
+            // A step with nothing to name it, such as a background task's end.
+            _ => quiet(match body.detail() {
+                Some(ToolDetail::Call { output, .. }) if shown.target.is_empty() => {
+                    output.lines().next().unwrap_or_default().to_owned()
+                }
+                _ => shown.target.clone(),
+            }),
         }
     }
 

@@ -25,7 +25,11 @@ fn open(cx: &mut TestAppContext, rows: Vec<Row>) -> WindowHandle<TranscriptView>
     vorkspace_ui::clock::use_test_clock(cx);
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|_| TranscriptView::new())
+            cx.new_entity(|_| {
+                let mut view = TranscriptView::new();
+                view.expand_work = true;
+                view
+            })
         })
         .unwrap()
     });
@@ -269,6 +273,118 @@ fn an_abandoned_list_moves_to_the_chat_with_the_next_request() {
                     .iter()
                     .any(|row| matches!(row.body, Body::Todos(_)))
             );
+        })
+        .unwrap();
+}
+
+#[test]
+fn work_folds_when_its_turn_ends_unless_the_reader_or_the_setting_keeps_it_open() {
+    let cx = &mut TestAppContext::new();
+    let steps = || {
+        vec![
+            row("user", "Go"),
+            call(
+                "Read",
+                json!({"file_path":"/p/a.rs"}),
+                "x",
+                ToolState::Completed,
+            ),
+            row("assistant", "Done"),
+        ]
+    };
+    let shown = |view: &TranscriptView| {
+        view.rows
+            .iter()
+            .any(|row| matches!(row.body, Body::Tool(_)) && !view.motions.contains_key(&row.key))
+    };
+    for (setting, reader) in [(false, false), (true, false), (false, true)] {
+        let window = open(cx, Vec::new());
+        window
+            .update(cx, |view, _, cx| {
+                view.apply_preferences(
+                    &vorkspace_ui::preferences::Preferences {
+                        expand_work: setting,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                view.streaming(true, cx);
+                view.patch(0, steps(), cx);
+                assert!(shown(view), "live work never folds under the reader");
+                if reader {
+                    view.work_folds.insert(1, true);
+                }
+                view.streaming(false, cx);
+                assert_eq!(shown(view), setting || reader);
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_turn_that_only_thought_folds_too() {
+    let cx = &mut TestAppContext::new();
+    let window = open(cx, Vec::new());
+    window
+        .update(cx, |view, _, cx| {
+            view.expand_work = false;
+            view.patch(
+                0,
+                vec![
+                    row("user", "Why?"),
+                    row("reasoning", "Because of the cache."),
+                    row("assistant", "The cache."),
+                ],
+                cx,
+            );
+            assert!(view.rows.iter().any(|row| matches!(
+                row.body,
+                Body::WorkLine {
+                    expandable: true,
+                    ..
+                }
+            )));
+            assert!(
+                view.rows
+                    .iter()
+                    .all(|row| view.messages[row.message].role != "reasoning"
+                        || !matches!(row.body, Body::Markdown(_)))
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_task_result_message_adds_nothing_beside_its_card() {
+    let cx = &mut TestAppContext::new();
+    let task = vorkspace_core::bot::BotTask {
+        session: 9,
+        title: "Check".into(),
+        started_at: 0,
+        result: Some(vorkspace_core::bot::TaskResult {
+            outcome: vorkspace_core::bot::TaskOutcome::Done,
+            finished_at: 5_000,
+            summary: "Fine".into(),
+            delivered: true,
+        }),
+    };
+    let result = vorkspace_core::bot::tasks::prompt(&[(&task, "All fine".into())], &[]);
+    let window = open(cx, Vec::new());
+    window
+        .update(cx, |view, _, cx| {
+            view.bot_mode("squircle", 0xe86b5f, "BotCat");
+            view.patch(
+                0,
+                vec![
+                    row("user", "Check it"),
+                    row("assistant", "Started."),
+                    row("bot-system", &result),
+                    row("assistant", "It is fine"),
+                ],
+                cx,
+            );
+            assert!(view.rows.iter().all(|row| row.key.0 != 2));
+            assert!(view.rows.iter().any(|row| row.key.0 == 3));
         })
         .unwrap();
 }

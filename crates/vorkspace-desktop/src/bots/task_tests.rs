@@ -1,5 +1,5 @@
 use super::*;
-use vorkspace_core::bot::{TaskOutcome, tasks as core_tasks};
+use vorkspace_core::bot::TaskOutcome;
 
 fn start(s: &Setup, request: &str, cx: &mut TestAppContext) -> i64 {
     let reply = call(
@@ -131,43 +131,4 @@ fn stopping_a_task_needs_no_result_message_and_deleting_it_drops_the_claim() {
     s.manager.read_with(cx, |m, cx| {
         assert!(m.shared_roster.read(cx).task_owner(session).is_none());
     });
-}
-
-#[test]
-fn the_saved_result_message_reads_as_rows_not_as_its_envelope() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let s = setup(cx);
-    let mut task = vorkspace_core::bot::BotTask {
-        session: 9,
-        title: "Check".into(),
-        started_at: 0,
-        result: None,
-    };
-    task.result = Some(vorkspace_core::bot::TaskResult {
-        outcome: TaskOutcome::Done,
-        finished_at: 5_000,
-        summary: "Fine".into(),
-        delivered: true,
-    });
-    let prompt = core_tasks::prompt(&[(&task, "All fine".into())], &[]).unwrap();
-    let chat = s.manager.update(cx, |m, cx| {
-        let chat = m.chat().unwrap();
-        chat.update(cx, |chat, cx| {
-            chat.bot_post_reports(
-                &[
-                    ("user", "Check it"),
-                    ("bot-system", &prompt),
-                    ("assistant", "It is fine"),
-                ],
-                cx,
-            )
-            .unwrap();
-        });
-        chat
-    });
-    let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
-    visual.simulate_resize(vorkui::size(px(1440.), px(900.)));
-    visual.run_until_parked();
-    assert!(chat.read_with(visual, |chat, _| chat.summary.has_messages));
-    assert!(visual.debug_bounds("bot-task-result-9").is_some());
 }

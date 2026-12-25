@@ -1,6 +1,5 @@
 //! One file per Settings page.
 mod appearance;
-mod bots;
 mod chat;
 mod general;
 mod keybindings;
@@ -17,7 +16,6 @@ impl SettingsView {
             Section::Keybindings => self.keybindings_page(window, cx),
             Section::Chat => self.chat_page(cx),
             Section::Providers => self.providers_page(cx),
-            Section::Bots => self.bots_page(cx),
         }
     }
 }

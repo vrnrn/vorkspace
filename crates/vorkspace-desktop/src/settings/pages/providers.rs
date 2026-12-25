@@ -8,17 +8,6 @@ use vorkui::{AnyElement, Context, SharedString, div, prelude::*};
 impl SettingsView {
     pub(super) fn providers_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
-        let accounts = if let Some(center) = crate::accounts::get(cx) {
-            center.update(cx, |center, cx| {
-                center.mask_emails = p.mask_emails;
-                for kind in vorkspace_core::accounts::PROVIDERS {
-                    center.load_provider(kind, false, cx);
-                }
-                center.settings_rows(cx)
-            })
-        } else {
-            vec![note("Provider accounts load with the workspace.")]
-        };
         let binaries = self.discovery.binaries.clone();
         let mut clis = self.provider_cli_rows(&p, &binaries, cx);
         if self.discovery_loading {
@@ -56,43 +45,11 @@ impl SettingsView {
         ];
         vec![
             self.group(
-                Some("provider-accounts"),
-                true,
-                "Accounts",
-                Some(
-                    "Sign in with your CLI. Each provider uses the same identity across projects."
-                        .into(),
-                ),
-                Some(self.refresh_button("refresh-provider-accounts", "Refresh", cx)),
-                accounts,
-            ),
-            self.group(
-                None,
-                false,
-                "Privacy",
-                None,
-                None,
-                vec![self.switch_row(
-                    Some("mask-emails"),
-                    true,
-                    "Mask account emails",
-                    Some("Hide email addresses until clicked.".into()),
-                    vec![self.toggle(
-                        "mask-emails",
-                        "Mask account emails",
-                        p.mask_emails,
-                        false,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.mask_emails = on),
-                    )],
-                )],
-            ),
-            self.group(
                 Some("agent-clis"),
-                false,
+                true,
                 "Agent CLIs",
                 Some("Choose available agents and default models for new conversations.".into()),
-                None,
+                Some(self.refresh_button("refresh-clis", "Refresh", cx)),
                 clis,
             ),
             self.group(None, false, "Advanced", None, None, advanced),
@@ -277,9 +234,9 @@ impl SettingsView {
                 .justify_center()
                 .child(slot.probe())
                 .child(icon("folder-open", 14.))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_management(super::super::management::Target::Cli(kind), window, cx)
-                }))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_management(kind, window, cx)),
+                )
             })
             .child(if installed.is_some() {
                 vorkspace_ui::fluid::badge("Installed", vorkspace_ui::theme::success())

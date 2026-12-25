@@ -12,7 +12,7 @@ type DocumentLookup = Box<dyn for<'a> Fn(&str, &'a App) -> Option<&'a Document>>
 pub struct TaskLook {
     pub title: String,
     pub state: TaskState,
-    /// What it is doing, or the first line of its answer.
+    /// What it is doing, or the start of its answer.
     pub detail: String,
     /// Finished and total steps of its own to-do list.
     pub steps: Option<(usize, usize)>,
@@ -160,6 +160,7 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
         _ => String::new(),
     };
     let working = look.state == TaskState::Working;
+    let finished = look.took_ms.is_some();
     div()
         .w_full()
         .flex()
@@ -168,10 +169,17 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
                 .debug_selector(move || format!("bot-task-card-{session}"))
                 .aria_label(format!("Open task {}, {}", look.title, look.state.label()))
                 .w_full()
-                .max_w(px(480.))
+                .max_w(px(576.))
+                .items_start()
                 .px_3()
-                .py_2()
-                .child(look.state.mark())
+                .py(px(10.))
+                .child(
+                    div()
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .child(look.state.mark()),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -183,7 +191,14 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
                         }))
                         .child(
                             div()
-                                .truncate()
+                                .mt(px(2.))
+                                .map(|d| {
+                                    if finished {
+                                        d.line_clamp(6)
+                                    } else {
+                                        d.truncate()
+                                    }
+                                })
                                 .text_size(px(12.))
                                 .line_height(px(18.))
                                 .text_color(content(0.5))
@@ -210,70 +225,6 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
         .into_any_element()
 }
 
-/// `✓ Title finished · 3m 59s · first line of the answer`
-fn task_result(value: &Value, cx: &mut Context<TranscriptView>) -> AnyElement {
-    let Ok(result) = serde_json::from_value::<vorkspace_core::bot::tasks::ResultRow>(value.clone())
-    else {
-        return div().into_any_element();
-    };
-    use vorkspace_core::bot::TaskOutcome;
-    let (state, color) = match result.outcome {
-        TaskOutcome::Done => (TaskState::Done, vorkspace_ui::theme::success()),
-        TaskOutcome::Failed => (TaskState::Failed, vorkspace_ui::theme::danger()),
-        TaskOutcome::Stopped => (TaskState::Stopped, content(0.6)),
-    };
-    let session = result.session;
-    div()
-        .id(("bot-task-result", session as usize))
-        .debug_selector(move || format!("bot-task-result-{session}"))
-        .role(Role::Button)
-        .map(vorkspace_ui::theme::tab_reachable)
-        .aria_label(format!("Open task {}, {}", result.title, state.label()))
-        .w_full()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .hover(|s| s.opacity(0.8))
-        .child(state.mark())
-        .child(
-            div()
-                .flex_shrink_0()
-                .max_w(px(280.))
-                .truncate()
-                .font_weight(vorkui::FontWeight::MEDIUM)
-                .child(result.title.clone()),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_color(color)
-                .child(result.outcome.label()),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(12.))
-                .text_color(content(0.45))
-                .child(format!(
-                    "· {}",
-                    vorkspace_core::time::short_duration(result.duration_ms)
-                )),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(content(0.5))
-                .child(result.summary),
-        )
-        .on_click(cx.listener(move |_, _, _, cx| {
-            cx.emit(CardAction(json!({"type":"task","session":session})))
-        }))
-        .into_any_element()
-}
 pub(super) fn render(
     value: &Value,
     labels: &Labels,
@@ -285,9 +236,6 @@ pub(super) fn render(
     }
     if kind == "task" {
         return task(value, labels, cx);
-    }
-    if kind == "task-result" {
-        return task_result(value, cx);
     }
     let title = value["title"]
         .as_str()

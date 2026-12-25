@@ -8,7 +8,6 @@ pub struct Preferences {
     // General
     pub sounds: bool,
     pub notifications: bool,
-    pub project_notifications: HashMap<String, ProjectNotificationCategories>,
     pub file_word_wrap: bool,
     pub file_view_mode: String,
     pub working_agents: bool,
@@ -27,10 +26,9 @@ pub struct Preferences {
     pub show_excluded_files: bool,
     // Chat
     pub transcript_layout: String,
-    pub anchor_prompts: bool,
-    pub model_controls: String,
+    /// Finished turns keep their thinking and steps open.
+    pub expand_work: bool,
     // Providers
-    pub mask_emails: bool,
     pub auto_update_clis: bool,
     pub claude_hooks: bool,
     pub binary_paths: HashMap<String, String>,
@@ -45,8 +43,6 @@ pub struct Preferences {
     pub default_access: Option<String>,
     /// Last explicit effort choice for each provider, shared across projects.
     pub provider_efforts: HashMap<String, String>,
-    // Bots
-    pub bots: bool,
 }
 
 pub const UI_SCALE_PERCENTS: [u32; 11] = [
@@ -72,19 +68,11 @@ fn deserialize_ui_scale<'de, D: serde::Deserializer<'de>>(
     ))
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ProjectNotificationCategories {
-    pub disabled: Vec<String>,
-    pub enabled_after: HashMap<String, u64>,
-}
-
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             sounds: true,
             notifications: false,
-            project_notifications: HashMap::new(),
             file_word_wrap: true,
             file_view_mode: "preview".into(),
             working_agents: true,
@@ -100,9 +88,7 @@ impl Default for Preferences {
             ui_scale: 100,
             show_excluded_files: false,
             transcript_layout: "chat".into(),
-            anchor_prompts: true,
-            model_controls: "menu".into(),
-            mask_emails: true,
+            expand_work: false,
             auto_update_clis: true,
             claude_hooks: true,
             binary_paths: HashMap::new(),
@@ -114,7 +100,6 @@ impl Default for Preferences {
             model_picker_tab: None,
             default_access: None,
             provider_efforts: HashMap::new(),
-            bots: true,
         }
     }
 }

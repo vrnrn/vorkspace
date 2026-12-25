@@ -57,13 +57,5 @@ impl AppCore {
         if changed(|a, b| a.file_word_wrap != b.file_word_wrap) {
             crate::menu_bar::refresh(prefs, cx);
         }
-        if changed(|a, b| a.mask_emails != b.mask_emails)
-            && let Some(center) = crate::accounts::get(cx)
-        {
-            center.update(cx, |center, cx| {
-                center.mask_emails = prefs.mask_emails;
-                cx.notify();
-            });
-        }
     }
 }

@@ -7,15 +7,14 @@ use std::rc::Rc;
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
 use vorkui::{
-    AnyElement, Context, Div, ElementId, FontWeight, Hsla, MouseButton, MouseDownEvent, Role,
-    SharedString, div, prelude::*, px, relative,
+    AnyElement, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Role, SharedString,
+    div, prelude::*, px, relative,
 };
 
 /// `text-[12px] leading-relaxed` and `text-[13px]` line boxes.
 const RELAXED_12: f32 = 19.5;
 const SELECT_ROW_HEIGHT: f32 = 28.;
 
-pub(super) use crate::controls::red;
 pub(super) fn accent(alpha: f32) -> Hsla {
     let mut color: Hsla = accent_color();
     color.a = alpha;
@@ -56,87 +55,6 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
         .text_color(content(0.45))
         .child(text.into())
         .into_any_element()
-}
-
-/// The empty state for a list that already sits inside a group's card.
-pub(super) fn empty_inline(
-    glyph: &'static str,
-    title: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-) -> Div {
-    let title = title.into();
-    let detail = detail.into();
-    div()
-        .px_4()
-        .py_6()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_1()
-        .text_center()
-        .child(
-            vorkspace_ui::fluid::empty_mark(icon(glyph, 20.).text_color(content(0.55)), 40.).mb_2(),
-        )
-        .child(
-            div()
-                .id(title.clone())
-                .role(Role::Status)
-                .aria_label(title.clone())
-                .aria_description(detail.clone())
-                .text_size(px(13.))
-                .font_weight(vorkui::FontWeight::MEDIUM)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(content(0.5))
-                .child(detail),
-        )
-}
-
-/// Borderless, square icon actions.
-pub(super) fn icon_action(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    path: &'static str,
-    side: f32,
-    icon_side: f32,
-    alpha: f32,
-    disabled: bool,
-) -> Div {
-    let label = label.into();
-    crate::controls::button(id, label.clone(), !disabled)
-        .tooltip(move |_, cx| {
-            cx.new_entity(|_| crate::controls::Tooltip(label.clone()))
-                .into()
-        })
-        .group("settings-icon-action")
-        .size(px(side))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(if side == 20. {
-            radius::SMALL
-        } else {
-            radius::CONTROL
-        }))
-        .text_color(content(alpha))
-        .when(disabled, |d| d.opacity(0.4))
-        .when(!disabled, |d| {
-            d.cursor_pointer().hover(|s| {
-                s.bg(vorkspace_ui::fluid::hover(0.1))
-                    .text_color(content(1.))
-            })
-        })
-        .child(
-            icon(path, icon_side)
-                .text_color(content(alpha))
-                .when(!disabled, |i| {
-                    i.group_hover("settings-icon-action", |s| s.text_color(content(1.)))
-                }),
-        )
 }
 
 struct SelectTrigger<'a> {

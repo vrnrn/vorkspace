@@ -537,15 +537,12 @@ impl Bots {
             });
             let (prompt, sessions) = read.await;
             let (receipt, accepted) = async_channel::bounded(1);
-            let sent = this.update(cx, |this, cx| match prompt {
-                Ok(prompt) if this.can_take_results(&bot, cx) && !sessions.is_empty() => {
+            let sent = this.update(cx, |this, cx| {
+                if this.can_take_results(&bot, cx) && !sessions.is_empty() {
                     this.chats.get(&bot).cloned().is_some_and(|chat| {
                         chat.update(cx, |chat, cx| chat.launch_task_results(prompt, receipt, cx))
                     })
-                }
-                Ok(_) => false,
-                Err(error) => {
-                    this.task_error(error, cx);
+                } else {
                     false
                 }
             });

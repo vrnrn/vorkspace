@@ -140,7 +140,11 @@ fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
                 2
             );
             view.streaming(false, cx);
-            assert!(view.work_open(1, true));
+            assert!(!view.work_open(1, true), "a finished turn folds its work");
+        });
+        TranscriptView::settle_animation_frames(view, cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.rows.iter().all(|r| !matches!(r.body, Body::Tool(_))));
         });
     }
     assert_eq!(
@@ -156,9 +160,18 @@ fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
         view.turns = turns;
         view.install_prepared_history(PreparedHistory::new(source.clone()), cx);
         assert_eq!(view.source_rows(), source);
-        assert!(view.rows.iter().any(|r| matches!(r.body, Body::WorkLine { expandable: true, .. })));
+        assert!(view.rows.iter().any(|r| matches!(
+            r.body,
+            Body::WorkLine {
+                expandable: true,
+                ..
+            }
+        )));
         assert_eq!(view.turns[&1].model, "GPT-6-Luna");
-        assert!(view.rows.iter().any(|r| r.key.0 == 3 && matches!(&r.body, Body::Markdown(md) if markdown::row_text(md) == "Compare the paths")));
+        assert!(
+            view.rows.iter().all(|r| r.key.0 != 3),
+            "reloaded work stays folded"
+        );
         view
     });
     TranscriptView::settle_animation_frames(&reloaded, cx);

@@ -105,11 +105,8 @@ impl TranscriptView {
         if streaming {
             self.active_provider_turn_id = None;
             self.live_start = self.source.len();
-            // The provider starts before its prompt arrives. Keep an ordinary
-            // chat's existing spacer and scroll position until patch accepts
-            // that prompt: pin on the last user message, not on busy.
-            // Otherwise the old spacer collapses for a frame before the new
-            // prompt gets its own anchor and entrance.
+            // The provider starts before its prompt arrives. An ordinary chat
+            // keeps its scroll position until patch accepts that prompt.
             if self.bot {
                 self.show_jump = false;
                 self.list.follow_tail();
@@ -141,14 +138,8 @@ impl TranscriptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let now = self.frame_now;
         if self.visible
-            && (resized
-                || !self.motions.is_empty()
-                || self.prompt_rise.is_some_and(|(_, born)| {
-                    now.saturating_duration_since(born).as_secs_f32() < 0.56
-                })
-                || self.chat_animating())
+            && (resized || !self.motions.is_empty() || self.chat_animating())
             && !self.frame_scheduled
         {
             self.frame_scheduled = true;

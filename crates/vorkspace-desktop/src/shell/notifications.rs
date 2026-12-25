@@ -9,7 +9,6 @@ use crate::notifications::{
     harness_updates::{HarnessUpdates, HarnessUpdatesEvent},
     platform,
 };
-use crate::settings::ProjectNotifications;
 use std::{collections::BTreeSet, time::Duration};
 
 pub(super) struct State {
@@ -265,9 +264,6 @@ impl Shell {
             .filter_map(|&id| self.notification_chat(id, cx))
             .filter_map(|view| self.input_snapshot(view.read(cx), false, cx))
             .collect();
-        self.notification_state.approvals.update(cx, |notices, _| {
-            notices.track_pending(&snapshots);
-        });
         self.publish_pending_inputs(&snapshots, cx);
     }
 
@@ -366,10 +362,9 @@ impl Shell {
                 else {
                     return false;
                 };
-                self.workspace.preferences.bots
-                    && self.bots.as_ref().is_some_and(|manager| {
-                        manager.read(cx).pane_notification_session(bot, cx) == Some(id)
-                    })
+                self.bots.as_ref().is_some_and(|manager| {
+                    manager.read(cx).pane_notification_session(bot, cx) == Some(id)
+                })
             })
         })
     }
@@ -384,7 +379,6 @@ impl Shell {
             }
         }
         let mut snapshots = Vec::new();
-        let mut directories = HashMap::new();
         for view in self
             .notification_state
             .pending_input_sessions
@@ -393,28 +387,13 @@ impl Shell {
         {
             let chat = view.read(cx);
             if let Some(snapshot) = self.input_snapshot(chat, self.window.active, cx) {
-                directories.insert(snapshot.session_id.clone(), chat.summary.cwd.clone());
                 snapshots.push(snapshot);
             }
         }
         self.publish_pending_inputs(&snapshots, cx);
-        let prefs = &self.workspace.preferences;
-        self.notification_state.approvals.update(cx, |notices, cx| {
-            notices.sync(
-                &snapshots,
-                |session, at| {
-                    let occurred = at
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis()
-                        .min(u64::MAX as u128) as u64;
-                    directories.get(&session.session_id).is_some_and(|cwd| {
-                        prefs.allows_project_notification(cwd, "agentInput", Some(occurred), now)
-                    })
-                },
-                cx,
-            )
-        });
+        self.notification_state
+            .approvals
+            .update(cx, |notices, cx| notices.sync(&snapshots, cx));
     }
 
     pub(super) fn deliver_session_notice(
@@ -425,12 +404,8 @@ impl Shell {
         cue: Option<crate::sound::Cue>,
         cx: &mut Context<Self>,
     ) {
-        let now = vorkspace_core::time::now_ms();
-        let occurred = now;
+        let occurred = vorkspace_core::time::now_ms();
         let prefs = &self.workspace.preferences;
-        if !prefs.allows_project_notification(&summary.cwd, category, Some(occurred), now) {
-            return;
-        }
         let notify = delivery::should_notify(
             prefs.notifications,
             self.app_core.read(cx).notification_permission,
@@ -458,8 +433,6 @@ impl Shell {
             body: vorkspace_core::response::clip_body(&body),
             sound: prefs.sounds,
         });
-        let directory = summary.cwd.clone();
-        let category = category.to_owned();
         let work = cx.background_executor().spawn(async move {
             receiver
                 .recv_timeout(Duration::from_secs(5))
@@ -469,12 +442,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let accepted = work.await;
             let _ = this.update(cx, |this, _| {
-                let now = vorkspace_core::time::now_ms();
                 let prefs = &this.workspace.preferences;
                 if !accepted
                     && prefs.sounds
                     && occurred >= this.notification_state.sounds_enabled_at
-                    && prefs.allows_project_notification(&directory, &category, Some(occurred), now)
                     && let Some(cue) = cue
                 {
                     crate::sound::play(cue, this.store.clone());

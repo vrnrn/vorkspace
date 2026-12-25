@@ -6,7 +6,7 @@ Start with [building](building.md), [architecture](architecture.md), and the [re
 - [Projects and Bots](projects.md) and [native pages](native-pages.md)
 - [File viewer and Explorer](file-viewer.md)
 - [Data selection and continuity](data-storage.md)
-- [Provider CLIs and accounts](providers.md)
+- [Provider CLIs](providers.md)
 - [Agent app access](agent-access.md) and [visuals](visuals.md)
 - [Testing](testing.md), [hang diagnostics](hang-diagnostics.md) and [macOS updates](updates.md)
 

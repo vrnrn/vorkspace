@@ -120,9 +120,6 @@ impl Shell {
             .get(&pane)
             .and_then(AppPane::file_bot)
             .ok_or("Open this file from a chat to add a comment there.")?;
-        if !self.workspace.preferences.bots {
-            return Err("Enable Bots in Settings, then try again.".into());
-        }
         let manager = self
             .bots
             .clone()

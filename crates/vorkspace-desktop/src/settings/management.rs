@@ -1,17 +1,12 @@
 //! Settings forms and their asynchronous actions.
-use super::widgets::{note, primary_button, red, secondary_button};
+use super::widgets::{note, primary_button, secondary_button};
 use super::*;
 
 use vorkspace_core::provider::Kind;
 use vorkspace_ui::radius;
 
-#[derive(Clone)]
-pub(super) enum Target {
-    Cli(Kind),
-    ResetBot(super::BotSetting),
-}
 pub(super) struct Editor {
-    pub target: Target,
+    pub kind: Kind,
     pub name: Entity<Input>,
     pub busy: bool,
     pub error: Option<String>,
@@ -23,7 +18,7 @@ pub(super) struct Editor {
 impl SettingsView {
     pub(super) fn open_management(
         &mut self,
-        target: Target,
+        kind: Kind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -31,7 +26,7 @@ impl SettingsView {
             return;
         }
         self.management_generation += 1;
-        let name = self.management_name_input(&target, cx);
+        let name = self.management_name_input(kind, cx);
         let subscriptions = vec![
             cx.subscribe(&name, |_, _, _: &input::Changed, cx| cx.notify()),
             cx.subscribe(&name, |this, _, _: &input::Submitted, cx| {
@@ -41,7 +36,7 @@ impl SettingsView {
         let previous = window.focused(cx);
         window.focus(&self.focus, cx);
         self.management = Some(Editor {
-            target: target.clone(),
+            kind,
             name,
             busy: false,
             error: None,
@@ -50,34 +45,26 @@ impl SettingsView {
             previous,
             _subscriptions: subscriptions,
         });
-        if let Target::Cli(kind) = target {
-            self.inspect_cli(kind, false, cx);
-        }
+        self.inspect_cli(kind, false, cx);
         cx.notify();
     }
 
-    fn management_name_input(&self, target: &Target, cx: &mut Context<Self>) -> Entity<Input> {
-        let (label, placeholder) = match target {
-            Target::Cli(_) => ("CLI path", "Auto-detected path"),
-            Target::ResetBot(_) => ("Bot name", ""),
-        };
+    fn management_name_input(&self, kind: Kind, cx: &mut Context<Self>) -> Entity<Input> {
         let name = cx.new_entity(|cx| {
-            let mut input = Input::field(label, placeholder, content(0.35), cx);
+            let mut input = Input::field("CLI path", "Auto-detected path", content(0.35), cx);
             input.set_font_size(12.);
             input
         });
-        if let Target::Cli(kind) = target {
-            name.update(cx, |input, cx| {
-                input.set_text(
-                    self.prefs
-                        .binary_paths
-                        .get(kind.id())
-                        .cloned()
-                        .unwrap_or_default(),
-                    cx,
-                )
-            });
-        }
+        name.update(cx, |input, cx| {
+            input.set_text(
+                self.prefs
+                    .binary_paths
+                    .get(kind.id())
+                    .cloned()
+                    .unwrap_or_default(),
+                cx,
+            )
+        });
         name
     }
     pub(super) fn close_management(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,52 +121,24 @@ impl SettingsView {
         .detach();
         cx.notify();
     }
-    pub(crate) fn management_finished(
-        &mut self,
-        result: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(editor) = &mut self.management {
-            editor.busy = false;
-            match result {
-                Ok(()) => {
-                    self.management = None;
-                    self.refresh(cx);
-                }
-                Err(e) => editor.error = Some(e),
-            }
-        }
-        cx.notify();
-    }
     pub(super) fn submit_management(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.management else {
-            return;
-        };
-        if editor.busy {
-            return;
-        }
-        match &editor.target {
-            Target::Cli(kind) => {
-                let kind = *kind;
-                self.inspect_cli(kind, true, cx);
-            }
-            Target::ResetBot(bot) => {
-                editor.busy = true;
-                editor.error = None;
-                cx.emit(SettingsEvent::ResetBot(bot.id.clone()));
-                cx.notify();
-            }
+        if let Some(kind) = self
+            .management
+            .as_ref()
+            .filter(|editor| !editor.busy)
+            .map(|editor| editor.kind)
+        {
+            self.inspect_cli(kind, true, cx);
         }
     }
     fn management_form(
         &self,
         editor: &Editor,
         mut rows: Vec<AnyElement>,
-        label: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let busy = editor.busy;
-        let target = &editor.target;
+        let kind = editor.kind;
         editor.name.update(cx, |input, _| input.set_read_only(busy));
         if let Some(error) = &editor.error {
             rows.push(
@@ -193,28 +152,27 @@ impl SettingsView {
             );
         }
         let mut actions = div().flex().items_center().justify_end().gap_2();
-        if let Target::Cli(kind) = *target {
-            if !editor.editing {
-                actions = self.management_cli_actions(actions, kind, busy, cx);
-                rows.push(actions.into_any_element());
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .children(rows)
-                    .into_any_element();
-            } else if self.prefs.binary_paths.contains_key(kind.id()) {
-                actions = actions.child(
-                    secondary_button("auto-cli", "Use auto-detected path", false, busy)
-                        .child("Use auto-detected path")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(e) = &mut this.management {
-                                e.name.update(cx, |i, cx| i.set_text(String::new(), cx));
-                            }
-                            this.inspect_cli(kind, true, cx);
-                        })),
-                );
-            }
+        if !editor.editing {
+            actions = self.management_cli_actions(actions, kind, busy, cx);
+            rows.push(actions.into_any_element());
+            return div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(rows)
+                .into_any_element();
+        }
+        if self.prefs.binary_paths.contains_key(kind.id()) {
+            actions = actions.child(
+                secondary_button("auto-cli", "Use auto-detected path", false, busy)
+                    .child("Use auto-detected path")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(e) = &mut this.management {
+                            e.name.update(cx, |i, cx| i.set_text(String::new(), cx));
+                        }
+                        this.inspect_cli(kind, true, cx);
+                    })),
+            );
         }
         actions = actions
             .child(
@@ -223,13 +181,9 @@ impl SettingsView {
                     .on_click(cx.listener(|this, _, window, cx| this.close_management(window, cx))),
             )
             .child(
-                (if matches!(target, Target::ResetBot(_)) {
-                    secondary_button("submit-management", label, true, busy).bg(red(0.2))
-                } else {
-                    primary_button("submit-management", label, busy)
-                })
-                .child(label)
-                .on_click(cx.listener(|this, _, _, cx| this.submit_management(cx))),
+                primary_button("submit-management", "Save path", busy)
+                    .child("Save path")
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_management(cx))),
             );
         rows.push(actions.into_any_element());
         div()
@@ -284,7 +238,7 @@ impl SettingsView {
         actions
     }
 
-    fn management_cli_fields(&self, kind: &Kind, editor: &Editor, rows: &mut Vec<AnyElement>) {
+    fn management_cli_fields(&self, kind: Kind, editor: &Editor, rows: &mut Vec<AnyElement>) {
         let Editor {
             name,
             busy,
@@ -295,7 +249,7 @@ impl SettingsView {
         } = editor;
 
         let overridden = self.prefs.binary_paths.contains_key(kind.id());
-        let pending = vorkspace_core::cli::configured(*kind)
+        let pending = vorkspace_core::cli::configured(kind)
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             != self.prefs.binary_paths.get(kind.id()).cloned();
@@ -376,112 +330,30 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let editor = self.management.as_ref()?;
-        let target = &editor.target;
-        let busy = editor.busy;
+        let kind = editor.kind;
         let mut rows = Vec::new();
-        let (title, label) = match target {
-            Target::Cli(kind) => {
-                self.management_cli_fields(kind, editor, &mut rows);
-                (format!("{} CLI details", kind.label()), "Save path")
-            }
-            Target::ResetBot(bot) => {
-                let default = "Bot";
-                rows.push(note(format!("Its soul goes back to the default and its name to {default}. Changes to its soul can't be recovered.")));
-                rows.push(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(content(0.5))
-                        .child("Its conversation, projects, memory and habits will be kept.")
-                        .into_any_element(),
-                );
-                (
-                    format!("Reset {} to its defaults?", bot.name),
-                    if busy { "Resetting…" } else { "Reset Bot" },
-                )
-            }
-        };
-        let form = self.management_form(editor, rows, label, cx);
-        if let Target::Cli(kind) = target {
-            let slot = self
-                .binary_anchors
-                .borrow()
-                .get(kind)
-                .cloned()
-                .unwrap_or_default();
-            return Some(
-                popover("cli-details", Anchor::Slot(slot))
-                    .side(Side::Bottom)
-                    .align(Align::Start)
-                    .width(440.)
-                    .on_dismiss({
-                        let weak = cx.weak_entity();
-                        move |window, cx| {
-                            let _ = weak.update(cx, |this, cx| this.close_management(window, cx));
-                        }
-                    })
-                    .child(div().p_3().child(form))
-                    .into_any_element(),
-            );
-        }
+        self.management_cli_fields(kind, editor, &mut rows);
+        let form = self.management_form(editor, rows, cx);
+        let slot = self
+            .binary_anchors
+            .borrow()
+            .get(&kind)
+            .cloned()
+            .unwrap_or_default();
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(vorkui::rgba(0x00000066))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .id("settings-management-dialog")
-                        .debug_selector(|| "settings-management-dialog".into())
-                        .role(Role::Dialog)
-                        .aria_label(title.clone())
-                        .w(px(448.))
-                        .max_w_full()
-                        .rounded(px(radius::SURFACE))
-                        .bg({
-                            let mut fill = shell_fill();
-                            fill.a = 1.;
-                            fill
-                        })
-                        .border_1()
-                        .border_color(content(0.12))
-                        .child(self.management_dialog_heading(title, cx))
-                        .child(div().p_4().child(form)),
-                )
+            popover("cli-details", Anchor::Slot(slot))
+                .side(Side::Bottom)
+                .align(Align::Start)
+                .width(440.)
+                .on_dismiss({
+                    let weak = cx.weak_entity();
+                    move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.close_management(window, cx));
+                    }
+                })
+                .child(div().p_3().child(form))
                 .into_any_element(),
         )
-    }
-
-    fn management_dialog_heading(&self, title: String, cx: &mut Context<Self>) -> vorkui::Div {
-        div()
-            .p_4()
-            .border_b_1()
-            .border_color(content(0.1))
-            .text_size(px(14.))
-            .font_weight(vorkui::FontWeight::SEMIBOLD)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(title)
-            .child(
-                secondary_button(
-                    "close-management",
-                    "Close dialog",
-                    false,
-                    self.management.as_ref().is_some_and(|e| e.busy),
-                )
-                .border_0()
-                .size_6()
-                .p_0()
-                .justify_center()
-                .child(icon("x", 14.))
-                .on_click(cx.listener(|this, _, window, cx| this.close_management(window, cx))),
-            )
     }
 }
 fn form_field(label: &str, input: Entity<Input>, height: f32) -> AnyElement {

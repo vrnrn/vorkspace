@@ -74,11 +74,9 @@ fn composer_toolbar_selects_one_row_during_resize_and_preserves_draft() {
     for width in [1000., 760., 480., 360., 260., 360., 480., 760., 1000.] {
         visual.simulate_resize(size(px(width), px(700.)));
         for started in [false, true] {
-            for beside in [false, true] {
+            {
                 window
                     .update(visual, |view, _, cx| {
-                        cx.global_mut::<vorkspace_ui::preferences::Preferences>()
-                            .model_controls = if beside { "beside" } else { "combined" }.into();
                         view.summary.has_messages = started;
                         view.settings.model = Some("gpt-6.1-sol".into());
                         view.settings.effort = Some("xhigh".into());

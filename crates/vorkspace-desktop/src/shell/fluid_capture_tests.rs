@@ -36,7 +36,6 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("settings-keybindings", None, (1390., 890.)),
     ("settings-providers", None, (1390., 890.)),
     ("settings-chat", None, (1390., 890.)),
-    ("settings-bots", None, (1390., 890.)),
     ("file", Some(0), (1390., 890.)),
     ("search", Some(0), (1390., 890.)),
     ("typed", Some(0), (1390., 890.)),
@@ -333,7 +332,6 @@ fn fluid_capture() {
                 "settings-providers" => Section::Providers,
                 "settings-chat" => Section::Chat,
 
-                "settings-bots" => Section::Bots,
                 _ => Section::Appearance,
             };
             window
@@ -520,7 +518,7 @@ fn fluid_capture() {
                         }],
                         conversation_focused: false,
                     }];
-                    notices.update(cx, |notices, cx| notices.sync(&sessions, |_, _| true, cx));
+                    notices.update(cx, |notices, cx| notices.sync(&sessions, cx));
                     notices
                 })
                 .unwrap();

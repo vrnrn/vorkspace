@@ -173,7 +173,6 @@ fn resizing_a_long_paragraph_keeps_the_reading_glyph_at_the_same_height() {
             }],
             cx,
         );
-        view.prompt_rise = None;
         view.motions.clear();
         view.rebuild(0, cx);
         view.list.pause_following_tail();

@@ -1,8 +1,5 @@
 //! Pending approval/question cards and request-level announcement bookkeeping.
-use std::{
-    collections::{HashMap, HashSet},
-    time::SystemTime,
-};
+use std::collections::HashSet;
 use vorkspace_core::agent::Decision;
 use vorkspace_ui::theme::*;
 use vorkui::{Context, EventEmitter, Role, div, prelude::*, px};
@@ -107,33 +104,11 @@ impl InputAnnouncements {
 #[derive(Default)]
 pub(crate) struct ApprovalNotices {
     notices: Vec<(SessionInputs, PendingInput)>,
-    occurred: HashMap<InputKey, SystemTime>,
 }
 impl EventEmitter<Action> for ApprovalNotices {}
 impl ApprovalNotices {
-    /// Observe pending requests from session events even while the window is
-    /// occluded. Policy must retain this first observation until resolution.
-    pub(crate) fn track_pending(&mut self, sessions: &[SessionInputs]) {
-        let now = SystemTime::now();
-        let pending: HashSet<_> = sessions
-            .iter()
-            .flat_map(|session| session.pending.iter().map(|input| session.key(input)))
-            .collect();
-        self.occurred.retain(|key, _| pending.contains(key));
-        for key in pending {
-            self.occurred.entry(key).or_insert(now);
-        }
-    }
-    /// `allows` must apply known-project + agentInput project policy using the
-    /// original occurrence timestamp, so reenabling a category cannot revive old requests.
-    pub(crate) fn sync(
-        &mut self,
-        sessions: &[SessionInputs],
-        mut allows: impl FnMut(&SessionInputs, SystemTime) -> bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn sync(&mut self, sessions: &[SessionInputs], cx: &mut Context<Self>) {
         let previous = self.notices.clone();
-        self.track_pending(sessions);
         self.notices.clear();
         for session in sessions {
             if session.conversation_focused {
@@ -142,11 +117,7 @@ impl ApprovalNotices {
             let Some(input) = session.notice() else {
                 continue;
             };
-            let key = session.key(input);
-            let occurred = *self.occurred.entry(key).or_insert_with(SystemTime::now);
-            if allows(session, occurred) {
-                self.notices.push((session.clone(), input.clone()));
-            }
+            self.notices.push((session.clone(), input.clone()));
         }
         if self.notices != previous {
             cx.notify();
@@ -329,17 +300,17 @@ mod tests {
             conversation_focused: false,
         }];
         notices.update(cx, |notices, cx| {
-            notices.sync(&sessions, |_, _| true, cx);
+            notices.sync(&sessions, cx);
         });
         cx.run_until_parked();
         assert_eq!(count.get(), 1);
         notices.update(cx, |notices, cx| {
-            notices.sync(&sessions, |_, _| true, cx);
+            notices.sync(&sessions, cx);
         });
         cx.run_until_parked();
         assert_eq!(count.get(), 1);
         notices.update(cx, |notices, cx| {
-            notices.sync(&[], |_, _| true, cx);
+            notices.sync(&[], cx);
             assert!(notices.is_empty());
         });
         cx.run_until_parked();

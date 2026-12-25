@@ -4,7 +4,7 @@ The search field becomes more visible when you focus it. The results stay in you
 
 Use tabs and splits to arrange a chat beside a file or a search. Search remembers your query as you change projects. An empty general search shows recent items. Use **File contents** to search inside files in a folder.
 
-In Settings, search **Shortcuts** for a key or command. To choose which alerts you get from a project, open **General → Project notifications**.
+In Settings, search **Shortcuts** for a key or command. To hear when a Bot or task finishes or needs you, turn on **General → Notifications**.
 
 Your chat wallpaper also appears in Bot chats. Changing the opacity leaves the image in place. Clearing it releases the saved effects from memory.
 

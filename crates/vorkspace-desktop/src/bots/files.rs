@@ -46,43 +46,6 @@ pub(super) fn load_memory_topics(
 }
 
 impl Bots {
-    pub(crate) fn reset_defaults(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> vorkui::Task<Result<(), String>> {
-        let root = self.root.clone();
-        let id = id.to_owned();
-        let target = id.clone();
-        let work = cx.background_executor().spawn(async move {
-            let current = files::load(&root, &target)?;
-            files::save(
-                &root,
-                &target,
-                "SOUL.md",
-                bot::DEFAULT_SOUL,
-                Some(&current.soul_hash),
-            )?;
-            files::load(&root, &target)
-        });
-        cx.spawn(async move |this, cx| {
-            let files = work.await?;
-            this.update(cx, |this, cx| {
-                let bot = this.roster.get_mut(&id).ok_or("Bot no longer exists")?;
-                bot.name.clear();
-                let key = format!("{id}:SOUL.md");
-                this.fields.remove(&format!("file:{key}"));
-                this.file_versions.remove(&key);
-                if this.active.as_deref() == Some(&id) {
-                    this.files = Some(files);
-                }
-                this.configure_chat(&id, cx);
-                this.save(cx);
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?
-        })
-    }
     fn file_editor(
         &mut self,
         path: &str,

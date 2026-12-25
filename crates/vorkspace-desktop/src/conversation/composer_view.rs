@@ -26,7 +26,6 @@ impl Conversation {
             .flex_col()
             .child(self.composer_anchor.probe())
             .children(menu)
-            .children(self.model_list_popover(cx))
             .children(self.usage_notice(false, cx))
             .children(self.auth_notice(cx))
             .children(self.handoff_notice(cx))
@@ -245,15 +244,7 @@ impl Conversation {
             return self.compact_toolbar(bot, cx);
         }
         let kind = Kind::from_id(&self.summary.provider);
-        let beside = cx
-            .try_global::<vorkspace_ui::preferences::Preferences>()
-            .is_some_and(|p| p.model_controls == "beside");
-        let trigger_effort = (!beside).then(|| self.trigger_effort_label()).flatten();
-        let controls = if beside {
-            self.model_controls(cx)
-        } else {
-            Vec::new()
-        };
+        let trigger_effort = self.trigger_effort_label();
         let model = self.model_control(kind, trigger_effort, cx);
         let access_open = self.menu_is(ComposerMenu::Access);
         let access = quiet_control("composer-access", access_open)
@@ -307,7 +298,6 @@ impl Conversation {
                     .items_center()
                     .gap_1()
                     .child(model)
-                    .children(controls)
                     .when(!bot, |d| d.child(access))
                     .when(
                         self.status != "Ready"
@@ -339,8 +329,7 @@ impl Conversation {
         let open = self
             .menu
             .as_ref()
-            .is_some_and(|open| open.kind != ComposerMenu::Add)
-            || self.bot_ui.models.is_some();
+            .is_some_and(|open| open.kind != ComposerMenu::Add);
         div()
             .debug_selector(|| "composer-toolbar".into())
             .w_full()
@@ -375,8 +364,6 @@ impl Conversation {
                             // Existing open menus follow the same visible anchor through a resize.
                             .child(self.model_anchor.probe())
                             .child(self.access_anchor.probe())
-                            .child(self.bot_ui.effort_anchor.probe())
-                            .child(self.bot_ui.context_anchor.probe())
                             .child(icon("settings", 14.))
                             .child(div().min_w_0().truncate().child(if bot {
                                 "Bot settings"
@@ -408,8 +395,7 @@ impl Conversation {
     ) -> vorkui::Div {
         let model_open = self.menu_is(ComposerMenu::Model)
             || self.menu_is(ComposerMenu::CompactSettings)
-            || self.menu_is(ComposerMenu::Recent)
-            || self.bot_ui.models.is_some();
+            || self.menu_is(ComposerMenu::Recent);
         quiet_control("composer-model", model_open)
             .debug_selector(|| "composer-model".into())
             .min_w_0()

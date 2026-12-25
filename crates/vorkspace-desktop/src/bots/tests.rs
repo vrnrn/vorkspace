@@ -423,33 +423,6 @@ fn saved_bot_opens_in_actual_manager_without_replacing_its_conversation() {
 }
 
 #[test]
-fn settings_reset_restores_only_bot_soul_and_name() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let s = setup(cx);
-    bot::files::save(&s.root, &s.id, "SOUL.md", "# Custom soul", None).unwrap();
-    bot::files::save(&s.root, &s.id, "MEMORY.md", "Keep this memory", None).unwrap();
-    let before = cx.update(|cx| {
-        s.manager.update(cx, |m, cx| {
-            m.roster.get_mut(&s.id).unwrap().name = "Custom name".into();
-            m.save(cx);
-            m.roster.get(&s.id).unwrap().clone()
-        })
-    });
-    cx.run_until_parked();
-    let _reset = cx.update(|cx| s.manager.update(cx, |m, cx| m.reset_defaults(&s.id, cx)));
-    cx.run_until_parked();
-    let roster = Roster::load(&locked(&s.store).unwrap()).unwrap();
-    let after = roster.get(&s.id).unwrap();
-    assert!(after.name.is_empty());
-    assert_eq!(after.session_id, before.session_id);
-    assert_eq!(after.projects, before.projects);
-    assert_eq!(after.habit_sessions, before.habit_sessions);
-    let files = bot::files::load(&s.root, &s.id).unwrap();
-    assert_eq!(files.soul.as_deref(), Some(bot::DEFAULT_SOUL));
-    assert_eq!(files.memory, "Keep this memory");
-}
-
-#[test]
 fn live_habit_page_slides_inside_settings_and_back_without_recreating_fields() {
     let cx = &mut vorkui::TestAppContext::new();
     vorkspace_ui::clock::use_test_clock(cx);
@@ -1232,10 +1205,10 @@ fn bot_work_disclosure_stays_in_chat_and_leaves_details_on_their_page() {
     let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();
     assert!(
-        visual.debug_bounds("tool-2").is_some(),
-        "completed work stays open"
+        visual.debug_bounds("tool-2").is_none(),
+        "completed work starts folded"
     );
-    for open in [false, true, false] {
+    for open in [true, false, true] {
         let receipt = visual
             .debug_bounds("work-fold-1")
             .expect("inline work receipt");
@@ -1535,11 +1508,7 @@ fn chat_composer_keeps_add_under_the_box_and_opens_the_model_list() {
         })
         .unwrap();
     visual.run_until_parked();
-    visual.update(|_, cx| {
-        let (models, menu) = chat.read(cx).bot_menus_open();
-        assert!(models, "the trigger opens the model list itself");
-        assert!(!menu, "not the session composer's settings menu");
-    });
+    assert!(visual.debug_bounds("menu-action-model").is_some());
 }
 
 #[test]

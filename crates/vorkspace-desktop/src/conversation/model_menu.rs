@@ -329,8 +329,6 @@ impl Conversation {
             ComposerMenu::Model | ComposerMenu::Recent => &self.model_anchor,
             ComposerMenu::Access => &self.access_anchor,
             ComposerMenu::CompactSettings => &self.compact_anchor,
-            ComposerMenu::Effort => &self.bot_ui.effort_anchor,
-            ComposerMenu::ContextSize => &self.bot_ui.context_anchor,
         }
     }
     pub(super) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -344,15 +342,6 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind == ComposerMenu::Model
-            && cx
-                .try_global::<vorkspace_ui::preferences::Preferences>()
-                .is_some_and(|p| p.model_controls == "beside")
-        {
-            self.toggle_bot_models(window, cx);
-            return;
-        }
-        self.bot_ui.models = None;
         if self.menu.as_ref().is_some_and(|open| open.kind == kind) {
             self.close_menu(window, cx);
             return;
@@ -464,14 +453,7 @@ impl Conversation {
                     },
                 ));
                 let focus = list.read(cx).search_focus(cx);
-                let mut items = if cx
-                    .try_global::<vorkspace_ui::preferences::Preferences>()
-                    .is_none_or(|p| p.model_controls != "beside")
-                {
-                    self.bot_model_options()
-                } else {
-                    Vec::new()
-                };
+                let mut items = self.bot_model_options();
                 items.push(
                     MenuAction::new("model", "Model")
                         .value_image(provider.id())
@@ -502,16 +484,6 @@ impl Conversation {
                 let items = self.bot_access_options();
                 ("Access", items, 288., MenuStyle::Access)
             }
-            ComposerMenu::Effort => self.bot_effort_menu(),
-            ComposerMenu::ContextSize => (
-                "Context",
-                bot_settings::context_choices(&self.settings)
-                    .into_iter()
-                    .map(MenuItem::from)
-                    .collect(),
-                210.,
-                MenuStyle::Explorer,
-            ),
         }
     }
     fn compact_settings_items(
@@ -530,13 +502,6 @@ impl Conversation {
             .into(),
         )];
         let (_, model, _, _) = self.menu_items(ComposerMenu::Model, events, window, cx);
-        // Combined mode already contains model options; beside mode must expose them here too.
-        if cx
-            .try_global::<vorkspace_ui::preferences::Preferences>()
-            .is_some_and(|p| p.model_controls == "beside")
-        {
-            items.extend(self.bot_model_options());
-        }
         items.extend(model);
         if !bot {
             let actions = self
@@ -572,16 +537,11 @@ impl Conversation {
     /// The model trigger: the composer's model menu.
     #[cfg(test)]
     pub(crate) fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.bot.is_some() {
-            self.toggle_bot_models(window, cx);
-            return;
-        }
         self.toggle_menu(ComposerMenu::Model, window, cx);
     }
     /// `App: Switch Model` (Cmd+.): toggles the recent models, as ModelPicker's
     /// hotkey does.
     pub(crate) fn toggle_recent_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bot_ui.models = None;
         self.toggle_menu(ComposerMenu::Recent, window, cx);
     }
     /// Right-clicking the model trigger opens the recent models over any menu.
