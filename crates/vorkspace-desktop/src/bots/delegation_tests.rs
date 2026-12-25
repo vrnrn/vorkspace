@@ -212,6 +212,7 @@ fn app(root: &Path) {
         .filter(|row| row.role == "bot-card" && row.text.contains("\"type\":\"task\""))
         .collect();
     assert_eq!(cards.len(), 2, "one card per task");
-    let todos = vorkspace_core::tool::Todos::read(&stored);
-    assert!(todos.finished() && todos.items.len() == 2);
+    let lists = vorkspace_core::tool::Todos::read(&stored);
+    assert_eq!(lists.len(), 1, "later updates continue the same list");
+    assert!(lists[0].finished() && lists[0].items.len() == 2);
 }

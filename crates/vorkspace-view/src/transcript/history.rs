@@ -74,9 +74,6 @@ struct RowState {
     tool_details: HashSet<usize>,
     expanded_prompts: HashSet<usize>,
     clamped_prompts: HashSet<usize>,
-    windowed_phases: HashSet<usize>,
-    phases: HashMap<usize, bool>,
-    phase_scrolls: HashMap<usize, live_phase::LiveScroll>,
     work_folds: HashMap<usize, bool>,
     fold_targets: HashMap<usize, Option<usize>>,
     elapsed: HashMap<usize, std::time::Duration>,
@@ -104,9 +101,6 @@ impl RowState {
             tool_details: set(self.tool_details),
             expanded_prompts: set(self.expanded_prompts),
             clamped_prompts: set(self.clamped_prompts),
-            windowed_phases: set(self.windowed_phases),
-            phases: map(self.phases, by),
-            phase_scrolls: map(self.phase_scrolls, by),
             work_folds: map(self.work_folds, by),
             fold_targets: map(self.fold_targets, by)
                 .into_iter()
@@ -186,9 +180,6 @@ impl TranscriptView {
             tool_details: std::mem::take(&mut self.tool_details),
             expanded_prompts: std::mem::take(&mut self.expanded_prompts),
             clamped_prompts: std::mem::take(&mut self.clamped_prompts),
-            windowed_phases: std::mem::take(&mut self.windowed_phases),
-            phases: std::mem::take(&mut self.phases),
-            phase_scrolls: std::mem::take(&mut self.phase_scrolls),
             work_folds: std::mem::take(&mut self.work_folds),
             fold_targets: std::mem::take(&mut self.fold_targets),
             elapsed: std::mem::take(&mut self.elapsed),
@@ -202,9 +193,6 @@ impl TranscriptView {
         self.tool_details = state.tool_details;
         self.expanded_prompts = state.expanded_prompts;
         self.clamped_prompts = state.clamped_prompts;
-        self.windowed_phases = state.windowed_phases;
-        self.phases = state.phases;
-        self.phase_scrolls = state.phase_scrolls;
         self.work_folds = state.work_folds;
         self.fold_targets = state.fold_targets;
         self.elapsed = state.elapsed;
@@ -550,8 +538,6 @@ impl TranscriptView {
         self.turns.retain(|&start, _| start < len);
         self.elapsed.retain(|&start, _| start < len);
         self.expanded.retain(|&start| start < len);
-        self.phases.retain(|&start, _| start < len);
-        self.phase_layouts.clear();
         self.attachment_images.clear();
         self.visuals.clear();
         self.motions.clear();
@@ -627,7 +613,6 @@ impl TranscriptView {
         self.messages = Vec::new();
         self.rows = Vec::new();
         self.pending_live_rebuild = None;
-        self.phase_layouts = HashMap::new();
         self.motions = HashMap::new();
         self.entrances = HashMap::new();
         self.tool_details.clear();

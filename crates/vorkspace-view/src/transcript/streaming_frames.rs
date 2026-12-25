@@ -165,27 +165,17 @@ impl TranscriptView {
         if !self.visible {
             return;
         }
-        let mut changed_phases = HashSet::new();
         let heights_changed = !self.motions.is_empty();
         let now = self.animation_now();
         let mut removed = Vec::new();
         if !self.motions.is_empty() {
             for (ix, row) in self.rows.iter().enumerate() {
                 if let Some(motion) = self.motions.get(&row.key) {
-                    changed_phases.extend(row.phase_group());
                     if motion.finished(now) && !motion.opening {
                         removed.push(ix);
                     } else {
                         self.list.remeasure_items(ix..ix + 1);
                     }
-                }
-            }
-        }
-        if !changed_phases.is_empty() {
-            for (ix, row) in self.rows.iter().enumerate() {
-                if matches!(row.body, Body::Phase { group, .. } if changed_phases.contains(&group) && self.windowed_phase(group))
-                {
-                    self.list.remeasure_items(ix..ix + 1);
                 }
             }
         }

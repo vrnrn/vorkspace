@@ -25,7 +25,8 @@ impl Shell {
     ) -> AnyElement {
         self.settle_task_panel_width();
         let card = self.workspace_content(window, cx);
-        let task_panel = self.task_panel_surface(cx);
+        let floating_panel = self.floating_task_panel(cx);
+        let docked_panel = self.docked_task_panel();
         // Every workspace destination shares the title row. Settings keeps
         // its own header above the parked workspace.
         // Collapsed navigation can extend past the rail. Keep its drag row
@@ -120,6 +121,12 @@ impl Shell {
                     .when(sidebar_width > 0., |d| {
                         d.border_l_1().border_color(crate::panel_kit::stroke())
                     })
+                    // The task panel mirrors the left sidebar, edge and corners.
+                    .when(docked_panel.is_some(), |d| {
+                        d.rounded_r(px(radius::SURFACE))
+                            .border_r_1()
+                            .border_color(crate::panel_kit::stroke())
+                    })
                     .when(self.workspace.project_rail_open, |d| d.bg(pane_fill()))
                     .child(tab_bar)
                     .child(
@@ -130,9 +137,10 @@ impl Shell {
                             .relative()
                             .when(!self.workspace.project_rail_open, |d| d.bg(pane_fill()))
                             .child(card.min_w_0())
-                            .children(task_panel),
+                            .children(floating_panel),
                     ),
             )
+            .children(docked_panel)
             .children(self.sidebar_resize(cx))
             .child(div().absolute().top_0().left_0().child(navigation))
             .into_any_element()

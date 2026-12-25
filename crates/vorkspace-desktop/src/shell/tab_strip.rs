@@ -446,7 +446,8 @@ impl Shell {
         let sidebar = self.docked_sidebar_width();
         let divider = if sidebar > 0. { 1. } else { 0. };
         let lead = self.classic_rail_width() + sidebar + divider + self.strip_lead(window);
-        (window.viewport_size().width.as_f32() - lead - STRIP_TRAIL).max(0.)
+        let trail = self.docked_task_panel_width() + self.task_panel_button_width();
+        (window.viewport_size().width.as_f32() - lead - STRIP_TRAIL - trail).max(0.)
     }
     pub(super) fn tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.tabs.file_focus.retain(|tab, pane| {

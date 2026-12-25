@@ -21,15 +21,16 @@ mod row_render;
 mod streaming_frames;
 pub use history::PreparedHistory;
 mod links;
-mod live_phase;
 mod measurements;
 #[cfg(test)]
 mod metrics_tests;
 mod peers;
 pub use peers::peer_looks;
-pub(crate) mod phases;
 pub(crate) mod selection;
+mod todos;
+mod tool_body;
 mod tools;
+pub use todos::todo_items;
 mod visuals;
 
 use crate::markdown::{self, Fence, MarkdownRow, Part};
@@ -108,17 +109,9 @@ enum Body {
     Plain(SharedString),
     Interjection(vorkspace_core::transcript::Interjection),
     BotCard(serde_json::Value),
-    Tool {
-        call: Box<ToolCall>,
-        group: Option<usize>,
-        tail: bool,
-    },
-    Phase {
-        title: String,
-        group: usize,
-        icon: &'static str,
-        active: bool,
-    },
+    Tool(Arc<ToolCall>),
+    /// A finished or replaced to-do list, where it last changed.
+    Todos(vorkspace_core::tool::Todos),
     WorkLine {
         turn: usize,
         expandable: bool,
@@ -126,11 +119,15 @@ enum Body {
     BotHeader {
         turn: usize,
     },
-    Reasoning,
     Actions {
         turn: usize,
         complete: bool,
     },
+}
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Joined {
+    above: bool,
+    below: bool,
 }
 #[derive(Clone)]
 struct UiRow {
@@ -140,21 +137,13 @@ struct UiRow {
     first: bool,
     last: bool,
     work: bool,
-    work_tail: bool,
-    /// Reasoning headers and their expanded Markdown share the tool phase.
-    thought_phase: Option<(usize, bool)>,
+    /// Where this thought's line joins the thoughts around it.
+    joined: Joined,
 }
 impl UiRow {
-    fn phase_group(&self) -> Option<usize> {
-        self.thought_phase
-            .map(|(group, _)| group)
-            .or(match self.body {
-                Body::Tool { group, .. } => group,
-                _ => None,
-            })
-    }
-    fn in_phase(&self) -> bool {
-        self.phase_group().is_some()
+    /// The first row of the message's own text, below any receipt.
+    fn opens_message(&self) -> bool {
+        self.key.1 == 16
     }
 }
 const TOP_INSET: f32 = 20.;
@@ -353,23 +342,6 @@ pub(crate) fn is_emoji_only(text: &str) -> bool {
     count > 0
 }
 
-/// A single clipping boundary across virtualized siblings. Fully revealed
-/// steps keep their height; only the boundary row clips.
-struct PhaseLayout {
-    width: Pixels,
-    height: f32,
-    rows: HashMap<(usize, usize), (f32, f32)>,
-}
-impl PhaseLayout {
-    fn row_progress(&self, key: (usize, usize), progress: f32) -> f32 {
-        let (top, height) = self.rows[&key];
-        if height <= 0. {
-            return 0.;
-        }
-        ((self.height * progress - top) / height).clamp(0., 1.)
-    }
-}
-
 pub struct TranscriptView {
     selection: selection::Selection,
     selection_focus: Option<vorkui::FocusHandle>,
@@ -432,23 +404,15 @@ pub struct TranscriptView {
     document: bool,
     pub file_source: crate::file_link::Origin,
     expanded: HashSet<usize>,
-    /// Live thoughts open by themselves until the reader folds them.
-    folded_thoughts: HashSet<usize>,
-    /// The thought being written, and how long finished ones took.
-    live_thought: Option<(usize, Instant)>,
-    thought_times: HashMap<usize, std::time::Duration>,
-    todos: vorkspace_core::tool::Todos,
+    todo_lists: Vec<vorkspace_core::tool::Todos>,
+    pinned_todos: Option<usize>,
+    tool_bodies: HashMap<usize, tools::CachedBody>,
     latest_tool: Option<usize>,
     tool_details: HashSet<usize>,
     /// User messages opened past their four-line clamp, by start.
     expanded_prompts: HashSet<usize>,
     /// Collapsed user messages whose later chunks are hidden, by start.
     clamped_prompts: HashSet<usize>,
-    phases: HashMap<usize, bool>,
-    phase_toggle: Option<usize>,
-    phase_layouts: HashMap<usize, PhaseLayout>,
-    phase_scrolls: HashMap<usize, live_phase::LiveScroll>,
-    windowed_phases: HashSet<usize>,
     work_folds: HashMap<usize, bool>,
     pending_live_rebuild: Option<usize>,
     live_start: usize,
@@ -489,20 +453,7 @@ impl TranscriptView {
         self.file_source.as_ref().map(|source| source.base.as_str())
     }
     pub(super) fn work_open(&self, turn: usize, expandable: bool) -> bool {
-        expandable && self.work_folds.get(&turn).copied().unwrap_or(false)
-    }
-    /// Opens the first collapsed run of steps, as clicking its summary
-    /// does. For captures, which cannot reach the phase state.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn open_first_phase(&mut self, cx: &mut Context<Self>) -> bool {
-        let group = self.rows.iter().find_map(|r| match r.body {
-            Body::Phase { group, .. } => Some(group),
-            _ => None,
-        });
-        if let Some(group) = group {
-            self.toggle_phase(group, true, cx);
-        }
-        group.is_some()
+        expandable && self.work_folds.get(&turn).copied().unwrap_or(true)
     }
     /// Opens a finished turn's work, as clicking its receipt does. For tests
     /// in other modules, which cannot reach the fold state.
@@ -568,11 +519,6 @@ impl TranscriptView {
         self.expanded.insert(start);
         self.expanded_prompts.insert(start);
         self.work_folds.insert(turn, true);
-        for message in &self.messages {
-            if message.run == turn {
-                self.phases.insert(message.start, true);
-            }
-        }
         self.list.pause_following_tail();
         self.rebuild(0, cx);
         let candidates = || {
@@ -751,19 +697,13 @@ impl TranscriptView {
             document: false,
             file_source: None,
             expanded: HashSet::new(),
-            folded_thoughts: HashSet::new(),
-            live_thought: None,
-            thought_times: HashMap::new(),
-            todos: Default::default(),
+            todo_lists: Vec::new(),
+            pinned_todos: None,
+            tool_bodies: HashMap::new(),
             latest_tool: None,
             tool_details: HashSet::new(),
             expanded_prompts: HashSet::new(),
             clamped_prompts: HashSet::new(),
-            phases: HashMap::new(),
-            phase_toggle: None,
-            phase_layouts: HashMap::new(),
-            phase_scrolls: HashMap::new(),
-            windowed_phases: HashSet::new(),
             work_folds: HashMap::new(),
             pending_live_rebuild: None,
             live_start: 0,
@@ -841,7 +781,6 @@ impl TranscriptView {
             .map(|(key, _)| key.0)
             .min();
         if !self.motions.is_empty() {
-            self.phase_layouts.clear();
             for (ix, row) in self.rows.iter().enumerate() {
                 if self.motions.contains_key(&row.key) {
                     self.list.remeasure_items(ix..ix + 1);
@@ -853,9 +792,6 @@ impl TranscriptView {
         self.entrances.clear();
         self.follow = Follow::default();
         self.visible = false;
-        for scroll in self.phase_scrolls.values_mut() {
-            scroll.enable(false);
-        }
         self.motions.clear();
         if let Some(start) = rebuild_from.filter(|_| !self.source.is_empty()) {
             self.rebuild(start.min(self.source.len() - 1), cx);
@@ -906,9 +842,19 @@ impl TranscriptView {
         vorkspace_core::response::clip_body(&text)
     }
 
-    /// The current request's to-do list.
+    /// The list to pin: the current request's, until it is finished and answered.
     pub fn todos(&self) -> Option<&vorkspace_core::tool::Todos> {
-        self.todos.is_current(&self.source).then_some(&self.todos)
+        self.todo_lists
+            .last()
+            .filter(|list| list.is_current(&self.source) && (self.streaming || !list.finished()))
+    }
+
+    /// Every other list stays in the chat, at the row that last changed it.
+    fn settled_todos(&self, at: usize) -> Option<&vorkspace_core::tool::Todos> {
+        let pinned = self.todos().map(|list| list.changed_at);
+        self.todo_lists
+            .iter()
+            .find(|list| list.changed_at == at && pinned != Some(at) && !list.items.is_empty())
     }
 
     /// The latest tool in the current turn, captioned like its row.
@@ -923,8 +869,9 @@ impl TranscriptView {
         Some(format!("{action} {target}").trim().to_owned())
     }
 
-    /// Recompute only what the changed rows can affect.
-    fn track_progress(&mut self, start: usize, cx: &mut Context<Self>) {
+    /// Recompute only what the changed rows can affect. A list that leaves the
+    /// pin joins the chat, so its row needs rebuilding too.
+    fn track_progress(&mut self, start: usize, cx: &mut Context<Self>) -> usize {
         use vorkspace_core::tool::{Todos, is_todo_row};
         let changed = &self.source[start.min(self.source.len())..];
         let prompt = changed.iter().any(|row| row.first && row.is_prompt());
@@ -937,45 +884,18 @@ impl TranscriptView {
         let moved = tool != self.latest_tool;
         self.latest_tool = tool;
         if listed || start == 0 {
-            self.todos = Todos::read(&self.source);
+            self.todo_lists = Todos::read(&self.source);
         }
-        if moved || prompt || listed {
+        let pinned = self.todos().map(|list| list.changed_at);
+        let unpinned = std::mem::replace(&mut self.pinned_todos, pinned);
+        if moved || prompt || listed || unpinned != pinned {
             cx.emit(Progressed);
         }
-    }
-
-    fn track_thought(&mut self) {
-        let live = self
-            .streaming
-            .then(|| self.source.iter().rposition(|row| row.first))
+        [Some(start), unpinned.filter(|_| unpinned != pinned)]
+            .into_iter()
             .flatten()
-            .filter(|&at| self.source[at].role == "reasoning");
-        if self.live_thought.map(|(at, _)| at) == live {
-            return;
-        }
-        let now = Instant::now();
-        if let Some((at, began)) = self.live_thought.take() {
-            self.thought_times
-                .insert(at, now.saturating_duration_since(began));
-        }
-        self.live_thought = live.map(|at| (at, now));
-    }
-
-    fn thought_open(&self, start: usize) -> bool {
-        self.expanded.contains(&start)
-            || (self.live_thought.is_some_and(|(at, _)| at == start)
-                && !self.folded_thoughts.contains(&start))
-    }
-
-    fn toggle_thought(&mut self, start: usize, cx: &mut Context<Self>) {
-        if self.thought_open(start) {
-            self.expanded.remove(&start);
-            self.folded_thoughts.insert(start);
-        } else {
-            self.expanded.insert(start);
-        }
-        self.list.pause_following_tail();
-        self.rebuild(start, cx);
+            .min()
+            .unwrap_or(start)
     }
 
     fn toggle(&mut self, start: usize, cx: &mut Context<Self>) {
@@ -1021,12 +941,6 @@ impl TranscriptView {
                     .map(|line| line.wrap_boundaries.len() + 1)
                     .sum()
             })
-    }
-    fn toggle_phase(&mut self, group: usize, open: bool, cx: &mut Context<Self>) {
-        self.phase_toggle = Some(group);
-        self.phases.insert(group, open);
-        self.list.pause_following_tail();
-        self.rebuild(group, cx);
     }
 }
 impl vorkui::EventEmitter<ResponseRequest> for TranscriptView {}

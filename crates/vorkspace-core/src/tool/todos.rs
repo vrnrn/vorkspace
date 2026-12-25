@@ -22,8 +22,8 @@ pub struct Todo {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Todos {
     pub items: Vec<Todo>,
-    /// Row of the latest change, used to retire a list the chat moved past.
-    changed_at: usize,
+    /// Row of the latest change, where the list stays once it is retired.
+    pub changed_at: usize,
 }
 
 const TOOLS: [&str; 6] = [
@@ -114,70 +114,24 @@ pub fn is_todo_row(row: &Row) -> bool {
 }
 
 impl Todos {
-    pub fn read(rows: &[Row]) -> Self {
-        let mut todos = Self::default();
+    /// Every list in the order it was made. The last one is current.
+    pub fn read(rows: &[Row]) -> Vec<Self> {
+        let mut lists = Vec::new();
         for (at, row) in rows.iter().enumerate() {
             if !is_todo_row(row) {
                 continue;
             }
             if let Ok(call) = serde_json::from_str::<ToolCall>(&row.text) {
-                todos.apply(&call, at);
+                apply(&mut lists, &call, at);
             }
         }
-        todos
+        lists
     }
 
-    fn apply(&mut self, call: &ToolCall, at: usize) {
-        let input: Value = serde_json::from_str(&call.input).unwrap_or(Value::Null);
-        let replaced = match call.name.as_str() {
-            "TodoWrite" => listed(&input["todos"], "content"),
-            "update_plan" => serde_json::from_str(&call.output)
-                .ok()
-                .and_then(|plan| listed(&plan, "step")),
-            "TaskCreate" => {
-                let (Some(id), Some(text)) = (created(&call.output), input["subject"].as_str())
-                else {
-                    return;
-                };
-                // A finished list makes room for the next one.
-                if self.finished() {
-                    self.items.clear();
-                }
-                self.items.retain(|item| item.id != id);
-                self.items.push(Todo {
-                    id,
-                    text: text.to_owned(),
-                    state: TodoState::Pending,
-                });
-                self.changed_at = at;
-                return;
-            }
-            "TaskUpdate" => {
-                let id = match &input["taskId"] {
-                    Value::String(id) => id.clone(),
-                    id => id.to_string(),
-                };
-                if input["status"] == "deleted" {
-                    self.items.retain(|item| item.id != id);
-                } else if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
-                    if input["status"].is_string() {
-                        item.state = state(&input);
-                    }
-                    if let Some(text) = input["subject"].as_str() {
-                        item.text = text.to_owned();
-                    }
-                } else {
-                    return;
-                }
-                self.changed_at = at;
-                return;
-            }
-            _ => checkboxes(&call.output),
-        };
-        if let Some(items) = replaced {
-            self.items = items;
-            self.changed_at = at;
-        }
+    fn shares_step(&self, items: &[Todo]) -> bool {
+        self.items
+            .iter()
+            .any(|old| items.iter().any(|new| new.text == old.text))
     }
 
     pub fn done(&self) -> usize {
@@ -216,6 +170,72 @@ impl Todos {
     }
 }
 
+fn apply(lists: &mut Vec<Todos>, call: &ToolCall, at: usize) {
+    let input: Value = serde_json::from_str(&call.input).unwrap_or(Value::Null);
+    let replaced = match call.name.as_str() {
+        "TodoWrite" => listed(&input["todos"], "content"),
+        "update_plan" => serde_json::from_str(&call.output)
+            .ok()
+            .and_then(|plan| listed(&plan, "step")),
+        "TaskCreate" => {
+            let (Some(id), Some(text)) = (created(&call.output), input["subject"].as_str()) else {
+                return;
+            };
+            // Claude Code adds steps one by one. Only a finished list ends.
+            if lists.last().is_none_or(Todos::finished) {
+                lists.push(Todos::default());
+            }
+            let list = lists.last_mut().expect("current list");
+            list.items.retain(|item| item.id != id);
+            list.items.push(Todo {
+                id,
+                text: text.to_owned(),
+                state: TodoState::Pending,
+            });
+            list.changed_at = at;
+            return;
+        }
+        "TaskUpdate" => {
+            let id = match &input["taskId"] {
+                Value::String(id) => id.clone(),
+                id => id.to_string(),
+            };
+            let Some(list) = lists.last_mut() else {
+                return;
+            };
+            if input["status"] == "deleted" {
+                list.items.retain(|item| item.id != id);
+            } else if let Some(item) = list.items.iter_mut().find(|item| item.id == id) {
+                if input["status"].is_string() {
+                    item.state = state(&input);
+                }
+                if let Some(text) = input["subject"].as_str() {
+                    item.text = text.to_owned();
+                }
+            } else {
+                return;
+            }
+            list.changed_at = at;
+            return;
+        }
+        _ => checkboxes(&call.output),
+    };
+    let Some(items) = replaced else {
+        return;
+    };
+    // These harnesses resend the whole list. A shared step means the same one.
+    match lists.last_mut().filter(|list| list.shares_step(&items)) {
+        Some(list) => {
+            list.items = items;
+            list.changed_at = at;
+        }
+        None => lists.push(Todos {
+            items,
+            changed_at: at,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,12 +254,18 @@ mod tests {
             sent_at: None,
         }
     }
-    fn states(todos: &Todos) -> Vec<(&str, TodoState)> {
-        todos
+    fn states(lists: &[Todos]) -> Vec<(&str, TodoState)> {
+        lists
+            .last()
+            .unwrap()
             .items
             .iter()
             .map(|item| (item.text.as_str(), item.state))
             .collect()
+    }
+
+    fn current(rows: &[Row]) -> bool {
+        Todos::read(rows).last().unwrap().is_current(rows)
     }
 
     #[test]
@@ -300,13 +326,13 @@ mod tests {
             )
         };
         let mut rows = vec![row("user", "Ship it"), list("in_progress")];
-        assert!(Todos::read(&rows).is_current(&rows));
+        assert!(current(&rows));
         rows.push(row("bot-system", "A task finished"));
-        assert!(Todos::read(&rows).is_current(&rows));
+        assert!(current(&rows));
         rows.push(row("user", "Something else"));
-        assert!(!Todos::read(&rows).is_current(&rows));
+        assert!(!current(&rows));
         let finished = vec![list("completed"), row("bot-system", "A task finished")];
-        assert!(!Todos::read(&finished).is_current(&finished));
+        assert!(!current(&finished));
     }
 
     #[test]
@@ -325,6 +351,9 @@ mod tests {
                 "Task #2 created successfully",
             ),
         ];
-        assert_eq!(states(&Todos::read(&rows)), [("New", TodoState::Pending)]);
+        let lists = Todos::read(&rows);
+        assert_eq!(states(&lists), [("New", TodoState::Pending)]);
+        assert_eq!(lists.len(), 2, "the finished list is kept for the chat");
+        assert_eq!(lists[0].changed_at, 1);
     }
 }

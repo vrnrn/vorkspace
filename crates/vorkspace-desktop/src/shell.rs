@@ -112,6 +112,7 @@ actions!(
         NextProject,
         SwitchModel,
         ToggleRightPanel,
+        ToggleTaskPanel,
         SplitRight,
         SplitDown,
         FocusPaneLeft,
@@ -205,6 +206,7 @@ const TAB_CLOSE_MIN_WIDTH: f32 = 72.;
 const STRIP_NEW_TAB: f32 = TAB_PLATE_HEIGHT + 2.;
 // Title bar labels, with their shortcuts.
 const TOGGLE_SIDEBAR_LABEL: &str = "Toggle Rail (⌘B)";
+const TOGGLE_TASKS_LABEL: &str = "Toggle Tasks (⌥⌘B)";
 const TOGGLE_EXPLORER_LABEL: &str = "Toggle Sidebar (⇧⌘B)";
 const MOD: &str = "⌘";
 const REVEAL_LABEL: &str = "Reveal in Finder";
@@ -2085,6 +2087,7 @@ impl Shell {
     fn shell_panel_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
         workspace
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_project_rail(cx)))
+            .on_action(cx.listener(|this, _: &ToggleTaskPanel, _, cx| this.toggle_task_panel(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleRightPanel, window, cx| {
                     this.toggle_sidebar(window, cx)

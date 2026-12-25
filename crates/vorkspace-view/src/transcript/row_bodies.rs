@@ -219,174 +219,53 @@ impl TranscriptView {
             }))
             .into_any_element()
     }
-    pub(super) fn phase_row(
+    /// A thought in full: one dot, and a line on to the next thought's dot.
+    pub(super) fn thought_row(
         &mut self,
-        title: String,
-        group: usize,
-        glyph: &'static str,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.phases.get(&group).copied().unwrap_or(active);
-        let rotation = self
-            .motions
-            .values()
-            .find(|m| m.group == Some(group))
-            .map_or(if open { 1. } else { 0. }, |m| m.rotation(self.frame_now));
-        div()
-            .id(("phase", group))
-            .role(Role::Button)
-            .aria_label(format!(
-                "{} the steps for {title}",
-                if open { "Hide" } else { "Show" }
-            ))
-            .aria_expanded(open)
-            .group("activity-phase")
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .py_1()
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .text_color(content(0.5))
-            .child(
-                div()
-                    .relative()
-                    .size(px(14.))
-                    .flex_shrink_0()
-                    .child(if active {
-                        // The compaction step's dots stand in for the
-                        // group's icon until its work settles.
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(vorkspace_ui::session_mark::ProgressDots)
-                            .group_hover("activity-phase", |s| s.opacity(0.))
-                            .into_any_element()
-                    } else {
-                        icon(glyph, 14.)
-                            .group_hover("activity-phase", |s| s.opacity(0.))
-                            .into_any_element()
-                    })
-                    .child(
-                        icon("chevron-right", 14.)
-                            .rotate(rotation * 0.25)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .opacity(0.)
-                            .group_hover("activity-phase", |s| s.opacity(1.)),
-                    ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .child(if active && self.visible {
-                        crate::activity::shimmer(title)
-                    } else {
-                        div().child(title).into_any_element()
-                    }),
-            )
-            .hover(|s| s.text_color(content(0.8)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_phase(group, !open, cx);
-            }))
-            .into_any_element()
-    }
-    pub(super) fn reasoning_row(
-        &mut self,
+        md: &MarkdownRow,
         row: &UiRow,
-        message_start: usize,
-        nested_phase: bool,
+        ix: usize,
+        look: MessageLook,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let summary = self.messages[row.message]
-            .parser
-            .tree()
-            .blocks
-            .iter()
-            .flat_map(|block| markdown::rows(&block.block))
-            .map(|row| markdown::row_text(&row))
-            .find(|text| !text.trim().is_empty())
-            .unwrap_or_else(|| "Thinking…".into())
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let open = self.thought_open(message_start);
-        let live = self
-            .live_thought
-            .filter(|(at, _)| *at == message_start)
-            .map(|(_, began)| began);
-        let took = live
-            .map(|began| began.elapsed())
-            .or_else(|| self.thought_times.get(&message_start).copied())
-            .filter(|time| time.as_secs() > 0)
-            .map(|time| vorkspace_core::time::short_duration(time.as_millis() as u64));
-        let label = match (live.is_some(), took) {
-            (true, Some(took)) => format!("Thinking {took}"),
-            (true, None) => "Thinking".into(),
-            (false, Some(took)) => format!("Thought for {took}"),
-            (false, None) => "Thought".into(),
-        };
+        // The text's first line is 24px tall below 4px of padding.
+        const DOT: f32 = 16.;
+        let start = look.message_start;
+        let live = self.streaming && row.message + 1 == self.messages.len();
+        let first = row.opens_message();
+        let line = content(0.18);
         div()
-            .id(("thinking", message_start))
-            .debug_selector(move || format!("thinking-{message_start}"))
-            .role(Role::Button)
-            .map(vorkspace_ui::theme::tab_reachable)
-            .aria_label(format!(
-                "{} thinking: {summary}",
-                if open { "Hide" } else { "Show" }
-            ))
-            .aria_expanded(open)
-            .group("thought")
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .py_1()
-            .line_height(px(20.))
-            .text_size(px(14.))
-            .text_color(content(0.5))
-            .hover(|s| s.text_color(content(0.8)))
-            .when(!nested_phase, |d| d.child(icon("thought", 14.)))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .child(if live.is_some() && self.visible {
-                        crate::activity::shimmer(label)
-                    } else {
-                        div().child(label).into_any_element()
-                    }),
-            )
-            .when(!open, |d| {
+            .debug_selector(move || format!("thought-{start}-{}", if first { 0 } else { ix }))
+            .relative()
+            .w_full()
+            .pl(px(GUTTER))
+            .pb(px(if row.last { 8. } else { 0. }))
+            .when(row.joined.above && first, |d| {
+                d.child(gutter_line(0., Some(DOT), line))
+            })
+            .when(row.joined.below, |d| {
+                d.child(gutter_line(if first { DOT } else { 0. }, None, line))
+            })
+            .when(first, |d| {
                 d.child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .italic()
-                        .text_color(content(0.4))
-                        .child(summary),
+                        .absolute()
+                        .left(px(GUTTER_LINE - 3.))
+                        .top(px(DOT - 3.5))
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(if live {
+                            accent_color()
+                        } else {
+                            // Solid, so the line never shows through a dot.
+                            pane_fill().blend(content(0.4))
+                        }),
                 )
             })
-            .child(
-                icon(
-                    if open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    12.,
-                )
-                .flex_shrink_0()
-                .opacity(if open { 1. } else { 0. })
-                .group_hover("thought", |s| s.opacity(1.)),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_thought(message_start, cx)))
+            .child(self.markdown_row(md, row, ix, look, cx))
             .into_any_element()
     }
+
     pub(super) fn markdown_row(
         &mut self,
         md: &MarkdownRow,
@@ -418,8 +297,6 @@ impl TranscriptView {
                 format!("md-{ix}").into(),
                 if reasoning {
                     markdown::Tone::Reasoning
-                } else if row.work {
-                    markdown::Tone::Work
                 } else {
                     markdown::Tone::Normal
                 },
@@ -436,13 +313,7 @@ impl TranscriptView {
             .w_full()
             .flex()
             .pt(px(if first_prose {
-                if after_receipt || row.work || reasoning {
-                    4.
-                } else {
-                    12.
-                }
-            } else if row.work {
-                md.gap.min(12.)
+                if after_receipt || reasoning { 4. } else { 12. }
             } else {
                 md.gap
             }))
@@ -605,6 +476,24 @@ impl TranscriptView {
             )
             .into_any_element()
     }
+}
+
+/// Every step's icon, dot and line share one column left of its text.
+pub(super) const GUTTER: f32 = 20.;
+pub(super) const GUTTER_LINE: f32 = 6.5;
+
+/// Drawn by each row within its own bounds, so neighbours never overlap.
+pub(super) fn gutter_line(top: f32, height: Option<f32>, color: vorkui::Hsla) -> vorkui::Div {
+    div()
+        .absolute()
+        .left(px(GUTTER_LINE))
+        .top(px(top))
+        .map(|d| match height {
+            Some(height) => d.h(px(height)),
+            None => d.bottom_0(),
+        })
+        .w(px(1.))
+        .bg(color)
 }
 
 /// The facts about a row's message that its renderers share.

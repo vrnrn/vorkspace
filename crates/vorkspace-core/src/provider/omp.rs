@@ -48,6 +48,49 @@ pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
         command.args(["--model", model]);
     }
 }
+/// omp numbers each diff line itself: `-38|old`, `+38|new` and ` 39|same`,
+/// with a blank line where it left some out.
+fn omp_display(details: &Value) -> Option<Value> {
+    if let Some(diff) = details["diff"].as_str().filter(|diff| !diff.is_empty()) {
+        let mut patch = String::new();
+        let (mut old, mut new) = (0u32, 0u32);
+        for line in diff.lines() {
+            let Some((sign, rest)) = line.split_at_checked(1) else {
+                continue;
+            };
+            let Some((number, text)) = rest.split_once('|') else {
+                continue;
+            };
+            let Ok(number) = number.trim().parse::<u32>() else {
+                continue;
+            };
+            let expected = if sign == "-" { old } else { new };
+            if number != expected {
+                // Both sides move together across lines left out.
+                let shift = i64::from(number) - i64::from(expected);
+                let moved = |at: u32| (i64::from(at) + shift).max(1) as u32;
+                (old, new) = if old == 0 {
+                    (number, number)
+                } else {
+                    (moved(old), moved(new))
+                };
+                patch += &format!("@@ -{old} +{new} @@\n");
+            }
+            patch += &format!("{sign}{text}\n");
+            old += u32::from(sign != "+");
+            new += u32::from(sign != "-");
+        }
+        return Some(crate::tool::file_patches([(
+            details["path"].as_str()?.to_owned(),
+            patch,
+            false,
+        )]));
+    }
+    details["wallTimeMs"]
+        .is_number()
+        .then(|| json!({"exitCode": details["exitCode"], "durationMs": details["wallTimeMs"]}))
+}
+
 impl Protocol {
     fn omp_send(
         &mut self,
@@ -578,6 +621,9 @@ impl Protocol {
             tool.output = output;
         }
         tool.bound_output();
+        if let Some(display) = omp_display(&v["result"]["details"]) {
+            tool.display = Some(display);
+        }
         if kind == "tool_execution_end" {
             tool.state = if v["isCancelled"] == true || v["isCanceled"] == true {
                 ToolState::Cancelled

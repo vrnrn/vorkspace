@@ -80,6 +80,7 @@ pub(crate) fn init(cx: &mut App) {
         shell::NextTab,
         shell::ToggleSidebar,
         shell::ToggleRightPanel,
+        shell::ToggleTaskPanel,
         shell::FocusSearch,
         shell::SwitchModel,
         shell::VisitBack,
@@ -203,6 +204,7 @@ pub(crate) fn build(prefs: &Preferences) -> Vec<Menu> {
         Menu::new("View").items([
             MenuItem::action("Toggle Project Rail", shell::ToggleSidebar),
             MenuItem::action("Toggle Workspace Sidebar", shell::ToggleRightPanel),
+            MenuItem::action("Toggle Tasks", shell::ToggleTaskPanel),
             MenuItem::separator(),
             MenuItem::action("Search", shell::FocusSearch),
             MenuItem::action("Switch Model…", shell::SwitchModel),

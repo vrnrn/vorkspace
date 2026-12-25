@@ -1,7 +1,10 @@
 //! Provider-neutral tool presentation, persisted as a native `tool` row.
 use serde::{Deserialize, Serialize};
+mod detail;
 mod presentation;
 mod todos;
+pub(crate) use detail::file_patches;
+pub use detail::{CommandRun, DiffLine, FileChange, LineKind, ToolDetail};
 pub use presentation::{CommandStep, ToolPresentation};
 pub use todos::{is_todo_row, Todo, TodoState, Todos};
 

@@ -337,7 +337,7 @@ fn suspended_history_releases_payload_and_restores_search_folds_and_scroll() {
         let original = rows();
         view.patch(0, original.clone(), cx);
         view.reveal_search(1, "needle", cx);
-        view.phases.insert(1, true);
+        view.work_folds.insert(1, false);
         let offset = view.list.logical_scroll_top();
         let key = view.rows.get(offset.item_ix).unwrap().key;
         assert!(view.history_weight() > 0);
@@ -352,7 +352,7 @@ fn suspended_history_releases_payload_and_restores_search_folds_and_scroll() {
         assert_eq!(view.source[0].sent_at, Some(7));
         assert_eq!(view.search_match, Some((1, "needle".into())));
         assert!(view.expanded.contains(&1));
-        assert_eq!(view.phases.get(&1), Some(&true));
+        assert_eq!(view.work_folds.get(&1), Some(&false));
         assert!(!view.list.is_following_tail());
         let restored = view.list.logical_scroll_top();
         assert_eq!(view.rows[restored.item_ix].key, key);

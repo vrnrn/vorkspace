@@ -3,6 +3,9 @@ use super::*;
 use vorkspace_ui::radius;
 
 const WIDTH: f32 = 300.;
+/// The toggle keeps this place whether the panel or the tabs hold it.
+const BUTTON: f32 = 24.;
+const EDGE: f32 = 8.;
 /// Docking leaves the chat at least this much room. Below it, the panel floats.
 const DOCKED_CHAT: f32 = 480.;
 
@@ -52,6 +55,15 @@ impl Shell {
         });
         self.window.viewport_width - self.classic_rail_width() - self.docked_sidebar_width() - WIDTH
             >= panes.max(DOCKED_CHAT)
+    }
+
+    /// Room the title row keeps for the button while the panel is away.
+    pub(super) fn task_panel_button_width(&self) -> f32 {
+        if self.docked_task_panel_width() > 0. {
+            0.
+        } else {
+            BUTTON + EDGE
+        }
     }
 
     pub(super) fn docked_task_panel_width(&self) -> f32 {
@@ -228,6 +240,23 @@ impl Shell {
             .into_any_element()
     }
 
+    /// One button in one place, as the left sidebars have.
+    pub(super) fn task_panel_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.task_panel_visible();
+        icon_button("task-panel-toggle", TOGGLE_TASKS_LABEL, "panel-right")
+            .debug_selector(|| "task-panel-toggle".into())
+            .aria_expanded(open)
+            .size(px(BUTTON))
+            .flex_shrink_0()
+            .when(open, |b| b.bg(content(0.08)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_task_panel(cx);
+                cx.stop_propagation();
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn task_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !self.task_panel_visible() {
             self.rail.time_refresh = None;
@@ -262,9 +291,12 @@ impl Shell {
             .flex_col()
             .child(
                 div()
-                    .h(px(44.))
+                    .h(px(TITLE_BAR_HEIGHT))
                     .flex_shrink_0()
-                    .px_2()
+                    .pl_2()
+                    .pr(px(EDGE))
+                    // The title row beside it centres above its own rule.
+                    .pb(px(1.))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -281,7 +313,7 @@ impl Shell {
                             cx,
                         ))
                     })
-                    .child(div().flex_1())
+                    .child(titlebar_drag_area().flex_1().h_full())
                     .when_some(settings, |d, (bot, bots)| {
                         d.child(
                             icon_button("task-panel-settings", "Bot settings", "settings")
@@ -294,11 +326,7 @@ impl Shell {
                                 })),
                         )
                     })
-                    .child(
-                        icon_button("task-panel-close", "Close panel", "close")
-                            .debug_selector(|| "task-panel-close".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_task_panel(cx))),
-                    ),
+                    .child(self.task_panel_toggle(cx)),
             )
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .into_any_element()
@@ -318,54 +346,31 @@ impl Shell {
         self.task_panel.painted = docked;
     }
 
-    /// The docked panel beside the panes, or its button and floating form over them.
-    pub(super) fn task_panel_surface(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.pages.settings.is_some() {
-            return None;
-        }
-        let frame = || {
-            self.task_panel_frame
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-        };
-        if self.docked_task_panel_width() > 0. {
-            return Some(
-                div()
-                    .w(px(WIDTH))
-                    .h_full()
-                    .flex_shrink_0()
-                    .border_l_1()
-                    .border_color(crate::panel_kit::stroke())
-                    .child(frame())
-                    .into_any_element(),
-            );
-        }
+    fn task_panel_view(&self) -> impl IntoElement + use<> {
+        self.task_panel_frame
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+    }
+
+    /// Beside the pane and as tall as the window, like the left sidebar. The
+    /// pane's own rounded edge separates them.
+    pub(super) fn docked_task_panel(&self) -> Option<AnyElement> {
+        (self.docked_task_panel_width() > 0.).then(|| {
+            div()
+                .debug_selector(|| "task-panel-frame".into())
+                // The pane beside it draws the last pixel, its rounded edge.
+                .w(px(WIDTH - 1.))
+                .h_full()
+                .flex_shrink_0()
+                .child(self.task_panel_view())
+                .into_any_element()
+        })
+    }
+
+    /// Over the pane when the window has no room beside it.
+    pub(super) fn floating_task_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.task_panel_floating() {
-            return Some(
-                div()
-                    .absolute()
-                    .top_3()
-                    .right_3()
-                    .child(
-                        icon_button(
-                            "task-panel-toggle",
-                            "Show tasks and documents",
-                            "bot-island",
-                        )
-                        .debug_selector(|| "task-panel-toggle".into())
-                        .aria_expanded(false)
-                        .size(px(32.))
-                        .rounded(px(radius::CONTROL))
-                        .bg(floating_fill())
-                        .border_1()
-                        .border_color(content(0.08))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_task_panel(cx);
-                            cx.stop_propagation();
-                        })),
-                    )
-                    .into_any_element(),
-            );
+            return None;
         }
         Some(
             div()
@@ -405,7 +410,7 @@ impl Shell {
                                 .shadow_lg()
                                 .overflow_hidden()
                                 .occlude()
-                                .child(frame()),
+                                .child(self.task_panel_view()),
                         ),
                 )
                 .into_any_element(),

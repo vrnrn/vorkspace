@@ -62,7 +62,6 @@ impl TranscriptView {
         if self.measurements.style.as_ref() != Some(&style) {
             // VorkUI retains measured item heights independently of text styling.
             self.list.remeasure_items(0..self.list.item_count());
-            self.phase_layouts.clear();
             self.measurements.style = Some(style);
             self.measurements.clear();
         }
@@ -131,8 +130,6 @@ fn same_markdown_height(old: &UiRow, new: &UiRow) -> bool {
         || old.last != new.last
         || old.work
         || new.work
-        || old.in_phase()
-        || new.in_phase()
     {
         return false;
     }
@@ -180,7 +177,6 @@ fn stable_height(
     // Independent child views, attachments and disclosures can resize without
     // a source patch. Retain only text geometry that rebuild invalidates.
     matches!(row.body, Body::Plain(_) | Body::Markdown(_))
-        && !row.in_phase()
         && !motions.contains_key(&row.key)
         && messages[row.message].attachments.is_empty()
 }

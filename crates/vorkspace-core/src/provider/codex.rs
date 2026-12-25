@@ -466,8 +466,32 @@ impl Protocol {
             }
             tool.input = input.to_string();
         } else if name == "fileChange" {
-            // File activity only needs the affected paths. Avoid serializing the
-            // provider's copy of every edited file into the transcript.
+            // The arguments keep only the affected paths. Their patches are
+            // bounded, unlike the provider's copy of every edited file.
+            let patches: Vec<_> = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|change| {
+                    let kind = change["kind"]["type"].as_str().or(change["kind"].as_str());
+                    let diff = change["diff"].as_str()?;
+                    let created = kind == Some("add");
+                    // A new or deleted file arrives as its plain content.
+                    let patch = if diff.contains("@@ ") {
+                        diff.to_owned()
+                    } else {
+                        let sign = if kind == Some("delete") { '-' } else { '+' };
+                        diff.lines()
+                            .fold("@@ -1 +1 @@\n".to_owned(), |patch, line| {
+                                format!("{patch}{sign}{line}\n")
+                            })
+                    };
+                    Some((change["path"].as_str()?.to_owned(), patch, created))
+                })
+                .collect();
+            if !patches.is_empty() {
+                tool.display = Some(crate::tool::file_patches(patches));
+            }
             let paths: Vec<_> = item["changes"]
                 .as_array()
                 .into_iter()

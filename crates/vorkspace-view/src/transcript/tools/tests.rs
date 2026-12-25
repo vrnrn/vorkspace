@@ -1,11 +1,27 @@
 use super::*;
-use crate::transcript::Body;
+use crate::transcript::{Body, UiRow};
+use serde_json::{Value, json};
 use vorkspace_core::transcript::Row;
-use vorkui::point;
+use vorkui::{TestAppContext, VisualTestContext, WindowHandle};
 
-#[test]
-fn search_pills_and_overflow_count_share_a_single_compact_row() {
-    let cx = &mut vorkui::TestAppContext::new();
+fn row(role: &str, text: &str) -> Row {
+    Row {
+        role: role.into(),
+        text: text.into(),
+        first: true,
+        sent_at: None,
+    }
+}
+
+fn call(name: &str, input: Value, output: &str, state: ToolState) -> Row {
+    let mut call = ToolCall::new(name, name);
+    call.input = input.to_string();
+    call.output = output.into();
+    call.state = state;
+    row("tool", &serde_json::to_string(&call).unwrap())
+}
+
+fn open(cx: &mut TestAppContext, rows: Vec<Row>) -> WindowHandle<TranscriptView> {
     vorkspace_ui::clock::use_test_clock(cx);
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
@@ -13,296 +29,237 @@ fn search_pills_and_overflow_count_share_a_single_compact_row() {
         })
         .unwrap()
     });
-    window.update(cx, |view, _, cx| {
-            let mut call = ToolCall::new("search", "Bash");
-            call.input = r#"{"command":"rg -n 'model_settings_menu|render_model_settings|self.models|models.clone' src"}"#.into();
-            call.state = ToolState::Completed;
-            view.patch(0, vec![
-                Row { role: "user".into(), text: "Find model settings".into(), first: true, sent_at: None },
-                Row { role: "tool".into(), text: serde_json::to_string(&call).unwrap(), first: true, sent_at: None },
-            ], cx);
-            view.work_folds.insert(1, true);
-            view.phases.insert(1, true);
-            view.rebuild(0, cx);
-        }).unwrap();
-    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    for width in [900., 320.] {
-        visual.simulate_resize(vorkui::size(px(width), px(600.)));
-        visual.run_until_parked();
-        let row = visual.debug_bounds("tool-1").expect("search row");
-        let first = visual
-            .debug_bounds("tool-search-pill-1-0")
-            .expect("first pattern");
-        let second = visual
-            .debug_bounds("tool-search-pill-1-1")
-            .expect("second pattern");
-        let more = visual
-            .debug_bounds("tool-search-more-1")
-            .expect("overflow count");
-        assert_eq!(first.size.height, px(24.));
-        assert_eq!(second.size.height, first.size.height);
-        assert_eq!(more.size.height, first.size.height);
-        assert_eq!(more.center().y, first.center().y);
-        assert!(more.right() <= row.right());
-        assert!(visual.debug_bounds("tool-search-pill-1-2").is_none());
-        assert!(visual.debug_bounds("tool-input-toggle-1").is_none());
-        visual.simulate_click(more.center(), Default::default());
-        visual.run_until_parked();
-        assert_eq!(
-            visual.debug_bounds("tool-1").unwrap().size.height,
-            row.size.height
+    window
+        .update(cx, |view, _, cx| view.patch(0, rows, cx))
+        .unwrap();
+    window
+}
+
+fn click(visual: &mut VisualTestContext, selector: &'static str) {
+    let at = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("Missing control: {selector}"))
+        .center();
+    visual.simulate_click(at, Default::default());
+    visual.run_until_parked();
+}
+
+#[test]
+fn changes_and_commands_show_their_work_and_lookups_wait_for_a_click() {
+    let cx = &mut TestAppContext::new();
+    let long = "line\n".repeat(60);
+    let window = open(
+        cx,
+        vec![
+            row("user", "Go"),
+            call(
+                "Edit",
+                json!({"file_path":"/p/a.rs","old_string":"a","new_string":"b"}),
+                "ok",
+                ToolState::Completed,
+            ),
+            call(
+                "Bash",
+                json!({"command":"cargo test"}),
+                &long,
+                ToolState::Completed,
+            ),
+            call(
+                "Read",
+                json!({"file_path":"/p/a.rs"}),
+                "fn main() {}",
+                ToolState::Completed,
+            ),
+            call(
+                "Read",
+                json!({"file_path":"/p/b.rs"}),
+                "No such file",
+                ToolState::Failed,
+            ),
+            row("assistant", "Done"),
+        ],
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(900.), px(3_000.)));
+    visual.run_until_parked();
+    // A finished turn keeps its work open.
+    assert!(visual.debug_bounds("tool-body-1").is_some());
+    assert!(
+        visual.debug_bounds("tool-more-1").is_none(),
+        "nothing was cut"
+    );
+    let short = visual.debug_bounds("tool-body-2").unwrap().size.height;
+    assert!(visual.debug_bounds("tool-body-3").is_none());
+    assert!(
+        visual.debug_bounds("tool-body-4").is_some(),
+        "a failure explains itself"
+    );
+
+    click(visual, "tool-more-2");
+    let full = visual.debug_bounds("tool-body-2").unwrap().size.height;
+    assert!(full > short + px(800.), "every line is there to read");
+    click(visual, "tool-more-2");
+    assert_eq!(
+        visual.debug_bounds("tool-body-2").unwrap().size.height,
+        short
+    );
+    click(visual, "tool-toggle-3");
+    assert!(visual.debug_bounds("tool-body-3").is_some());
+}
+
+#[test]
+fn only_a_deep_absolute_folder_is_shortened() {
+    assert_eq!(
+        short_folder("src/transcript/tools/body"),
+        "src/transcript/tools/body/"
+    );
+    assert_eq!(short_folder("/work/demo"), "/work/demo/");
+    assert_eq!(
+        short_folder("/private/var/x/T/project/src"),
+        "…/project/src/"
+    );
+}
+
+#[test]
+fn a_long_command_wraps_inside_its_card_at_any_width() {
+    let cx = &mut TestAppContext::new();
+    let command = format!("echo {} && cargo test --workspace", "unbroken".repeat(60));
+    for state in [ToolState::Running, ToolState::Completed, ToolState::Failed] {
+        let window = open(
+            cx,
+            vec![
+                row("user", "Go"),
+                call("Bash", json!({"command":command}), "out", state),
+            ],
         );
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let mut heights = Vec::new();
+        for width in [900., 320.] {
+            visual.simulate_resize(vorkui::size(px(width), px(1_200.)));
+            visual.run_until_parked();
+            let body = visual.debug_bounds("tool-body-1").unwrap();
+            assert!(body.right() <= px(width));
+            heights.push(body.size.height);
+        }
+        assert!(heights[1] > heights[0], "a narrower card needs more lines");
     }
 }
 
 #[test]
-fn chained_commands_show_step_chips_and_expand_into_steps() {
-    let cx = &mut vorkui::TestAppContext::new();
-    vorkspace_ui::clock::use_test_clock(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|_| TranscriptView::new())
-        })
-        .unwrap()
-    });
-    window.update(cx, |view, _, cx| {
-            let mut call = ToolCall::new("chain", "Bash");
-            call.input = serde_json::json!({
-                "command": "cd /repo && git status --short && cat package.json && sed -n '1,260p' scripts/desktop/build-native.mjs && sed -n '1,260p' scripts/desktop/dev-native.mjs",
-                "description": "Inspect the native build scripts",
-            })
-            .to_string();
-            call.state = ToolState::Completed;
-            view.patch(0, vec![
-                Row { role: "user".into(), text: "Check the build".into(), first: true, sent_at: None },
-                Row { role: "tool".into(), text: serde_json::to_string(&call).unwrap(), first: true, sent_at: None },
-            ], cx);
-            view.work_folds.insert(1, true);
-            view.phases.insert(1, true);
-            view.rebuild(0, cx);
-        }).unwrap();
-    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    for width in [900., 320.] {
-        visual.simulate_resize(vorkui::size(px(width), px(600.)));
-        visual.run_until_parked();
-        let row = visual.debug_bounds("tool-1").expect("chain row");
-        // `cd` is plumbing: git status, package.json, build-native.mjs, then +1.
-        let first = visual
-            .debug_bounds("tool-step-chip-1-0")
-            .expect("first chip");
-        let more = visual.debug_bounds("tool-step-more-1").expect("overflow");
-        assert!(visual.debug_bounds("tool-step-chip-1-2").is_some());
-        assert!(visual.debug_bounds("tool-step-chip-1-3").is_none());
-        assert_eq!(more.center().y, first.center().y);
-        assert!(more.right() <= row.right());
-        assert!(row.size.height <= px(32.));
-        assert!(visual.debug_bounds("tool-steps-1").is_none());
-    }
-    let row = visual.debug_bounds("tool-1").unwrap();
-    visual.simulate_click(
-        point(row.right() - px(8.), row.center().y),
-        Default::default(),
+fn every_thought_shows_in_full_and_joins_only_its_neighbours() {
+    let cx = &mut TestAppContext::new();
+    let window = open(
+        cx,
+        vec![
+            row("user", "Check"),
+            row("reasoning", "First.\n\nStill the first."),
+            row("reasoning", " \n"),
+            row("reasoning", "Second."),
+            call(
+                "Read",
+                json!({"file_path":"/p/a.rs"}),
+                "x",
+                ToolState::Completed,
+            ),
+            row("reasoning", "Alone."),
+            row("assistant", "Done"),
+        ],
     );
-    visual.run_until_parked();
-    let steps = visual.debug_bounds("tool-steps-1").expect("expanded steps");
-    assert!(steps.size.height >= px(100.));
-}
-
-#[test]
-fn grouped_tool_rows_stay_compact_when_clicked() {
-    let cx = &mut vorkui::TestAppContext::new();
-    vorkspace_ui::clock::use_test_clock(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|_| TranscriptView::new())
-        })
-        .unwrap()
-    });
+    let thoughts = |view: &TranscriptView| -> Vec<(usize, bool, bool)> {
+        view.rows
+            .iter()
+            .filter(|row: &&UiRow| view.messages[row.message].role == "reasoning")
+            .filter(|row| matches!(row.body, Body::Markdown(_)))
+            .map(|row| (row.key.0, row.joined.above, row.joined.below))
+            .collect()
+    };
     window
         .update(cx, |view, _, cx| {
-            let row = |role: &str, text: String| Row {
-                role: role.into(),
-                text,
-                first: true,
-                sent_at: None,
-            };
-            let mut call = ToolCall::new("read", "commandExecution");
-            call.input = r#"{"command":"/bin/zsh -lc 'cat src/lib.rs'","cwd":"/repo"}"#.into();
-            call.output = "pub fn main() {}".into();
-            call.state = ToolState::Completed;
-            let mut failed = ToolCall::new("run", "Bash");
-            failed.input = r#"{"command":"npm run build"}"#.into();
-            failed.output = "Build failed".into();
-            failed.state = ToolState::Failed;
-            view.patch(
-                0,
-                vec![
-                    row("user", "Inspect".into()),
-                    row("tool", serde_json::to_string(&call).unwrap()),
-                    row("tool", serde_json::to_string(&failed).unwrap()),
-                    row("assistant", "Done".into()),
-                ],
-                cx,
-            );
-            view.work_folds.insert(1, true);
-            view.phases.insert(1, true);
-            view.rebuild(0, cx);
-        })
-        .unwrap();
-    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    let caption = visual
-        .debug_bounds("tool-1")
-        .expect("the grouped tool is visible");
-    // Clicking the caption does not open raw command/output details.
-    visual.simulate_click(
-        point(caption.right() - px(4.), caption.center().y),
-        Default::default(),
-    );
-    visual.run_until_parked();
-    window
-        .update(visual, |view, _, _| {
-            assert!(!view.expanded.contains(&1));
-            let calls: Vec<_> = view
-                .rows
-                .iter()
-                .filter_map(|row| match &row.body {
-                    Body::Tool { call, .. } => Some(call),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(calls.len(), 2);
-            assert_eq!(calls[0].presentation().action, "Read");
-            assert_eq!(calls[1].state, ToolState::Failed);
-        })
-        .unwrap();
-    assert!(visual.debug_bounds("tool-target-1").is_some());
-    assert!(visual.debug_bounds("tool-input-toggle-1").is_none());
-}
-
-#[test]
-fn reasoning_and_tools_share_the_phase_rail_and_command_count() {
-    let cx = &mut vorkui::TestAppContext::new();
-    vorkspace_ui::clock::use_test_clock(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(Default::default(), |_, cx| {
-            cx.new_entity(|_| TranscriptView::new())
-        })
-        .unwrap()
-    });
-    window
-        .update(cx, |view, _, cx| {
-            let row = |role: &str, text: &str| Row {
-                role: role.into(),
-                text: text.into(),
-                first: true,
-                sent_at: None,
-            };
-            let tool = |id: &str, name: &str, input: &str| {
-                let mut call = ToolCall::new(id, name);
-                call.input = input.into();
-                call.state = ToolState::Completed;
-                row("tool", &serde_json::to_string(&call).unwrap())
-            };
-            view.patch(
-                0,
-                vec![
-                    row("user", "Check"),
-                    row("assistant", "I'll inspect the connector."),
-                    tool("run1", "Bash", r#"{"command":"pwd"}"#),
-                    tool("read", "Read", r#"{"file_path":"src/transcript.rs"}"#),
-                    row("reasoning", " \n"),
-                    tool("find", "Grep", r#"{"pattern":"fn tool"}"#),
-                    row(
-                        "reasoning",
-                        "**The connector is shared.**\n\nCheck its callers.",
-                    ),
-                    tool("run2", "Bash", r#"{"command":"cargo test"}"#),
-                    row("assistant", "Done"),
-                ],
-                cx,
-            );
-            view.work_folds.insert(1, true);
-            view.phases.insert(2, true);
-            view.expanded.insert(6);
-            view.rebuild(0, cx);
-            let phases: Vec<_> = view
-                .rows
-                .iter()
-                .filter_map(|row| match &row.body {
-                    Body::Phase { title, group, .. } => Some((title.as_str(), *group)),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(phases, [("Ran 2 commands · Explored the project", 2)]);
-            assert!(!view.rows.iter().any(|row| row.key.0 == 4));
-            let thought: Vec<_> = view.rows.iter().filter(|row| row.key.0 == 6).collect();
-            assert!(
-                thought
-                    .iter()
-                    .any(|row| matches!(row.body, Body::Reasoning))
-            );
-            assert!(
-                thought
-                    .iter()
-                    .any(|row| matches!(row.body, Body::Markdown(_)))
-            );
-            assert!(thought.iter().all(|row| row.phase_group() == Some(2)));
             assert_eq!(
+                thoughts(view),
+                [
+                    (1, false, true),
+                    (1, true, true),
+                    (3, true, false),
+                    (5, false, false),
+                ]
+            );
+            // A thought that arrives later extends the line above it.
+            view.streaming(true, cx);
+            view.patch(6, vec![row("reasoning", "Now another.")], cx);
+            assert_eq!(thoughts(view)[3..], [(5, false, true), (6, true, false)]);
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_finished_list_leaves_the_pin_and_stays_in_the_chat() {
+    let cx = &mut TestAppContext::new();
+    let list = |status: &str| {
+        call(
+            "TodoWrite",
+            json!({"todos":[{"content":"Ship","status":status}]}),
+            "",
+            ToolState::Completed,
+        )
+    };
+    let window = open(cx, Vec::new());
+    let settled = |view: &TranscriptView| {
+        view.rows
+            .iter()
+            .filter(|row| matches!(row.body, Body::Todos(_)))
+            .map(|row| row.key.0)
+            .collect::<Vec<_>>()
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.streaming(true, cx);
+            view.patch(0, vec![row("user", "Ship it"), list("in_progress")], cx);
+            assert!(view.todos().is_some() && settled(view).is_empty());
+            view.patch(2, vec![list("completed"), row("assistant", "Shipped")], cx);
+            assert!(view.todos().is_some(), "pinned until the reply is complete");
+            view.streaming(false, cx);
+            assert!(view.todos().is_none());
+            assert_eq!(settled(view), [2], "once, where it was finished");
+            // Folding the work away never takes the list with it.
+            view.work_folds.insert(1, false);
+            view.rebuild(0, cx);
+            assert_eq!(settled(view), [2]);
+
+            view.streaming(true, cx);
+            view.patch(4, vec![row("user", "Next"), row("assistant", "Sure")], cx);
+            assert!(view.todos().is_none());
+            assert_eq!(settled(view), [2]);
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_abandoned_list_moves_to_the_chat_with_the_next_request() {
+    let cx = &mut TestAppContext::new();
+    let window = open(cx, Vec::new());
+    window
+        .update(cx, |view, _, cx| {
+            let list = call(
+                "TodoWrite",
+                json!({"todos":[{"content":"Ship","status":"pending"}]}),
+                "",
+                ToolState::Completed,
+            );
+            view.patch(
+                0,
+                vec![row("user", "Ship it"), list, row("assistant", "Which one?")],
+                cx,
+            );
+            assert!(view.todos().is_some(), "unfinished work stays pinned");
+            view.streaming(true, cx);
+            view.patch(3, vec![row("user", "Never mind")], cx);
+            assert!(view.todos().is_none());
+            assert!(
                 view.rows
                     .iter()
-                    .filter(|row| matches!(row.body, Body::Tool { .. }))
-                    .count(),
-                4
+                    .any(|row| matches!(row.body, Body::Todos(_)))
             );
         })
         .unwrap();
-    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("thinking-4").is_none());
-    assert!(visual.debug_bounds("thinking-6").is_some());
-    assert!(visual.debug_bounds("tool-7").is_some());
-}
-
-#[test]
-fn opening_thoughts_stay_above_the_first_assistant_prose() {
-    let cx = &mut vorkui::TestAppContext::new();
-    vorkspace_ui::clock::use_test_clock(cx);
-    let view = cx.new_entity(|_| TranscriptView::new());
-    view.update(cx, |view, cx| {
-        let row = |role: &str, text: &str| Row {
-            role: role.into(),
-            text: text.into(),
-            first: true,
-            sent_at: None,
-        };
-        view.streaming(true, cx);
-        view.patch(
-            0,
-            vec![
-                row("user", "Check"),
-                row("reasoning", "Plan one"),
-                row("reasoning", "Plan two"),
-            ],
-            cx,
-        );
-        view.phases.insert(1, true);
-        view.rebuild(0, cx);
-        assert_eq!(
-            view.rows
-                .iter()
-                .filter(|r| matches!(r.body, Body::Reasoning))
-                .count(),
-            2
-        );
-        view.patch(3, vec![row("assistant", "I'll inspect the connector.")], cx);
-    });
-    TranscriptView::settle_animation_frames(&view, cx);
-    view.update(cx, |view, _| {
-        assert!(
-            view.rows
-                .iter()
-                .any(|r| matches!(r.body, Body::Reasoning | Body::Phase { .. }))
-        );
-    });
 }

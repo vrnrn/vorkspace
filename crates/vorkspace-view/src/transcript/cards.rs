@@ -118,8 +118,7 @@ impl Cards {
             first: false,
             last: false,
             work: false,
-            work_tail: false,
-            thought_phase: None,
+            joined: Joined::default(),
         })
     }
 }

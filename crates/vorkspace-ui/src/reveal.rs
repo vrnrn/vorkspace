@@ -91,10 +91,6 @@ pub struct Motion {
     pub start: Instant,
     pub opening: bool,
     pub duration: Duration,
-    pub group: Option<usize>,
-    opacity_duration: Duration,
-    rotation_duration: Duration,
-    rotation_from: f32,
     from: (f32, f32),
 }
 impl Motion {
@@ -102,22 +98,8 @@ impl Motion {
         Self {
             start: now,
             opening,
-            group: None,
             from: if opening { (0., 0.) } else { (1., 1.) },
             duration: Duration::from_millis(340),
-            opacity_duration: Duration::from_millis(340),
-            rotation_duration: Duration::from_millis(200),
-            rotation_from: if opening { 0. } else { 1. },
-        }
-    }
-    /// .zen-phase-body: the whole body reveals over 320ms, with an
-    /// independent 220ms CSS `ease` fade.
-    pub fn phase(group: usize, opening: bool, now: Instant) -> Self {
-        Self {
-            group: Some(group),
-            duration: Duration::from_millis(320),
-            opacity_duration: Duration::from_millis(220),
-            ..Self::new(opening, now)
         }
     }
     pub fn value(&self, now: Instant) -> (f32, f32) {
@@ -125,59 +107,23 @@ impl Motion {
             / self.duration.as_secs_f32())
         .clamp(0., 1.);
         let value = ease_move(t);
-        let fade = if self.group.is_some() {
-            let t = (now.saturating_duration_since(self.start).as_secs_f32()
-                / self.opacity_duration.as_secs_f32())
-            .clamp(0., 1.);
-            bezier(t, 0.25, 0.1, 0.25, 1.)
-        } else {
-            value
-        };
         let target = if self.opening { 1. } else { 0. };
         (
             self.from.0 + (target - self.from.0) * value,
-            self.from.1 + (target - self.from.1) * fade,
+            self.from.1 + (target - self.from.1) * value,
         )
     }
-    pub fn rotation(&self, now: Instant) -> f32 {
-        let t = (now.saturating_duration_since(self.start).as_secs_f32()
-            / self.rotation_duration.as_secs_f32())
-        .clamp(0., 1.);
-        let target = if self.opening { 1. } else { 0. };
-        self.rotation_from + (target - self.rotation_from) * bezier(t, 0.4, 0., 0.2, 1.)
-    }
     pub fn finished(&self, now: Instant) -> bool {
-        let duration = self
-            .duration
-            .max(self.opacity_duration)
-            .max(if self.group.is_some() {
-                self.rotation_duration
-            } else {
-                Duration::ZERO
-            });
-        now.saturating_duration_since(self.start) >= duration
+        now.saturating_duration_since(self.start) >= self.duration
     }
     pub fn redirect(&self, opening: bool, now: Instant) -> Self {
         let from = self.value(now);
         let target = if opening { 1. } else { 0. };
-        let height_seconds = if self.group.is_some() { 0.32 } else { 0.34 };
-        let duration =
-            Duration::from_secs_f32((height_seconds * (target - from.0).abs()).max(0.06));
         Self {
             start: now,
             opening,
-            group: self.group,
             from,
-            rotation_from: self.rotation(now),
-            rotation_duration: Duration::from_secs_f32(
-                (0.2 * (target - self.rotation(now)).abs()).max(0.06),
-            ),
-            duration,
-            opacity_duration: if self.group.is_some() {
-                Duration::from_secs_f32((0.22 * (target - from.1).abs()).max(0.06))
-            } else {
-                duration
-            },
+            duration: Duration::from_secs_f32((0.34 * (target - from.0).abs()).max(0.06)),
         }
     }
 }
@@ -192,38 +138,6 @@ mod tests {
             assert_eq!(ease_entrance(t), bezier(t, 0.16, 1., 0.3, 1.));
             assert_eq!(ease_move(t), bezier(t, 0.22, 1., 0.36, 1.));
             assert_eq!(ease_out(t), bezier(t, 0., 0., 0.58, 1.));
-        }
-    }
-    #[test]
-    fn phase_coordinates_height_fade_and_chevron_in_both_directions() {
-        let start = Instant::now();
-        for opening in [true, false] {
-            let motion = Motion::phase(7, opening, start);
-            let mid = motion.value(start + Duration::from_millis(110));
-            let height = bezier(110. / 320., 0.22, 1., 0.36, 1.);
-            let fade = bezier(0.5, 0.25, 0.1, 0.25, 1.);
-            assert_eq!(
-                mid,
-                if opening {
-                    (height, fade)
-                } else {
-                    (1. - height, 1. - fade)
-                }
-            );
-            let target = if opening { 1. } else { 0. };
-            assert_eq!(motion.rotation(start + Duration::from_millis(200)), target);
-            assert_eq!(motion.value(start + Duration::from_millis(220)).1, target);
-            assert!(!motion.finished(start + Duration::from_millis(319)));
-            assert!(motion.finished(start + Duration::from_millis(320)));
-            assert_eq!(
-                motion.value(start + Duration::from_millis(320)),
-                (target, target)
-            );
-            let now = start + Duration::from_millis(70);
-            let reversed = motion.redirect(!opening, now);
-            assert_eq!(reversed.value(now), motion.value(now));
-            assert_eq!(reversed.rotation(now), motion.rotation(now));
-            assert_eq!(reversed.group, Some(7));
         }
     }
     #[test]

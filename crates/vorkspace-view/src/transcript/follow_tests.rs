@@ -1325,6 +1325,8 @@ fn replacing_work_near_the_viewport_limit_keeps_the_prompt_anchored() {
                 ],
                 cx,
             );
+            // Folded work gives its room to each new answer.
+            view.work_folds.insert(3, false);
             view.streaming(true, cx);
             view.patch(2, vec![row("user", "Keep this prompt still")], cx);
             view.patch(
@@ -1433,6 +1435,7 @@ fn empty_replacements_do_not_reopen_previous_work() {
     window
         .update(cx, |view, _, cx| {
             view.visible = false;
+            view.work_folds.insert(1, false);
             view.streaming(true, cx);
             view.patch(
                 0,
@@ -1453,12 +1456,7 @@ fn empty_replacements_do_not_reopen_previous_work() {
                 Some(4),
                 "an empty placeholder must keep the current block"
             );
-            assert!(
-                !view
-                    .rows
-                    .iter()
-                    .any(|r| matches!(r.body, Body::Tool { .. }))
-            );
+            assert!(!view.rows.iter().any(|r| matches!(r.body, Body::Tool(_))));
             view.patch(5, vec![row("assistant", "The next progress message.")], cx);
             assert_eq!(view.fold_targets[&1], Some(5));
             assert!(

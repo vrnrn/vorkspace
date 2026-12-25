@@ -6,7 +6,11 @@ Open a folder with **⌘O**. The project picker chooses the files you see and wh
 
 Every piece of work is a task with its own chat. Click **Tasks** on the left to start one yourself. The panel on the right lists the ones you started, with running work at the top.
 
-Click a Bot, and the same panel switches to the tasks that Bot started. Its **Documents** tab holds the reports it wrote. In a narrow window, click the panel button at the top right of the chat.
+Click a Bot, and the same panel switches to the tasks that Bot started. Its **Documents** tab holds the reports it wrote. Show or hide the panel with the button at the top right, or press **⌥⌘B**.
+
+## Follow the work
+
+A chat shows what the agent thinks, the lines it changes and the commands it runs, in the order they happen. Long ones show the first or last few lines. Click **Show all** to see the rest. Click **Worked for** above the steps to fold them away.
 
 Pin a conversation to keep it handy. To group conversations, use the folder action on a conversation to create a folder or move it into an existing one. These folders organize chats in the app. Your project files stay where they are.
 

@@ -28,7 +28,7 @@ The chat shows a card for each task and one line for each result. Both open the 
 
 ## To-do lists
 
-Bots are asked to keep their provider’s own to-do list for requests of three or more steps. The chat pins the current list above the message box, in Bot chats and tasks alike. It is read from the saved tool calls of Claude Code, Codex and omp. The list goes away when you send the next request.
+Bots are asked to keep their provider’s own to-do list for requests of three or more steps. The chat pins the current list above the message box, in Bot chats and tasks alike. It is read from the saved tool calls of Claude Code, Codex and omp. When every step is done and the reply is complete, the list moves into the chat at the point where it was finished. An unfinished list moves there when you send the next request.
 
 ## Direct Bot messages
 

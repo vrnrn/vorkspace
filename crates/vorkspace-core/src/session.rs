@@ -58,7 +58,7 @@ pub fn display_title<'a>(title: &'a str, provider: &str) -> &'a str {
     if title.starts_with("New ")
         && title == format!("New {} session", crate::kind::Kind::display_label(provider))
     {
-        return "New session";
+        return "New task";
     }
     title
 }

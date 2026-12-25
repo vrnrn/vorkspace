@@ -10,7 +10,7 @@ Ask for something big, and a Bot can split it into tasks that run at the same ti
 
 When a task finishes, its result goes back to the Bot by itself. The Bot checks it and tells you what matters. If you stop the Bot, finished results wait until you talk to it again.
 
-For longer requests, the Bot keeps a to-do list above the message box. Click the list’s title to fold it down to the current step.
+For longer requests, the Bot keeps a to-do list above the message box. Click the list’s title to fold it down to the current step. Once everything is done, the finished list stays in the chat.
 
 ## Send a message to another Bot
 

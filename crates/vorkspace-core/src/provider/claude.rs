@@ -13,6 +13,27 @@ pub(super) fn missing_resume(result: &Value, resumed_id: &str) -> bool {
             )])
 }
 
+/// Claude Code reports each edit as numbered hunks. A new file has none, and
+/// its content is already in the call's arguments.
+fn claude_changes(result: &Value) -> Option<Value> {
+    let hunks = result["structuredPatch"]
+        .as_array()
+        .filter(|hunks| !hunks.is_empty())?;
+    let mut patch = String::new();
+    for hunk in hunks {
+        patch += &format!("@@ -{} +{} @@\n", hunk["oldStart"], hunk["newStart"]);
+        for line in hunk["lines"].as_array().into_iter().flatten() {
+            patch += line.as_str().unwrap_or_default();
+            patch.push('\n');
+        }
+    }
+    Some(crate::tool::file_patches([(
+        result["filePath"].as_str()?.to_owned(),
+        patch,
+        false,
+    )]))
+}
+
 impl attachments::Content<'_> {
     pub(super) fn claude_input(&self, id: &str) -> Result<Value, String> {
         let enhanced;
@@ -335,6 +356,9 @@ impl Protocol {
                                     .join("\n")
                             });
                     tool.bound_output();
+                    if let Some(display) = claude_changes(&v["tool_use_result"]) {
+                        tool.display = Some(display);
+                    }
                     tool.state = if block["is_error"] == true {
                         ToolState::Failed
                     } else {

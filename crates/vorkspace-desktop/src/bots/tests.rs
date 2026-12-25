@@ -1232,10 +1232,10 @@ fn bot_work_disclosure_stays_in_chat_and_leaves_details_on_their_page() {
     let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
     visual.run_until_parked();
     assert!(
-        visual.debug_bounds("tool-2").is_none(),
-        "completed work starts folded"
+        visual.debug_bounds("tool-2").is_some(),
+        "completed work stays open"
     );
-    for open in [true, false, true] {
+    for open in [false, true, false] {
         let receipt = visual
             .debug_bounds("work-fold-1")
             .expect("inline work receipt");

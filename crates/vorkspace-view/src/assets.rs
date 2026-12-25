@@ -96,6 +96,9 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "pencil-edit" | "pencil-edit-02" => include_bytes!("../assets/hugeicons/pencil-edit.svg"),
         "pencil-line" => glyph!("<path d='M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L9 17l-4 1 1-4Z'/>"),
         "pin" => include_bytes!("../assets/hugeicons/pin.svg"),
+        "panel-right" => {
+            glyph!("<rect x='3' y='4' width='18' height='16' rx='4'/><path d='M15 4v16'/>")
+        }
         "pause" => include_bytes!("../assets/hugeicons/pause.svg"),
         "play" => include_bytes!("../assets/hugeicons/play.svg"),
         "plus" => include_bytes!("../assets/plus.svg"),
@@ -118,6 +121,10 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "thought" => include_bytes!("../assets/hugeicons/ai-idea.svg"),
         "list-todo" => glyph!(
             "<path d='M12 6h9M12 12h9M12 18h9M3 6l1.5 1.5L8 4M3 13.5l1.5 1.5L8 11.5'/><circle cx='5' cy='19' r='1.5'/>"
+        ),
+        "circle" => glyph!("<circle cx='12' cy='12' r='9'/>"),
+        "circle-dot" => glyph!(
+            "<circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='2.5' fill='currentColor'/>"
         ),
         "circle-dashed" => glyph!("<circle cx='12' cy='12' r='9' stroke-dasharray='3.5 3.6'/>"),
         "terminal" => include_bytes!("../assets/hugeicons/terminal.svg"),

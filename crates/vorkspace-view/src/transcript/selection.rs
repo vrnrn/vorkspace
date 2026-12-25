@@ -262,7 +262,6 @@ impl TranscriptView {
             return;
         };
         if !matches!(self.rows[ix].body, Body::Plain(_) | Body::Markdown(_))
-            || self.rows[ix].in_phase()
             || self.motions.contains_key(&anchor.position.row)
             || !self.messages[self.rows[ix].message].attachments.is_empty()
         {

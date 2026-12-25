@@ -1,9 +1,12 @@
-//! Compact semantic tool captions with clickable file targets.
-use super::TranscriptView;
-use vorkspace_core::tool::{CommandStep, ToolCall, ToolState};
+//! One step of work: a caption, then the edit, command or file itself.
+use super::row_bodies::{GUTTER, GUTTER_LINE};
+use super::{TranscriptView, tool_body};
+use vorkspace_core::tool::{CommandStep, ToolCall, ToolDetail, ToolPresentation, ToolState};
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
-use vorkui::{AnyElement, Context, Div, Role, div, prelude::*, px};
+use vorkui::{AnyElement, Context, FontWeight, Role, div, prelude::*, px};
+
+pub(super) use tool_body::CachedBody;
 
 /// Shell plumbing that says nothing about what a chained command was for.
 fn is_noise(step: &CommandStep) -> bool {
@@ -31,312 +34,296 @@ fn command_label(command: &str) -> String {
     }
 }
 
-/// A shared fixed box keeps overflow counts aligned with the pattern pills.
-fn search_pill() -> Div {
-    div()
-        .flex()
-        .min_w_0()
-        .h(px(24.))
-        .items_center()
-        .px_2()
-        .border_1()
-        .border_color(content(0.))
-        .rounded(px(radius::CONTROL))
-        .bg(content(0.06))
+/// What a chained command ran, without its plumbing: `git status, cargo test`.
+fn chain_label(steps: &[CommandStep]) -> String {
+    let mut labels: Vec<String> = Vec::new();
+    for step in steps.iter().filter(|step| !is_noise(step)) {
+        let label = match step.action {
+            "Run" => command_label(&step.command),
+            _ => {
+                let name = step.target.rsplit('/').find(|part| !part.is_empty());
+                format!("{} {}", step.action, name.unwrap_or(&step.target))
+            }
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels.join(", ")
+}
+
+/// The nearest folders of a path outside the project. Opening still uses it all.
+fn short_folder(folder: &str) -> String {
+    let parts: Vec<_> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    if folder.starts_with('/') && parts.len() > 3 {
+        format!("…/{}/", parts[parts.len() - 2..].join("/"))
+    } else {
+        format!("{folder}/")
+    }
+}
+
+fn glyph(action: &str) -> &'static str {
+    match action {
+        "Edit" => "pencil-line",
+        "Write" => "file-add",
+        "Run" => "terminal",
+        "Read" => "file",
+        "List" => "folder",
+        "Find" | "Search" => "search",
+        _ => "wrench",
+    }
+}
+
+fn state_label(state: &ToolState) -> &'static str {
+    match state {
+        ToolState::Running => "Running",
+        ToolState::Completed => "Completed",
+        ToolState::Failed => "Failed",
+        ToolState::Cancelled => "Cancelled",
+    }
 }
 
 impl TranscriptView {
     pub(super) fn tool(
         &mut self,
-        tool: ToolCall,
+        call: &ToolCall,
         start: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let identity = start.to_string();
-        if tool.is_compaction() {
-            return self.compaction_tool(tool, start, identity);
+        if call.is_compaction() {
+            return self.compaction_tool(call, start);
         }
-        let shown = tool.presentation_in(self.file_link_base());
-        let failed = matches!(tool.state, ToolState::Failed | ToolState::Cancelled);
-        let is_search =
-            matches!(shown.action.as_str(), "Find" | "Search") && !shown.target.is_empty();
-        let action = if is_search { "Search" } else { &shown.action };
-        let is_file = matches!(shown.action.as_str(), "Read" | "Edit" | "Write" | "List");
-        let link = crate::file_link::with_line;
-        let target_path = if is_file {
-            shown
-                .file_path
-                .as_deref()
-                .map(|path| link(path, shown.start_line))
-        } else {
-            None
-        };
-        let chain = shown.action == "Run" && !shown.steps.is_empty();
-        let is_command = shown.action == "Run" && !chain;
-        let caption = match (&shown.description, chain) {
-            (Some(description), true) => description.clone(),
-            _ => format!("{action} {}", shown.target),
-        };
-        let state_label = match tool.state {
-            ToolState::Running => "Running",
-            ToolState::Completed => "Completed",
-            ToolState::Failed => "Failed",
-            ToolState::Cancelled => "Cancelled",
-        };
-        // Chained commands and failures share one disclosure: steps, then error.
-        let detail_open = self.tool_details.contains(&start);
-        let has_output = !tool.output.trim().is_empty();
-        let has_detail = has_output || chain;
-        let chips = if chain {
-            let mut seen = std::collections::HashSet::new();
-            let chips: Vec<_> = shown
-                .steps
-                .iter()
-                .filter(|step| !is_noise(step))
-                .filter_map(|step| {
-                    let (label, path) = match step.action {
-                        "Read" | "List" => (
-                            step.target
-                                .rsplit(['/', '\\'])
-                                .find(|part| !part.is_empty())
-                                .unwrap_or(&step.target)
-                                .to_owned(),
-                            step.file_path
-                                .as_deref()
-                                .map(|path| link(path, step.start_line)),
-                        ),
-                        "Find" => (step.target.clone(), None),
-                        _ => (command_label(&step.command), None),
-                    };
-                    seen.insert((step.action, label.clone()))
-                        .then_some((step.action, label, path))
-                })
-                .collect();
-            chips
-        } else {
-            Vec::new()
-        };
-        let steps = if chain {
-            shown
-                .steps
-                .iter()
-                .map(|step| {
-                    let path = step
-                        .file_path
-                        .as_deref()
-                        .map(|path| link(path, step.start_line));
-                    (step.op, step.command.clone(), path)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let error_detail = tool.output.clone();
-        let summary = div()
-            .id(vorkui::SharedString::from(format!("tool:{identity}")))
+        let shown = call.presentation_in(self.file_link_base());
+        let failed = matches!(call.state, ToolState::Failed | ToolState::Cancelled);
+        let open = self.tool_details.contains(&start);
+        let body = self.tool_body(call, start);
+        // Lookups stay one line until opened. Changes, commands and failures
+        // are the work itself, so they show without a click.
+        let quiet = !failed
+            && matches!(body.detail(), Some(detail) if match detail {
+                ToolDetail::Changes(_) => false,
+                ToolDetail::Command(_) => shown.action != "Run",
+                ToolDetail::Output(_) => true,
+            });
+        let expandable = body.detail().is_some() && (quiet || body.cuts());
+        let ink = if failed { danger() } else { content(0.5) };
+        let title = self.tool_title(&shown, &body, start);
+        let caption = format!("{} {}", shown.action, title.1);
+        let header = div()
+            .id(("tool", start))
             .debug_selector(move || format!("tool-{start}"))
             .role(Role::Group)
-            .aria_label(format!("{state_label} tool call: {caption}"))
+            .aria_label(format!("{} tool call: {caption}", state_label(&call.state)))
+            .group("tool")
             .flex()
             .w_full()
             .min_w_0()
             .items_center()
-            .gap_1p5()
+            .gap(px(GUTTER - 14.))
             .py_1()
+            .text_size(px(14.))
             .line_height(px(20.))
-            // Activity rows are always bare: no status glyph, only
-            // a failure stays marked.
-            .when(shown.action != "Run", |d| {
-                d.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(if failed {
-                            vorkspace_ui::theme::danger()
-                        } else {
-                            content(0.5)
-                        })
-                        .child(action.to_owned()),
-                )
+            .child(if call.state == ToolState::Running {
+                div()
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(vorkspace_ui::session_mark::ProgressDots)
+                    .into_any_element()
+            } else {
+                icon(glyph(&shown.action), 14.)
+                    .flex_shrink_0()
+                    .text_color(ink)
+                    .into_any_element()
             })
             .child(
-                div().min_w_0().flex_1().flex().child(
-                    div()
-                        .id(vorkui::SharedString::from(format!(
-                            "tool-target:{identity}"
-                        )))
-                        .debug_selector(move || format!("tool-target-{start}"))
-                        .min_w_0()
-                        .when(is_command, |d| d.flex_1())
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        // A chain's description is prose; only its chips are code.
-                        .when(!chain, |d| {
-                            d.font_family(vorkspace_ui::fonts::FIXED_FONT)
-                                .text_size(px(12.))
-                        })
-                        .text_color(if failed {
-                            vorkspace_ui::theme::danger()
-                        } else {
-                            content(0.7)
-                        })
-                        .when(is_search, |d| {
-                            Self::tool_search_target(d, &shown, start, &identity, failed)
-                        })
-                        .when(is_file, |d| {
-                            d.rounded(px(radius::SMALL)).px_1().bg(content(0.06)).child(
-                                if shown.action == "List" {
-                                    icon("folder", 16.).into_any_element()
-                                } else {
-                                    crate::activity::file_icon(&shown.target, 16.)
-                                },
-                            )
-                        })
-                        .when_some(target_path, |d, path| {
-                            let origin = self.file_source.clone();
-                            d.role(Role::Button)
-                                .aria_label(format!("Open {path}"))
-                                .cursor_pointer()
-                                .hover(|style| {
-                                    style.text_color(vorkspace_ui::theme::accent_color())
-                                })
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    window.dispatch_action(
-                                        Box::new(crate::file_link::OpenPath::Link(
-                                            path.clone(),
-                                            origin.clone(),
-                                        )),
-                                        cx,
-                                    );
-                                })
-                        })
-                        .when(!is_search && !chain, |d| {
-                            d.child(
-                                div()
-                                    .min_w_0()
-                                    .when(is_command, |d| {
-                                        // Constrain layout, not content: VorkUI can wrap
-                                        // even unspaced tokens without changing text.
-                                        d.flex_1()
-                                            .debug_selector(move || format!("tool-command-{start}"))
-                                            .child(shown.target.clone())
-                                    })
-                                    .when(!is_command, |d| d.truncate().child(shown.target)),
-                            )
-                        })
-                        .when(chain, |d| {
-                            self.tool_chain_target(
-                                d,
-                                chips,
-                                &shown.description,
-                                start,
-                                &identity,
-                                failed,
-                            )
-                        }),
-                ),
+                div()
+                    .flex_shrink_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if failed { danger() } else { content(0.9) })
+                    .child(shown.action.clone()),
             )
-            .when(failed, |d| {
-                d.child(
-                    icon("close", 14.)
-                        .text_color(vorkspace_ui::theme::danger())
-                        .flex_shrink_0(),
-                )
-            })
-            .when(has_detail, |d| {
+            .child(title.0)
+            .child(div().flex_1())
+            .children(body.trailing(failed))
+            .when(expandable, |d| {
                 d.cursor_pointer()
                     .child(
                         div()
-                            .id("error-toggle")
+                            .id(("tool-toggle", start))
+                            .debug_selector(move || format!("tool-toggle-{start}"))
                             .role(Role::Button)
                             .map(vorkspace_ui::theme::tab_reachable)
-                            .aria_expanded(detail_open)
+                            .aria_expanded(open)
                             .aria_label(format!(
-                                "{} {} for {caption}",
-                                if detail_open { "Hide" } else { "Show" },
-                                if has_output { "output" } else { "steps" }
+                                "{} details for {caption}",
+                                if open { "Hide" } else { "Show" }
                             ))
-                            // Output can arrive on a settled row. Keep its caption height.
-                            .px_1()
-                            .h(px(20.))
-                            .flex()
-                            .items_center()
+                            .flex_shrink_0()
                             .child(
                                 icon(
-                                    if detail_open {
+                                    if open {
                                         "chevron-down"
                                     } else {
                                         "chevron-right"
                                     },
                                     14.,
                                 )
-                                .text_color(if failed {
-                                    vorkspace_ui::theme::danger()
-                                } else {
-                                    content(0.4)
-                                }),
+                                .text_color(content(0.4)),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_tool_details(start, cx);
                     }))
             });
+        let shows_body = body.detail().is_some() && (!quiet || open);
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(summary)
-            .when(chain && detail_open, |d| {
-                self.tool_command_steps(d, steps, start, &identity)
-            })
-            .when(has_output && detail_open, |d| {
+            .child(header)
+            .when(shows_body, |d| {
                 d.child(
                     div()
-                        .min_w_0()
-                        .pb_2()
-                        .font_family(vorkspace_ui::fonts::FIXED_FONT)
-                        .text_size(px(12.))
-                        .line_height(px(20.))
-                        .text_color(if failed {
-                            vorkspace_ui::theme::danger()
+                        .debug_selector(move || format!("tool-body-{start}"))
+                        .ml(px(GUTTER_LINE))
+                        .border_l_1()
+                        .border_color(if failed {
+                            danger().opacity(0.7)
                         } else {
-                            content(0.7)
+                            content(0.14)
                         })
-                        .child(error_detail),
+                        .min_w_0()
+                        .rounded_r(px(radius::CONTAINER))
+                        .bg(content(0.035))
+                        .overflow_hidden()
+                        .child(body.render(start, open, cx)),
                 )
             })
             .into_any_element()
     }
 
-    fn toggle_tool_details(&mut self, start: usize, cx: &mut Context<Self>) {
+    /// The caption beside the action, and the same words as plain text.
+    fn tool_title(
+        &self,
+        shown: &ToolPresentation,
+        body: &tool_body::ToolBody,
+        start: usize,
+    ) -> (AnyElement, String) {
+        let quiet = |text: String| {
+            let element = div()
+                .debug_selector(move || format!("tool-target-{start}"))
+                .min_w_0()
+                .truncate()
+                .text_color(content(0.55))
+                .child(text.clone())
+                .into_any_element();
+            (element, text)
+        };
+        if let Some(ToolDetail::Changes(changes)) = body.detail()
+            && changes.len() > 1
+        {
+            let names: Vec<_> = changes
+                .iter()
+                .map(|change| change.path.rsplit('/').next().unwrap_or(&change.path))
+                .collect();
+            return quiet(names.join(", "));
+        }
+        match shown.action.as_str() {
+            "Run" => {
+                let label = shown.description.clone().unwrap_or_else(|| {
+                    if shown.steps.is_empty() {
+                        String::new()
+                    } else {
+                        chain_label(&shown.steps)
+                    }
+                });
+                quiet(label)
+            }
+            "Read" | "Edit" | "Write" | "List" => {
+                let (folder, name) = match shown.target.trim_end_matches('/').rsplit_once('/') {
+                    Some((folder, name)) => (short_folder(folder), name.to_owned()),
+                    None => (String::new(), shown.target.clone()),
+                };
+                let path = shown
+                    .file_path
+                    .as_deref()
+                    .map(|path| crate::file_link::with_line(path, shown.start_line));
+                let origin = self.file_source.clone();
+                let element = div()
+                    .id(("tool-target", start))
+                    .debug_selector(move || format!("tool-target-{start}"))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(content(0.5))
+                            .child(folder),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(420.))
+                            .truncate()
+                            .text_color(content(0.9))
+                            .child(name),
+                    )
+                    .when_some(shown.start_line, |d, line| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(content(0.5))
+                                .child(format!(":{line}")),
+                        )
+                    })
+                    .when_some(path, |d, path| {
+                        d.role(Role::Button)
+                            .aria_label(format!("Open {path}"))
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(accent_color()).underline())
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                window.dispatch_action(
+                                    Box::new(crate::file_link::OpenPath::Link(
+                                        path.clone(),
+                                        origin.clone(),
+                                    )),
+                                    cx,
+                                );
+                            })
+                    })
+                    .into_any_element();
+                (element, shown.target.clone())
+            }
+            _ => quiet(shown.target.clone()),
+        }
+    }
+
+    pub(super) fn toggle_tool_details(&mut self, start: usize, cx: &mut Context<Self>) {
         if !self.tool_details.remove(&start) {
             self.tool_details.insert(start);
         }
         self.list.pause_following_tail();
-        self.phase_layouts.clear();
-        let phase = self
-            .rows
-            .iter()
-            .find(|row| row.key.0 == start && row.in_phase())
-            .and_then(|row| row.phase_group());
         for (ix, row) in self.rows.iter().enumerate() {
-            if row.key.0 == start
-                || matches!(row.body, super::Body::Phase { group, .. } if Some(group) == phase && self.windowed_phase(group))
-            {
+            if row.key.0 == start {
                 self.list.remeasure_items(ix..ix + 1);
             }
         }
         cx.notify();
     }
 
-    fn compaction_tool(&self, tool: ToolCall, start: usize, identity: String) -> AnyElement {
+    fn compaction_tool(&self, tool: &ToolCall, start: usize) -> AnyElement {
         let running = tool.state == ToolState::Running;
         let failed = tool.state == ToolState::Failed;
         let label = tool.summary().0;
         div()
-            .id(vorkui::SharedString::from(format!("tool:{identity}")))
+            .id(("tool", start))
             .debug_selector(move || format!("tool-{start}"))
             .role(Role::Group)
             .aria_label(label.clone())
@@ -387,219 +374,7 @@ impl TranscriptView {
             )
             .into_any_element()
     }
-
-    fn tool_chain_target(
-        &self,
-        d: Div,
-        chips: Vec<(&'static str, String, Option<String>)>,
-        description: &Option<String>,
-        start: usize,
-        identity: &str,
-        failed: bool,
-    ) -> Div {
-        let hidden = chips.len().saturating_sub(3);
-        let rest: Vec<_> = chips
-            .iter()
-            .skip(3)
-            .map(|(_, label, _)| label.clone())
-            .collect();
-        d.gap_1p5()
-            .when_some(description.clone(), |d, description| {
-                d.child(
-                    div()
-                        .min_w(px(64.))
-                        .flex_shrink(1.)
-                        .truncate()
-                        .child(description),
-                )
-            })
-            .children(chips.into_iter().take(3).enumerate().map(
-                |(index, (action, label, path))| {
-                    search_pill()
-                        .id(vorkui::SharedString::from(format!(
-                            "tool-step-chip:{identity}:{index}"
-                        )))
-                        .debug_selector(move || format!("tool-step-chip-{start}-{index}"))
-                        .max_w(px(200.))
-                        .flex_shrink(1.)
-                        .font_family(vorkspace_ui::fonts::FIXED_FONT)
-                        .text_size(px(12.))
-                        .gap_1()
-                        .px_1p5()
-                        .when(matches!(action, "Read" | "List"), |d| {
-                            d.child(if action == "List" {
-                                icon("folder", 14.).into_any_element()
-                            } else {
-                                crate::activity::file_icon(&label, 14.)
-                            })
-                        })
-                        .when(action == "Find", |d| {
-                            d.child(
-                                icon("search", 12.)
-                                    .text_color(content(0.45))
-                                    .flex_shrink_0(),
-                            )
-                        })
-                        .child(div().min_w_0().truncate().child(label.clone()))
-                        .when_some(path, |d, path| {
-                            let origin = self.file_source.clone();
-                            d.role(Role::Button)
-                                .aria_label(format!("Open {path}"))
-                                .cursor_pointer()
-                                .hover(|style| {
-                                    style.text_color(vorkspace_ui::theme::accent_color())
-                                })
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    window.dispatch_action(
-                                        Box::new(crate::file_link::OpenPath::Link(
-                                            path.clone(),
-                                            origin.clone(),
-                                        )),
-                                        cx,
-                                    );
-                                })
-                        })
-                },
-            ))
-            .when(hidden > 0, |d| {
-                d.child(
-                    search_pill()
-                        .id(vorkui::SharedString::from(format!(
-                            "tool-step-more:{identity}"
-                        )))
-                        .debug_selector(move || format!("tool-step-more-{start}"))
-                        .flex_shrink_0()
-                        .font_family(vorkspace_ui::fonts::FIXED_FONT)
-                        .text_size(px(12.))
-                        .bg(content(0.))
-                        .border_color(content(0.12))
-                        .text_color(if failed {
-                            vorkspace_ui::theme::danger()
-                        } else {
-                            content(0.5)
-                        })
-                        .aria_label(format!("{hidden} more steps: {}", rest.join(", ")))
-                        .child(format!("+{hidden}")),
-                )
-            })
-    }
-
-    fn tool_search_target(
-        d: Div,
-        shown: &vorkspace_core::tool::ToolPresentation,
-        start: usize,
-        identity: &str,
-        failed: bool,
-    ) -> Div {
-        let patterns = shown.search_patterns();
-        let hidden = patterns.len().saturating_sub(2);
-        d.children(patterns.iter().take(2).enumerate().map(|(index, pattern)| {
-            search_pill()
-                .debug_selector(move || format!("tool-search-pill-{start}-{index}"))
-                .child(div().min_w_0().truncate().child((*pattern).to_owned()))
-        }))
-        .when(hidden > 0, |d| {
-            d.child(
-                search_pill()
-                    .id(vorkui::SharedString::from(format!(
-                        "tool-search-more:{identity}"
-                    )))
-                    .debug_selector(move || format!("tool-search-more-{start}"))
-                    .flex_shrink_0()
-                    .bg(content(0.))
-                    .border_color(content(0.12))
-                    .text_color(if failed {
-                        vorkspace_ui::theme::danger()
-                    } else {
-                        content(0.5)
-                    })
-                    .aria_label(format!(
-                        "{hidden} more patterns: {}",
-                        patterns[2..].join(", ")
-                    ))
-                    .child(format!("+{hidden}")),
-            )
-        })
-    }
-
-    fn tool_command_steps(
-        &self,
-        d: Div,
-        steps: Vec<(Option<&'static str>, String, Option<String>)>,
-        start: usize,
-        identity: &str,
-    ) -> Div {
-        d.child(
-            div()
-                .debug_selector(move || format!("tool-steps-{start}"))
-                .min_w_0()
-                .pb_2()
-                .flex()
-                .flex_col()
-                .font_family(vorkspace_ui::fonts::FIXED_FONT)
-                .text_size(px(12.))
-                .line_height(px(20.))
-                .children(
-                    steps
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (op, command, path))| {
-                            div()
-                                .id(vorkui::SharedString::from(format!(
-                                    "tool-step:{identity}:{index}"
-                                )))
-                                .debug_selector(move || format!("tool-step-{start}-{index}"))
-                                .flex()
-                                .min_w_0()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(16.))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .justify_end()
-                                        .text_color(content(0.3))
-                                        .child(op.unwrap_or("")),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .debug_selector(move || {
-                                            format!("tool-step-command-{start}-{index}")
-                                        })
-                                        .text_color(content(0.6))
-                                        .child(command),
-                                )
-                                .when_some(path, |d, path| {
-                                    let origin = self.file_source.clone();
-                                    d.role(Role::Button)
-                                        .aria_label(format!("Open {path}"))
-                                        .cursor_pointer()
-                                        .hover(|style| {
-                                            style.text_color(vorkspace_ui::theme::accent_color())
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            window.dispatch_action(
-                                                Box::new(crate::file_link::OpenPath::Link(
-                                                    path.clone(),
-                                                    origin.clone(),
-                                                )),
-                                                cx,
-                                            );
-                                        })
-                                })
-                        }),
-                ),
-        )
-    }
 }
-
-#[cfg(test)]
-#[path = "tools_wrapping_tests.rs"]
-mod wrapping_tests;
 
 #[cfg(test)]
 mod tests;

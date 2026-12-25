@@ -53,6 +53,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-right", NextProject, context),
         KeyBinding::new("cmd-.", SwitchModel, context),
         KeyBinding::new("cmd-shift-b", ToggleRightPanel, context),
+        KeyBinding::new("cmd-alt-b", ToggleTaskPanel, context),
         KeyBinding::new("cmd-d", SplitRight, context),
         KeyBinding::new("cmd-shift-d", SplitDown, context),
         KeyBinding::new("cmd-alt-left", FocusPaneLeft, context),

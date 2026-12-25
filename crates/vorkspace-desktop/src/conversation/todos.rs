@@ -1,6 +1,5 @@
 //! The agent's own to-do list, pinned above the message box while it is current.
 use super::*;
-use vorkspace_core::tool::TodoState;
 
 impl Conversation {
     /// What a task is doing, for rows and cards outside its own chat.
@@ -21,7 +20,6 @@ impl Conversation {
 
     pub(super) fn todo_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let todos = self.transcript.read(cx).todos()?.clone();
-        let working = self.responding();
         let done = todos.done();
         let total = todos.items.len();
         let collapsed = self.todos_collapsed;
@@ -98,44 +96,7 @@ impl Conversation {
                             .overflow_y_scroll()
                             .px_3()
                             .pb(px(10.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.))
-                            .children(todos.items.into_iter().enumerate().map(|(ix, item)| {
-                                let active = item.state == TodoState::Active;
-                                let mark = match item.state {
-                                    TodoState::Done => icon("check-circle", 14.)
-                                        .text_color(vorkspace_ui::theme::success())
-                                        .into_any_element(),
-                                    TodoState::Active if working => {
-                                        crate::panel_kit::spinner(("todo-active", ix), 14.)
-                                    }
-                                    TodoState::Active => icon("circle-dashed", 14.)
-                                        .text_color(content(0.9))
-                                        .into_any_element(),
-                                    TodoState::Pending => icon("circle-dashed", 14.)
-                                        .text_color(content(0.35))
-                                        .into_any_element(),
-                                };
-                                div()
-                                    .debug_selector(move || format!("todo-item-{ix}"))
-                                    .w_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .gap_2()
-                                    .text_size(px(13.))
-                                    .line_height(px(18.))
-                                    .text_color(content(match item.state {
-                                        TodoState::Active => 1.,
-                                        TodoState::Pending => 0.6,
-                                        TodoState::Done => 0.4,
-                                    }))
-                                    .when(active, |d| d.font_weight(vorkui::FontWeight::MEDIUM))
-                                    .child(
-                                        div().size(px(14.)).mt(px(2.)).flex_shrink_0().child(mark),
-                                    )
-                                    .child(div().min_w_0().flex_1().child(item.text))
-                            })),
+                            .child(crate::transcript::todo_items(&todos)),
                     )
                 })
                 .into_any_element(),

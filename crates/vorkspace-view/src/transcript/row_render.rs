@@ -1,4 +1,4 @@
-//! Rendering one presentation row, including code blocks and activity phases.
+//! Rendering one presentation row, including code blocks.
 use super::*;
 
 impl TranscriptView {
@@ -165,116 +165,10 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> vorkui::AnyElement {
         self.rendered += 1;
-        if let Some(group) = self.rows[ix].phase_group()
-            && self.windowed_phase(group)
-        {
-            // Keep source/list indices stable for message anchors, selection
-            // and reconciliation. The phase header owns these rows' layout
-            // while live; settled, opened history is virtualized normally.
-            return div().h_0().into_any_element();
-        }
-        if let Body::Phase { group, active, .. } = self.rows[ix].body
-            && self.windowed_phase(group)
-        {
-            return self.phase_window(ix, group, active, window, cx);
-        }
         if let Body::OlderHistory = self.rows[ix].body {
             return self.older_history_row(cx);
         }
-        let group = self.motions.get(&self.rows[ix].key).and_then(|m| m.group);
-        if let Some(group) = group
-            && self
-                .phase_layouts
-                .get(&group)
-                .is_none_or(|layout| layout.width != self.viewport.size.width)
-        {
-            // Measure once per content/width change while the body moves.
-            // Retain individual list items so settled history stays virtualized.
-            let indices: Vec<_> = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| {
-                    self.motions
-                        .get(&row.key)
-                        .is_some_and(|m| m.group == Some(group))
-                })
-                .map(|(ix, _)| ix)
-                .collect();
-            let mut layout = PhaseLayout {
-                width: self.viewport.size.width,
-                height: 0.,
-                rows: HashMap::new(),
-            };
-            for ix in indices {
-                let natural = self.row_body(ix, false, window, cx).layout_as_root(
-                    size(
-                        AvailableSpace::Definite(layout.width),
-                        AvailableSpace::MinContent,
-                    ),
-                    window,
-                    cx,
-                );
-                let height = f32::from(natural.height);
-                layout
-                    .rows
-                    .insert(self.rows[ix].key, (layout.height, height));
-                layout.height += height;
-            }
-            self.phase_layouts.insert(group, layout);
-        }
         self.row_body(ix, true, window, cx)
-    }
-    pub(super) fn windowed_phase(&self, group: usize) -> bool {
-        self.windowed_phases.contains(&group)
-    }
-    pub(super) fn phase_window(
-        &mut self,
-        ix: usize,
-        group: usize,
-        active: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> vorkui::AnyElement {
-        let header = self.row_body(ix, true, window, cx);
-        let open = self.phases.get(&group).copied().unwrap_or(active);
-        let indices: Vec<_> = (ix + 1..self.rows.len())
-            .take_while(|&i| self.rows[i].phase_group() == Some(group))
-            .collect();
-        let progress = indices
-            .iter()
-            .find_map(|&i| {
-                self.motions
-                    .get(&self.rows[i].key)
-                    .filter(|m| m.group == Some(group))
-                    .map(|m| m.value(self.frame_now))
-            })
-            .unwrap_or((1., 1.));
-        let mut steps = div().w_full().min_w_0().flex().flex_col();
-        for i in indices {
-            steps = steps.child(self.row_body(i, true, window, cx));
-        }
-        let body = live_phase::live_phase(
-            steps.into_any_element(),
-            self.phase_scrolls.entry(group).or_default(),
-            live_phase::max_height(window),
-            active && open && self.visible,
-            cx,
-        );
-        div()
-            .id(("phase-window", group))
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(
-                div()
-                    .w_full()
-                    .overflow_hidden()
-                    .opacity(progress.1)
-                    .child(Disclosure::new(body, self.viewport.size.width, progress.0)),
-            )
-            .into_any_element()
     }
     pub(super) fn row_body(
         &mut self,
@@ -317,16 +211,11 @@ impl TranscriptView {
         let after_receipt = message.under_line
             || (ix > 0 && matches!(self.rows[ix - 1].body, Body::WorkLine { .. }));
         let first_prose = row.key.1 == 16;
-        let nested_phase = row.in_phase();
-        let thought_header = matches!(row.body, Body::Reasoning);
         let attachments = message.attachments.clone();
         let peer = message.peer.clone();
         let attachment_body = (user && first && !attachments.is_empty())
             .then(|| self.attachment_row(&attachments, &format!("sent-{message_start}"), cx));
-        let is_tool = matches!(
-            row.body,
-            Body::Tool { .. } | Body::Phase { .. } | Body::Reasoning
-        );
+        let is_tool = matches!(row.body, Body::Tool(_));
         let look = row_bodies::MessageLook {
             user,
             stacked,
@@ -348,16 +237,9 @@ impl TranscriptView {
             Body::WorkLine { turn, expandable } => {
                 self.work_line_row(turn, expandable, message_start, cx)
             }
-            Body::Phase {
-                title,
-                group,
-                icon: glyph,
-                active,
-            } => self.phase_row(title, group, glyph, active, cx),
-            Body::Tool { call, group, tail } => {
-                self.tool_row(*call, group, tail, message_start, cx)
-            }
-            Body::Reasoning => self.reasoning_row(&row, message_start, nested_phase, cx),
+            Body::Tool(ref call) => self.tool(call, message_start, cx),
+            Body::Todos(ref todos) => todos::settled(todos),
+            Body::Markdown(ref md) if reasoning => self.thought_row(md, &row, ix, look, cx),
             Body::Markdown(ref md) => self.markdown_row(md, &row, ix, look, cx),
             Body::Plain(ref text)
                 if user
@@ -373,7 +255,6 @@ impl TranscriptView {
                 self.plain_row(text.clone(), &row, attachment_body, look, window, cx)
             }
         };
-        let body = Self::thought_phase_body(row.thought_phase, thought_header, body);
         let body = if let Some(peer) = peer {
             self.peer_message_body(message_start, &peer, first, last, body)
         } else {
@@ -381,25 +262,7 @@ impl TranscriptView {
         };
         let key = row.key;
         let receipt = matches!(self.rows[ix].body, Body::WorkLine { .. });
-        let inside_tools = row.thought_phase.is_some_and(|(_, tail)| !tail || !last)
-            || matches!(
-                self.rows[ix].body,
-                Body::Tool {
-                    group: Some(_),
-                    tail: false,
-                    ..
-                }
-            );
-        let receipt_open = match self.rows[ix].body {
-            Body::WorkLine { turn, expandable } => self.work_open(turn, expandable),
-            _ => false,
-        };
         let prose = matches!(self.rows[ix].body, Body::Markdown(..));
-        let rail_branch = matches!(self.rows[ix].body, Body::Phase { .. })
-            || (!nested_phase && (thought_header || (prose && first_prose)))
-            || matches!(self.rows[ix].body, Body::Tool { group: None, .. });
-        // Keep a phase header the same height whether its body is present or
-        // leaving. The last tool carries the group's animated bottom padding.
         let card = matches!(self.rows[ix].body, Body::BotCard(_));
         let card_after = card
             && self
@@ -408,9 +271,10 @@ impl TranscriptView {
                 .is_some_and(|r| matches!(r.body, Body::BotCard(_)));
         let bottom = if card {
             if card_after { 8. } else { 12. }
-        } else if inside_tools || matches!(self.rows[ix].body, Body::Phase { .. }) {
+        } else if reasoning {
+            // A thought pads itself, so its line can reach the next dot.
             0.
-        } else if receipt || (last && is_tool) {
+        } else if receipt || is_tool {
             4.
         } else if last && !user {
             8.
@@ -453,9 +317,7 @@ impl TranscriptView {
                             } else {
                                 0.
                             }))
-                            .pb(px(if row.work {
-                                0.
-                            } else if self.bot && user {
+                            .pb(px(if self.bot && user {
                                 // `pt-1 pb-5`, or `pb-0` when the next message stacks on it.
                                 if last && !stacked { 20. } else { 0. }
                             } else if self.bot && receipt {
@@ -476,28 +338,6 @@ impl TranscriptView {
                                     .when(user && self.chat_layout, |d| d.max_w(px(576.)))
                                     .when(user && !self.chat_layout, |d| d.w_full())
                                     .when(!user, |d| d.w_full())
-                                    .when(row.work, |d| {
-                                        d.pl(px(20.)).pb(px(bottom)).when(
-                                            !nested_phase || !row.work_tail,
-                                            |d| {
-                                                d.child(crate::activity::rail_branch(
-                                                    row.work_tail,
-                                                    rail_branch,
-                                                ))
-                                            },
-                                        )
-                                    })
-                                    .when(receipt_open, |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .left(px(6.))
-                                                .top(px(22.))
-                                                .bottom(px(-4.))
-                                                .w(px(1.))
-                                                .bg(content(0.14)),
-                                        )
-                                    })
                                     .child(body),
                             ),
                     ),
@@ -515,7 +355,6 @@ impl TranscriptView {
             .motions
             .get(&key)
             .filter(|_| animate)
-            .filter(|m| m.group.is_none_or(|group| !self.windowed_phase(group)))
             .map(|m| m.value(self.frame_now));
         let mut opacity = motion.map_or(1., |(_, fade)| fade);
         if let Some((prompt, born)) = self.prompt_rise
@@ -545,10 +384,7 @@ impl TranscriptView {
         // ListState positions the layout root itself. Translate its child so
         // the motion survives prepaint_as_root without affecting row height.
         let natural = natural.relative().top(px(translate_y));
-        let body = if let Some((mut height, _)) = motion {
-            if let Some(group) = self.motions[&key].group {
-                height = self.phase_layouts[&group].row_progress(key, height);
-            }
+        let body = if let Some((height, _)) = motion {
             Disclosure::new(natural, self.viewport.size.width, height).into_any_element()
         } else {
             natural.into_any_element()
@@ -565,24 +401,6 @@ impl TranscriptView {
             .into_any_element()
     }
 
-    fn tool_row(
-        &mut self,
-        call: ToolCall,
-        group: Option<usize>,
-        tail: bool,
-        message_start: usize,
-        cx: &mut Context<Self>,
-    ) -> vorkui::AnyElement {
-        div()
-            .relative()
-            .w_full()
-            .when(group.is_some(), |d| {
-                d.pl(px(20.)).child(crate::activity::rail(tail))
-            })
-            .child(div().child(self.tool(call, message_start, cx)))
-            .into_any_element()
-    }
-
     fn emoji_row(&self, text: &SharedString, message_start: usize) -> vorkui::AnyElement {
         // In a Bot's chat a few emoji stand alone: no bubble or actions.
         div()
@@ -592,26 +410,6 @@ impl TranscriptView {
             .child(text.trim().to_owned())
             .children(self.reaction_badge(message_start))
             .into_any_element()
-    }
-
-    fn thought_phase_body(
-        thought_phase: Option<(usize, bool)>,
-        thought_header: bool,
-        body: vorkui::AnyElement,
-    ) -> vorkui::AnyElement {
-        if let Some((_, tail)) = thought_phase {
-            div()
-                .relative()
-                .w_full()
-                .pl(px(20.))
-                .when(!tail || thought_header, |d| {
-                    d.child(crate::activity::rail_branch(tail, thought_header))
-                })
-                .child(body)
-                .into_any_element()
-        } else {
-            body
-        }
     }
 
     pub(super) fn anchor_row(&self) -> Option<usize> {

@@ -1,5 +1,6 @@
 //! Turning transcript rows into presentation rows, incrementally where possible.
 use super::*;
+use vorkspace_core::tool::is_todo_row;
 
 struct Rebuilding {
     now: Instant,
@@ -14,7 +15,6 @@ struct Rebuilding {
     streaming_prose: bool,
     old_rows: Vec<UiRow>,
     previous: HashMap<usize, Message>,
-    activity: phases::Phases,
     cards: cards::Cards,
     turn: usize,
     turn_end: usize,
@@ -25,7 +25,7 @@ struct Rebuilding {
     receipt_start: Option<usize>,
 }
 
-struct RebuildMessage<'a> {
+struct RebuildMessage {
     at: usize,
     end: usize,
     role: String,
@@ -38,9 +38,6 @@ struct RebuildMessage<'a> {
     stable_prose: usize,
     message: usize,
     first: usize,
-    phase: Option<&'a phases::Group>,
-    grouped: bool,
-    phase_open: bool,
     folded: bool,
     reaction: bool,
 }
@@ -64,8 +61,7 @@ fn append_markdown(
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
             ordinal += 1;
         }
@@ -395,14 +391,8 @@ impl TranscriptView {
             .pending_live_rebuild
             .take()
             .map_or(start, |from| from.min(start));
-        // A thought folds itself once the next step begins.
-        let thought = self.live_thought.map(|(at, _)| at);
-        self.track_thought();
-        let start = thought
-            .filter(|_| thought != self.live_thought.map(|(at, _)| at))
-            .map_or(start, |at| at.min(start));
+        let start = self.track_progress(start, cx);
         self.rebuild_rows(start);
-        self.track_progress(start, cx);
         cx.notify();
     }
 
@@ -524,7 +514,6 @@ impl TranscriptView {
         {
             self.rebuild_passes += 1;
         }
-        self.phase_layouts.clear();
         let now = Instant::now();
         let following = self.list.is_following_tail();
         let offset = self.list.logical_scroll_top();
@@ -579,11 +568,9 @@ impl TranscriptView {
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         }
-        let activity = phases::collect(&self.source, source_start);
         let cards = cards::Cards::collect(self, source_start, previous_cards);
         let turn = 0;
         let turn_end = 0;
@@ -606,7 +593,6 @@ impl TranscriptView {
             streaming_prose,
             old_rows,
             previous,
-            activity,
             cards,
             turn,
             turn_end,
@@ -689,8 +675,7 @@ impl TranscriptView {
                     first: false,
                     last: false,
                     work: false,
-                    work_tail: false,
-                    thought_phase: None,
+                    joined: Joined::default(),
                 });
             }
             self.rows.push(UiRow {
@@ -703,8 +688,7 @@ impl TranscriptView {
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         }
     }
@@ -746,50 +730,9 @@ impl TranscriptView {
             && building.has_work
             && building.ready
             && building.final_answer.is_some_and(|answer| at < answer)
-            && !self
-                .work_folds
-                .get(&building.turn)
-                .copied()
-                .unwrap_or(false);
+            && !self.work_open(building.turn, true);
 
         self.rebuild_work_receipt(at, message, building);
-        let phase = building.activity.at(at);
-        let grouped = phase.is_some_and(|group| group.steps > 1);
-        let active = phase.is_some_and(|group| {
-            self.streaming
-                && (group.end == self.source.len() || building.awaiting_answer == Some(group.end))
-        });
-        let phase_open = phase.is_none_or(|group| {
-            !grouped || self.phases.get(&group.start).copied().unwrap_or(active)
-        });
-
-        if !folded && grouped && phase.is_some_and(|group| group.start == at) {
-            let group = phase.unwrap();
-            let (title, icon) = if group.calls.is_empty() {
-                (
-                    if active { "Thinking…" } else { "Thought" }.into(),
-                    "thought",
-                )
-            } else {
-                crate::activity::summary(&group.calls, active)
-            };
-            self.rows.push(UiRow {
-                key: (0, 0),
-                body: Body::Phase {
-                    title,
-                    group: group.start,
-                    icon,
-                    active,
-                },
-                message,
-                first: false,
-                last: false,
-                work: false,
-                work_tail: false,
-                thought_phase: None,
-            });
-        }
-
         let reaction = self.bot && role == "assistant" && text.trim().starts_with("<reaction>");
 
         let mut message = RebuildMessage {
@@ -805,9 +748,6 @@ impl TranscriptView {
             stable_prose: 0,
             message,
             first,
-            phase,
-            grouped,
-            phase_open,
             folded,
             reaction,
         };
@@ -815,7 +755,7 @@ impl TranscriptView {
         self.finish_rebuild_message(message, building)
     }
 
-    fn rebuild_interjection(&mut self, draft: &RebuildMessage<'_>) {
+    fn rebuild_interjection(&mut self, draft: &RebuildMessage) {
         if let Ok(note) = serde_json::from_str(&draft.text) {
             self.rows.push(UiRow {
                 key: (0, 0),
@@ -824,13 +764,12 @@ impl TranscriptView {
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         }
     }
 
-    fn rebuild_visual(&mut self, draft: &RebuildMessage<'_>) {
+    fn rebuild_visual(&mut self, draft: &RebuildMessage) {
         let document = serde_json::from_str::<vorkspace_core::visual::VisualDocument>(&draft.text)
             .ok()
             .filter(|document| document.validate().is_ok());
@@ -845,12 +784,11 @@ impl TranscriptView {
             first: false,
             last: false,
             work: false,
-            work_tail: false,
-            thought_phase: None,
+            joined: Joined::default(),
         });
     }
 
-    fn rebuild_bot_card(&mut self, draft: &RebuildMessage<'_>, building: &Rebuilding) {
+    fn rebuild_bot_card(&mut self, draft: &RebuildMessage, building: &Rebuilding) {
         if !building.cards.owns(draft.at)
             && let Ok(value) = serde_json::from_str(&draft.text)
         {
@@ -861,8 +799,7 @@ impl TranscriptView {
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         }
     }
@@ -871,7 +808,7 @@ impl TranscriptView {
     fn rebuild_task_results(
         &mut self,
         results: &[vorkspace_core::bot::tasks::ResultRow],
-        draft: &RebuildMessage<'_>,
+        draft: &RebuildMessage,
     ) {
         for result in results {
             let mut value = serde_json::to_value(result).unwrap_or_default();
@@ -883,13 +820,12 @@ impl TranscriptView {
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         }
     }
 
-    fn rebuild_reaction(&mut self, draft: &RebuildMessage<'_>, building: &Rebuilding) {
+    fn rebuild_reaction(&mut self, draft: &RebuildMessage, building: &Rebuilding) {
         // BotReactionBadge: the emoji sits on the message it answers.
         if let Some(emoji) = draft
             .text
@@ -914,31 +850,17 @@ impl TranscriptView {
         }
     }
 
-    fn rebuild_markdown(&mut self, draft: &mut RebuildMessage<'_>) {
-        if draft.role == "reasoning" {
-            self.rows.push(UiRow {
-                key: (0, 0),
-                body: Body::Reasoning,
-                message: draft.message,
-                first: false,
-                last: false,
-                work: false,
-                work_tail: false,
-                thought_phase: None,
-            });
-        }
+    fn rebuild_markdown(&mut self, draft: &mut RebuildMessage) {
         if self.streaming && draft.end == self.source.len() {
             draft.parser.set_stream(&draft.text);
         } else {
             draft.parser.set_text(&draft.text);
         }
-        if draft.role != "reasoning" || self.thought_open(draft.at) {
-            draft.stable_prose =
-                append_markdown(&mut self.rows, &draft.parser, draft.at, draft.message, 0, 0);
-        }
+        draft.stable_prose =
+            append_markdown(&mut self.rows, &draft.parser, draft.at, draft.message, 0, 0);
     }
 
-    fn rebuild_plain(&mut self, draft: &RebuildMessage<'_>) {
+    fn rebuild_plain(&mut self, draft: &RebuildMessage) {
         let text_rows = if let Some(text) = &draft.display_text {
             let mut transcript = vorkspace_core::transcript::Transcript::default();
             transcript.begin("user");
@@ -973,13 +895,12 @@ impl TranscriptView {
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         }
     }
 
-    fn rebuild_message_body(&mut self, draft: &mut RebuildMessage<'_>, building: &Rebuilding) {
+    fn rebuild_message_body(&mut self, draft: &mut RebuildMessage, building: &Rebuilding) {
         if draft.role == "bot-system"
             && let Some(results) = vorkspace_core::bot::tasks::presentation(&draft.text)
         {
@@ -994,7 +915,22 @@ impl TranscriptView {
             // Already included in the user message.
         } else if draft.reaction {
             self.rebuild_reaction(draft, building);
-        } else if draft.folded || building.activity.hidden.contains(&draft.at) || !draft.phase_open
+        } else if draft.role == "tool" && is_todo_row(&self.source[draft.at]) {
+            // The pinned list already shows every other update.
+            if let Some(todos) = self.settled_todos(draft.at).cloned() {
+                self.rows.push(UiRow {
+                    key: (0, 0),
+                    body: Body::Todos(todos),
+                    message: draft.message,
+                    first: false,
+                    last: false,
+                    work: false,
+                    joined: Joined::default(),
+                });
+            }
+        } else if draft.folded
+            || (matches!(draft.role.as_str(), "assistant" | "reasoning")
+                && draft.text.trim().is_empty())
         {
             // WorkFoldLine puts earlier commentary and work behind its receipt.
         } else if draft.role == "tool"
@@ -1002,20 +938,12 @@ impl TranscriptView {
         {
             self.rows.push(UiRow {
                 key: (0, 0),
-                body: Body::Tool {
-                    call: Box::new(tool),
-                    group: draft
-                        .phase
-                        .filter(|_| draft.grouped)
-                        .map(|group| group.start),
-                    tail: draft.phase.is_none_or(|group| group.last == draft.at),
-                },
+                body: Body::Tool(Arc::new(tool)),
                 message: draft.message,
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         } else if matches!(draft.role.as_str(), "assistant" | "reasoning") {
             self.rebuild_markdown(draft);
@@ -1024,22 +952,13 @@ impl TranscriptView {
         }
     }
 
-    fn index_rebuild_message(&mut self, draft: &RebuildMessage<'_>, building: &Rebuilding) {
+    fn index_rebuild_message(&mut self, draft: &RebuildMessage, building: &Rebuilding) {
         let mut prose_ordinal = 16;
         for row in &mut self.rows[draft.first..] {
-            if draft.role == "reasoning" && matches!(row.body, Body::Reasoning | Body::Markdown(_))
-            {
-                row.thought_phase = draft
-                    .phase
-                    .filter(|_| draft.grouped)
-                    .map(|group| (group.start, group.last == draft.at));
-            }
             let ordinal = match row.body {
                 Body::BotHeader { .. } => 0,
                 Body::WorkLine { .. } => usize::from(self.bot),
-                Body::Phase { .. } => 1 + usize::from(self.bot),
-                Body::Tool { .. } => 2 + usize::from(self.bot),
-                Body::Reasoning => 4,
+                Body::Tool(_) => 2 + usize::from(self.bot),
                 _ => {
                     let key = prose_ordinal;
                     prose_ordinal += 1;
@@ -1056,7 +975,10 @@ impl TranscriptView {
                     .is_some_and(|answer| draft.at < answer)
                 && !matches!(
                     row.body,
-                    Body::WorkLine { .. } | Body::BotHeader { .. } | Body::BotCard(_)
+                    Body::WorkLine { .. }
+                        | Body::BotHeader { .. }
+                        | Body::BotCard(_)
+                        | Body::Todos(_)
                 );
         }
         if let Some(row) = self.rows.get_mut(draft.first) {
@@ -1067,11 +989,7 @@ impl TranscriptView {
         }
     }
 
-    fn finish_rebuild_message(
-        &mut self,
-        message: RebuildMessage<'_>,
-        building: &Rebuilding,
-    ) -> usize {
+    fn finish_rebuild_message(&mut self, message: RebuildMessage, building: &Rebuilding) -> usize {
         self.index_rebuild_message(&message, building);
         let RebuildMessage {
             at,
@@ -1130,8 +1048,7 @@ impl TranscriptView {
                 first: false,
                 last: false,
                 work: false,
-                work_tail: false,
-                thought_phase: None,
+                joined: Joined::default(),
             });
         }
 
@@ -1139,15 +1056,6 @@ impl TranscriptView {
     }
 
     fn reconcile_rebuilt_rows(&mut self, building: &mut Rebuilding) -> Vec<UiRow> {
-        // A phase and its nested steps are one sibling in the outer work tree.
-        // Its final outer branch ends at the header, above the inner tool rail.
-        let mut next_work_sibling = false;
-        for row in self.rows[building.display_start..].iter_mut().rev() {
-            row.work_tail = row.work && !next_work_sibling;
-            if !row.in_phase() {
-                next_work_sibling = row.work;
-            }
-        }
         let target = self.rows.split_off(building.display_start);
         if building.streaming_prose {
             // A growing answer replaces its presentation rows, but earlier
@@ -1162,13 +1070,7 @@ impl TranscriptView {
                 .get(&building.current_turn)
                 .copied()
                 .flatten()
-                .filter(|_| {
-                    !self
-                        .work_folds
-                        .get(&building.current_turn)
-                        .copied()
-                        .unwrap_or(false)
-                })
+                .filter(|_| !self.work_open(building.current_turn, true))
                 .filter(|_| building.layout_changed)
                 .map(|answer| building.current_turn..answer);
             if replaced_work.is_some() {
@@ -1189,38 +1091,38 @@ impl TranscriptView {
     }
 
     fn index_rebuilt_rows(&mut self, display_start: usize, merged: Vec<UiRow>) {
-        self.phase_toggle = None;
         self.rows.extend(merged);
         self.measurements.rebuilt(self.rows.len());
-        // The preserved prefix cannot acquire a windowed phase from a suffix
-        // update unless it already owned a window or scroll state.
-        let phase_start = if self.windowed_phases.is_empty() && self.phase_scrolls.is_empty() {
-            display_start
-        } else {
-            0
-        };
-        self.windowed_phases = self.rows[phase_start..]
-            .iter()
-            .filter_map(|row| match row.body {
-                Body::Phase { group, active, .. }
-                    if active
-                        || (self.phase_scrolls.contains_key(&group)
-                            && !self.phases.get(&group).copied().unwrap_or(active)) =>
-                {
-                    Some(group)
-                }
-                _ => None,
-            })
-            .collect();
-        // A closing live phase keeps its bounded window for the exit. Once
-        // settled, an explicitly opened group returns to virtualized rows.
-        for (&group, scroll) in &mut self.phase_scrolls {
-            let enabled = self.visible && self.rows.iter().any(|row| {
-                        matches!(row.body, Body::Phase { group: id, active: true, .. } if id == group)
-                    }) && self.phases.get(&group).copied().unwrap_or(true);
-            scroll.enable(enabled);
-        }
+        self.join_thoughts(display_start);
         self.index_messages_from(display_start);
+    }
+
+    /// One line joins the dots of consecutive thoughts and stops at the last.
+    /// A new thought can extend the line of the rows kept just before it.
+    fn join_thoughts(&mut self, display_start: usize) {
+        let thought = |row: &UiRow| {
+            matches!(row.body, Body::Markdown(_)) && self.messages[row.message].role == "reasoning"
+        };
+        let mut from = display_start.min(self.rows.len());
+        while from > 0 && thought(&self.rows[from - 1]) {
+            from -= 1;
+        }
+        let mut joined = vec![Joined::default(); self.rows.len() - from];
+        let mut dot_below = false;
+        for (at, row) in self.rows[from..].iter().enumerate().rev() {
+            if !thought(row) {
+                dot_below = false;
+                continue;
+            }
+            joined[at].below = dot_below;
+            dot_below |= row.opens_message();
+        }
+        for at in 1..joined.len() {
+            joined[at].above = joined[at - 1].below;
+        }
+        for (row, joined) in self.rows[from..].iter_mut().zip(joined) {
+            row.joined = joined;
+        }
     }
 
     fn resize_tail(&self, start: usize, old_count: usize) {
@@ -1299,7 +1201,6 @@ impl TranscriptView {
         now: Instant,
         replaced_work: Option<std::ops::Range<usize>>,
     ) -> Vec<UiRow> {
-        let phase_toggle = self.phase_toggle.take();
         if old.is_empty() && !self.streaming && self.motions.is_empty() {
             return target;
         }
@@ -1309,7 +1210,6 @@ impl TranscriptView {
         let mut merged = Vec::new();
         let mut cursor = 0;
         let source = &self.source;
-        let windowed = &self.windowed_phases;
         let keep_old = |row: &UiRow, motions: &mut HashMap<_, Motion>| -> bool {
             // "Show less" hides the rest of a message at once.
             if matches!(row.body, Body::Plain(_))
@@ -1341,16 +1241,9 @@ impl TranscriptView {
                 motions.remove(&row.key);
                 return false;
             }
-            let motion = motions.entry(row.key).or_insert_with(|| {
-                if let Some(group) = row
-                    .phase_group()
-                    .filter(|g| Some(*g) == phase_toggle || windowed.contains(g))
-                {
-                    Motion::phase(group, false, now)
-                } else {
-                    Motion::new(false, now)
-                }
-            });
+            let motion = motions
+                .entry(row.key)
+                .or_insert_with(|| Motion::new(false, now));
             if motion.opening {
                 *motion = motion.redirect(false, now);
             }
@@ -1379,18 +1272,10 @@ impl TranscriptView {
                     self.motions.insert(row.key, motion);
                 }
             } else {
-                let phase = row.phase_group().filter(|g| Some(*g) == phase_toggle);
-                let expanding = self.expanded.contains(&row.key.0);
-                if phase.is_some()
-                    || expanding
-                    || (!self.streaming
-                        && (row.work || matches!(row.body, Body::Tool { .. } | Body::Reasoning)))
+                if self.expanded.contains(&row.key.0)
+                    || (!self.streaming && (row.work || matches!(row.body, Body::Tool(_))))
                 {
-                    let motion = phase.map_or_else(
-                        || Motion::new(true, now),
-                        |group| Motion::phase(group, true, now),
-                    );
-                    self.motions.insert(row.key, motion);
+                    self.motions.insert(row.key, Motion::new(true, now));
                 }
             }
             merged.push(row);

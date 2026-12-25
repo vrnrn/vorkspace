@@ -15,6 +15,7 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("App", "New Claude Task", "⌘⌥N"),
     ("App", "Toggle Rail", "⌘B"),
     ("App", "Toggle Sidebar", "⌘⇧B"),
+    ("App", "Toggle Tasks", "⌘⌥B"),
     ("App", "Switch Model", "⌘."),
     ("View", "Zoom In", "⌘+"),
     ("View", "Zoom Out", "⌘−"),

@@ -507,6 +507,12 @@ pub trait Styled: Sized {
         c.bottom_left = p;
         self
     }
+    fn rounded_r(mut self, p: Pixels) -> Self {
+        let c = &mut self.style().radius;
+        c.top_right = p;
+        c.bottom_right = p;
+        self
+    }
     fn rounded_lg(self) -> Self {
         self.rounded(px(8.))
     }

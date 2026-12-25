@@ -16,9 +16,9 @@ fn tool(id: &str) -> Row {
     )
 }
 
-// Compare the actual presentation, including nested phases and work rails,
+// Compare the actual presentation, including every step of the work,
 // against the session projection. Bot identity is its only additional row.
-fn projection(view: &TranscriptView) -> Vec<(usize, String, bool, bool, Option<usize>)> {
+fn projection(view: &TranscriptView) -> Vec<(usize, String, bool)> {
     view.rows
         .iter()
         .filter_map(|row| {
@@ -26,19 +26,12 @@ fn projection(view: &TranscriptView) -> Vec<(usize, String, bool, bool, Option<u
                 Body::BotHeader { .. } => return None,
                 Body::Plain(text) => text.to_string(),
                 Body::Markdown(md) => markdown::row_text(md),
-                Body::Tool { call, group, tail } => format!("{call:?}/{group:?}/{tail}"),
-                Body::Phase {
-                    title,
-                    group,
-                    active,
-                    icon,
-                } => format!("{title}/{group}/{active}/{icon}"),
+                Body::Tool(call) => format!("{call:?}"),
                 Body::WorkLine { turn, expandable } => format!("work/{turn}/{expandable}"),
-                Body::Reasoning => "reasoning".into(),
                 Body::Actions { turn, complete } => format!("actions/{turn}/{complete}"),
                 _ => panic!("unexpected row in work projection"),
             };
-            Some((row.key.0, body, row.work, row.work_tail, row.phase_group()))
+            Some((row.key.0, body, row.work))
         })
         .collect()
 }
@@ -85,25 +78,14 @@ fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
             assert_eq!(
                 view.rows
                     .iter()
-                    .filter(|r| matches!(r.body, Body::Tool { .. }))
+                    .filter(|r| matches!(r.body, Body::Tool(_)))
                     .count(),
                 2
             );
-            assert!(view.rows.iter().any(|r| matches!(r.body, Body::Reasoning)));
-            assert!(view.rows.iter().any(|r| matches!(
-                r.body,
-                Body::Phase {
-                    group: 2,
-                    active: true,
-                    ..
-                }
-            )));
-            view.toggle_phase(2, false, cx);
-        });
-        TranscriptView::settle_animation_frames(view, cx);
-        view.update(cx, |view, cx| {
-            assert!(!view.rows.iter().any(|r| r.in_phase()));
-            view.toggle_phase(2, true, cx);
+            assert!(
+                view.rows.iter().any(|r| r.key.0 == 3),
+                "the thought is shown while it is written"
+            );
             view.patch(5, vec![row("assistant", "")], cx);
         });
         TranscriptView::settle_animation_frames(view, cx);
@@ -111,7 +93,7 @@ fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
             assert_eq!(
                 view.rows
                     .iter()
-                    .filter(|r| matches!(r.body, Body::Tool { .. }))
+                    .filter(|r| matches!(r.body, Body::Tool(_)))
                     .count(),
                 2,
                 "an empty answer must not hide the live work"
@@ -142,12 +124,9 @@ fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
                     .any(|r| matches!(&r.body, Body::Markdown(markdown) if markdown::row_text(markdown) == "Everything checks out."))
             );
             assert!(
-                !view
-                    .rows
-                    .iter()
-                    .any(|r| matches!(r.body, Body::Tool { .. }))
+                view.rows.iter().any(|r| matches!(r.body, Body::Tool(_))),
+                "the answer leaves the work open above it"
             );
-            view.work_folds.insert(1, true);
             view.rebuild(1, cx);
         });
         TranscriptView::settle_animation_frames(view, cx);
@@ -156,22 +135,12 @@ fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
             assert_eq!(
                 view.rows
                     .iter()
-                    .filter(|r| matches!(r.body, Body::Tool { .. }))
+                    .filter(|r| matches!(r.body, Body::Tool(_)))
                     .count(),
                 2
             );
-            assert!(
-                view.rows
-                    .iter()
-                    .any(|r| matches!(r.body, Body::Reasoning) && r.in_phase())
-            );
             view.streaming(false, cx);
-            assert_eq!(view.work_folds.get(&1), Some(&true));
-            assert_eq!(view.phases.get(&2), Some(&true));
-            assert!(
-                !view.list.is_following_tail(),
-                "incoming patches honor a disclosure's reading position"
-            );
+            assert!(view.work_open(1, true));
         });
     }
     assert_eq!(
@@ -188,15 +157,8 @@ fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
         view.install_prepared_history(PreparedHistory::new(source.clone()), cx);
         assert_eq!(view.source_rows(), source);
         assert!(view.rows.iter().any(|r| matches!(r.body, Body::WorkLine { expandable: true, .. })));
-        assert!(!view.rows.iter().any(|r| matches!(r.body, Body::Tool { .. })));
         assert_eq!(view.turns[&1].model, "GPT-6-Luna");
-        view.work_folds.insert(1, true);
-        view.phases.insert(2, true);
-        view.expanded.insert(3);
-        view.rebuild(1, cx);
         assert!(view.rows.iter().any(|r| r.key.0 == 3 && matches!(&r.body, Body::Markdown(md) if markdown::row_text(md) == "Compare the paths")));
-        view.expanded.remove(&3);
-        view.rebuild(3, cx);
         view
     });
     TranscriptView::settle_animation_frames(&reloaded, cx);
@@ -246,7 +208,7 @@ fn bot_inline_disclosures_preserve_reaction_final_reply_and_saved_work() {
             assert_eq!(
                 view.rows
                     .iter()
-                    .filter(|r| matches!(r.body, Body::Tool { .. }))
+                    .filter(|r| matches!(r.body, Body::Tool(_)))
                     .count(),
                 usize::from(open), "the work is visible when its disclosure is open"
             );

@@ -54,8 +54,18 @@ fn the_panel_follows_the_bot_in_view_and_floats_when_the_window_is_narrow() {
     assert!(visual.debug_bounds("bot-settings-dialog").is_some());
     click(visual, "bot-settings-close");
 
+    // One button closes and reopens it from the same place.
+    let pane = |visual: &mut VisualTestContext| visual.debug_bounds("main-pane-frame").unwrap();
+    let toggle = visual.debug_bounds("task-panel-toggle").unwrap();
+    assert!(pane(visual).right() < px(1440.));
+    click(visual, "task-panel-toggle");
+    assert_eq!(visual.debug_bounds("task-panel-toggle").unwrap(), toggle);
+    assert_eq!(pane(visual).right(), px(1440.));
+    click(visual, "task-panel-toggle");
+    assert!(visual.debug_bounds("task-panel-frame").is_some());
+
     // Closing the docked panel is remembered. A narrow window floats it.
-    click(visual, "task-panel-close");
+    click(visual, "task-panel-toggle");
     assert!(visual.debug_bounds("task-panel").is_none());
     let chat = visual.debug_bounds("bot-chat-transcript").unwrap();
     visual.simulate_resize(vorkui::size(px(740.), px(800.)));
@@ -65,6 +75,6 @@ fn the_panel_follows_the_bot_in_view_and_floats_when_the_window_is_narrow() {
     let panel = visual.debug_bounds("task-panel").unwrap();
     assert!(panel.right() <= px(740.));
     assert!(chat.size.width > px(0.));
-    click(visual, "task-panel-close");
+    click(visual, "task-panel-toggle");
     assert!(visual.debug_bounds("task-panel").is_none());
 }

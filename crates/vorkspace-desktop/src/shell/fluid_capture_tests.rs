@@ -290,18 +290,6 @@ fn fluid_capture() {
                 .unwrap();
             cx.run_until_parked();
         }
-        if *name == "work" {
-            let id = sessions[0].id;
-            window
-                .update(&mut cx, |shell, _, cx| {
-                    let transcript = shell.sessions[&id].read(cx).transcript.clone();
-                    transcript.update(cx, |view, cx| {
-                        assert!(view.open_first_phase(cx), "a run of steps");
-                    });
-                })
-                .unwrap();
-            cx.run_until_parked();
-        }
         if *name == "tasks" {
             let id = sessions[3].id;
             window

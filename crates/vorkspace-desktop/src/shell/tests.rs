@@ -1023,7 +1023,7 @@ fn rail_and_task_panel_buttons_keep_window_bounds_for_single_and_double_clicks()
         click(cx, "task-panel-toggle", click_count);
         assert!(cx.debug_bounds("task-panel").is_some());
         assert_eq!(cx.debug_bounds("bot-chat-transcript"), Some(chat));
-        click(cx, "task-panel-close", click_count);
+        click(cx, "task-panel-toggle", click_count);
         assert!(cx.debug_bounds("task-panel").is_none());
         assert_eq!(cx.debug_bounds("bot-chat-transcript"), Some(chat));
     }
@@ -1092,13 +1092,13 @@ fn crowded_tabs_fit_and_open_or_close_without_moving_the_new_tab_button() {
         .unwrap();
     cx.run_until_parked();
     let strip = cx.debug_bounds("title-tab-strip").unwrap();
-    // The left sidebar's header holds project tools, leaving a 6px gap
-    // at the workspace's trailing edge.
+    // The left sidebar's header holds project tools, leaving a 6px gap and
+    // the pane's own edge beside the task panel.
     let sidebar = cx.debug_bounds("sidebar-frame").unwrap();
     let pane = cx.debug_bounds("main-pane-frame").unwrap();
     assert_eq!(sidebar.right(), pane.left());
     assert!(strip.left() >= pane.left());
-    assert_eq!(strip.right(), pane.right() - px(6.));
+    assert_eq!(strip.right(), pane.right() - px(7.));
     let settled = cx.debug_bounds("new-tab").unwrap();
     assert!(settled.right() <= strip.right(), "every tab fits");
     let last = window
@@ -1288,7 +1288,11 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
         px(crate::file_tools::explorer::WIDTH_DEFAULT)
     );
     assert_eq!(main.left(), sidebar.right());
-    assert_eq!(main.right(), px(1600.));
+    let tasks = visual.debug_bounds("task-panel-frame").unwrap();
+    assert_eq!(main.right(), tasks.left());
+    assert_eq!(tasks.right(), px(1600.));
+    assert_eq!(tasks.top(), px(0.));
+    assert_eq!(tasks.size.height, rail.size.height);
     assert_eq!(rail.top(), px(0.));
     assert_eq!(sidebar.top(), px(0.));
     assert_eq!(main.top(), px(0.));
@@ -1355,7 +1359,13 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
                     0.
                 })
         );
-        assert_eq!(main.right(), px(1600.));
+        assert_eq!(
+            main.right(),
+            // Split panes and the explorer together leave no room to dock it.
+            visual
+                .debug_bounds("task-panel-frame")
+                .map_or(px(1600.), |tasks| tasks.left())
+        );
         window
             .update(visual, |shell, _, cx| {
                 assert_eq!(shell.workspace.sidebar_visible, visible);
