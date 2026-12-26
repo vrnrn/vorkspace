@@ -35,28 +35,33 @@ const TOOLS: [&str; 6] = [
     "todo",
 ];
 
-fn state(value: &Value) -> TodoState {
+fn state(value: &Value) -> Option<TodoState> {
     match value["status"].as_str() {
-        Some("in_progress" | "inProgress") => TodoState::Active,
-        Some("completed" | "done") => TodoState::Done,
-        _ => TodoState::Pending,
+        Some("cancelled" | "canceled" | "deleted") => None,
+        Some("in_progress" | "inProgress") => Some(TodoState::Active),
+        Some("completed" | "done") => Some(TodoState::Done),
+        _ => Some(TodoState::Pending),
     }
 }
 
-fn listed(items: &Value, text: &str) -> Option<Vec<Todo>> {
-    Some(
-        items
-            .as_array()?
-            .iter()
-            .filter_map(|item| {
-                Some(Todo {
-                    id: String::new(),
-                    text: item[text].as_str()?.to_owned(),
-                    state: state(item),
-                })
-            })
-            .collect(),
-    )
+fn listed(items: &Value, text: &str, previous: Option<&Todos>) -> Option<(Vec<Todo>, bool)> {
+    let mut shared = false;
+    let mut steps = Vec::new();
+    for item in items.as_array()? {
+        let Some(text) = item[text].as_str() else {
+            continue;
+        };
+        // Even a cancelled step identifies the list that this update replaces.
+        shared = shared || previous.is_some_and(|list| list.has_step(text));
+        if let Some(state) = state(item) {
+            steps.push(Todo {
+                id: String::new(),
+                text: text.to_owned(),
+                state,
+            });
+        }
+    }
+    Some((steps, shared))
 }
 
 /// omp answers with its whole list as Markdown checkboxes.
@@ -128,10 +133,8 @@ impl Todos {
         lists
     }
 
-    fn shares_step(&self, items: &[Todo]) -> bool {
-        self.items
-            .iter()
-            .any(|old| items.iter().any(|new| new.text == old.text))
+    fn has_step(&self, text: &str) -> bool {
+        self.items.iter().any(|item| item.text == text)
     }
 
     pub fn done(&self) -> usize {
@@ -172,11 +175,12 @@ impl Todos {
 
 fn apply(lists: &mut Vec<Todos>, call: &ToolCall, at: usize) {
     let input: Value = serde_json::from_str(&call.input).unwrap_or(Value::Null);
+    let previous = lists.last();
     let replaced = match call.name.as_str() {
-        "TodoWrite" => listed(&input["todos"], "content"),
+        "TodoWrite" => listed(&input["todos"], "content", previous),
         "update_plan" => serde_json::from_str(&call.output)
             .ok()
-            .and_then(|plan| listed(&plan, "step")),
+            .and_then(|plan| listed(&plan, "step", previous)),
         "TaskCreate" => {
             let (Some(id), Some(text)) = (created(&call.output), input["subject"].as_str()) else {
                 return;
@@ -203,28 +207,34 @@ fn apply(lists: &mut Vec<Todos>, call: &ToolCall, at: usize) {
             let Some(list) = lists.last_mut() else {
                 return;
             };
-            if input["status"] == "deleted" {
-                list.items.retain(|item| item.id != id);
-            } else if let Some(item) = list.items.iter_mut().find(|item| item.id == id) {
+            let Some(index) = list.items.iter().position(|item| item.id == id) else {
+                return;
+            };
+            if let Some(state) = state(&input) {
+                let item = &mut list.items[index];
                 if input["status"].is_string() {
-                    item.state = state(&input);
+                    item.state = state;
                 }
                 if let Some(text) = input["subject"].as_str() {
                     item.text = text.to_owned();
                 }
             } else {
-                return;
+                list.items.remove(index);
             }
             list.changed_at = at;
             return;
         }
-        _ => checkboxes(&call.output),
+        _ => checkboxes(&call.output).map(|items| {
+            let shared =
+                previous.is_some_and(|list| items.iter().any(|item| list.has_step(&item.text)));
+            (items, shared)
+        }),
     };
-    let Some(items) = replaced else {
+    let Some((items, shared)) = replaced else {
         return;
     };
     // These harnesses resend the whole list. A shared step means the same one.
-    match lists.last_mut().filter(|list| list.shares_step(&items)) {
+    match lists.last_mut().filter(|_| shared) {
         Some(list) => {
             list.items = items;
             list.changed_at = at;
@@ -313,6 +323,50 @@ mod tests {
             "Remaining items (1):\n  - Write [in_progress] (Build)\n  Build:\n    - [X] Read\n    - [ ] Write (in progress)",
         )];
         assert_eq!(states(&Todos::read(&omp)), expected);
+    }
+
+    #[test]
+    fn cancelled_steps_do_not_count_or_become_the_next_step() {
+        use serde_json::json;
+        let rows = [call(
+            "TodoWrite",
+            json!({"todos":[
+                {"content":"Load","status":"completed"},
+                {"content":"Switch","status":"completed"},
+                {"content":"Viewer","status":"in_progress"},
+                {"content":"Drop fallback","status":"cancelled"},
+                {"content":"Capture","status":"pending"}
+            ]}),
+            "",
+        )];
+        let lists = Todos::read(&rows);
+        let list = &lists[0];
+        assert_eq!((list.done(), list.items.len()), (2, 4));
+        assert_eq!(list.current().unwrap().text, "Viewer");
+
+        let codex = [call(
+            "update_plan",
+            Value::Null,
+            r#"[{"step":"Drop fallback","status":"canceled"},{"step":"Capture","status":"unknown"}]"#,
+        )];
+        let lists = Todos::read(&codex);
+        assert_eq!(states(&lists), [("Capture", TodoState::Pending)]);
+        assert_eq!(lists[0].current().unwrap().text, "Capture");
+    }
+
+    #[test]
+    fn cancelling_a_claude_task_leaves_only_the_finished_steps() {
+        use serde_json::json;
+        let rows = [
+            call("TaskCreate", json!({"subject":"Keep"}), "Task #1 created"),
+            call("TaskCreate", json!({"subject":"Drop"}), "Task #2 created"),
+            call("TaskUpdate", json!({"taskId":1,"status":"completed"}), ""),
+            call("TaskUpdate", json!({"taskId":2,"status":"cancelled"}), ""),
+        ];
+        let lists = Todos::read(&rows);
+        assert_eq!(states(&lists), [("Keep", TodoState::Done)]);
+        assert!(lists[0].finished());
+        assert!(lists[0].current().is_none());
     }
 
     #[test]
