@@ -182,14 +182,34 @@ pub(super) fn drive(
     } else {
         None
     };
-    let claude_new_session = (request.kind == Kind::Claude && claude_resume_id.is_none())
-        .then(lifecycle::claude_session_id);
+    let claude_new_session =
+        (request.kind == Kind::Claude && !command_probe && claude_resume_id.is_none())
+            .then(lifecycle::claude_session_id);
     let mut command = provider_command(
         &request,
         claude_new_session.as_deref(),
         probe,
         command_probe,
     )?;
+    // Keep the private file alive through startup, including a delayed resume.
+    // Bot instructions never enter argv, the slash arguments or saved settings.
+    let _context = if let Some(context) = request
+        .settings
+        .claude_command_context
+        .take()
+        .filter(|_| request.kind == Kind::Claude && matches!(operation, Operation::Turn))
+    {
+        let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        file.write_all(context.as_bytes())
+            .map_err(|e| e.to_string())?;
+        command
+            .arg("--append-system-prompt-file")
+            .arg(file.path())
+            .args(["--system-prompt-snapshot", "off"]);
+        Some(file)
+    } else {
+        None
+    };
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
@@ -252,6 +272,12 @@ fn provider_command(
         Kind::Claude => {
             claude_arguments(&mut command, request);
             claude_settings(&mut command, request, session);
+            if command_probe {
+                // Collect local commands without connecting external servers or saving history.
+                command
+                    .args(["--no-session-persistence", "--strict-mcp-config"])
+                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+            }
         }
         Kind::Omp => {
             omp::configure(&mut command, request, probe || command_probe);

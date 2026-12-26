@@ -184,6 +184,7 @@ struct Protocol {
     opening_prompt: Option<Value>,
     pending_input: Option<send::PendingInput>,
     claude_inputs: claude::Inputs,
+    claude_commands: HashMap<String, NativeCommand>,
     request: Request,
     emitted: HashMap<String, String>,
     claude_message: usize,
@@ -228,6 +229,7 @@ impl Protocol {
             opening_prompt: None,
             pending_input: None,
             claude_inputs: Default::default(),
+            claude_commands: Default::default(),
             emitted: HashMap::new(),
             claude_message: 0,
             begun: false,
@@ -278,6 +280,10 @@ impl Protocol {
             }
         }
         if self.request.kind == Kind::Claude {
+            // Neither init variant may open an empty user turn during discovery.
+            if self.command_probe {
+                return self.claude_command_probe(&v);
+            }
             if v["type"] == "control_cancel_request" {
                 return Ok(self.claude_cancel(&v).into());
             }

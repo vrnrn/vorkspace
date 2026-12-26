@@ -43,7 +43,7 @@ pub fn native_prompt(kind: Kind, text: &str) -> String {
     text.into()
 }
 
-/// OMP owns slash arguments, including @file-like text. Prepending mention
+/// Claude and omp own slash arguments, including @file-like text. Prepending mention
 /// context would turn a command into normal text.
 pub fn prepare_prompt(
     kind: Kind,
@@ -52,9 +52,13 @@ pub fn prepare_prompt(
     attachments: &[PathBuf],
 ) -> Result<String, String> {
     let text = native_prompt(kind, text);
-    if kind == Kind::Omp && text.trim_start().starts_with('/') {
+    if matches!(kind, Kind::Omp | Kind::Claude) && text.trim_start().starts_with('/') {
         crate::composer::validate_attachments(attachments)?;
-        return Ok(text);
+        return Ok(if kind == Kind::Claude {
+            text.trim_start().to_owned()
+        } else {
+            text
+        });
     }
     crate::composer::prepare_prompt(&text, cwd, attachments)
 }
@@ -65,6 +69,7 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
         .into_iter()
         .flatten()
         .filter_map(|row| {
+            let claude = kind == Kind::Claude;
             let name = row
                 .as_str()
                 .or_else(|| row["name"].as_str())?
@@ -72,17 +77,25 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
             if name.is_empty()
                 || name
                     .chars()
-                    .any(|c| c.is_whitespace() || matches!(c, '/' | '\\'))
+                    .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\'))
                 || !seen.insert(name.to_owned())
             {
                 return None;
             }
             Some(NativeCommand {
                 name: name.into(),
-                description: row["description"].as_str().unwrap_or("").into(),
+                description: row["menuDescription"]
+                    .as_str()
+                    .filter(|s| claude && !s.is_empty())
+                    .or_else(|| row["description"].as_str())
+                    .unwrap_or("")
+                    .into(),
                 invocation: native_invocation(kind, name),
                 source: kind,
-                origin: row["source"].as_str().map(str::to_owned),
+                origin: row["source"]
+                    .as_str()
+                    .or_else(|| (claude && row["builtin"] == true).then_some("builtin"))
+                    .map(str::to_owned),
                 skill_path: None,
                 aliases: row["aliases"]
                     .as_array()
@@ -97,7 +110,14 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
                     })
                     .map(str::to_owned)
                     .collect(),
-                input_hint: row["input"]["hint"].as_str().map(str::to_owned),
+                input_hint: row["input"]["hint"]
+                    .as_str()
+                    .or_else(|| {
+                        row["argumentHint"]
+                            .as_str()
+                            .filter(|s| claude && !s.is_empty())
+                    })
+                    .map(str::to_owned),
                 subcommands: row["subcommands"]
                     .as_array()
                     .into_iter()
@@ -142,42 +162,56 @@ pub fn compact(
     runner::drive(request, cancel, None, Operation::Compact, emit).map(|_| ())
 }
 
-/// Query provider completions without opening a session or sending a prompt.
+/// Isolated command discovery never submits an empty prompt or resumes a session.
 pub fn discover_commands(
     mut request: Request,
     cancel: Arc<AtomicBool>,
 ) -> Result<Vec<NativeCommand>, String> {
-    if !matches!(request.kind, Kind::Omp | Kind::Codex) {
+    if !request.kind.is_supported() {
         return Ok(Vec::new());
+    }
+    if request.kind == Kind::Claude {
+        request.settings = Settings {
+            access: AccessMode::ReadOnly,
+            disable_claude_hooks: true,
+            ..Default::default()
+        };
+        request.model = None;
     }
     request.provider_id = None;
     request.prompt.clear();
     request.settings.attachments.clear();
     request.settings.codex_skills.clear();
     let mut commands = Vec::new();
-    run_operation(request, cancel, None, Operation::Commands, |events| {
-        for event in events {
-            if let Event::Commands(discovered) = event {
-                commands = discovered;
+    run_operation(
+        request,
+        cancel.clone(),
+        None,
+        Operation::Commands,
+        |events| {
+            for event in events {
+                if let Event::Commands(discovered) = event {
+                    commands = discovered;
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("Stopped".into());
+    }
     Ok(commands)
 }
 
 impl Protocol {
     pub(super) fn command_updates(&self, v: &Value) -> Option<Vec<NativeCommand>> {
-        let rows =
-            if self.request.kind == Kind::Claude && v["type"] == "system" && v["subtype"] == "init"
-            {
-                v.get("slash_commands")?
-            } else if self.request.kind == Kind::Omp && v["type"] == "available_commands_update" {
-                v.get("commands")?
-            } else {
-                return None;
-            };
-        Some(parse_commands(self.request.kind, rows))
+        match self.request.kind {
+            Kind::Claude => self.claude_session_commands(v),
+            Kind::Omp if v["type"] == "available_commands_update" => {
+                Some(parse_commands(Kind::Omp, v.get("commands")?))
+            }
+            _ => None,
+        }
     }
 }
 

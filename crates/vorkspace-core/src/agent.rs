@@ -115,6 +115,9 @@ pub struct Settings {
     pub native_prompt_id: Option<String>,
     #[serde(skip)]
     pub disable_claude_hooks: bool,
+    /// Trusted, per-turn instructions kept separate from a leading slash command.
+    #[serde(skip)]
+    pub claude_command_context: Option<String>,
     #[serde(skip)]
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]
