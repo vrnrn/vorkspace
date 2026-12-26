@@ -43,6 +43,24 @@ pub fn native_prompt(kind: Kind, text: &str) -> String {
     text.into()
 }
 
+/// A leading slash must survive context assembly and attachment handling.
+/// A path such as /tmp/file is still ordinary message text in Claude.
+pub fn is_native_command(kind: Kind, text: &str) -> bool {
+    let Some(body) = text.trim_start().strip_prefix('/') else {
+        return false;
+    };
+    match kind {
+        Kind::Omp => true,
+        Kind::Claude => {
+            let name = body.split(char::is_whitespace).next().unwrap_or_default();
+            !name.is_empty()
+                && !name.contains('\\')
+                && (!name.contains('/') || crate::composer::namespaced_command(name))
+        }
+        _ => false,
+    }
+}
+
 /// Claude and omp own slash arguments, including @file-like text. Prepending mention
 /// context would turn a command into normal text.
 pub fn prepare_prompt(
@@ -52,7 +70,7 @@ pub fn prepare_prompt(
     attachments: &[PathBuf],
 ) -> Result<String, String> {
     let text = native_prompt(kind, text);
-    if matches!(kind, Kind::Omp | Kind::Claude) && text.trim_start().starts_with('/') {
+    if is_native_command(kind, &text) {
         crate::composer::validate_attachments(attachments)?;
         return Ok(if kind == Kind::Claude {
             text.trim_start().to_owned()
@@ -77,7 +95,8 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
             if name.is_empty()
                 || name
                     .chars()
-                    .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\'))
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+                || (name.contains('/') && !(claude && crate::composer::namespaced_command(name)))
                 || !seen.insert(name.to_owned())
             {
                 return None;
@@ -172,6 +191,9 @@ pub fn discover_commands(
     }
     if request.kind == Kind::Claude {
         request.settings = Settings {
+            // Match the actual Bot's --add-dir list. Discovery still gets no
+            // bridge credentials, prior messages, hooks or session binding.
+            bot: request.settings.bot.take(),
             access: AccessMode::ReadOnly,
             disable_claude_hooks: true,
             ..Default::default()
@@ -247,6 +269,22 @@ mod tests {
     }
     #[test]
     fn raw_provider_commands_preserve_their_arguments_without_local_expansion() {
+        assert!(is_native_command(Kind::Claude, "  /plugin:review @path"));
+        assert!(!is_native_command(Kind::Claude, "/tmp/file @path"));
+        assert!(is_native_command(Kind::Claude, "/apps/web:review @path"));
+        assert!(!is_native_command(Kind::Claude, "/../project:review @path"));
+        let namespaced = parse_commands(
+            Kind::Claude,
+            &json!(["apps/web:review", "../project:review", "/bad/name"]),
+        );
+        assert_eq!(namespaced.len(), 1);
+        assert_eq!(namespaced[0].invocation, "apps/web:review");
+        assert!(!is_native_command(Kind::Claude, "/"));
+        assert!(!is_native_command(Kind::Codex, "/help"));
+        assert_eq!(
+            prepare_prompt(Kind::Claude, " /claude:plan  @foo", "", &[]).unwrap(),
+            "/plan  @foo"
+        );
         assert_eq!(
             prepare_prompt(
                 Kind::Omp,

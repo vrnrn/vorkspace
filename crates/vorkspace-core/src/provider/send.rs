@@ -24,6 +24,11 @@ impl Protocol {
         }
     }
 
+    pub(super) fn live_input_ready(&self) -> bool {
+        // A review has a turn ID and can be stopped, but Codex rejects turn/steer.
+        self.ready() && !self.request.settings.codex_review
+    }
+
     pub(super) fn send_input(
         &mut self,
         message: LiveInput,
@@ -33,7 +38,7 @@ impl Protocol {
     ) -> Result<(), String> {
         let kind = self.request.kind;
         if !kind.supports_live_input()
-            || !self.ready()
+            || !self.live_input_ready()
             || self.done
             || self.pending_input.is_some()
             || self.interrupt_id.is_some()

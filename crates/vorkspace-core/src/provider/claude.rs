@@ -40,7 +40,7 @@ impl attachments::Content<'_> {
     pub(super) fn claude_input(&self, id: &str) -> Result<Value, String> {
         let enhanced;
         let prompt =
-            if self.effort == Some("ultrathink") && !self.prompt.trim_start().starts_with('/') {
+            if self.effort == Some("ultrathink") && !is_native_command(Kind::Claude, self.prompt) {
                 enhanced = format!("Ultrathink:\n{}", self.prompt.trim_end());
                 enhanced.as_str()
             } else {

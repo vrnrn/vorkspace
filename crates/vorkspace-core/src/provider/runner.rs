@@ -647,7 +647,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                         protocol.request.provider_id.as_deref(),
                     ))?;
                 }
-                if !ready_emitted && protocol.ready() && !protocol.done {
+                if !ready_emitted && protocol.live_input_ready() && !protocol.done {
                     ready_emitted = true;
                     self.pending.push(Event::Ready);
                 }

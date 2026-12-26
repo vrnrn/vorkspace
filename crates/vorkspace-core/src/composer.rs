@@ -56,6 +56,7 @@ mod quote_tests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
     Command,
+    Skill,
     Mention,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +64,18 @@ pub struct Token {
     pub trigger: Trigger,
     pub range: Range<usize>,
     pub query: String,
+}
+
+/// Claude can disambiguate two commands with a project prefix such as
+/// apps/web:review. Do not mistake ordinary absolute paths for that prefix.
+pub(crate) fn namespaced_command(word: &str) -> bool {
+    word.split_once(':').is_some_and(|(prefix, name)| {
+        !name.is_empty()
+            && !name.contains('/')
+            && prefix
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | ".."))
+    })
 }
 
 /// Byte offsets match the native editor. A trigger must start on a word boundary;
@@ -79,12 +92,23 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token> {
     let fragment = &text[start..cursor];
     let trigger = match fragment.chars().next()? {
         '/' => Trigger::Command,
+        '$' => Trigger::Skill,
         '@' => Trigger::Mention,
         _ => return None,
     };
+    let end = text[cursor..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |i| cursor + i);
     let query = &fragment[1..];
+    let word = &text[start + 1..end];
     if query.contains(['@', '\n', '\r'])
-        || (trigger == Trigger::Command && query.contains(['/', '.', '\\']))
+        || (trigger == Trigger::Command
+            && (word.contains('\\') || (word.contains(['/', '.']) && !namespaced_command(word))))
+        || (trigger == Trigger::Skill
+            && ((!word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()))
+                || !word
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))))
     {
         return None;
     }
@@ -93,9 +117,6 @@ pub fn token_at(text: &str, cursor: usize) -> Option<Token> {
     if line.trim_start().starts_with('>') {
         return None;
     }
-    let end = text[cursor..]
-        .find(char::is_whitespace)
-        .map_or(text.len(), |i| cursor + i);
     Some(Token {
         trigger,
         range: start..end,
@@ -220,7 +241,6 @@ pub fn decode_image_data(data: &str) -> Result<Vec<u8>, String> {
 pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<String, String> {
     validate_attachments(attachments)?;
     let mut blocks = Vec::new();
-    let mut context_bytes = 0;
     // Mentions use full project-relative paths, including quoted paths with spaces.
     let mentions = mentions(text);
     if let Some(Ok(root)) = (!mentions.is_empty()).then(|| Path::new(cwd).canonicalize()) {
@@ -233,6 +253,23 @@ pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<
             }
         }
     }
+    blocks.extend(attachment_context(attachments)?);
+    let text = if text.trim().is_empty() && !attachments.is_empty() {
+        "The user attached these files. Use the conversation to determine what to do with them; ask if the intent is unclear."
+    } else {
+        text
+    };
+    if blocks.is_empty() {
+        Ok(text.to_owned())
+    } else {
+        Ok(format!("{}\n\n---\n\n{text}", blocks.join("\n\n")))
+    }
+}
+
+/// Plain text the user attached, separate from any command arguments.
+pub(crate) fn attachment_context(attachments: &[PathBuf]) -> Result<Vec<String>, String> {
+    let mut blocks = Vec::with_capacity(attachments.len());
+    let mut context_bytes = 0;
     for path in attachments {
         let mut block = format!("Attached file: {}", path.display());
         if image_mime(path).is_none() {
@@ -248,17 +285,9 @@ pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<
         }
         blocks.push(block);
     }
-    let text = if text.trim().is_empty() && !attachments.is_empty() {
-        "The user attached these files. Use the conversation to determine what to do with them; ask if the intent is unclear."
-    } else {
-        text
-    };
-    if blocks.is_empty() {
-        Ok(text.to_owned())
-    } else {
-        Ok(format!("{}\n\n---\n\n{text}", blocks.join("\n\n")))
-    }
+    Ok(blocks)
 }
+
 fn read_text(path: &Path, max: usize) -> Result<String, String> {
     let mut data = Vec::new();
     std::fs::File::open(path)
@@ -289,12 +318,12 @@ pub fn highlight_ranges(
     text: &str,
     known: &std::collections::HashSet<String>,
 ) -> Vec<Range<usize>> {
-    if !text.contains(['@', '/']) {
+    if !text.contains(['@', '/', '$']) {
         return Vec::new();
     }
     static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = TOKENS.get_or_init(|| {
-        regex::Regex::new(r#"(?m)(?:^|\s)(/[a-z0-9][a-z0-9:-]*|@"(?:\\.|[^"\r\n])*"|@[^\s]+)"#)
+        regex::Regex::new(r#"(?m)(?:^|\s)([/$][^\s]+|@"(?:\\.|[^"\r\n])*"|@[^\s]+)"#)
             .expect("composer token pattern")
     });
     pattern
@@ -370,8 +399,43 @@ mod tests {
             "src"
         );
         assert!(token_at("/tmp/file", 9).is_none());
+        let qualified = "/apps/web:review";
+        assert_eq!(
+            token_at(qualified, qualified.len()).unwrap().query,
+            "apps/web:review"
+        );
         assert_eq!(token_at("@src/ma", 7).unwrap().trigger, Trigger::Mention);
     }
+    #[test]
+    fn skill_tokens_keep_namespaces_and_ignore_quotes_prices_and_shell_syntax() {
+        let text = "Try 漢字 $tools:pr_review-2 next";
+        let start = text.find('$').unwrap();
+        let token = token_at(text, start + 6).unwrap();
+        assert_eq!(token.trigger, Trigger::Skill);
+        assert_eq!(token.query, "tools");
+        assert_eq!(&text[token.range], "$tools:pr_review-2");
+        assert_eq!(token_at("$", 1).unwrap().trigger, Trigger::Skill);
+        for text in [
+            "$10",
+            "$12.50",
+            "a$b",
+            "$$",
+            "$HOME/bin",
+            "$(pwd)",
+            "> $name",
+            "xy $foo!",
+        ] {
+            assert!(token_at(text, text.len()).is_none(), "{text}");
+        }
+        assert!(token_at("$HOME/bin", 4).is_none());
+        let text = "$sk $skill /say_hello /say_hello/path\n> $sk\n$sk/other $sk";
+        let ranges = highlight_ranges(text, &["$sk".into(), "/say_hello".into()].into());
+        assert_eq!(
+            ranges.into_iter().map(|r| &text[r]).collect::<Vec<_>>(),
+            ["$sk", "/say_hello", "$sk"]
+        );
+    }
+
     #[test]
     fn replacement_and_commands_have_exact_boundaries() {
         assert_eq!(consume_command(" /PLAN fix this", "plan"), Some("fix this"));

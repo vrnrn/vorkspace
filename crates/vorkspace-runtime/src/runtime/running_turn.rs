@@ -256,13 +256,15 @@ impl RunningTurn {
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.
         let prompt = self.input.prompt.clone();
-        let raw_native_command = kind == Kind::Omp
-            && provider::native_prompt(kind, &prompt)
-                .trim_start()
-                .starts_with('/');
+        let review = kind == Kind::Codex && settings.codex_review;
+        let raw_native_command = review || provider::is_native_command(kind, &prompt);
         let prompt = if raw_native_command {
             // The next ordinary message can still carry the pending recap.
             settings.handoff = None;
+            if kind == Kind::Claude {
+                settings.claude_command_context =
+                    settings.bot.as_ref().map(BotContext::command_context);
+            }
             prompt
         } else {
             // A provider can learn its outgoing thread ID between the GUI
@@ -291,7 +293,11 @@ impl RunningTurn {
             )?
         };
         let cwd = &summary.cwd;
-        let mut prompt = provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?;
+        let mut prompt = if review {
+            prompt
+        } else {
+            provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?
+        };
         // The bridge environment is transport-only and never serialized.
         let visual_bridge = if !raw_native_command {
             Some(Server::start(summary.id)?)
@@ -644,6 +650,97 @@ pub(super) fn run_turn_using(
         result
     })();
     turn.finish(result);
+}
+
+#[test]
+fn a_codex_review_does_not_mix_the_handoff_or_file_context_into_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("parser.rs"), "not a review instruction").unwrap();
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let summary = store.create("codex", dir.path().to_str().unwrap()).unwrap();
+    let mut turn = RunningTurn::new(
+        TurnInput {
+            compact: false,
+            summary,
+            settings: Settings {
+                codex_review: true,
+                handoff: Some(Handoff {
+                    from: "claude".into(),
+                    brief: "Previous discussion".into(),
+                }),
+                ..Default::default()
+            },
+            prompt: "/review Check @parser.rs".into(),
+            message_id: bot::new_id(),
+        },
+        Arc::new(Mutex::new(store)),
+        Arc::new(AtomicBool::new(false)),
+        async_channel::unbounded().0,
+    );
+    let (request, visual) = turn.prepare_request(Kind::Codex, "unused".into()).unwrap();
+    assert!(request.settings.codex_review);
+    assert!(request.settings.handoff.is_none() && visual.is_none());
+    assert_eq!(request.prompt, "/review Check @parser.rs");
+}
+
+#[test]
+fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let summary = store
+        .create("claude", dir.path().to_str().unwrap())
+        .unwrap();
+    let bot = BotContext {
+        id: "fixture".into(),
+        name: "Example".into(),
+        projects: vec!["/project".into()],
+        initial_soul: Some("User supplied soul".into()),
+        root: dir.path().into(),
+        executable: dir.path().join("Example App"),
+    };
+    let handoff = Handoff {
+        from: "codex".into(),
+        brief: "User supplied recap".into(),
+    };
+    let settings = Settings {
+        bot: Some(bot),
+        handoff: Some(handoff.clone()),
+        ..Default::default()
+    };
+    store.save_agent_preferences(summary.id, &settings).unwrap();
+    let store = Arc::new(Mutex::new(store));
+    let make = |text: &str| {
+        RunningTurn::new(
+            TurnInput {
+                compact: false,
+                summary: summary.clone(),
+                settings: settings.clone(),
+                prompt: text.into(),
+                message_id: bot::new_id(),
+            },
+            store.clone(),
+            Arc::new(AtomicBool::new(false)),
+            async_channel::unbounded().0,
+        )
+    };
+    let mut command = make("  /plugin:review @arg  --test");
+    let (request, visual) = command
+        .prepare_request(Kind::Claude, "unused".into())
+        .unwrap();
+    assert_eq!(request.prompt, "/plugin:review @arg  --test");
+    let instructions = request.settings.claude_command_context.as_deref().unwrap();
+    assert!(instructions.contains("/project") && instructions.contains("tasks.start"));
+    assert!(!instructions.contains("User supplied"));
+    assert!(
+        command.bot_context.is_none() && request.settings.handoff.is_none() && visual.is_none()
+    );
+    let (ordinary, _) = make("Follow up")
+        .prepare_request(Kind::Claude, "unused".into())
+        .unwrap();
+    assert!(ordinary.settings.claude_command_context.is_none());
+    assert!(ordinary.prompt.contains("User supplied soul"));
+    assert!(ordinary.prompt.contains("User supplied recap"));
+    assert_eq!(ordinary.settings.handoff, Some(handoff));
 }
 
 #[test]

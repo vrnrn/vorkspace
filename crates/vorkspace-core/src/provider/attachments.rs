@@ -26,18 +26,35 @@ impl Content<'_> {
         blocks
     }
     pub(super) fn claude_content(&self, prompt: &str) -> Result<Value, String> {
-        if !self
-            .files
-            .iter()
-            .any(|p| crate::composer::image_mime(p).is_some())
+        let command = !self.files.is_empty() && is_native_command(Kind::Claude, prompt);
+        if !command
+            && !self
+                .files
+                .iter()
+                .any(|p| crate::composer::image_mime(p).is_some())
         {
             return Ok(json!(prompt));
         }
-        let mut blocks = vec![json!({"type":"text","text":prompt})];
+        // Claude dispatches slash commands from the final text block. Earlier
+        // user blocks carry attachments without changing the command arguments.
+        let mut blocks = Vec::new();
+        if command {
+            let context = crate::composer::attachment_context(self.files)?.join(
+                "
+
+",
+            );
+            blocks.push(json!({"type":"text","text":context}));
+        } else {
+            blocks.push(json!({"type":"text","text":prompt}));
+        }
         for path in self.files {
             if let Some(mime) = crate::composer::image_mime(path) {
                 blocks.push(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":crate::composer::image_data(path)?}}));
             }
+        }
+        if command {
+            blocks.push(json!({"type":"text","text":prompt}));
         }
         Ok(Value::Array(blocks))
     }
@@ -59,6 +76,32 @@ impl Content<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn claude_receives_files_before_the_unchanged_slash_command() {
+        let temp = tempfile::tempdir().unwrap();
+        let text = temp.path().join("notes.txt");
+        let image = temp.path().join("page.png");
+        std::fs::write(&text, "user notes").unwrap();
+        std::fs::write(&image, [137, 80, 78, 71]).unwrap();
+        let files = [text, image];
+        let command = "/plugin:review @main.rs  --extra";
+        for n in 1..=2 {
+            let content = Content {
+                prompt: command,
+                files: &files[..n],
+                effort: Some("ultrathink"),
+            };
+            let wire = content.claude_input("input").unwrap();
+            let blocks = wire["message"]["content"].as_array().unwrap();
+            assert!(blocks[0]["text"].as_str().unwrap().contains("user notes"));
+            if n == 2 {
+                assert_eq!(blocks[1]["source"]["data"], "iVBORw==");
+            }
+            assert_eq!(blocks.len(), n + 1);
+            assert_eq!(blocks[n], json!({"type":"text","text":command}));
+        }
+    }
+
     #[test]
     fn images_use_native_transport_blocks_and_text_stays_text() {
         let temp = tempfile::tempdir().unwrap();

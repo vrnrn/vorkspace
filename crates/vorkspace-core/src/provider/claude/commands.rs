@@ -71,6 +71,8 @@ fn inventory(
                     | "terminal-setup"
                     | "workflow-launch-exec"
                     | "color"
+                    | "doctor"
+                    | "reload-plugins"
                     | "focus"
                     | "agents"
             )

@@ -32,7 +32,9 @@ fn initialized() -> Value {
         {"name":"compact","builtin":true},
         {"name":"__internal","builtin":true},
         {"name":"theme","builtin":true},
-            {"name":"color","builtin":true},
+        {"name":"color","builtin":true},
+        {"name":"doctor","builtin":true},
+        {"name":"reload-plugins","builtin":true},
         {"name":"hidden","userInvocable":false},
         {"name":"bad/row"},
         "project-check"
@@ -159,6 +161,9 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
 "#,
     );
     req.settings.claude_command_context = Some("private".into());
+    let mut bot = crate::bot::Bot::default().launch_context("/bot".into(), "/unused".into());
+    bot.projects = vec!["/assigned project".into(), "relative".into()];
+    req.settings.bot = Some(bot);
     let cancelled = Arc::new(AtomicBool::new(true));
     assert_eq!(
         discover_commands(req.clone(), cancelled).unwrap_err(),
@@ -172,6 +177,7 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
     for expected in [
         "--no-session-persistence",
         "--strict-mcp-config",
+        "--add-dir\n/assigned project\n",
         r#""disableAllHooks":true"#,
         "stream-json",
     ] {
@@ -183,6 +189,7 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
         "--append-system-prompt",
         "private",
         "original-session",
+        "relative",
     ] {
         assert!(!args.contains(excluded), "{args}");
     }

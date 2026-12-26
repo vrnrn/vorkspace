@@ -134,6 +134,9 @@ pub struct Settings {
     /// Skills explicitly selected for this prompt, with paths from Codex.
     #[serde(skip)]
     pub codex_skills: Vec<(String, String)>,
+    /// Only an explicit project-composer command opens Codex's review mode.
+    #[serde(skip)]
+    pub codex_review: bool,
     pub revision: u64,
     pub model: Option<String>,
     pub effort: Option<String>,

@@ -149,6 +149,31 @@ impl Protocol {
             );
             return Ok(events.into());
         }
+        if self.request.settings.codex_review {
+            let settings = &self.request.settings;
+            if settings.bot.is_some()
+                || settings.plan
+                || settings.internal_message
+                || !settings.attachments.is_empty()
+                || !settings.codex_skills.is_empty()
+            {
+                return Err(
+                    "Start a review in a project chat without Plan, attachments or skills.".into(),
+                );
+            }
+            let instructions = crate::composer::consume_command(&self.request.prompt, "review")
+                .ok_or("Missing Codex review command")?;
+            let target = if instructions.is_empty() {
+                json!({"type":"uncommittedChanges"})
+            } else {
+                json!({"type":"custom","instructions":instructions})
+            };
+            self.opening_prompt = Some(json!({
+                "id":CODEX_TURN_RPC,"method":"review/start",
+                "params":{"threadId":id,"delivery":"inline","target":target}
+            }));
+            return Ok(events.into());
+        }
         let (policy, _, sandbox, reviewer) = self.codex_access();
         let mut input = self.request.content().codex_input();
         input.extend(
@@ -218,6 +243,15 @@ impl Protocol {
             "thread/tokenUsage/updated" => {
                 self.codex_usage(p, &mut events);
             }
+            "item/completed" if p["item"]["type"] == "enteredReviewMode" => {
+                events.push(Event::Status("Reviewing changes…".into()));
+            }
+            "item/completed" if p["item"]["type"] == "exitedReviewMode" => {
+                // Codex can also repeat this report as a separate agentMessage.
+                // Earlier versions only send the completed review item.
+                let review = p["item"]["review"].as_str().unwrap_or("");
+                self.text("codex-review", review, true, &mut events);
+            }
             "item/agentMessage/delta" => {
                 self.text(
                     p["itemId"].as_str().unwrap_or("assistant"),
@@ -227,12 +261,19 @@ impl Protocol {
                 );
             }
             "item/completed" if p["item"]["type"] == "agentMessage" => {
-                self.text(
-                    p["item"]["id"].as_str().unwrap_or("assistant"),
-                    p["item"]["text"].as_str().unwrap_or(""),
-                    true,
-                    &mut events,
-                );
+                let text = p["item"]["text"].as_str().unwrap_or("");
+                if !self
+                    .emitted
+                    .get("codex-review")
+                    .is_some_and(|review| review == text)
+                {
+                    self.text(
+                        p["item"]["id"].as_str().unwrap_or("assistant"),
+                        text,
+                        true,
+                        &mut events,
+                    );
+                }
             }
             "item/started" if p["item"]["type"] == "agentMessage" => {}
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {

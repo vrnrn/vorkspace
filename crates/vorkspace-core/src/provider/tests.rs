@@ -230,6 +230,71 @@ fn codex_handshake_stream_snapshot_and_resume() {
     );
 }
 #[test]
+fn codex_review_stays_inline_and_emits_a_single_report_without_live_input() {
+    for (prompt, target) in [
+        ("/review  ", json!({"type":"uncommittedChanges"})),
+        (
+            " /review  Check @src/a.rs\nfor races",
+            json!({"type":"custom","instructions":"Check @src/a.rs\nfor races"}),
+        ),
+    ] {
+        let mut p = protocol(Kind::Codex);
+        p.request.prompt = prompt.into();
+        p.request.settings.codex_review = true;
+        let mut out = Vec::new();
+        p.frame(json!({"id":2,"result":{"thread":{"id":"t"}}}), &mut out)
+            .unwrap();
+        let frame: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(frame["method"], "review/start");
+        assert_eq!(
+            frame["params"],
+            json!({"threadId":"t","target":target,"delivery":"inline"})
+        );
+        p.frame(json!({"id":3,"result":{"turn":{"id":"r"}}}), &mut out)
+            .unwrap();
+        assert!(p.ready() && !p.live_input_ready());
+        let item = |kind: &str, key: &str| {
+            json!({"method":"item/completed","params":{"threadId":"t",
+            "item":{"id":kind,"type":kind,key:"Looks good"}}})
+        };
+        assert_eq!(
+            p.frame(item("exitedReviewMode", "review"), &mut out)
+                .unwrap(),
+            vec![Event::BeginAssistant, Event::Text("Looks good".into())]
+        );
+        assert!(p
+            .frame(item("agentMessage", "text"), &mut out)
+            .unwrap()
+            .is_empty());
+        p.frame(
+            json!({"method":"turn/completed","params":{"turn":{"id":"r","status":"completed"}}}),
+            &mut out,
+        )
+        .unwrap();
+        assert!(p.done);
+    }
+}
+
+#[test]
+fn review_is_opt_in_and_cannot_drop_attachments() {
+    let mut p = protocol(Kind::Codex);
+    p.request.prompt = "/review".into();
+    let mut out = Vec::new();
+    let open = json!({"id":2,"result":{"thread":{"id":"t"}}});
+    p.frame(open.clone(), &mut out).unwrap();
+    let frame: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(frame["method"], "turn/start");
+    assert_eq!(frame["params"]["input"][0]["text"], "/review");
+    let mut p = protocol(Kind::Codex);
+    p.request.prompt = "/review".into();
+    p.request.settings.codex_review = true;
+    p.request.settings.attachments.push("/file".into());
+    out.clear();
+    assert!(p.frame(open, &mut out).unwrap_err().contains("attachments"));
+    assert!(out.is_empty());
+}
+
+#[test]
 fn claude_stream_and_completed_snapshot_do_not_duplicate() {
     let mut p = protocol(Kind::Claude);
     let mut out = Vec::new();
