@@ -1,5 +1,7 @@
 use super::*;
 
+mod skills;
+
 impl Protocol {
     pub(super) fn codex_intercept(
         &mut self,
@@ -13,6 +15,9 @@ impl Protocol {
                 json!({"id":v["id"],"result":{"currentTimeAt":crate::time::now_ms()/1000}}),
             )?;
             return Ok(Some(Vec::new().into()));
+        }
+        if self.command_probe {
+            return self.codex_skill_frame(v, stdin).map(Some);
         }
         // Ignore duplicate replies. Provider-initiated requests can reuse IDs
         // from our requests and carry a method.
@@ -145,7 +150,15 @@ impl Protocol {
             return Ok(events.into());
         }
         let (policy, _, sandbox, reviewer) = self.codex_access();
-        let mut params = json!({"threadId":id,"input":self.request.content().codex_input(),
+        let mut input = self.request.content().codex_input();
+        input.extend(
+            self.request
+                .settings
+                .codex_skills
+                .iter()
+                .map(|(name, path)| json!({"type":"skill","name":name,"path":path})),
+        );
+        let mut params = json!({"threadId":id,"input":input,
                             "approvalPolicy":policy,"sandboxPolicy":sandbox,"approvalsReviewer":reviewer});
         if let Some(effort) = &self.request.settings.effort {
             params["effort"] = effort.clone().into();

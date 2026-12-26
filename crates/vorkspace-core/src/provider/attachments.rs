@@ -15,7 +15,7 @@ impl Request {
     }
 }
 impl Content<'_> {
-    pub(super) fn codex_input(&self) -> Value {
+    pub(super) fn codex_input(&self) -> Vec<Value> {
         let mut blocks = vec![json!({"type":"text","text":self.prompt})];
         blocks.extend(
             self.files
@@ -23,7 +23,7 @@ impl Content<'_> {
                 .filter(|p| crate::composer::image_mime(p).is_some())
                 .map(|p| json!({"type":"localImage","path":p})),
         );
-        Value::Array(blocks)
+        blocks
     }
     pub(super) fn claude_content(&self, prompt: &str) -> Result<Value, String> {
         if !self

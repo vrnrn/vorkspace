@@ -128,6 +128,9 @@ pub struct Settings {
     pub peer_hop: u8,
     #[serde(skip)]
     pub attachments: Vec<std::path::PathBuf>,
+    /// Skills explicitly selected for this prompt, with paths from Codex.
+    #[serde(skip)]
+    pub codex_skills: Vec<(String, String)>,
     pub revision: u64,
     pub model: Option<String>,
     pub effort: Option<String>,

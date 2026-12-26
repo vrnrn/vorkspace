@@ -8,6 +8,8 @@ pub struct NativeCommand {
     pub invocation: String,
     pub source: Kind,
     pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_path: Option<String>,
     pub aliases: Vec<String>,
     pub input_hint: Option<String>,
     pub subcommands: Vec<NativeSubcommand>,
@@ -81,6 +83,7 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
                 invocation: native_invocation(kind, name),
                 source: kind,
                 origin: row["source"].as_str().map(str::to_owned),
+                skill_path: None,
                 aliases: row["aliases"]
                     .as_array()
                     .into_iter()
@@ -139,18 +142,18 @@ pub fn compact(
     runner::drive(request, cancel, None, Operation::Compact, emit).map(|_| ())
 }
 
-/// omp command discovery is an isolated no-session RPC. It never
-/// submits an empty prompt or resumes the main session.
+/// Query provider completions without opening a session or sending a prompt.
 pub fn discover_commands(
     mut request: Request,
     cancel: Arc<AtomicBool>,
 ) -> Result<Vec<NativeCommand>, String> {
-    if request.kind != Kind::Omp {
+    if !matches!(request.kind, Kind::Omp | Kind::Codex) {
         return Ok(Vec::new());
     }
     request.provider_id = None;
     request.prompt.clear();
     request.settings.attachments.clear();
+    request.settings.codex_skills.clear();
     let mut commands = Vec::new();
     run_operation(request, cancel, None, Operation::Commands, |events| {
         for event in events {

@@ -61,6 +61,7 @@ fn enter_submits_literal_slash_commands_unless_a_suggestion_matches_or_was_selec
         invocation: invocation.into(),
         source: vorkspace_core::provider::Kind::Codex,
         origin: None,
+        skill_path: None,
         aliases: Vec::new(),
         input_hint: None,
         subcommands: Vec::new(),

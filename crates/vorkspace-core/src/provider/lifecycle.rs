@@ -59,6 +59,16 @@ impl Protocol {
         started: Instant,
         stdin: &mut impl Write,
     ) -> Result<Vec<Event>, String> {
+        if self.command_probe {
+            let seconds = if self.request.kind == Kind::Omp {
+                45
+            } else {
+                10
+            };
+            if started.elapsed() >= Duration::from_secs(seconds) {
+                return Err("Command discovery timed out".into());
+            }
+        }
         let mut events = self.expire_questions(stdin)?;
         if self.request.kind == Kind::Omp {
             events.extend(self.omp_tick(stdin)?);

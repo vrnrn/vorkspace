@@ -654,9 +654,6 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                 }
                 last_emit = Instant::now();
             }
-            if protocol.command_probe && started.elapsed() > Duration::from_secs(45) {
-                return Err("Command discovery timed out".into());
-            }
             if protocol.probe
                 && protocol.request.kind == Kind::Omp
                 && started.elapsed() > Duration::from_secs(45)
