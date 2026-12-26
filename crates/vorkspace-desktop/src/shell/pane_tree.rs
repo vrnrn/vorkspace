@@ -107,12 +107,12 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .rounded(px(radius::CONTROL))
-                    .text_color(content(if focused { 1. } else { 0.35 }))
-                    .hover(move |s| {
-                        s.bg(vorkspace_ui::fluid::hover(0.05))
-                            .text_color(content(if focused { 1. } else { 0.7 }))
-                    })
-                    .child(icon("grip-vertical", 14.)),
+                    .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.05)))
+                    .child(icon("grip-vertical", 14.).text_color(content(if focused {
+                        1.
+                    } else {
+                        0.5
+                    }))),
             )
             .map(|d| {
                 if shared.is_empty() {

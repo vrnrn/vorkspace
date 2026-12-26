@@ -442,7 +442,6 @@ impl FilePane {
 
     /// SurfaceTabs: `h-9` strip of `w-56` tabs with a close button each.
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let in_use = self.in_use;
         div()
             .h(px(PANE_HEADER_HEIGHT))
             .debug_selector(|| "file-tab-strip".into())
@@ -467,12 +466,14 @@ impl FilePane {
                     .justify_center()
                     .rounded(px(radius::CONTROL))
                     .cursor(CursorStyle::OpenHand)
-                    .text_color(content(if in_use { 1. } else { 0.35 }))
-                    .hover(move |s| {
-                        s.bg(vorkspace_ui::fluid::hover(0.05))
-                            .text_color(content(if in_use { 1. } else { 0.7 }))
-                    })
-                    .child(icon("grip-vertical", 14.))
+                    .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.05)))
+                    .child(
+                        icon("grip-vertical", 14.).text_color(content(if self.in_use {
+                            1.
+                        } else {
+                            0.5
+                        })),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_, event: &MouseDownEvent, _, cx| {
