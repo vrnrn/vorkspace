@@ -3,6 +3,50 @@ use std::path::PathBuf;
 use vorkui::TestAppContext;
 
 #[test]
+fn changing_a_waiting_review_to_a_follow_up_restores_the_send_button() {
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
+    let rx = window
+        .update(cx, |view, w, cx| {
+            w.set_ui_scale(0.8, cx);
+            let (controls, rx) = std::sync::mpsc::channel();
+            view.begin_turn(cx);
+            view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
+            view.input.update(cx, |field, cx| {
+                field.set_text("/review the parser".into(), cx)
+            });
+            rx
+        })
+        .unwrap();
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(880.), px(640.)));
+    visual.run_until_parked();
+    window.update(visual, |view, _, cx| view.send(cx)).unwrap();
+    visual.run_until_parked();
+    assert!(rx.try_recv().is_err());
+    assert!(visual.debug_bounds("send-notice").is_some());
+    window
+        .update(visual, |view, _, cx| {
+            view.input.update(cx, |field, cx| {
+                field.set_text("Just check the parser".into(), cx)
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("send-notice").is_none());
+    let button = visual.debug_bounds("composer-send").unwrap();
+    let center = visual.update(|w, _| w.logical_to_platform_bounds(button).center());
+    visual.simulate_click(center, Default::default());
+    visual.run_until_parked();
+    let Decision::Send(message) = rx.try_recv().unwrap().decision else {
+        panic!("Expected the edited follow-up")
+    };
+    assert_eq!(message.text, "Just check the parser");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
     let cx = &mut TestAppContext::new();
     let window = loaded_conversation(cx);

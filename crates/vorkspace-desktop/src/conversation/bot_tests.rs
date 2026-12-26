@@ -67,7 +67,6 @@ fn operator_is_limited_to_the_current_bot_turn_and_its_access() {
     let window = chat(cx);
     window
         .update(cx, |view, _, _| {
-            assert!(view.completion.is_none());
             assert!(!view.operator_allows("models.list"));
             view.settings.access = AccessMode::ReadOnly;
             view.set_running_for_test(true);
@@ -247,6 +246,51 @@ fn direct_peer_cannot_expand_the_senders_access_or_wait_for_an_idle_slot() {
                 panic!("Expected a live Bot message")
             };
             assert_eq!(message.peer_hop, 1);
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_selected_codex_skill_waits_in_the_bot_draft_until_the_next_turn() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    let rx = window
+        .update(cx, |view, w, cx| {
+            crate::composer::composer_completion::bind(cx);
+            crate::popover::bind(cx);
+            view.sample_commands(Kind::Codex, cx);
+            let (controls, rx) = std::sync::mpsc::channel();
+            view.begin_turn(cx);
+            view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
+            w.focus(&view.input.focus_handle(cx), cx);
+            view.input
+                .update(cx, |input, cx| input.set_text("Use $code".into(), cx));
+            rx
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window.into(), "tab");
+    cx.run_until_parked();
+    assert!(rx.try_recv().is_err());
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.run_until_parked();
+    assert!(rx.try_recv().is_err());
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(
+                view.live_input_available(Kind::Codex, cx),
+                Err("Send this skill when Codex finishes replying.")
+            );
+            assert!(view.composer_draft.tried_send);
+            assert!(!view.composer_draft.submitting());
+            view.turn = Default::default();
+            let draft = &view.input.read(cx).content;
+            assert_eq!(draft, "Use $code-review ");
+            assert_eq!(
+                view.completion.read(cx).codex_skills(draft),
+                [("code-review".into(), "skill://project/code-review".into())]
+            );
         })
         .unwrap();
 }

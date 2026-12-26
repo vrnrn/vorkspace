@@ -117,10 +117,8 @@ impl TurnProjection {
                 .is_some_and(|context| this.context != Some(context))
             || update.metrics.is_some()
             || update.handoff_retired;
-        if let Some(commands) = update.commands.take().filter(|_| source_selected)
-            && let Some(completion) = &this.completion
-        {
-            completion.update(cx, |completion, cx| {
+        if let Some(commands) = update.commands.take().filter(|_| source_selected) {
+            this.completion.update(cx, |completion, cx| {
                 completion.set_native_commands(commands, cx)
             });
         }

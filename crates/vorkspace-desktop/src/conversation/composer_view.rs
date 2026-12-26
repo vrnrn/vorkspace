@@ -91,12 +91,11 @@ impl Conversation {
         let failure = self.composer_draft.refusal.as_deref();
         let failed = failure.is_some();
         let message = failure
-            .or(blocked.filter(|_| self.composer_draft.tried_send))
+            .or(blocked.filter(|_| {
+                self.composer_draft.tried_send || self.completion.read(cx).has_selected_skills()
+            }))
             .map(|text| vorkspace_core::response::limit(text, 240));
-        let field = match &self.completion {
-            Some(completion) => completion.clone().into_any_element(),
-            None => self.input.clone().into_any_element(),
-        };
+        let field = self.completion.clone();
         div()
             .id("composer-box")
             .debug_selector(|| "composer-box".into())
@@ -120,9 +119,7 @@ impl Conversation {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.input.focus_handle(cx), cx)),
             )
-            .when_some(self.completion.as_ref(), |d, completion| {
-                d.child(completion.read(cx).composer_probe())
-            })
+            .child(self.completion.read(cx).composer_probe())
             .child(
                 canvas(
                     |_, _, _| {},

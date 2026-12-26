@@ -159,14 +159,13 @@ pub(crate) struct Conversation {
     store: Database,
     pub(crate) transcript: Entity<TranscriptView>,
     pub(crate) input: Entity<input::Input>,
-    completion: Option<Entity<crate::composer::composer_completion::Completion>>,
+    completion: Entity<crate::composer::composer_completion::Completion>,
     _completion_event: Subscription,
     _command_removal: Subscription,
     _draft_observation: Subscription,
     composer_draft: composer_draft::State,
     _draft_quit: Subscription,
     _input_focus: Option<[Subscription; 2]>,
-    draft_has_value: bool,
     attachments: Vec<std::path::PathBuf>,
     pending_attachments: Vec<std::path::PathBuf>,
     attaching: bool,
@@ -210,6 +209,7 @@ pub(crate) struct Conversation {
     context: Option<vorkspace_core::context::Usage>,
     context_hovered: bool,
     menu: Option<OpenMenu>,
+    requested_menu: Option<ComposerMenu>,
     add_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
@@ -317,17 +317,21 @@ impl Conversation {
         });
         let completion_event = cx.subscribe(
             &completion,
-            |this, _, _: &crate::composer::composer_completion::PlanPicked, cx| {
-                this.enable_plan(cx);
+            |this, _, picked: &crate::composer::composer_completion::Picked, cx| {
+                this.command_picked(*picked, cx);
             },
         );
         let command_removal = cx.subscribe(&input, |this, _, _: &input::CommandRemoved, cx| {
             this.clear_plan(cx)
         });
-        let draft_observation = cx.observe(&input, |this, input, cx| {
-            let has_value = input.read(cx).has_message_text();
-            if this.draft_has_value != has_value {
-                this.draft_has_value = has_value;
+        let mut last_send_state = (false, false);
+        let draft_observation = cx.observe(&input, move |this, input, cx| {
+            let send_state = (
+                input.read(cx).has_message_text(),
+                this.completion.read(cx).has_selected_skills(),
+            );
+            if last_send_state != send_state {
+                last_send_state = send_state;
                 cx.notify();
             }
             this.persist_composer(cx);
@@ -387,14 +391,13 @@ impl Conversation {
             bot_ui: bot::ChatState::default(),
             transcript,
             input,
-            completion: Some(completion),
+            completion,
             _completion_event: completion_event,
             _command_removal: command_removal,
             _draft_observation: draft_observation,
             composer_draft: draft_state,
             _draft_quit: draft_quit,
             _input_focus: None,
-            draft_has_value: false,
             attachments: Vec::new(),
             pending_attachments: Vec::new(),
             attaching: false,
@@ -438,6 +441,7 @@ impl Conversation {
             context: None,
             context_hovered: false,
             menu: None,
+            requested_menu: None,
             add_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
@@ -533,6 +537,9 @@ impl Render for Conversation {
                     this.response_request(request, window, cx)
                 },
             ));
+        }
+        if let Some(kind) = self.requested_menu.take() {
+            self.toggle_menu(kind, window, cx);
         }
         if self.settings.bot.is_some() {
             return self.render_bot(window, cx);

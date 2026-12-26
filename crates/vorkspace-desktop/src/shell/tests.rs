@@ -2323,6 +2323,59 @@ pub(super) fn fixture_window(
     (window, ids.0, ids.1)
 }
 #[test]
+fn skill_rows_accept_pointer_clicks_in_a_scaled_window_and_keep_the_draft_focused() {
+    use vorkspace_core::provider::Kind;
+    let cx = &mut TestAppContext::new();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, codex, claude) = window_with_scale(cx, 80);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.update(|w, _| w.activate_window());
+    visual.simulate_resize(vorkui::size(px(850.), px(610.)));
+    for (id, provider, draft, expected) in [
+        (codex, Kind::Codex, "Use $code", "Use $code-review "),
+        (claude, Kind::Claude, "/code", "/code-review "),
+    ] {
+        window
+            .update(visual, |shell, w, cx| shell.open(id, w, cx))
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                shell.sessions[&id].clone().update(cx, |view, cx| {
+                    view.sample_commands(provider, cx);
+                    view.input
+                        .update(cx, |input, cx| input.set_text(draft.into(), cx));
+                    w.focus(&view.input.focus_handle(cx), cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.draw(cx);
+            assert!((w.ui_scale() - 0.8).abs() < f32::EPSILON);
+        });
+        visual.run_until_parked();
+        let row = visual
+            .debug_bounds("completion-row-0")
+            .expect("first suggestion");
+        let composer = visual.debug_bounds("composer-box").unwrap();
+        assert!(row.top() >= px(0.) && row.bottom() <= composer.top());
+        let center = visual.update(|w, _| w.logical_to_platform_bounds(row).center());
+        visual.simulate_click(center, Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let input = &shell.sessions[&id].read(cx).input;
+                assert_eq!(input.read(cx).content, expected);
+                assert!(input.focus_handle(cx).is_focused(w));
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("completion-row-0").is_none());
+    }
+}
+
+#[test]
 fn compact_file_switches_surfaces_without_changing_the_draft_or_split() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, other, id) = window(cx);

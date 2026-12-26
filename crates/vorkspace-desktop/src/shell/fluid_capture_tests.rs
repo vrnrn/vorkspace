@@ -40,6 +40,9 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("file", Some(0), (1390., 890.)),
     ("search", Some(0), (1390., 890.)),
     ("typed", Some(0), (1390., 890.)),
+    ("commands", Some(0), (1390., 890.)),
+    ("codex-skills-narrow", Some(0), (850., 610.)),
+    ("claude-skills", Some(0), (1390., 890.)),
     ("project-menu", Some(0), (1390., 890.)),
     ("session-filter", Some(0), (1390., 890.)),
     ("compact-rail", Some(0), (1390., 890.)),
@@ -53,6 +56,7 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     // Bots persist in the shared store, so their scenes run last.
     ("bot", Some(0), (1390., 890.)),
     ("bot-peers", Some(0), (1390., 890.)),
+    ("bot-skills", Some(0), (1390., 890.)),
     ("bot-new", Some(0), (1390., 890.)),
     ("bot-look", Some(0), (1390., 890.)),
     ("bot-look-narrow", Some(0), (1390., 890.)),
@@ -213,6 +217,15 @@ fn fluid_capture() {
     vorkspace_ui::clock::use_test_clock(&cx);
     // A comma-separated subset of shot names, to iterate on one surface.
     let only = std::env::var("VORKSPACE_FLUID_CAPTURE_ONLY").ok();
+    let zoom = std::env::var("VORKSPACE_FLUID_CAPTURE_ZOOM").ok().map(|s| {
+        let percent = s.parse::<u32>().expect("UI zoom percentage");
+        use vorkspace_ui::preferences::Preferences;
+        assert!(
+            (Preferences::MIN_UI_SCALE_PERCENT..=Preferences::MAX_UI_SCALE_PERCENT)
+                .contains(&percent)
+        );
+        percent
+    });
     // Screens that keep asking for frames once settled: an idle app should
     // draw nothing until something changes.
     let mut busy: Vec<String> = Vec::new();
@@ -229,6 +242,9 @@ fn fluid_capture() {
         let base = file.trim_end_matches("-narrow");
         let name = &base;
         let mut state = Workspace::default();
+        if let Some(percent) = zoom {
+            state.preferences.ui_scale = percent;
+        }
         // A first launch: no project, no session, nothing open.
         let first_run = name.starts_with("first-run");
         if !first_run {
@@ -265,6 +281,16 @@ fn fluid_capture() {
             )
             .unwrap();
         cx.run_until_parked();
+        if let Some(percent) = zoom {
+            // Apply the preference before positioning popovers and simulating input.
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx);
+                assert!((w.ui_scale() - percent as f32 / 100.).abs() < f32::EPSILON);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
         if first_run {
             window
                 .update(&mut cx, |shell, _, _| {
@@ -390,6 +416,22 @@ fn fluid_capture() {
                 "project-notifications" => {
                     shell.open_settings(crate::settings::Section::General, window, cx)
                 }
+                "commands" | "codex-skills" | "claude-skills" => {
+                    use vorkspace_core::provider::Kind;
+                    let (kind, draft) = match *name {
+                        "claude-skills" => (Kind::Claude, "/review"),
+                        "codex-skills" => (Kind::Codex, "Check the latest change with $rev"),
+                        _ => (Kind::Codex, "/"),
+                    };
+                    shell.sessions[&sessions[0].id]
+                        .clone()
+                        .update(cx, |view, cx| {
+                            view.sample_commands(kind, cx);
+                            view.input
+                                .update(cx, |input, cx| input.set_text(draft.into(), cx));
+                            window.focus(&view.input.focus_handle(cx), cx);
+                        });
+                }
                 "typed" => {
                     let view = shell.sessions[&sessions[0].id].clone();
                     view.update(cx, |view, cx| {
@@ -439,7 +481,7 @@ fn fluid_capture() {
                             manager.create_named(vec![project.into()], w, cx);
                             match name.strip_prefix("bot-") {
                                 // The bot's own pane, not its settings.
-                                None | Some("peers") => {
+                                None | Some("peers" | "skills") => {
                                     manager.dismiss_settings(w, cx);
                                 }
                                 Some("look") => manager.open_look_for_capture(w, cx),
@@ -451,6 +493,20 @@ fn fluid_capture() {
                 })
                 .unwrap();
             cx.run_until_parked();
+            if *name == "bot-skills" {
+                window
+                    .update(&mut cx, |shell, window, cx| {
+                        let chat = shell.bot_manager().read(cx).chat().unwrap();
+                        chat.update(cx, |chat, cx| {
+                            chat.sample_commands(vorkspace_core::provider::Kind::Claude, cx);
+                            chat.input
+                                .update(cx, |input, cx| input.set_text("/".into(), cx));
+                            window.focus(&chat.input.focus_handle(cx), cx);
+                        });
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
             if *name == "bot-peers" {
                 window
                     .update(&mut cx, |shell, w, cx| {

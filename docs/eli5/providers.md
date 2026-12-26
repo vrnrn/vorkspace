@@ -2,6 +2,17 @@
 
 Install and sign in to Claude Code, Codex, or omp. One is enough. Open **Settings → Providers** to see which programs Vorkspace found. Choose a project and a model, type a message, and press **Send**.
 
+## Find a skill or command
+
+Start a message with `/` and type a few letters. Click a suggestion or use the arrow keys and **Tab**. **Esc** hides the list. You can keep writing before you send. This works in Bot chats too.
+
+- With **Claude Code**, choose a command like `/review` if it’s available, then add what you want reviewed.
+- With **Codex**, type `$` anywhere in your message to find a skill. You can also choose `/skills`. If Codex is already replying, send the skill when it finishes. Try `/model` to change models or `/permissions` to see what the agent can do.
+- In a **Codex project chat**, use `/mention` to find a file. Send `/review` to check uncommitted changes, or type something like `/review Check the new parser for mistakes`. The review gets its own turn. Send files and skills in a separate message.
+- With **omp**, the list includes the commands it shares with Vorkspace.
+
+Use `/plan` to ask for a plan or `/compact` to make room in a long chat. The choices depend on the agent and project. Install or change skills in the agent’s own program.
+
 ## While the agent works
 
 You can send another message during a turn when the agent is ready. Its own program decides when to act on it. If delivery is blocked, your draft stays in the message box for you to send later. Use **Stop** to end the active turn.

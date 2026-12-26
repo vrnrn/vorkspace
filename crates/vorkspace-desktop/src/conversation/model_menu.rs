@@ -288,9 +288,8 @@ impl Conversation {
             }
             self.summary.provider = provider.into();
             self.sign_in = None;
-            if let Some(completion) = &self.completion {
-                completion.update(cx, |completion, cx| completion.set_provider(provider, cx));
-            }
+            self.completion
+                .update(cx, |completion, cx| completion.set_provider(provider, cx));
             self.catalog = Default::default();
         }
         self.settings = next;
@@ -348,9 +347,8 @@ impl Conversation {
         }
         // Another menu gives way at once rather than overlapping this one.
         self.menu = None;
-        if let Some(completion) = &self.completion {
-            completion.update(cx, |completion, cx| completion.dismiss(cx));
-        }
+        self.completion
+            .update(cx, |completion, cx| completion.dismiss(cx));
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(kind, &mut events, window, cx);
         // The recent models open on the current one.

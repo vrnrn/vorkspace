@@ -212,6 +212,13 @@ impl Conversation {
         {
             return Err("Send with the new settings when this turn ends.");
         }
+        if self.project_review(&self.input.read(cx).content) {
+            return Err("Start the review when Codex finishes replying.");
+        }
+        // Codex acknowledges a skill sent to turn/steer but omits its instructions.
+        if kind == Kind::Codex && self.completion.read(cx).has_selected_skills() {
+            return Err("Send this skill when Codex finishes replying.");
+        }
         self.live_delivery_available(kind, cx)
     }
 
@@ -310,9 +317,9 @@ impl Conversation {
             if !self.offer_live_input(LiveInput {
                 id: id.clone(),
                 text: prompt,
-                attachments: Vec::new(),
                 internal: true,
                 peer_hop: hop,
+                ..Default::default()
             }) {
                 return Err("The recipient turn ended before sending".into());
             }
@@ -347,9 +354,8 @@ impl Conversation {
         if prompt.trim().is_empty() && self.attachments.is_empty() {
             return false;
         }
-        if let Some(completion) = &self.completion {
-            completion.update(cx, |completion, cx| completion.dismiss(cx));
-        }
+        self.completion
+            .update(cx, |completion, cx| completion.dismiss(cx));
         let Some(origin) = self.prepare_composer_submission(cx) else {
             return false;
         };
@@ -393,9 +399,7 @@ impl Conversation {
             return if self.offer_live_input(LiveInput {
                 id: message,
                 text: prompt,
-                attachments: Vec::new(),
-                internal: false,
-                peer_hop: 0,
+                ..Default::default()
             }) {
                 Ok(true)
             } else {
@@ -506,6 +510,8 @@ impl Conversation {
         let message_id = match source {
             PromptSource::Composer { origin, plan } => {
                 settings.plan |= plan;
+                settings.codex_review = !plan && self.project_review(&prompt);
+                settings.codex_skills = self.completion.read(cx).codex_skills(&prompt);
                 settings.attachments.clone_from(&self.attachments);
                 origin
             }

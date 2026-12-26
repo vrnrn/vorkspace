@@ -56,9 +56,8 @@ impl Conversation {
         let launch = bot.launch_context(root, std::env::current_exe().unwrap_or_default());
         self.input
             .update(cx, |input, cx| input.bot_composer(&launch.name, cx));
-        // A Bot renders the plain field. Drop the unused completion observer
-        // so an @ or / in Bot text cannot walk folders or launch a CLI probe.
-        self.completion = None;
+        self.completion
+            .update(cx, |completion, cx| completion.for_bot(&launch, cx));
         let look = BotLookConfig::from_bot(bot);
         let prefs = cx
             .try_global::<vorkspace_ui::preferences::Preferences>()
