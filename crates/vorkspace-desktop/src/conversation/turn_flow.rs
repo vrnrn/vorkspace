@@ -4,13 +4,15 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::Sender,
 };
-use vorkspace_core::{agent::LiveInput, process::TurnToken};
+use vorkspace_core::{agent::LiveInput, bot::peers, process::TurnToken};
 
 #[derive(Default)]
 pub(super) struct Turn {
     pub(super) state: TurnState,
     pub(super) access: Option<AccessMode>,
     pub(super) notification_cancelled: bool,
+    pub(super) peer: Option<peers::Origin>,
+    pub(super) reporting: bool,
     connection: Option<Connection>,
 }
 
@@ -78,7 +80,8 @@ impl Turn {
 enum PromptSource {
     Composer { origin: String, plan: bool },
     Direct,
-    Internal(u8),
+    Task(String),
+    Internal { hop: u8, id: String },
     Habit(String),
 }
 impl Conversation {
@@ -262,6 +265,23 @@ impl Conversation {
         self.turn.send(message.id.clone(), Decision::Send(message))
     }
 
+    /// A turn has one last message. Do not promise it to two senders or
+    /// let a new request take over a report that is already being written.
+    pub(crate) fn peer_request_id(&self, sender: &str) -> Result<String, String> {
+        if self.turn_in_flight() {
+            if let Some(origin) = &self.turn.peer
+                && origin.id == sender
+                && let Some(request) = &origin.request
+            {
+                return Ok(request.clone());
+            }
+            if self.turn.peer.is_some() || self.turn.reporting {
+                return Err("The recipient is already answering another request. Try again after it finishes.".into());
+            }
+        }
+        Ok(vorkspace_core::bot::new_id())
+    }
+
     pub(crate) fn send_peer_prompt(
         &mut self,
         prompt: String,
@@ -280,6 +300,7 @@ impl Conversation {
         if self.composer_draft.submitting() {
             return Err("The recipient is already sending a message".into());
         }
+        let origin = peers::origin(&prompt);
         let id = if self.turn_in_flight() {
             if self.settings.pending_provider_switch.is_some() {
                 return Err("The recipient is changing providers".into());
@@ -300,13 +321,18 @@ impl Conversation {
             if !self.loaded {
                 return Err("The recipient conversation is still loading".into());
             }
-            if !self.launch_turn(prompt, PromptSource::Internal(hop), cx) {
+            let id = origin
+                .as_ref()
+                .and_then(|o| o.request.clone())
+                .unwrap_or_else(vorkspace_core::session::new_id);
+            if !self.launch_turn(prompt, PromptSource::Internal { hop, id }, cx) {
                 return Err(self.status.clone());
             }
             None
         };
         self.bot_ui.peer_delivery = Some(super::bot::PeerDelivery {
             live_id: id,
+            origin,
             receipt,
         });
         cx.notify();
@@ -352,6 +378,7 @@ impl Conversation {
     pub(crate) fn send_task_prompt(
         &mut self,
         prompt: String,
+        message: String,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
         let kind = self.execution_provider()?;
@@ -364,7 +391,7 @@ impl Conversation {
         if self.turn_in_flight() {
             self.live_delivery_available(kind, cx)?;
             return if self.offer_live_input(LiveInput {
-                id: vorkspace_core::bot::new_id(),
+                id: message,
                 text: prompt,
                 attachments: Vec::new(),
                 internal: false,
@@ -379,7 +406,7 @@ impl Conversation {
             self.load(cx);
             return Ok(false);
         }
-        if self.launch_turn(prompt, PromptSource::Direct, cx) {
+        if self.launch_turn(prompt, PromptSource::Task(message), cx) {
             Ok(true)
         } else {
             Err(self.status.clone())
@@ -392,15 +419,18 @@ impl Conversation {
         &mut self,
         prompt: String,
         hop: u8,
+        id: String,
         receipt: async_channel::Sender<Result<(), String>>,
         cx: &mut Context<Self>,
     ) -> bool {
         let launched = !self.composer_draft.submitting()
             && self.settings.usage_limit.is_none()
-            && self.launch_turn(prompt, PromptSource::Internal(hop), cx);
+            && self.launch_turn(prompt, PromptSource::Internal { hop, id }, cx);
         if launched {
+            self.turn.reporting = true;
             self.bot_ui.peer_delivery = Some(super::bot::PeerDelivery {
                 live_id: None,
+                origin: None,
                 receipt,
             });
         }
@@ -485,12 +515,13 @@ impl Conversation {
                 settings.attachments.clear();
                 id
             }
-            PromptSource::Internal(hop) => {
+            PromptSource::Internal { hop, id } => {
                 settings.internal_message = true;
                 settings.attachments.clear();
                 settings.peer_hop = hop;
-                vorkspace_core::session::new_id()
+                id
             }
+            PromptSource::Task(message) => message,
             PromptSource::Direct => vorkspace_core::session::new_id(),
         };
         self.prepare_turn_settings(&mut settings, &model_label, cx);

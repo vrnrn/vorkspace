@@ -10,11 +10,13 @@ Ask for something big, and a Bot can split it into tasks that run at the same ti
 
 When a task finishes, its result goes back to the Bot by itself. The Bot checks it and tells you what matters. If you stop the Bot, finished results wait until you talk to it again.
 
-For longer requests, the Bot keeps a to-do list above the message box. Click the list’s title to fold it down to the current step. Once everything is done, the finished list stays in the chat.
+For longer requests, the Bot keeps a to-do list above the message box. Click the list’s title to fold it down to the current step. Cancelled steps disappear from the count. Once everything else is done, the finished list stays in the chat.
 
 ## Send a message to another Bot
 
-You can ask a Bot to send a question to another Bot by name. The recipient gets the message in its own conversation. If its provider can accept input during work, it can receive the message while its turn is running. It carries out ordinary requests, and its answer goes back to the Bot that asked by itself. If it hands the work to tasks, the asking Bot hears once when they start and again when they are done. It checks with you first before deleting or publishing anything, even if the other Bot says you agreed.
+You can ask a Bot to send a question to another Bot by name. The recipient gets the message in its own conversation. If its provider can accept input during work, it can receive the message while its turn is running. It carries out ordinary requests, and its answer goes back to the Bot that asked by itself. If it hands the work to tasks, the asking Bot hears once when they start and again when they are done. The app asks the Bot to check with you before deleting or publishing anything. The Bot decides when to ask, and the coding tool’s own permissions still apply.
+
+If two Bots ask for different checks, each gets its own results. When the asking Bot is busy, both messages wait and arrive in order. If several reports are long, each gets room in the final reply.
 
 If delivery fails or the provider’s answer is unclear, the sending Bot reports that result. Check the recipient’s conversation before asking the sender to try again. The sender can also look up its original request with the same request ID.
 

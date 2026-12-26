@@ -182,6 +182,16 @@ impl Conversation {
             return false;
         };
         self.begin_turn(cx);
+        if run.bot.is_some()
+            && let Some(prompt) = self
+                .bot_rows(cx)
+                .iter()
+                .rfind(|row| row.first && row.is_prompt())
+            && prompt.role == "bot-system"
+        {
+            self.turn.peer = vorkspace_core::bot::peers::origin(&prompt.text);
+            self.turn.reporting = vorkspace_core::bot::tasks::is_result(&prompt.text);
+        }
         self.summary.updated_at = run.started_at;
         self.transcript.update(cx, |view, _| {
             view.identity(

@@ -51,11 +51,20 @@ pub struct PeerAsk {
     /// The Bot that asked.
     pub from: String,
     pub hop: u8,
-    pub asked_at: u64,
+    /// Older builds tracked open requests by time. They have no task links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<u64>,
     pub state: AskState,
     /// What the Bot said about each finished task while others still ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<String>,
+    /// The latest task-result turn already included in reports. A repeated
+    /// load of that turn must not append it twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_report: Option<String>,
+    /// Starting work and reporting its outcome are two separate deliveries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledgement: Option<String>,
     /// Written, but not yet received by the Bot that asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
@@ -76,6 +85,15 @@ pub struct BotTask {
     pub session: i64,
     pub title: String,
     pub started_at: u64,
+    /// The latest instructions handed to this task. Used for crash recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// The specific peer request that started this work, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_request: Option<String>,
+    /// A task result continues the caller's forwarding depth.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub peer_hop: u8,
     /// Absent while the Bot waits for this task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<TaskResult>,
@@ -87,6 +105,12 @@ pub struct TaskResult {
     pub finished_at: u64,
     /// The first line of the answer or error, for rows and cards.
     pub summary: String,
+    /// The end of this task turn, before a later continuation or user turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_row: Option<usize>,
+    /// Shared by exactly the results offered to the provider in one message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     /// The Bot has received this result.
     pub delivered: bool,
 }
@@ -96,6 +120,9 @@ pub enum TaskOutcome {
     Done,
     Failed,
     Stopped,
+}
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 impl Default for Bot {
     fn default() -> Self {

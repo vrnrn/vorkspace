@@ -396,11 +396,16 @@ fn a_task_result_message_adds_nothing_beside_its_card() {
     let task = vorkspace_core::bot::BotTask {
         session: 9,
         title: "Check".into(),
+        message_id: None,
+        peer_request: None,
+        peer_hop: 0,
         started_at: 0,
         result: Some(vorkspace_core::bot::TaskResult {
             outcome: vorkspace_core::bot::TaskOutcome::Done,
             finished_at: 5_000,
             summary: "Fine".into(),
+            end_row: None,
+            batch: None,
             delivered: true,
         }),
     };

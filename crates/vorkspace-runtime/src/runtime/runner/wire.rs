@@ -13,7 +13,7 @@ use std::{
 
 // Fail before either side sends application data if a rebuilt GUI meets
 // a runner using a different protocol. There is only one supported format.
-const PROTOCOL: &[u8; 4] = b"VKR2";
+const PROTOCOL: &[u8; 4] = b"VKR3";
 
 pub(super) fn accept(mut socket: &UnixStream) -> Result<Request, String> {
     socket.write_all(PROTOCOL).map_err(failure)?;

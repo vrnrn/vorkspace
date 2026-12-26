@@ -168,6 +168,9 @@ pub(crate) struct Bots {
     failed_reports: HashSet<String>,
     report_reloads: HashSet<String>,
     delivering_results: HashSet<String>,
+    // Keep an uncertain submission from blocking unrelated replies. The
+    // existing submission log is authoritative again on the next launch.
+    unconfirmed_deliveries: HashSet<String>,
 }
 impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
@@ -328,6 +331,7 @@ impl Bots {
             failed_reports: HashSet::new(),
             report_reloads: HashSet::new(),
             delivering_results: HashSet::new(),
+            unconfirmed_deliveries: HashSet::new(),
         };
         this.restore_active(cx);
         this.scheduler.arm(!this.roster.bots.is_empty(), cx);

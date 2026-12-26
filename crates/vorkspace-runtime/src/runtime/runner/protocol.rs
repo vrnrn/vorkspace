@@ -111,6 +111,8 @@ pub(super) enum Output {
         action: String,
         input: serde_json::Value,
         peer_hop: u8,
+        #[serde(default)]
+        peer_request: Option<String>,
     },
 }
 

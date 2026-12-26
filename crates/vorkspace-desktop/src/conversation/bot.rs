@@ -15,6 +15,7 @@ pub(super) struct ChatState {
 }
 pub(super) struct PeerDelivery {
     pub(super) live_id: Option<String>,
+    pub(super) origin: Option<vorkspace_core::bot::peers::Origin>,
     pub(super) receipt: async_channel::Sender<Result<(), String>>,
 }
 
@@ -122,6 +123,9 @@ impl Conversation {
         if let Some(result) = result
             && let Some(delivery) = self.bot_ui.peer_delivery.take()
         {
+            if result.is_ok() && delivery.origin.is_some() {
+                self.turn.peer = delivery.origin;
+            }
             let _ = delivery.receipt.try_send(result);
         }
     }
@@ -134,6 +138,9 @@ impl Conversation {
                 vorkspace_core::bot::api::is_read_only(action)
                     || (access != AccessMode::ReadOnly && running.permits(access))
             })
+    }
+    pub(crate) fn answering_peer(&self) -> bool {
+        self.turn.peer.is_some() || self.turn.reporting
     }
     pub(crate) fn bot_settled(&self) -> bool {
         !self.turn_in_flight()

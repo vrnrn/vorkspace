@@ -77,6 +77,8 @@ pub struct Call {
     pub run_id: Option<String>,
     /// Forwarding limit metadata supplied by the runner.
     pub peer_hop: u8,
+    /// Set by the runner for work requested by a peer, never by the CLI.
+    pub peer_request: Option<String>,
     pub session: i64,
     pub request_id: String,
     pub action: String,
@@ -222,6 +224,7 @@ fn serve(
     tx.send_blocking(Call {
         run_id: None,
         peer_hop: 0,
+        peer_request: None,
         session: wire.session,
         request_id: request_id.clone(),
         action: wire.action,

@@ -2,10 +2,7 @@ use super::*;
 use crate::conversation::TurnState;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use vorkspace_core::{
-    bot::{AskState, bridge::Call, peers},
-    time::now_ms,
-};
+use vorkspace_core::bot::{AskState, bridge::Call, peers};
 use vorkspace_runtime::runtime::TurnOutcome;
 
 type ChatPreparation = Result<Entity<Conversation>, String>;
@@ -13,6 +10,24 @@ pub(super) type ChatReady = async_channel::Sender<ChatPreparation>;
 
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(10);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// A known failure before acceptance is retryable. Uncertain input must
+/// neither be counted as received nor sent to the provider again.
+pub(super) fn prior_delivery(
+    store: &Database,
+    session: i64,
+    message: &str,
+) -> Result<Option<bool>, String> {
+    let Some((receipt, _)) = locked(store)?.local_submission_by_message(session, message)? else {
+        return Ok(Some(false));
+    };
+    Ok(match receipt.outcome.as_deref() {
+        Some("completed" | "interrupted") => Some(true),
+        Some("failed") => Some(false),
+        _ if receipt.phase == "accepted" => Some(true),
+        _ => None,
+    })
+}
 
 impl Bots {
     pub(crate) fn calling_view(&self, session: i64, cx: &App) -> Option<Entity<Conversation>> {
@@ -65,7 +80,6 @@ impl Bots {
             (None, Some(waiting))
         };
         let deadline = Instant::now() + PREPARATION_TIMEOUT;
-        let asked_at = now_ms();
         cx.spawn(async move |this, cx| {
             let result = async {
                 let (view, opening) = match (opened, waiting) {
@@ -130,40 +144,44 @@ impl Bots {
                     .map_err(|error| error.to_string())?
                     .ok_or("Sender Bot is unavailable")?;
                 let (send_result, receive_result) = async_channel::bounded(1);
-                this.update(cx, |this, cx| {
-                    if cx.has_global::<crate::Exit>() {
-                        return Err("The app is quitting before delivery".into());
-                    }
-                    if Instant::now() >= deadline {
-                        return Err("Recipient preparation timed out before sending".into());
-                    }
-                    let source = this.operator_view(&call, cx)?;
-                    if source.entity_id() != owner
-                        || source.read(cx).submission_generation != generation
-                    {
-                        return Err("The sending Bot's turn is no longer authorized".into());
-                    }
-                    let source = source.read(cx);
-                    let sender = this
-                        .operator_bot(call.session, cx)
-                        .ok_or("Sender Bot is unavailable")?;
-                    let (prompt, hop) = peers::prompt(
-                        sender,
-                        call.input["message"].as_str().ok_or("Provide message")?,
-                        call.peer_hop,
-                    )?;
-                    let access = source.settings.access;
-                    if this.chats.get(&target.id) != Some(&view)
-                        || this.roster.get(&target.id).is_none()
-                        || this.shared_roster.read(cx).removed.contains_key(&target.id)
-                    {
-                        return Err("Recipient conversation changed before sending".into());
-                    }
-                    view.update(cx, |view, cx| {
-                        view.send_peer_prompt(prompt, hop, access, send_result, cx)
+                let request = this
+                    .update(cx, |this, cx| {
+                        if cx.has_global::<crate::Exit>() {
+                            return Err("The app is quitting before delivery".into());
+                        }
+                        if Instant::now() >= deadline {
+                            return Err("Recipient preparation timed out before sending".into());
+                        }
+                        let source = this.operator_view(&call, cx)?;
+                        if source.entity_id() != owner
+                            || source.read(cx).submission_generation != generation
+                        {
+                            return Err("The sending Bot's turn is no longer authorized".into());
+                        }
+                        let source = source.read(cx);
+                        let sender = this
+                            .operator_bot(call.session, cx)
+                            .ok_or("Sender Bot is unavailable")?;
+                        let request = view.read(cx).peer_request_id(&sender.id)?;
+                        let (prompt, hop) = peers::request(
+                            sender,
+                            call.input["message"].as_str().ok_or("Provide message")?,
+                            call.peer_hop,
+                            request.clone(),
+                        )?;
+                        let access = source.settings.access;
+                        if this.chats.get(&target.id) != Some(&view)
+                            || this.roster.get(&target.id).is_none()
+                            || this.shared_roster.read(cx).removed.contains_key(&target.id)
+                        {
+                            return Err("Recipient conversation changed before sending".into());
+                        }
+                        view.update(cx, |view, cx| {
+                            view.send_peer_prompt(prompt, hop, access, send_result, cx)
+                        })?;
+                        Ok::<_, String>(request)
                     })
-                })
-                .map_err(|error| error.to_string())??;
+                    .map_err(|error| error.to_string())??;
 
                 let timer = cx.background_executor().timer(DELIVERY_TIMEOUT);
                 let close = receive_result.clone();
@@ -176,16 +194,21 @@ impl Bots {
                 })??;
                 this.update(cx, |this, cx| {
                     let hop = call.peer_hop + 1;
+                    let request = request.clone();
                     this.edit_peer(
                         &target.id,
-                        move |bot| bot.owe_answer(&from, hop, asked_at),
+                        move |bot| bot.owe_answer(request, &from, hop),
                         // A short turn can end before this is saved.
-                        |this, bot, cx| this.answer_peers(bot, cx),
+                        |this, bot, saved, cx| {
+                            if saved {
+                                this.answer_peers(bot, cx)
+                            }
+                        },
                         cx,
                     );
                 })
                 .map_err(|error| error.to_string())?;
-                Ok(json!({"to":{"id":target.id,"name":label},"accepted":true}))
+                Ok(json!({"to":{"id":target.id,"name":label},"accepted":true,"request":request}))
             }
             .await;
             let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
@@ -198,7 +221,7 @@ impl Bots {
         &mut self,
         bot: &str,
         edit: impl FnOnce(&mut Bot) + Send + 'static,
-        then: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, &str, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let bot = bot.to_owned();
@@ -219,17 +242,18 @@ impl Bots {
                 .await
                 .unwrap_or_else(|_| Err("The Bot message was not recorded".into()));
             let _ = this.update(cx, |this, cx| {
+                let saved = result.is_ok();
                 if let Err(error) = result {
                     this.error = Some(format!("Bot message · {error}"));
                     cx.notify();
                 }
-                then(this, &bot, cx);
+                then(this, &bot, saved, cx);
             });
         })
         .detach();
     }
 
-    /// An idle Bot's last message answers the Bots that asked it something.
+    /// Only the app-authored request or its task report can supply a reply.
     pub(super) fn answer_peers(&mut self, id: &str, cx: &mut Context<Self>) {
         let shared = self.shared_roster.read(cx);
         let Some(bot) = shared.committed().and_then(|roster| roster.get(id)) else {
@@ -245,13 +269,59 @@ impl Bots {
             return;
         }
         let rows = chat.bot_rows(cx);
-        let turn = rows
-            .iter()
-            .rposition(|row| row.first && row.is_prompt())
-            .unwrap_or(0);
-        let reports = rows
-            .get(turn)
-            .is_some_and(|row| bot::tasks::is_result(&row.text));
+        let Some(turn) = rows.iter().rposition(|row| row.first && row.is_prompt()) else {
+            return;
+        };
+        let interrupted = rows[turn].role != "bot-system";
+        let prompt = if interrupted && chat.answering_peer() {
+            // A live message from the user owns the rest of the turn.
+            let Some(previous) = rows[..turn]
+                .iter()
+                .rfind(|row| row.first && row.role == "bot-system")
+            else {
+                return;
+            };
+            previous
+        } else if interrupted {
+            return;
+        } else {
+            &rows[turn]
+        };
+        let (request, report) =
+            if let Some(origin) = peers::origin(&prompt.text) {
+                let Some(request) = origin.request else {
+                    return;
+                };
+                if !bot.asks.iter().any(|ask| {
+                    ask.id == request && ask.from == origin.id && ask.state == AskState::New
+                }) {
+                    return;
+                }
+                (request, None)
+            } else if let Some((request, report)) = bot::tasks::report(&prompt.text) {
+                // A fast turn may settle before the accepted batch is saved.
+                // The write completion calls us again with the committed results.
+                if self.delivering_results.contains(id)
+                    || !bot
+                        .asks
+                        .iter()
+                        .any(|ask| ask.id == request && ask.state == AskState::Delegated)
+                {
+                    return;
+                }
+                (request.to_owned(), Some(report.to_owned()))
+            } else {
+                return;
+            };
+        if interrupted {
+            return self.record_peer_reply(
+                id,
+                request,
+                report,
+                "(The user continued this turn directly. Their conversation stays here.)".into(),
+                cx,
+            );
+        }
         let said = tasks::last_message(&rows[turn..]);
         let outcome = chat.external_outcome(cx).1;
         let status = outcome.lines().next().unwrap_or_default();
@@ -266,10 +336,24 @@ impl Bots {
             }
             _ => format!("(The turn ended without a complete answer. {status})\n\n{said}"),
         };
+        self.record_peer_reply(id, request, report, text, cx);
+    }
+
+    pub(super) fn record_peer_reply(
+        &mut self,
+        id: &str,
+        request: String,
+        report: Option<String>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         self.edit_peer(
             id,
-            move |bot| bot.answer_asks(text.trim(), reports),
-            |this, bot, cx| {
+            move |bot| bot.answer_ask(&request, report.as_deref(), text.trim()),
+            |this, bot, saved, cx| {
+                if !saved {
+                    return;
+                }
                 for asker in this.owed_answers(Some(bot), cx) {
                     this.deliver_peer_answers(&asker, cx);
                 }
@@ -287,7 +371,7 @@ impl Bots {
             .flat_map(|roster| &roster.bots)
             .filter(|bot| by.is_none_or(|id| bot.id == id))
             .flat_map(|bot| &bot.asks)
-            .filter(|ask| ask.answer.is_some())
+            .filter(|ask| ask.pending_answer().is_some())
             .map(|ask| ask.from.clone())
             .collect()
     }
@@ -299,13 +383,20 @@ impl Bots {
             return;
         }
         let shared = self.shared_roster.read(cx);
-        let Some((sender, ask, text)) = shared.committed().and_then(|roster| {
+        let Some((sender, request, stage, prepared)) = shared.committed().and_then(|roster| {
             roster.bots.iter().find_map(|bot| {
-                let ask = bot
-                    .asks
-                    .iter()
-                    .find(|ask| ask.from == asker && ask.answer.is_some())?;
-                Some((bot.clone(), ask.clone(), ask.answer.clone()?))
+                let ask = bot.asks.iter().find(|ask| {
+                    ask.from == asker
+                        && ask.pending_answer().is_some()
+                        && !self.unconfirmed_deliveries.contains(&ask.id)
+                })?;
+                let (stage, text) = ask.pending_answer()?;
+                Some((
+                    bot.id.clone(),
+                    ask.id.clone(),
+                    stage,
+                    peers::reply(bot, text, ask.hop, Some(ask.id.clone())),
+                ))
             })
         }) else {
             return;
@@ -317,37 +408,89 @@ impl Bots {
         let Some(chat) = self.chats.get(asker).cloned() else {
             return;
         };
-        let (prompt, hop) = match peers::answer(&sender, &text, ask.hop) {
+        let (prompt, hop) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.error = Some(format!("Bot message · {error}"));
                 return cx.notify();
             }
         };
-        let (receipt, accepted) = async_channel::bounded(1);
+        // Reuse the normal local submission ID across a crash between
+        // provider acceptance and saving the updated Bot roster.
+        let phase = if stage == AskState::Delegated {
+            "started"
+        } else {
+            "answer"
+        };
+        let message = format!("peer-{request}-{phase}");
+        let store = self.store.clone();
+        let session = chat.read(cx).summary.id;
+        let lookup = message.clone();
+        let received = cx
+            .background_executor()
+            .spawn(async move { prior_delivery(&store, session, &lookup) });
         self.delivering_results.insert(asker.to_owned());
-        if !chat.update(cx, |chat, cx| chat.launch_report(prompt, hop, receipt, cx)) {
-            self.delivering_results.remove(asker);
-            return;
-        }
         let asker = asker.to_owned();
         cx.spawn(async move |this, cx| {
-            // A turn that fails before the provider takes the message leaves
-            // the answer owed until this Bot's next finished turn.
-            let accepted = matches!(accepted.recv().await, Ok(Ok(())));
+            let accepted = match received.await {
+                Ok(Some(true)) => true,
+                Ok(None) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.delivering_results.remove(&asker);
+                        this.unconfirmed_deliveries.insert(request.clone());
+                        this.error = Some("Delivery of a previous Bot reply is unclear. Check the chat before sending again.".into());
+                        this.deliver_peer_answers(&asker, cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.delivering_results.remove(&asker);
+                        this.error = Some(error);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Some(false)) => {
+                    let (receipt, accepted) = async_channel::bounded(1);
+                    let sent = this.update(cx, |this, cx| {
+                        let current = this
+                            .shared_roster
+                            .read(cx)
+                            .committed()
+                            .and_then(|roster| roster.get(&sender));
+                        let owed = current.is_some_and(|bot| {
+                            bot.asks.iter().any(|ask| {
+                                ask.id == request
+                                    && ask.from == asker
+                                    && ask.pending_answer().is_some_and(|(next, _)| next == stage)
+                            })
+                        });
+                        owed && this.chats.get(&asker) == Some(&chat)
+                            && !cx.has_global::<crate::Exit>()
+                            && this.can_take_results(&asker, cx)
+                            && chat.update(cx, |chat, cx| {
+                                chat.launch_report(prompt, hop, message, receipt, cx)
+                            })
+                    });
+                    matches!(sent, Ok(true)) && matches!(accepted.recv().await, Ok(Ok(())))
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 if !accepted {
                     this.delivering_results.remove(&asker);
                     return;
                 }
                 this.edit_peer(
-                    &sender.id,
-                    move |bot| bot.answer_received(&ask.id, &text),
-                    move |this, _, cx| {
+                    &sender,
+                    move |bot| bot.answer_received(&request, stage),
+                    move |this, _, saved, cx| {
                         this.delivering_results.remove(&asker);
-                        // More may have arrived while this was being saved.
-                        this.deliver_task_results(&asker, cx);
-                        this.deliver_peer_answers(&asker, cx);
+                        if saved {
+                            this.deliver_task_results(&asker, cx);
+                            this.deliver_peer_answers(&asker, cx);
+                        }
                     },
                     cx,
                 );
@@ -363,10 +506,35 @@ impl Bots {
             .committed()
             .into_iter()
             .flat_map(|roster| &roster.bots)
-            .filter(|bot| bot.asks.iter().any(|ask| bot.answers(ask).is_some()))
-            .map(|bot| bot.id.clone())
+            .filter(|bot| bot.asks.iter().any(|ask| ask.state != AskState::Finished))
+            .map(|bot| {
+                (
+                    bot.id.clone(),
+                    bot.asks
+                        .iter()
+                        .any(|ask| ask.asked_at.is_some() && ask.state != AskState::Finished),
+                )
+            })
             .collect();
-        for bot in owing {
+        for (bot, legacy) in owing {
+            if legacy {
+                self.edit_peer(
+                    &bot,
+                    |owner| {
+                        for ask in &mut owner.asks {
+                            ask.close_unlinked();
+                        }
+                    },
+                    |this, bot, saved, cx| {
+                        if saved {
+                            for asker in this.owed_answers(Some(bot), cx) {
+                                this.deliver_peer_answers(&asker, cx);
+                            }
+                        }
+                    },
+                    cx,
+                );
+            }
             self.ensure_chat(&bot, cx);
         }
         for asker in self.owed_answers(None, cx) {
