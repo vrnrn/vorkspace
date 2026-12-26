@@ -102,33 +102,7 @@ impl TranscriptView {
         let Some((look, name)) = self.bot_look.clone() else {
             return div().into_any_element();
         };
-        let pill = div()
-            .debug_selector(|| "bot-signature-pill".into())
-            .flex()
-            .min_w_0()
-            .flex_shrink_0()
-            .max_w(px(320.))
-            .items_center()
-            .gap_1p5()
-            .rounded_full()
-            .bg(content(0.07))
-            .py(px(2.))
-            .pl_2()
-            .pr_3()
-            .child(
-                div()
-                    .size(px(14.))
-                    .flex_shrink_0()
-                    .child(crate::avatar::avatar_with_look(look, "idle", 14.)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(vorkui::FontWeight::MEDIUM)
-                    .text_color(content(0.8))
-                    .child(name),
-            );
+        let pill = Self::bot_pill(name, Some(look)).debug_selector(|| "bot-signature-pill".into());
         div()
             .id(("bot-turn-header", turn))
             .flex()

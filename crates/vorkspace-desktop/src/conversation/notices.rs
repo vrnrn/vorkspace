@@ -138,7 +138,7 @@ impl Conversation {
             })
             .when(self.can_continue_after_limit(cx), |d| {
                 d.child(
-                    usage_button("resume-usage-limit", "Continue this session now")
+                    usage_button("resume-usage-limit", "Continue now")
                         .child("Retry now")
                         .on_click(cx.listener(|this, _, _, cx| this.retry_after_limit(cx))),
                 )

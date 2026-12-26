@@ -53,6 +53,9 @@ pub struct PeerAsk {
     pub hop: u8,
     pub asked_at: u64,
     pub state: AskState,
+    /// What the Bot said about each finished task while others still ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<String>,
     /// Written, but not yet received by the Bot that asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,

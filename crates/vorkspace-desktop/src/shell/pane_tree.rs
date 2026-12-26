@@ -887,7 +887,7 @@ impl Shell {
                 .id("compact-file-switcher")
                 .debug_selector(|| "compact-file-switcher".into())
                 .role(Role::TabList)
-                .aria_label("Session panes")
+                .aria_label("Chat and file")
                 .flex()
                 .items_center()
                 .flex_shrink_0()

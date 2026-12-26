@@ -11,8 +11,8 @@ pub(super) enum SessionEdit {
 impl SessionEdit {
     fn description(&self) -> &'static str {
         match self {
-            Self::Pin(_) => "pin the session",
-            Self::Rename(_) => "rename the session",
+            Self::Pin(_) => "pin the task",
+            Self::Rename(_) => "rename the task",
         }
     }
 

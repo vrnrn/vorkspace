@@ -192,6 +192,9 @@ impl Shell {
                     MenuAction::new("reveal", REVEAL_LABEL)
                         .icon("folder-open")
                         .into(),
+                    MenuAction::new("remove", "Remove from list")
+                        .icon("x")
+                        .into(),
                     MenuItem::Separator,
                     MenuAction::new("delete", "Delete")
                         .icon("trash")
@@ -248,6 +251,8 @@ impl Shell {
             MenuTarget::Project(path) => {
                 if action == "delete" {
                     self.confirm_delete_project(path, window, cx);
+                } else if action == "remove" {
+                    self.remove_project(path, window, cx);
                 } else if action == "reveal" {
                     cx.reveal_path(std::path::Path::new(&path));
                 }

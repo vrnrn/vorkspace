@@ -1633,7 +1633,7 @@ fn desktop_database_sessions_load_and_copy_their_original_ids() {
         })
         .unwrap();
     cx.run_until_parked();
-    // Open the Copy session ID submenu and select the saved app ID.
+    // Open the Copy task ID submenu and select the saved app ID.
     cx.simulate_keystrokes(window.into(), "down down right down enter");
     cx.run_until_parked();
     window

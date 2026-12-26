@@ -455,9 +455,9 @@ impl ResourceMonitor {
                                     .line_height(px(19.5))
                                     .text_color(content(0.5))
                                     .child(if active {
-                                        "No sessions are running. Other apps may be using these resources."
+                                        "No tasks are running. Other apps may be using these resources."
                                     } else {
-                                        "No sessions are running."
+                                        "No tasks are running."
                                     }),
                             )
                         },
@@ -474,7 +474,7 @@ impl ResourceMonitor {
                             div()
                                 .id("running-sessions")
                                 .role(Role::List)
-                                .aria_label("Running sessions")
+                                .aria_label("Running tasks")
                                 .max_h(px(list_height))
                                 .overflow_y_scroll()
                                 .track_scroll(&self.scroll)
@@ -527,7 +527,7 @@ impl ResourceMonitor {
         div()
             .id(("resource-session", id as u64))
             .role(Role::Group)
-            .aria_label(format!("Running session {title}"))
+            .aria_label(format!("Running task {title}"))
             .py_3()
             .when(ix > 0, |d| d.border_t_1().border_color(content(0.07)))
             .child(
@@ -561,7 +561,7 @@ impl ResourceMonitor {
                         d.child(
                             crate::controls::button(
                                 ("stop-session", id as u64),
-                                format!("Stop session {title}"),
+                                format!("Stop task {title}"),
                                 !busy,
                             )
                             .h(px(28.))

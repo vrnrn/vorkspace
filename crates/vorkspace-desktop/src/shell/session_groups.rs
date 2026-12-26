@@ -211,12 +211,12 @@ impl Shell {
                     .icon("pencil-edit")
                     .shortcut("F2")
                     .into(),
-                MenuAction::new("copy-session-id", "Copy session ID")
+                MenuAction::new("copy-session-id", "Copy task ID")
                     .icon("response-copy")
                     .submenu(vec![
-                        MenuAction::new("copy-harness-session-id", "Harness session ID")
+                        MenuAction::new("copy-harness-session-id", "Agent’s own ID")
                             .disabled(summary.provider_id.is_none()),
-                        MenuAction::new("copy-vorkspace-session-id", "vorkspace session ID"),
+                        MenuAction::new("copy-vorkspace-session-id", "Vorkspace ID"),
                     ])
                     .into(),
             ]);

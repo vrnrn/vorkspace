@@ -58,7 +58,7 @@ impl Section {
             }
             Section::Chat => "Chat width and finished work.",
             Section::Providers => {
-                "Agent CLIs vorkspace can drive, and the model new sessions start with."
+                "Agent CLIs Vorkspace can drive, and the model new tasks start with."
             }
         }
     }

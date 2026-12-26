@@ -319,10 +319,10 @@ fn asks(root: &Path) {
     // to a reply.
     assert_eq!(heard.matches("HEARD").count(), 2, "{heard}");
     assert!(heard.contains("HEARD DELEGATED"), "{heard}");
-    // Results that arrive apart are reported in separate turns, and the last one
-    // is the answer.
-    assert!(
-        heard.rsplit("HEARD").next().unwrap().contains("REPORT"),
-        "{heard}"
-    );
+    // Results that arrive apart are reported in separate turns. The last answer
+    // still covers them all.
+    let last = heard.rsplit("HEARD").next().unwrap();
+    for answer in ["answer-one", "answer-two"] {
+        assert_eq!(last.matches(answer).count(), 1, "{heard}");
+    }
 }

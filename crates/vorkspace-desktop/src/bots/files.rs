@@ -326,7 +326,7 @@ impl Bots {
         let prompt = window.prompt(
             vorkui::PromptLevel::Warning,
             "Delete bot?",
-            Some("Its scheduled habits stop. Its sessions stay saved."),
+            Some("Its scheduled habits stop. Its conversations stay saved."),
             &["Cancel", "Delete"],
             cx,
         );

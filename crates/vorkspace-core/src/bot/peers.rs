@@ -95,6 +95,7 @@ impl Bot {
             hop,
             asked_at: now,
             state: AskState::New,
+            reports: Vec::new(),
             answer: None,
         });
     }
@@ -113,12 +114,22 @@ impl Bot {
         }
     }
 
-    pub fn answer_asks(&mut self, text: &str) {
+    /// `reports` says whether the turn was about task results. Reports made
+    /// while other tasks still run are kept for the last answer.
+    pub fn answer_asks(&mut self, text: &str, reports: bool) {
         let next: Vec<_> = self.asks.iter().map(|ask| self.answers(ask)).collect();
         for (ask, next) in self.asks.iter_mut().zip(next) {
+            let repeated = ask.reports.last().is_some_and(|last| last == text);
+            if ask.state == AskState::Delegated && !repeated && (reports || next.is_some()) {
+                ask.reports.push(text.to_owned());
+            }
             if let Some(state) = next {
+                ask.answer = Some(if ask.reports.is_empty() {
+                    text.to_owned()
+                } else {
+                    std::mem::take(&mut ask.reports).join("\n\n")
+                });
                 ask.state = state;
-                ask.answer = Some(text.to_owned());
             }
         }
     }
@@ -194,11 +205,13 @@ mod tests {
         };
         // Work from before the request is not part of it.
         bot.tasks = vec![task(1, 5), task(2, 12)];
-        bot.answer_asks("Started");
+        bot.answer_asks("Started", false);
         let id = bot.asks[0].id.clone();
         bot.answer_received(&id, "Started");
         assert_eq!(bot.asks[0].state, AskState::Delegated);
-        bot.answer_asks("Something unrelated");
+        bot.answer_asks("Something unrelated", false);
+        bot.answer_asks("One is done", true);
+        bot.answer_asks("One is done", true);
         assert_eq!(bot.asks[0].answer, None);
 
         bot.tasks[1].result = Some(super::super::TaskResult {
@@ -207,10 +220,13 @@ mod tests {
             summary: String::new(),
             delivered: true,
         });
-        bot.answer_asks("All done");
+        bot.answer_asks("All done", true);
         bot.answer_received(&id, "Started");
-        assert_eq!(bot.asks[0].answer.as_deref(), Some("All done"));
-        bot.answer_received(&id, "All done");
+        assert_eq!(
+            bot.asks[0].answer.as_deref(),
+            Some("One is done\n\nAll done")
+        );
+        bot.answer_received(&id, "One is done\n\nAll done");
         assert!(bot.asks.is_empty());
     }
 }

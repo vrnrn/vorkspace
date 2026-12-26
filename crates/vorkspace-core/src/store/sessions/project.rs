@@ -40,7 +40,7 @@ pub fn check_bots(roster: &Roster, path: &str, ids: &[i64]) -> Result<(), String
         .find(|bot| bot.projects.iter().any(|p| within(p, path)))
     {
         return Err(format!(
-            "Remove this folder from {}’s Bot settings before deleting the project.",
+            "Remove this folder from {}’s Bot settings before removing the project.",
             bot.name
         ));
     }

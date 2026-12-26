@@ -264,7 +264,7 @@ impl Conversation {
                             "The chat is saving. Choose the provider again in a moment.".to_owned()
                         }
                         std::sync::TryLockError::Poisoned(_) => {
-                            "Native session store unavailable".to_owned()
+                            "Saved chats are unavailable".to_owned()
                         }
                     })
                     .and_then(|store| {
@@ -494,12 +494,7 @@ impl Conversation {
     ) -> (&'static str, Vec<MenuItem>, f32, MenuStyle) {
         let bot = self.settings.bot.is_some();
         let mut items = vec![MenuItem::Header(
-            if bot {
-                "Bot settings"
-            } else {
-                "Session settings"
-            }
-            .into(),
+            if bot { "Bot settings" } else { "Chat settings" }.into(),
         )];
         let (_, model, _, _) = self.menu_items(ComposerMenu::Model, events, window, cx);
         items.extend(model);
@@ -527,7 +522,7 @@ impl Conversation {
         {
             items.push(MenuItem::Note(self.status.clone().into()));
         }
-        ("Session settings", items, 280., MenuStyle::Settings)
+        ("Chat settings", items, 280., MenuStyle::Settings)
     }
     /// The composer's "+" menu, for captures.
     #[cfg(test)]

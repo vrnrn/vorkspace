@@ -38,6 +38,6 @@ Assignments guide the app’s project commands and provider context. Provider pe
 
 ## Storage and lifecycle
 
-The app saves one layout that includes tab order, splits, active selection, the project list and preferences. Bot assignments live in the roster. Remove the folder from Bot settings to withdraw an assignment. Project deletion removes confirmed conversations and their folder memberships from the app. It checks Bot assignments and conversation ownership again when it commits. The project folder and its files stay on disk.
+The app saves one layout that includes tab order, splits, active selection, the project list and preferences. Bot assignments live in the roster. Remove the folder from Bot settings to withdraw an assignment. **Remove from list** in the project’s actions closes its tabs and hides its tasks, and keeps every conversation. Open the folder again to bring them back. Project deletion removes confirmed conversations and their folder memberships from the app. Both need the project’s work to be stopped, its files closed and its folder removed from any Bot. Deletion checks Bot assignments and conversation ownership again when it commits. The project folder and its files stay on disk.
 
 [Plain English guide](eli5/projects.md) · [Agent commands](agent-access.md)

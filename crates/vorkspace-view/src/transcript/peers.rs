@@ -49,10 +49,9 @@ impl TranscriptView {
         }
     }
 
-    fn peer_chip(&self, peer: &Origin) -> vorkui::Div {
-        let look = self.peer_looks.get(&peer.id).copied();
+    /// A Bot's name and avatar, drawn alike wherever a Bot is named.
+    pub(super) fn bot_pill(name: SharedString, look: Option<BotLookConfig>) -> vorkui::Div {
         div()
-            .debug_selector(|| "bot-peer-chip".into())
             .min_w_0()
             .flex()
             .items_center()
@@ -62,25 +61,40 @@ impl TranscriptView {
             .rounded_full()
             .bg(content(0.07))
             .py(px(2.))
+            .pl(px(if look.is_some() { 8. } else { 12. }))
             .pr_3()
-            .when_some(look, |d, look| {
-                d.pl_2().child(
-                    div()
-                        .debug_selector(|| "bot-peer-chip-avatar".into())
-                        .size(px(14.))
-                        .flex_shrink_0()
-                        .child(crate::avatar::avatar_with_look(look, "idle", 14.)),
-                )
-            })
-            .when(!self.peer_looks.contains_key(&peer.id), |d| d.pl_3())
+            .children(look.map(|look| {
+                div()
+                    .debug_selector(|| "bot-pill-avatar".into())
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .child(crate::avatar::avatar_with_look(look, "idle", 14.))
+            }))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .font_weight(vorkui::FontWeight::MEDIUM)
                     .text_color(content(0.8))
-                    .child(peer.name.clone()),
+                    .child(name),
             )
+    }
+
+    fn peer_chip(&self, peer: &Origin) -> vorkui::Div {
+        Self::bot_pill(
+            peer.name.clone().into(),
+            self.peer_looks.get(&peer.id).copied(),
+        )
+        .debug_selector(|| "bot-peer-chip".into())
+    }
+
+    /// The Bot whose chat this is.
+    fn own_chip(&self) -> vorkui::Div {
+        let (look, name) = self
+            .bot_look
+            .clone()
+            .map_or((None, "Bot".into()), |(look, name)| (Some(look), name));
+        Self::bot_pill(name, look).debug_selector(|| "bot-own-chip".into())
     }
 
     pub(super) fn peer_message_label(&self, peer: &Origin) -> vorkui::AnyElement {
@@ -102,7 +116,8 @@ impl TranscriptView {
             .line_height(px(18.))
             .text_color(content(0.6))
             .child(self.peer_chip(peer))
-            .child(div().min_w_0().truncate().child(format!("→ {recipient}")))
+            .child("→")
+            .child(self.own_chip())
             .into_any_element()
     }
 
@@ -162,10 +177,17 @@ impl TranscriptView {
                 .role(Role::Label)
                 .aria_label(format!("{bot}, {label}"))
                 .min_w_0()
-                .truncate()
-                .text_size(px(12.))
+                .flex()
+                .items_center()
+                .gap_1p5()
                 .text_color(content(0.6))
-                .child(label)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .child("replying to"),
+                )
+                .child(self.peer_chip(peer))
                 .into_any_element(),
         )
     }

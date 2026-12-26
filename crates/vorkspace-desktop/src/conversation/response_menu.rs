@@ -61,9 +61,9 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         let from = self.response_provider(turn, cx);
-        let label = "Hand this session to another agent";
+        let label = "Hand this chat to another agent";
         let mut items = vec![MenuItem::Note(
-            "Hand this session to another agent to continue the work.".into(),
+            "Hand this chat to another agent to continue the work.".into(),
         )];
         if catalogs.is_none() {
             items.push(MenuItem::Note("Loading providers…".into()));

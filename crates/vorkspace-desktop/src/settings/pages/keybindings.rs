@@ -140,7 +140,7 @@ impl SettingsView {
             format!("{count} shortcuts")
         };
         vec![self.group(None, true, title,
-            Some("For session and project navigation, leave the composer empty. Escape closes open menus before it stops a turn.".into()),
+            Some("For task and project navigation, leave the composer empty. Escape closes open menus before it stops a turn.".into()),
             action, children)]
     }
 }

@@ -14,6 +14,8 @@ A chat shows what the agent thinks, the files it changes and the commands it run
 
 Pin a conversation to keep it handy. To group conversations, use the folder action on a conversation to create a folder or move it into an existing one. These folders organize chats in the app. Your project files stay where they are.
 
+To tidy the project list, open the project picker, then **Project actions…**, and choose **Remove from list**. Your chats stay saved and return when you open the folder again. **Delete** erases the chats for good. Neither touches your files.
+
 ## Give a Bot two folders
 
 1. Open the Bot’s settings and add the first folder.

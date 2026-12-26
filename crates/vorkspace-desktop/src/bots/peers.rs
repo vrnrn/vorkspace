@@ -3,7 +3,7 @@ use crate::conversation::TurnState;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use vorkspace_core::{
-    bot::{bridge::Call, peers},
+    bot::{AskState, bridge::Call, peers},
     time::now_ms,
 };
 use vorkspace_runtime::runtime::TurnOutcome;
@@ -235,7 +235,7 @@ impl Bots {
         let Some(bot) = shared.committed().and_then(|roster| roster.get(id)) else {
             return;
         };
-        if !bot.asks.iter().any(|ask| bot.answers(ask).is_some()) {
+        if bot.asks.iter().all(|ask| ask.state == AskState::Finished) {
             return;
         }
         let Some(chat) = self.chats.get(id).map(|chat| chat.read(cx)) else {
@@ -249,6 +249,9 @@ impl Bots {
             .iter()
             .rposition(|row| row.first && row.is_prompt())
             .unwrap_or(0);
+        let reports = rows
+            .get(turn)
+            .is_some_and(|row| bot::tasks::is_result(&row.text));
         let said = tasks::last_message(&rows[turn..]);
         let outcome = chat.external_outcome(cx).1;
         let status = outcome.lines().next().unwrap_or_default();
@@ -265,7 +268,7 @@ impl Bots {
         };
         self.edit_peer(
             id,
-            move |bot| bot.answer_asks(text.trim()),
+            move |bot| bot.answer_asks(text.trim(), reports),
             |this, bot, cx| {
                 for asker in this.owed_answers(Some(bot), cx) {
                     this.deliver_peer_answers(&asker, cx);

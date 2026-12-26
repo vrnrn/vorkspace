@@ -12,7 +12,9 @@ impl Shell {
             .as_ref()
             .is_some_and(|bots| bots.read(cx).protected_app_target(id))
         {
-            return Err("Bot, habit and hidden sessions are protected from app commands".into());
+            return Err(
+                "Bot, habit and hidden conversations are protected from app commands".into(),
+            );
         }
         Ok(())
     }

@@ -207,3 +207,37 @@ fn nested_projects_are_kept_separate() {
     let nested = store.create("codex", "/project/sub").unwrap();
     assert!(session_ids("/project", &[nested]).is_err());
 }
+
+#[test]
+fn a_project_taken_off_the_list_keeps_its_conversations_until_it_is_opened_again() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, _) = crate::shell::tests::window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            let project = shell.session_metadata(a, cx).summary.cwd.clone();
+            shell.workspace.add_project("/work/another-project");
+            shell.open(a, w, cx);
+            shell.remove_project(project.clone(), w, cx);
+            assert_eq!(shell.error, None);
+            assert!(!shell.workspace.has_project(&project));
+            assert_ne!(shell.workspace.project, project);
+            assert!(shell.workspace.tab_of(a).is_none());
+            assert!(shell.has_session(a, cx));
+            assert!(
+                locked(&shell.store)
+                    .unwrap()
+                    .sessions()
+                    .unwrap()
+                    .iter()
+                    .any(|session| session.id == a)
+            );
+            shell.workspace.restore_project(&project);
+            shell.open_project_from_user(project.clone(), w, cx);
+            assert!(shell.workspace.has_project(&project));
+        })
+        .unwrap();
+    assert!(
+        !cx.has_pending_prompt(),
+        "nothing is lost, so nothing is asked"
+    );
+}

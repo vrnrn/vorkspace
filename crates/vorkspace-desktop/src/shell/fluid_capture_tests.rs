@@ -52,6 +52,7 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("project-notifications", Some(0), (1390., 890.)),
     // Bots persist in the shared store, so their scenes run last.
     ("bot", Some(0), (1390., 890.)),
+    ("bot-peers", Some(0), (1390., 890.)),
     ("bot-new", Some(0), (1390., 890.)),
     ("bot-look", Some(0), (1390., 890.)),
     ("bot-look-narrow", Some(0), (1390., 890.)),
@@ -438,7 +439,7 @@ fn fluid_capture() {
                             manager.create_named(vec![project.into()], w, cx);
                             match name.strip_prefix("bot-") {
                                 // The bot's own pane, not its settings.
-                                None => {
+                                None | Some("peers") => {
                                     manager.dismiss_settings(w, cx);
                                 }
                                 Some("look") => manager.open_look_for_capture(w, cx),
@@ -450,6 +451,42 @@ fn fluid_capture() {
                 })
                 .unwrap();
             cx.run_until_parked();
+            if *name == "bot-peers" {
+                window
+                    .update(&mut cx, |shell, w, cx| {
+                        let manager = shell.bot_manager();
+                        // A second Bot, so the first can write to it.
+                        manager.update(cx, |manager, cx| {
+                            manager.create_named(vec![project.into()], w, cx);
+                            manager.dismiss_settings(w, cx);
+                        });
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                window
+                    .update(&mut cx, |shell, _, cx| {
+                        use vorkspace_core::bot::peers;
+                        let manager = shell.bot_manager();
+                        let sender = manager.read(cx).roster.bots[0].clone();
+                        let asked = peers::prompt(&sender, "Draw a coffee mug.", 0).unwrap().0;
+                        let answered = peers::answer(&sender, "The mug is done.", 1).unwrap().0;
+                        let chat = manager.read(cx).chat().unwrap();
+                        chat.update(cx, |chat, cx| {
+                            chat.bot_post_reports(
+                                &[
+                                    ("bot-system", &asked),
+                                    ("assistant", "Here it is."),
+                                    ("bot-system", &answered),
+                                    ("assistant", "The other Bot finished the mug."),
+                                ],
+                                cx,
+                            )
+                            .unwrap()
+                        });
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
         }
         // Diagrams rasterize off the main thread.
         std::thread::sleep(std::time::Duration::from_millis(300));

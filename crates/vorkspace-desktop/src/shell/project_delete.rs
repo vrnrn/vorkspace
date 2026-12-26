@@ -44,7 +44,7 @@ impl Shell {
             .any(|p| vorkspace_core::files::path_key(p) == key)
             || self.deleting_project.is_some()
         {
-            return Err("The project is no longer available or is already being deleted.".into());
+            return Err("The project is no longer available or is already being removed.".into());
         }
         self.other_project(path)?;
         if self
@@ -54,7 +54,7 @@ impl Shell {
             .unwrap_or(0)
             > 0
         {
-            return Err("Wait for pending conversations before deleting.".into());
+            return Err("Wait for the new conversation to open first.".into());
         }
         if let Some(bots) = &self.bots {
             check_bots(&bots.read(cx).roster, path, ids)?;
@@ -71,7 +71,7 @@ impl Shell {
                 .is_some_and(|project| within(project, path))
                 && self.workspace.tab_of(id).is_some()
         }) {
-            return Err("Close this project's file panes before deleting it.".into());
+            return Err("Close this project's file panes first.".into());
         }
         Ok(())
     }
@@ -133,6 +133,51 @@ impl Shell {
         .detach();
     }
 
+    /// Take a project off the list and close its tabs. Its conversations stay
+    /// saved, and opening the folder again brings them back.
+    pub(super) fn remove_project(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let checked = self.project_session_scope(&path).and_then(|ids| {
+            self.project_delete_guard(&path, &ids, cx)?;
+            Ok(ids)
+        });
+        match checked {
+            Ok(ids) => {
+                self.leave_project(&path, &ids, window, cx);
+                self.history
+                    .prune(&self.workspace.open_sessions(), self.workspace.active);
+                self.publish_layout(cx);
+                self.sync_settings(cx);
+                self.invalidate_chrome(cx);
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn leave_project(
+        &mut self,
+        path: &str,
+        ids: &[i64],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = vorkspace_core::files::path_key(&self.workspace.project)
+            == vorkspace_core::files::path_key(path);
+        self.workspace.remove_project(path, ids);
+        if selected {
+            if let Some(active) = self.workspace.active {
+                self.open(active, window, cx);
+            } else {
+                self.select_project(self.workspace.project.clone(), window, cx);
+            }
+        }
+    }
+
     fn begin_project_delete(
         &mut self,
         path: String,
@@ -186,18 +231,9 @@ impl Shell {
                 if let Err(error) = result {
                     this.error = Some(error);
                 } else {
-                    let selected = vorkspace_core::files::path_key(&this.workspace.project)
-                        == vorkspace_core::files::path_key(&path);
-                    this.workspace.remove_project(&path, &ids);
+                    this.leave_project(&path, &ids, window, cx);
                     this.forget_sessions(&ids, cx);
                     this.sidebar.groups.remove(&path);
-                    if selected {
-                        if let Some(active) = this.workspace.active {
-                            this.open(active, window, cx);
-                        } else {
-                            this.select_project(this.workspace.project.clone(), window, cx);
-                        }
-                    }
                 }
                 this.publish_layout(cx);
                 this.sync_settings(cx);

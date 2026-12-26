@@ -167,7 +167,7 @@ impl Conversation {
                     )
                     .when(approval.can_remember, |d| {
                         d.child(
-                            approval_button("approval-session", "Allow for this session")
+                            approval_button("approval-session", "Allow for this chat")
                                 .bg(content(0.06))
                                 .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.1)))
                                 .on_click(cx.listener(move |this, _, _, cx| {

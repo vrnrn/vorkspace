@@ -352,11 +352,7 @@ impl Conversation {
                         quiet_control("composer-session-settings", open)
                             .debug_selector(|| "composer-session-settings".into())
                             .flex_shrink(1.)
-                            .aria_label(if bot {
-                                "Bot settings"
-                            } else {
-                                "Session settings"
-                            })
+                            .aria_label(if bot { "Bot settings" } else { "Chat settings" })
                             .aria_expanded(open)
                             .track_focus(&self.compact_focus)
                             .tab_index(0)
@@ -368,7 +364,7 @@ impl Conversation {
                             .child(div().min_w_0().truncate().child(if bot {
                                 "Bot settings"
                             } else {
-                                "Session settings"
+                                "Chat settings"
                             }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_menu(ComposerMenu::CompactSettings, window, cx)

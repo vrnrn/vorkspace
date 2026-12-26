@@ -153,7 +153,7 @@ impl Shell {
 
     pub(super) fn session_install_failed(&mut self, cx: &mut Context<Self>) {
         self.error
-            .get_or_insert_with(|| "The new session could not be opened in this window.".into());
+            .get_or_insert_with(|| "The new task could not be opened in this window.".into());
         cx.notify();
     }
 
