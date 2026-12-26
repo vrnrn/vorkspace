@@ -35,7 +35,7 @@ fn state(outcome: TaskOutcome) -> TaskState {
 }
 
 /// The last message the task wrote, which is its report.
-fn last_message(rows: &[vorkspace_core::transcript::Row]) -> String {
+pub(super) fn last_message(rows: &[vorkspace_core::transcript::Row]) -> String {
     let start = rows
         .iter()
         .rposition(|row| row.first && row.role == "assistant" && !row.text.trim().is_empty())
@@ -540,7 +540,7 @@ impl Bots {
             let sent = this.update(cx, |this, cx| {
                 if this.can_take_results(&bot, cx) && !sessions.is_empty() {
                     this.chats.get(&bot).cloned().is_some_and(|chat| {
-                        chat.update(cx, |chat, cx| chat.launch_task_results(prompt, receipt, cx))
+                        chat.update(cx, |chat, cx| chat.launch_report(prompt, 0, receipt, cx))
                     })
                 } else {
                     false
@@ -567,8 +567,11 @@ impl Bots {
                     },
                     |this, bot, cx| {
                         this.delivering_results.remove(bot);
-                        // One may have finished while this was being saved.
+                        // The turn may have ended, or another task finished,
+                        // while this was being saved.
+                        this.answer_peers(bot, cx);
                         this.deliver_task_results(bot, cx);
+                        this.deliver_peer_answers(bot, cx);
                     },
                     cx,
                 );
@@ -578,7 +581,7 @@ impl Bots {
     }
 
     /// Stop means stop: results wait for the Bot's next finished turn.
-    fn can_take_results(&self, bot: &str, cx: &App) -> bool {
+    pub(super) fn can_take_results(&self, bot: &str, cx: &App) -> bool {
         self.chats.get(bot).is_some_and(|chat| {
             let chat = chat.read(cx);
             !chat.notification_was_cancelled() && chat.can_receive_cards(cx)

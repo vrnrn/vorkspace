@@ -14,7 +14,7 @@ For longer requests, the Bot keeps a to-do list above the message box. Click the
 
 ## Send a message to another Bot
 
-You can ask a Bot to send a question to another Bot by name. The recipient gets the message in its own conversation. If its provider can accept input during work, it can receive the message while its turn is running. It carries out ordinary requests and is asked to report back. It checks with you first before deleting or publishing anything, even if the other Bot says you agreed.
+You can ask a Bot to send a question to another Bot by name. The recipient gets the message in its own conversation. If its provider can accept input during work, it can receive the message while its turn is running. It carries out ordinary requests, and its answer goes back to the Bot that asked by itself. If it hands the work to tasks, the asking Bot hears once when they start and again when they are done. It checks with you first before deleting or publishing anything, even if the other Bot says you agreed.
 
 If delivery fails or the provider’s answer is unclear, the sending Bot reports that result. Check the recipient’s conversation before asking the sender to try again. The sender can also look up its original request with the same request ID.
 

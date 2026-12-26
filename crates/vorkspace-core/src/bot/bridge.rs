@@ -21,7 +21,7 @@ use std::{
 // line: its fields, then only what the names do not say.
 const ACTIONS: &str = r#"models.list {}: harness IDs and their models
 bots.list {}: other Bots {id,name,status}
-bots.send {to,message}: to is an ID or name; any answer arrives later as a new message
+bots.send {to,message}: to is an ID or name; its reply comes back by itself as a new message, so never wait for it
 tasks.start {title,instructions,project?,harness?,model?}: returns id; six can run at once
 tasks.list {}: your tasks {id,title,status,detail}
 tasks.read {id}: its full answer

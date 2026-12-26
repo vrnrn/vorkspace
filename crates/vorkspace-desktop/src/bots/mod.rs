@@ -339,6 +339,7 @@ impl Bots {
         this.open_report_chats(cx);
         this.restore_unread_habit_chats(cx);
         this.recover_tasks(cx);
+        this.recover_peer_answers(cx);
         this
     }
     pub(crate) fn is_bot_session(&self, id: i64) -> bool {
@@ -725,7 +726,9 @@ impl Bots {
             return;
         };
         if matches!(event, SessionChanged::Loaded | SessionChanged::Settled) {
+            self.answer_peers(id, cx);
             self.deliver_task_results(id, cx);
+            self.deliver_peer_answers(id, cx);
         }
         if self.active.as_deref() != Some(id)
             && self

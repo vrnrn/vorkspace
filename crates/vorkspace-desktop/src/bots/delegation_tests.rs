@@ -10,7 +10,9 @@ use std::{
 use vorkspace_core::{bot::TaskOutcome, transcript::Row};
 use vorkspace_runtime::runtime::runner::{Endpoint, serve_database};
 
-const TEST: &str = "bots::tests::delegation_tests::a_bot_delegates_and_receives_each_result_once";
+const TESTS: &str = "bots::tests::delegation_tests::";
+const DELEGATES: &str = "a_bot_delegates_and_receives_each_result_once";
+const ASKS: &str = "a_bot_hears_back_from_the_bot_it_asked";
 const ROLE: &str = "VORKSPACE_DELEGATION_ROLE";
 const DIRECTORY: &str = "VORKSPACE_DELEGATION_DIR";
 
@@ -44,7 +46,13 @@ for line in sys.stdin:
     elif method == "turn/start":
         send({"id": request["id"], "result": {"turn": {"id": "turn"}}})
         text = "\n".join(item.get("text", "") for item in params["input"])
-        if "Vorkspace sends this, not the user" in text:
+        if "<bot_peer_message>" in text and '"answer":true' in text:
+            say("HEARD " + text.split("</bot_peer_message>")[1].strip())
+        elif "please ask" in text:
+            reply = call("ask", "bots.send", {"to": "Beta", "message": "please delegate"})
+            assert reply["ok"], reply
+            say("ASKED")
+        elif "Vorkspace sends this, not the user" in text:
             plan(("Check", "completed"), ("Report", "completed"))
             say("REPORT " + " ".join(sorted(w for w in text.split() if w.startswith("answer-"))))
         elif "please delegate" in text:
@@ -69,10 +77,10 @@ impl Drop for Runner {
 }
 
 /// Every process that could start a provider sees only the stand-in.
-fn role(root: &Path, role: &str) -> Command {
+fn role(root: &Path, test: &str, role: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args([TEST, "--exact", "--nocapture"])
+        .args([&format!("{TESTS}{test}"), "--exact", "--nocapture"])
         .env(ROLE, role)
         .env(DIRECTORY, root)
         .env("HOME", root.join("home"))
@@ -80,10 +88,10 @@ fn role(root: &Path, role: &str) -> Command {
     command
 }
 
-fn start_runner(root: &Path) -> Runner {
+fn start_runner(root: &Path, test: &str) -> Runner {
     let (parent, child) = UnixStream::pair().unwrap();
     let log = fs::File::create(root.join("runner.log")).unwrap();
-    let process = role(root, "runner")
+    let process = role(root, test, "runner")
         .stdin(Stdio::from(OwnedFd::from(child)))
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log))
@@ -101,8 +109,9 @@ fn prose(rows: &[Row]) -> String {
     vorkspace_core::response::prose(rows)
 }
 
-#[test]
-fn a_bot_delegates_and_receives_each_result_once() {
+/// Runs `app` in a process of its own, so no provider or home of the user's
+/// can take part.
+fn run(test: &str, app: fn(&Path)) {
     if let Some(name) = std::env::var_os(ROLE) {
         let root = PathBuf::from(std::env::var_os(DIRECTORY).unwrap());
         if name == "runner" {
@@ -120,10 +129,20 @@ fn a_bot_delegates_and_receives_each_result_once() {
     let provider = root.join("provider");
     fs::write(&provider, PROVIDER).unwrap();
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(role(&root, "app").status().unwrap().success());
+    assert!(role(&root, test, "app").status().unwrap().success());
 }
 
-fn app(root: &Path) {
+#[test]
+fn a_bot_delegates_and_receives_each_result_once() {
+    run(DELEGATES, delegates);
+}
+
+#[test]
+fn a_bot_hears_back_from_the_bot_it_asked() {
+    run(ASKS, asks);
+}
+
+fn delegates(root: &Path) {
     let database = root.join("data/vorkspace.db");
     let project = root.join("project").to_string_lossy().into_owned();
     let store: Database = Arc::new(Mutex::new(Store::open_vorkspace(&database).unwrap()));
@@ -139,7 +158,7 @@ fn app(root: &Path) {
             cx.new_entity(|cx| Shell::new(store.clone(), Vec::new(), project.clone(), None, cx))
         })
         .unwrap();
-    let _runner = start_runner(root);
+    let _runner = start_runner(root, DELEGATES);
     cx.run_until_parked();
     let manager = window
         .update(&mut cx, |shell, window, cx| {
@@ -215,4 +234,95 @@ fn app(root: &Path) {
     let lists = vorkspace_core::tool::Todos::read(&stored);
     assert_eq!(lists.len(), 1, "later updates continue the same list");
     assert!(lists[0].finished() && lists[0].items.len() == 2);
+}
+
+fn asks(root: &Path) {
+    let database = root.join("data/vorkspace.db");
+    let project = root.join("project").to_string_lossy().into_owned();
+    let store: Database = Arc::new(Mutex::new(Store::open_vorkspace(&database).unwrap()));
+    let endpoint = Endpoint::for_database(&database).unwrap();
+
+    let mut cx = vorkui::HeadlessAppContext::new(crate::assets::Assets);
+    vorkspace_ui::clock::use_test_clock(&cx);
+    cx.update(|cx| {
+        crate::conversation::turn_driver::install(Ok(endpoint.clone()), Vec::new(), cx);
+    });
+    let window = cx
+        .open_window(vorkui::size(px(1440.), px(900.)), |_, cx| {
+            cx.new_entity(|cx| Shell::new(store.clone(), Vec::new(), project.clone(), None, cx))
+        })
+        .unwrap();
+    let _runner = start_runner(root, ASKS);
+    cx.run_until_parked();
+    let manager = window
+        .update(&mut cx, |shell, _, _| shell.bot_manager())
+        .unwrap();
+    let [beta, alpha] = ["Beta", "Alpha"].map(|name| {
+        window
+            .update(&mut cx, |_, window, cx| {
+                manager.update(cx, |m, cx| {
+                    m.create_named(vec![project.clone()], window, cx)
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let id = manager.update(&mut cx, |m, cx| {
+            let id = m.active.clone().unwrap();
+            let bot = id.clone();
+            m.shared_roster.update(cx, |shared, cx| {
+                shared.update_roster(
+                    move |roster| roster.get_mut(&bot).unwrap().name = name.into(),
+                    cx,
+                )
+            });
+            id
+        });
+        cx.run_until_parked();
+        id
+    });
+    manager.update(&mut cx, |m, cx| {
+        m.chats[&alpha].clone().update(cx, |chat, cx| {
+            chat.send_card_choice("please ask", cx);
+            assert!(chat.turn_in_flight(), "the asking Bot's turn starts");
+        });
+    });
+
+    let started = Instant::now();
+    let mut clock = started;
+    let heard = loop {
+        let now = Instant::now();
+        cx.advance_clock(now - clock);
+        cx.run_until_parked();
+        clock = now;
+        let (heard, settled) = manager.read_with(&cx, |m, cx| {
+            let shared = m.shared_roster.read(cx);
+            let roster = shared.committed().unwrap();
+            let chat = |id: &String| m.chats[id].read(cx);
+            (
+                prose(chat(&alpha).bot_rows(cx)),
+                roster.bots.iter().all(|bot| bot.asks.is_empty())
+                    && chat(&alpha).bot_settled()
+                    && chat(&beta).bot_settled(),
+            )
+        });
+        if settled && heard.contains("REPORT") {
+            break heard;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the answer did not come back: {heard}\n{}",
+            fs::read_to_string(root.join("runner.log")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(8));
+    };
+    // One answer when the work starts and one when it is done, never a reply
+    // to a reply.
+    assert_eq!(heard.matches("HEARD").count(), 2, "{heard}");
+    assert!(heard.contains("HEARD DELEGATED"), "{heard}");
+    // Results that arrive apart are reported in separate turns, and the last one
+    // is the answer.
+    assert!(
+        heard.rsplit("HEARD").next().unwrap().contains("REPORT"),
+        "{heard}"
+    );
 }

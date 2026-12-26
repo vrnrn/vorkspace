@@ -80,6 +80,8 @@ pub(crate) struct FilePane {
     /// Search results share one replaceable file tab until it is pinned.
     preview: Option<vorkui::EntityId>,
     visible: bool,
+    /// The pane the user is working in. Its grip is bright.
+    in_use: bool,
     native_covered: bool,
     closed: bool,
     deferred: bool,
@@ -113,6 +115,7 @@ impl FilePane {
             sources: Vec::new(),
             preview: None,
             visible: false,
+            in_use: false,
             native_covered: false,
             closed: false,
             deferred: false,
@@ -371,6 +374,13 @@ impl FilePane {
         }
     }
 
+    pub(crate) fn set_in_use(&mut self, in_use: bool, cx: &mut Context<Self>) {
+        if self.in_use != in_use {
+            self.in_use = in_use;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         self.set_visible(false, cx);
         self.closed = true;
@@ -432,6 +442,7 @@ impl FilePane {
 
     /// SurfaceTabs: `h-9` strip of `w-56` tabs with a close button each.
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let in_use = self.in_use;
         div()
             .h(px(PANE_HEADER_HEIGHT))
             .debug_selector(|| "file-tab-strip".into())
@@ -456,10 +467,10 @@ impl FilePane {
                     .justify_center()
                     .rounded(px(radius::CONTROL))
                     .cursor(CursorStyle::OpenHand)
-                    .text_color(content(0.35))
-                    .hover(|s| {
+                    .text_color(content(if in_use { 1. } else { 0.35 }))
+                    .hover(move |s| {
                         s.bg(vorkspace_ui::fluid::hover(0.05))
-                            .text_color(content(0.7))
+                            .text_color(content(if in_use { 1. } else { 0.7 }))
                     })
                     .child(icon("grip-vertical", 14.))
                     .on_mouse_down(

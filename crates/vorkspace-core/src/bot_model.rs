@@ -38,7 +38,33 @@ pub struct Bot {
     /// Work this Bot delegated, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<BotTask>,
+    /// Requests from other Bots that this one still owes an answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<PeerAsk>,
     pub seen_rows: usize,
+}
+/// Another Bot's request. It leaves the roster once its answer has arrived.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerAsk {
+    pub id: String,
+    /// The Bot that asked.
+    pub from: String,
+    pub hop: u8,
+    pub asked_at: u64,
+    pub state: AskState,
+    /// Written, but not yet received by the Bot that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AskState {
+    /// The turn that received it has not ended.
+    New,
+    /// That turn ended, but tasks started for it are still running.
+    Delegated,
+    Finished,
 }
 /// A Bot's claim on an ordinary session. The session owns the conversation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +106,7 @@ impl Default for Bot {
             projects: Vec::new(),
             habit_sessions: Vec::new(),
             tasks: Vec::new(),
+            asks: Vec::new(),
             seen_rows: 0,
         }
     }

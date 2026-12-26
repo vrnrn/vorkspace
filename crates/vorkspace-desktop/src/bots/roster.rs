@@ -234,6 +234,9 @@ impl SharedRoster {
                 return Ok((None, ()));
             }
             roster.bots.retain(|bot| bot.id != id);
+            for bot in &mut roster.bots {
+                bot.asks.retain(|ask| ask.from != id);
+            }
             Ok((Some(roster.save_snapshot(db)?.into()), ()))
         })
     }

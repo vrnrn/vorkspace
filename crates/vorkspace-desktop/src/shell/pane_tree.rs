@@ -33,8 +33,8 @@ impl Shell {
             })
     }
 
-    /// The session pane's split header: grip, focus dot,
-    /// title and a close button. The header moves the chat independently of
+    /// The session pane's split header: grip, title and a close button. The
+    /// grip is bright on the pane in use. The header moves the chat independently of
     /// its file pane; closing a lone chat leaves the file pane in the tab.
     /// `shown` is the file pane split's progress: the header grows and fades
     /// with the slide instead of shifting the chat at once.
@@ -46,12 +46,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = self.pane_title(id, cx);
-        let focused = self.workspace.active == Some(id) && !self.files.focused;
-        let dot = div()
-            .size(px(8.))
-            .flex_shrink_0()
-            .rounded_full()
-            .when(focused, |d| d.bg(accent_color()));
+        let file_only = self
+            .workspace
+            .file_panes
+            .get(&id)
+            .is_some_and(|files| files.chat_hidden);
+        let focused = self.workspace.active == Some(id) && (file_only || !self.files.focused);
         let shared = match self.workspace.spot(id) {
             tabs if tabs.len() > 1 => tabs,
             _ => Vec::new(),
@@ -107,14 +107,13 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .rounded(px(radius::CONTROL))
-                    .text_color(content(0.35))
-                    .hover(|s| {
+                    .text_color(content(if focused { 1. } else { 0.35 }))
+                    .hover(move |s| {
                         s.bg(vorkspace_ui::fluid::hover(0.05))
-                            .text_color(content(0.7))
+                            .text_color(content(if focused { 1. } else { 0.7 }))
                     })
                     .child(icon("grip-vertical", 14.)),
             )
-            .child(dot)
             .map(|d| {
                 if shared.is_empty() {
                     d.child(
@@ -881,6 +880,7 @@ impl Shell {
             let show_file = self.workspace.active == Some(id) && self.files.focused;
             file_pane.update(cx, |r, cx| {
                 r.set_visible(show_file && window.is_visible(), cx);
+                r.set_in_use(show_file, cx);
                 r.set_deferred(false, cx);
             });
             let switcher = div()
@@ -958,8 +958,10 @@ impl Shell {
             None => (state.ratio, false),
         };
         // Keep cold file reads out of the opening animation.
+        let in_use = self.workspace.active == Some(id) && (state.chat_hidden || self.files.focused);
         file_pane.update(cx, |r, cx| {
             r.set_visible(window.is_visible(), cx);
+            r.set_in_use(in_use, cx);
             r.set_deferred(deferred, cx);
         });
         let chat_hidden = state.chat_hidden;

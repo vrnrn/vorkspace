@@ -386,17 +386,18 @@ impl Conversation {
         }
     }
 
-    /// Continue an idle Bot with what its tasks reported. The receipt closes
+    /// Continue an idle Bot with what its tasks or another Bot reported. The receipt closes
     /// unanswered if the provider never takes the message.
-    pub(crate) fn launch_task_results(
+    pub(crate) fn launch_report(
         &mut self,
         prompt: String,
+        hop: u8,
         receipt: async_channel::Sender<Result<(), String>>,
         cx: &mut Context<Self>,
     ) -> bool {
         let launched = !self.composer_draft.submitting()
             && self.settings.usage_limit.is_none()
-            && self.launch_turn(prompt, PromptSource::Internal(0), cx);
+            && self.launch_turn(prompt, PromptSource::Internal(hop), cx);
         if launched {
             self.bot_ui.peer_delivery = Some(super::bot::PeerDelivery {
                 live_id: None,

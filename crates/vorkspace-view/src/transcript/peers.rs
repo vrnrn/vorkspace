@@ -148,7 +148,8 @@ impl TranscriptView {
 
     pub(super) fn peer_response_label(&self, turn: usize) -> Option<vorkui::AnyElement> {
         let prompt = self.prompt_start(turn);
-        let peer = self.peer_at(prompt)?;
+        // What follows another Bot's answer is written for the user.
+        let peer = self.peer_at(prompt).filter(|peer| !peer.answer)?;
         let label = replying_to(&peer.name);
         let bot = self
             .bot_look

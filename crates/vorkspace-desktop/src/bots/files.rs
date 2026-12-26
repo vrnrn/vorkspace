@@ -288,6 +288,7 @@ impl Bots {
                 this.stop_chat(&id, cx);
                 let bot = this.roster.get_mut(&id).expect("validated reset target");
                 bot.session_id = None;
+                bot.asks.clear();
                 bot.seen_rows = 0;
                 this.save(cx);
                 this.ensure_chat(&id, cx);
