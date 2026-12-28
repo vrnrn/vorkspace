@@ -44,10 +44,10 @@ impl Store {
             return Ok(());
         }
         let mut roster = Roster {
-            filesystem: Some(project.into_iter().map(String::from).collect()),
+            filesystem: project.into_iter().map(String::from).collect(),
             ..Roster::default()
         };
-        let mut chief = roster.draft(Vec::new());
+        let mut chief = roster.draft();
         chief.name = "Chief".into();
         fields.insert("main_bot".into(), roster.create(chief)?.id.clone().into());
         // A new identity has no session, work, or derived home to publish.
@@ -120,7 +120,6 @@ impl Roster {
                     if current.is_none() {
                         tx.execute("DELETE FROM bot_documents WHERE bot_id=?1", [&old.id])
                             .map_err(|e| e.to_string())?;
-                        store.delete_bot_goals_bot(&old.id)?;
                     }
                 }
                 store.save_setting("bot-roster", &encoded)?;

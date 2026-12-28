@@ -617,6 +617,7 @@ impl Bots {
         let (label, color) = match run.outcome.as_str() {
             "posted" => ("Messaged you", rgb(bot.color).into()),
             "quiet" => ("Nothing to report", content(0.25)),
+            "missed" => ("Missed", vorkspace_ui::theme::warning()),
             _ => ("Couldn't finish", vorkspace_ui::theme::danger()),
         };
         let time = format!(

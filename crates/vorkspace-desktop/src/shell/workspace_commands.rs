@@ -380,8 +380,7 @@ impl Shell {
             _ => return Err("placement must be tab, right or down".into()),
         };
 
-        // Older providers called a single conversation a task.
-        if matches!(kind, "session" | "task") {
+        if kind == "session" {
             return self.app_open_session(project, input, target, window, cx);
         }
         let content = self.app_workspace_content(kind, project, input, cx)?;
@@ -447,9 +446,7 @@ impl Shell {
             let root = std::path::Path::new(&cwd)
                 .canonicalize()
                 .map_err(|error| error.to_string())?;
-            if self.workspace.filesystem_managed
-                && (root != std::path::Path::new(&cwd) || !self.workspace.shared_folder(&cwd))
-            {
+            if root != std::path::Path::new(&cwd) || !self.workspace.shared_folder(&cwd) {
                 return Err(
                     "This folder changed. Check Settings → Filesystem before opening files.".into(),
                 );
@@ -673,9 +670,9 @@ mod tests {
                 let folder = shell.session_metadata(session, cx).summary.cwd.clone();
                 shell.bind_bot_project(agent, folder.clone(), cx);
                 shell.open(session, window, cx);
-                for kind in ["tasks", "sessions", "session", "task"] {
+                for kind in ["tasks", "sessions", "session"] {
                     let mut input = json!({"kind":kind});
-                    if matches!(kind, "session" | "task") {
+                    if kind == "session" {
                         input["id"] = json!(session);
                     }
                     let opened = shell

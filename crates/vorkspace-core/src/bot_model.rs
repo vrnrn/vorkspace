@@ -59,7 +59,9 @@ pub struct Bot {
     )]
     pub shape: String,
     pub color: u32,
-    /// Projection of the shared filesystem roots. The first is the default working folder.
+    /// Projection of the shared filesystem roots, filled in when the roster
+    /// loads and never stored. The first is the default working folder.
+    #[serde(skip)]
     pub projects: Vec<String>,
     pub habit_sessions: Vec<i64>,
     /// Work this Bot delegated, oldest first.
@@ -85,9 +87,6 @@ pub struct PeerAsk {
     /// The Bot that asked.
     pub from: String,
     pub hop: u8,
-    /// Older builds tracked open requests by time. They have no task links.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked_at: Option<u64>,
     pub state: AskState,
     /// What the Bot said about each finished task while others still ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -117,7 +116,7 @@ pub enum AskState {
     Delegated,
     Finished,
 }
-/// A Bot's working session. Legacy records can predate durable tickets.
+/// A Bot's working session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotTask {

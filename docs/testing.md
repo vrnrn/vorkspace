@@ -36,16 +36,8 @@ Set `VORKSPACE_LOAD_HOME=decisions` to hold one question and one command approva
 
 The `verify` profile keeps QuickJS optimized so file analysis, diagrams, and visual tests use representative interpreter timings.
 
-## Offline provider reuse experiment
-
-On macOS, the ignored core test `provider::runner::reuse_experiment::provider_reuse_measurements` compares fresh processes with a test-only bounded pool of retained Codex protocol transports. Build the core test executable with `cargo test --locked --profile verify -p vorkspace-core --lib --no-run`, then run that executable with `--exact provider::runner::reuse_experiment::provider_reuse_measurements --ignored --nocapture` in an isolated environment.
-
-Set `VORKSPACE_PROVIDER_REUSE_FIXTURE` to a compatible inert protocol fixture executable and `VORKSPACE_PROVIDER_REUSE_OUTPUT` to an absolute JSON output path outside the repository. Give the test an empty temporary `HOME` whose path contains `vorkspace-provider-reuse-` and a temporary `TMPDIR`. The fixture is supplied separately and must implement the harness’s synthetic protocol, trace and failure cases. Never point this test at a signed-in provider CLI. It sends fixture prompts and is not a sandbox for an arbitrary executable.
-
-The experiment compares one, four and eight conversations, first text and completion latency, admission delay, child count, retained RSS and cleanup. It checks Stop, expiry, configuration changes, idle death, late output and a lost acknowledgement after an effect. Its four-process cap, accelerated expiry and injected delays are experiment parameters. Synthetic output timing does not measure model response time. A real CLI’s version or initialization response also does not establish first-token latency. Production turns continue to start fresh provider processes.
-
 ## Bundles and updates
 
-Use `VORKSPACE_NO_INSTALL=1 npm run build` to put the bundle in the output directory only. Native CI separately packages the `verify` executable and checks the bundle’s signature. See [updates](updates.md) for release packaging. Use disposable apps and data to check signature rejection, installation, relaunch, and reopening current-format drafts and settings. Verify that an unsupported format is refused. Keep test feeds and signing keys outside the repository.
+Use `VORKSPACE_NO_INSTALL=1 npm run build` to put the bundle in the output directory only. Native CI separately packages the `verify` executable and checks the bundle’s signature. See [updates](updates.md) for release packaging. Use disposable apps and data to check signature rejection, installation, relaunch, and reopening drafts and settings. Verify that an unsupported format is refused. Keep test feeds and signing keys outside the repository.
 
 The release-helper tests run under `npm run test:tooling`. Set `VORKSPACE_TEST_SPARKLE` to the pinned Sparkle distribution directory to include the signed archive tests, which generate temporary keys and app bundles.

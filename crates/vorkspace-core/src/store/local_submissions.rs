@@ -471,32 +471,6 @@ impl Store {
         })
     }
 
-    /// Publish approved goal excerpts only with the existing local input
-    /// reservation. Any later reservation failure rolls both writes back.
-    pub fn reserve_goal_lead_submission(
-        &self,
-        source: &super::ProviderSource,
-        input: SubmissionInput,
-        excerpts: &[(String, usize)],
-    ) -> Result<SubmissionReservation, String> {
-        let prompt = input
-            .user_turn
-            .as_ref()
-            .and_then(|turn| turn["text"].as_str())
-            .filter(|text| text.len() <= 65_536)
-            .ok_or("A goal lead reservation requires its bounded original prompt")?
-            .to_owned();
-        let expected = super::BotGoalDispatch {
-            session: source.session,
-            message_id: input.user_turn_id.clone(),
-            prompt,
-        };
-        self.reserve_submission_checked(source.session, input, || {
-            self.check_provider_source(source)?;
-            self.approve_bot_goal_lead_reservation(&expected, excerpts)
-        })
-    }
-
     fn reserve_submission_checked(
         &self,
         session: i64,
@@ -527,9 +501,6 @@ impl Store {
         let claim = dispatch(&tx, attempt)?;
         if claim.receipt.session_id != source.session {
             return Err("Local receipt belongs to another conversation".into());
-        }
-        if claim.claimed {
-            self.check_bot_goal_dispatch(&claim.receipt)?;
         }
         tx.commit().map_err(|error| error.to_string())?;
         Ok(claim)
@@ -590,8 +561,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let tracked = match &candidate {
             Some((phase, session, message)) if phase == "accepted" => {
-                super::bot_goals::goal_message_id(message).is_some()
-                    || self.has_bot_task_result_link(*session, message)?
+                self.has_bot_task_result_link(*session, message)?
                     || self.has_bot_peer_source(*session)?
             }
             _ => false,
@@ -609,13 +579,10 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let receipt = settle(&tx, attempt, outcome, error)?;
         // A live-input acceptance is not the completion of its provider turn.
-        // Only an already accepted initial turn can publish a goal result.
+        // Only an already accepted initial turn can publish a result.
         if was_accepted && outcome == "completed" {
-            if let Err(error) = self.index_bot_goal_settlement(&receipt) {
-                // Optional provenance must not make a confirmed provider turn
-                // appear unconfirmed or authorize a second send.
-                eprintln!("Could not index team goal result: {error}");
-            }
+            // Optional provenance must not make a confirmed provider turn
+            // appear unconfirmed or authorize a second send.
             if let Err(error) = self.index_bot_task_settlement(&receipt) {
                 eprintln!("Could not index task result: {error}");
             }
@@ -626,6 +593,57 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(receipt)
     }
+    /// The receipt that decides how the run containing `message` ended. An
+    /// accepted steer completes its own receipt at once, while the turn it
+    /// joined can still fail. That turn's opening message has the outcome.
+    pub fn run_receipt(
+        &self,
+        session: i64,
+        message: &str,
+    ) -> Result<Option<SubmissionReceipt>, String> {
+        self.conn
+            .query_row(
+                "SELECT opener.attempt_id,opener.user_turn_id,opener.session_id,opener.signature,
+                        opener.phase,opener.outcome,opener.error,opener.user_turn_json
+                 FROM local_submissions input JOIN local_submissions opener
+                   ON opener.session_id=input.session_id AND opener.rowid<=input.rowid
+                  AND (opener.rowid=input.rowid OR opener.updated_at>input.created_at
+                       OR opener.phase IN ('reserved','dispatching','accepted'))
+                 WHERE input.session_id=?1 AND input.rowid=(
+                    SELECT rowid FROM local_submissions WHERE session_id=?1 AND user_turn_id=?2
+                    ORDER BY rowid DESC LIMIT 1)
+                 ORDER BY opener.rowid LIMIT 1",
+                params![session, message],
+                receipt_row,
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Only the person can say whether a message with no acknowledgement
+    /// arrived. Bound to the attempt they were looking at.
+    pub fn resolve_unconfirmed(
+        &self,
+        session: i64,
+        attempt: &str,
+        received: bool,
+    ) -> Result<bool, String> {
+        self.require_writable()?;
+        let (outcome, note) = if received {
+            ("completed", None)
+        } else {
+            ("failed", Some("The user chose to send this again."))
+        };
+        self.conn
+            .execute(
+                "UPDATE local_submissions SET phase='settled',outcome=?1,error=?2,updated_at=?3
+                 WHERE session_id=?4 AND attempt_id=?5 AND phase='uncertain'",
+                params![outcome, note, now(), session, attempt],
+            )
+            .map(|changed| changed == 1)
+            .map_err(|e| e.to_string())
+    }
+
     /// Recover a scheduled occurrence through the same receipt that admits its CLI input.
     pub fn local_submission_by_message(
         &self,

@@ -14,7 +14,6 @@ mod history;
 mod local_submissions;
 mod model_menu;
 mod notifications;
-mod project_skills;
 #[cfg(test)]
 pub(crate) mod receive_tests;
 mod response_menu;
@@ -125,6 +124,8 @@ pub(crate) enum SessionChanged {
     Settled,
     Attention,
     Loaded,
+    /// A usage limit ended. Messages held back for it can go out.
+    Available,
     /// The to-do list or the tool in use moved on.
     Progress,
 }
@@ -147,7 +148,7 @@ impl SessionChanged {
     pub(crate) fn affects_attention(self) -> bool {
         matches!(
             self,
-            Self::Attention | Self::Turn | Self::Settled | Self::Loaded
+            Self::Attention | Self::Turn | Self::Settled | Self::Loaded | Self::Available
         )
     }
 }
@@ -185,6 +186,7 @@ impl Assignment {
 pub(crate) struct Conversation {
     pub(crate) summary: Session,
     pub(crate) assignment: Option<Assignment>,
+    limit_reset: Option<vorkui::Task<()>>,
     store: Database,
     pub(crate) transcript: Entity<TranscriptView>,
     pub(crate) input: Entity<input::Input>,
@@ -424,6 +426,7 @@ impl Conversation {
             submission_generation: 0,
             settings_write: None,
             assignment: None,
+            limit_reset: None,
             bot_ui: bot::ChatState::default(),
             transcript,
             input,

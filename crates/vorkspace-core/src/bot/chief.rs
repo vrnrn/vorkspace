@@ -69,7 +69,7 @@ pub fn specialist(
     {
         return Err("That name is taken. Use bots.list to find the existing Bot.".into());
     }
-    let mut member = roster.draft(Vec::new());
+    let mut member = roster.draft();
     member.name = name.into();
     member.specialty = specialty(&role);
     member.created_by = Some(main.id.clone());

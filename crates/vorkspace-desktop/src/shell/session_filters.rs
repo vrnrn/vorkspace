@@ -46,20 +46,12 @@ impl Shell {
                     .into(),
             );
         }
-        let projects: Vec<String> = self.workspace.projects.clone();
-        let keys: std::collections::HashSet<String> = projects
-            .iter()
-            .map(|p| vorkspace_core::files::path_key(p))
-            .collect();
         let providers: Vec<_> = Kind::ALL
             .into_iter()
             .filter(|kind| {
                 self.directory.ordered().iter().any(|id| {
                     let session = self.session_metadata(*id, cx);
-                    (self.workspace.filesystem_managed
-                        || keys.contains(&vorkspace_core::files::path_key(&session.summary.cwd)))
-                        && session.summary.has_messages
-                        && session.summary.provider == kind.id()
+                    session.summary.has_messages && session.summary.provider == kind.id()
                 })
             })
             .collect();
@@ -75,9 +67,9 @@ impl Shell {
                 );
             }
         }
-        if projects.len() > 1 {
+        if self.workspace.projects.len() > 1 {
             items.push(MenuItem::Header("Folder".into()));
-            for path in &projects {
+            for path in &self.workspace.projects {
                 let key = vorkspace_core::files::path_key(path);
                 items.push(
                     MenuAction::new(format!("project:{key}"), self.project_label(path))

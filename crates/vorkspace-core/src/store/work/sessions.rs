@@ -130,7 +130,7 @@ impl Store {
     ) -> Result<(Roster, Session, Value), String> {
         let action = call.action.as_str();
         let input = &call.input;
-        if !matches!(action, "sessions.start" | "tasks.start") {
+        if action != "sessions.start" {
             return Err("Unknown working session action.".into());
         }
         crate::bot::api::validate(action, input)?;
@@ -143,45 +143,22 @@ impl Store {
             .filter(|bot| bot.id == owner)
             .ok_or("The Bot no longer owns this chat.")?;
         self.check_worker_access(bot, settings)?;
-        let legacy = action == "tasks.start";
-        if !legacy || before.has_filesystem_settings() || call.request_origin.is_some() {
-            self.check_work_request(
-                bot,
-                call.request_origin.as_ref(),
-                call.peer_request.as_deref(),
-            )?;
-        }
+        self.check_work_request(
+            bot,
+            call.request_origin.as_ref(),
+            call.peer_request.as_deref(),
+        )?;
         let requested = input["cwd"].as_str().or_else(|| input["project"].as_str());
-        let cwd = if before.has_filesystem_settings() {
-            self.working_directory(requested)?
-        } else {
-            bot.project(requested)?
-        };
-        let mut id = input["ticket"].as_str().map(str::to_owned);
-        if legacy {
-            // An older provider thread may still know the original command.
-            id = match call
-                .peer_request
-                .as_ref()
-                .and_then(|peer| bot.asks.iter().find(|ask| ask.id == *peer))
-                .and_then(|a| a.ticket.clone())
-            {
-                Some(id) => Some(id),
-                None => Some(self.change_work(
-                    &before,
-                    Some(owner),
-                    call.request_origin.as_ref(),
-                    "tasks.create",
-                    &json!({"title":title}),
-                )?),
-            };
-        }
-        let id = id.ok_or("Select a task for this session.")?;
+        let cwd = self.working_directory(requested)?;
+        let id = input["ticket"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or("Select a task for this session.")?;
         let ticket = self.ticket(&id)?;
         self.validate_session_owner(&ticket, owner)?;
         let session = self.create_configured(provider, &cwd, Some(&title), settings)?;
         let result = json!({"id":session.id,"ticket":id,"title":title,
-            "status": if legacy {"working"} else {"queued"},
+            "status":"queued",
             "note":"The session will start when a slot is available. Its report returns automatically. End your turn without polling."});
         let card = json!({"id":crate::bot::new_id(),"type":"task","session":session.id,"ticket":id,"title":title});
         let mut next = before.clone();
@@ -238,9 +215,7 @@ impl Store {
             .agent_configuration(session)?
             .ok_or("The working session was removed.")?;
         self.check_worker_access(bot, &settings)?;
-        if roster.has_filesystem_settings() {
-            self.working_directory(Some(&binding.project))?;
-        }
+        self.working_directory(Some(&binding.project))?;
         let ticket = task.ticket.as_ref().map(|id| self.ticket(id)).transpose()?;
         if let Some(t) = &ticket {
             self.validate_session_owner(t, owner)?;
@@ -395,6 +370,7 @@ impl Store {
             self.validate_session_owner(&ticket, owner)?;
             if state == "Running" && matches!(ticket.status, Status::Todo | Status::InReview) {
                 ticket.status = Status::InProgress;
+                ticket.revision += 1;
             }
         }
         if let Some(idx) = idx {
@@ -462,13 +438,11 @@ impl Store {
                         }
                     }
                     if previous.is_some() {
-                        if next.has_filesystem_settings() || task.request_origin.is_some() {
-                            self.check_work_request(
-                                bot,
-                                task.request_origin.as_ref(),
-                                task.peer_request.as_deref(),
-                            )?;
-                        }
+                        self.check_work_request(
+                            bot,
+                            task.request_origin.as_ref(),
+                            task.peer_request.as_deref(),
+                        )?;
                         let settings = self
                             .agent_preferences(task.session)?
                             .ok_or("This session was removed.")?;
@@ -535,6 +509,7 @@ impl Store {
                     .and_then(|id| next.get(id))
                     .ok_or("Choose a main Bot before removing the owner of open tasks.")?;
                 t.owner = successor.id.clone();
+                t.revision += 1;
                 t.append(
                     "system",
                     format!(

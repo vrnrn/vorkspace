@@ -369,7 +369,10 @@ impl Conversation {
                             approval_button("approval-session", "Allow for this chat")
                                 .bg(content(0.06))
                                 .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.1)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, event, _, cx| {
+                                    if crate::controls::repeated(event) {
+                                        return;
+                                    }
                                     this.decide_displayed(&remember, Decision::Session, cx);
                                 })),
                         )
@@ -380,7 +383,10 @@ impl Conversation {
                             .text_color(ink)
                             .font_weight(vorkui::FontWeight::MEDIUM)
                             .hover(move |s| s.bg(content(0.85)).text_color(ink))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, event, _, cx| {
+                                if crate::controls::repeated(event) {
+                                    return;
+                                }
                                 this.decide_displayed(&shown, Decision::Allow, cx);
                             })),
                     ),

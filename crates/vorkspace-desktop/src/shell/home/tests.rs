@@ -598,14 +598,8 @@ fn a_replaced_result_cannot_open_an_unrelated_message_from_an_old_preview() {
             .unwrap();
     })
     .unwrap();
-    let save = format!("home-skill-task-{worker}-check-0");
-    assert!(visual.debug_bounds(&save).is_some());
     click(visual, "home-open-evidence");
     assert!(visual.debug_bounds("home-evidence-unavailable").is_some());
-    assert!(
-        visual.debug_bounds(&save).is_none(),
-        "edited evidence cannot become a skill"
-    );
     win.update(visual, |shell, _, _| {
         assert_eq!(shell.workspace.active, None);
         assert!(shell.pages.home.feedback.is_some());
@@ -668,7 +662,6 @@ fn fresh_home_offers_real_setup_actions_without_starting_work() {
     cx.run_until_parked();
     let visual = &mut VisualTestContext::from_window(win.into(), cx);
     assert!(visual.debug_bounds("home-start").is_some());
-    assert!(visual.debug_bounds("home-new-goal").is_none());
     assert!(visual.debug_bounds("home-new-task").is_some());
     click(visual, "home-providers");
     win.update(visual, |shell, w, cx| {

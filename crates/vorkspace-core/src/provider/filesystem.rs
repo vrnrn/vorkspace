@@ -1,18 +1,25 @@
-//! Keep the provider's credentials and a turn-private temporary directory
-//! usable while limiting writes to the folders approved in Settings.
-//! Codex's own seatbelt profile handles normal turns. macOS cannot apply
-//! that restricted profile twice, so only its unrestricted mode needs ours.
+//! Guard against accidental writes outside the shared folders. This is not a
+//! security boundary: a provider can still change its own configuration, read
+//! anything the user can, and use connected services.
+//!
+//! Codex applies its own sandbox and can ask to leave it. Claude and omp have
+//! none, so their restricted modes run inside this one. Full access is exactly
+//! what it says and is never wrapped.
 use super::{AccessMode, Command, Kind, Request};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Told to agents inside the outer sandbox, where a denied write is final.
+pub(super) const NOTICE: &str = "Vorkspace limits file writes in this session to the shared folders, temporary folders and common build caches. A write elsewhere fails with \"Operation not permitted\", and approving the command does not change that. Tools that start their own macOS sandbox also fail here: for SwiftPM pass --disable-sandbox. If the work needs more, say so and ask the user to switch this session to Full access.";
 
 pub(super) fn external(request: &Request) -> bool {
-    request.settings.filesystem_roots.is_some()
-        && (request.kind != Kind::Codex
-            || (request.settings.access == AccessMode::FullAccess
-                && !request.settings.plan
-                && !request.settings.team_review))
+    let settings = &request.settings;
+    settings.filesystem_roots.is_some()
+        && matches!(request.kind, Kind::Claude | Kind::Omp)
+        && (settings.plan || settings.access != AccessMode::FullAccess)
 }
 
+/// The folders were checked against Settings when this turn was bound. Checking
+/// them again here would only add a second, different answer.
 pub(super) fn command(request: &Request, temp: Option<&Path>) -> Result<Command, String> {
     let Some(roots) = request.settings.filesystem_roots.as_deref() else {
         return Ok(Command::new(&request.binary));
@@ -21,35 +28,10 @@ pub(super) fn command(request: &Request, temp: Option<&Path>) -> Result<Command,
         .ok_or("Missing temporary directory for this session.")?
         .canonicalize()
         .map_err(|e| format!("Cannot open the temporary folder: {e}"))?;
-    let cwd = request
-        .cwd
-        .canonicalize()
-        .map_err(|e| format!("Cannot open the working folder: {e}"))?;
-    for root in roots {
-        let path = Path::new(root);
-        if !path.is_absolute()
-            || path.parent().is_none()
-            || path.canonicalize().as_deref().ok() != Some(path)
-        {
-            return Err("A shared folder changed before this session could start. Check Settings → Filesystem.".into());
-        }
-    }
-    let home = request.settings.bot.as_ref().is_some_and(|bot| {
-        crate::bot::files::valid_id(&bot.id)
-            && bot
-                .root
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .is_some_and(|parent| cwd == parent.join("bots").join(&bot.id))
-    });
-    if !home && !roots.iter().any(|root| cwd.starts_with(root)) {
-        return Err("The working directory is outside the shared folders.".into());
-    }
-
     let mut command = if external(request) {
         #[cfg(target_os = "macos")]
         {
-            restricted_command(request, &scratch, &cwd, roots)?
+            restricted_command(request, &scratch, roots)?
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -64,22 +46,43 @@ pub(super) fn command(request: &Request, temp: Option<&Path>) -> Result<Command,
     Ok(command)
 }
 
+/// Committing writes to the repository's own folder, which a linked worktree
+/// or a shared subfolder keeps somewhere else.
+fn repository_folders(root: &Path) -> Vec<PathBuf> {
+    for folder in root.ancestors() {
+        let git = folder.join(".git");
+        if git.is_dir() {
+            return vec![git];
+        }
+        let Some(target) = std::fs::read_to_string(&git)
+            .ok()
+            .and_then(|text| Some(folder.join(text.strip_prefix("gitdir:")?.trim())))
+            .and_then(|path| path.canonicalize().ok())
+        else {
+            continue;
+        };
+        let common = std::fs::read_to_string(target.join("commondir"))
+            .ok()
+            .and_then(|path| target.join(path.trim()).canonicalize().ok());
+        return std::iter::once(target).chain(common).collect();
+    }
+    Vec::new()
+}
+
 #[cfg(target_os = "macos")]
-fn restricted_command(
-    request: &Request,
-    temp: &Path,
-    cwd: &Path,
-    roots: &[String],
-) -> Result<Command, String> {
-    use std::path::PathBuf;
+fn restricted_command(request: &Request, temp: &Path, roots: &[String]) -> Result<Command, String> {
+    let writable = !request.settings.plan && request.settings.access != AccessMode::ReadOnly;
     let mut folders = vec![temp.to_owned()];
-    let writable = !request.settings.plan
-        && !request.settings.team_review
-        && request.settings.access != AccessMode::ReadOnly;
     if writable {
-        folders.extend(roots.iter().map(PathBuf::from));
-        if !folders.iter().any(|root| cwd.starts_with(root)) {
-            folders.push(cwd.to_owned());
+        folders.push("/private/tmp".into());
+        // A Bot works from its own home, which is not a shared folder.
+        let cwd = request
+            .cwd
+            .canonicalize()
+            .map_err(|e| format!("Cannot open the working folder: {e}"))?;
+        for root in roots.iter().map(PathBuf::from).chain([cwd]) {
+            folders.extend(repository_folders(&root));
+            folders.push(root);
         }
     }
     let home = crate::user_home()
@@ -87,21 +90,23 @@ fn restricted_command(
         .canonicalize()
         .map_err(|e| e.to_string())?;
     let mut state: Vec<&str> = match request.kind {
-        Kind::Codex => vec![".codex"],
         Kind::Claude => vec![
             ".claude",
             ".claude.json",
             ".claude.json.lock",
             ".local/state/claude",
             "Library/Caches/claude-cli-nodejs",
+            // Claude saves a refreshed sign-in here.
+            "Library/Keychains",
         ],
         Kind::Omp => vec![".omp", ".config/omp", ".local/share/omp"],
-        Kind::Unsupported => return Err("Unknown provider.".into()),
+        _ => return Err("This provider applies its own folder controls.".into()),
     };
-    // Package managers use shared caches and locks while building even local
-    // dependencies. Never grant the executable or config directories.
+    // Package managers and toolchains use shared caches and locks while
+    // building even local dependencies.
     if writable {
         state.extend([
+            ".cache",
             ".cargo/registry",
             ".cargo/git",
             ".cargo/.global-cache",
@@ -110,8 +115,17 @@ fn restricted_command(
             ".cargo/.global-cache-wal",
             ".cargo/.package-cache",
             ".cargo/.package-cache-mutate",
-            ".npm/_cacache",
-            ".npm/_logs",
+            ".npm",
+            ".bun/install",
+            ".yarn",
+            ".gradle",
+            ".swiftpm",
+            ".ssh/known_hosts",
+            "go/pkg",
+            "Library/Caches",
+            "Library/Developer/Xcode/DerivedData",
+            "Library/pnpm",
+            "Library/org.swift.swiftpm",
         ]);
     }
     folders.extend(state.into_iter().map(|dir| home.join(dir)));
@@ -144,11 +158,11 @@ fn restricted_command(
 mod tests {
     use super::*;
     use crate::agent::Settings;
-    use std::{fs, path::PathBuf};
+    use std::fs;
 
     fn request(root: &Path) -> Request {
         Request {
-            kind: Kind::Codex,
+            kind: Kind::Claude,
             cwd: root.to_owned(),
             binary: PathBuf::from("/bin/sh"),
             prompt: "test".into(),
@@ -156,7 +170,7 @@ mod tests {
             provider_id: None,
             settings: Settings {
                 filesystem_roots: Some(vec![root.to_str().unwrap().to_owned()]),
-                access: AccessMode::FullAccess,
+                access: AccessMode::Auto,
                 ..Settings::default()
             },
         }
@@ -164,9 +178,9 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn real_provider_processes_can_write_shared_roots_and_scratch_but_never_siblings_or_escaped_links(
-    ) {
+    fn restricted_modes_write_shared_roots_and_scratch_but_not_siblings_or_escaped_links() {
         use std::os::unix::fs::symlink;
+        // Outside /private/tmp, which every writable mode can use.
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().canonicalize().unwrap();
         let root = dir.join("inside space and \"quote\"");
@@ -184,7 +198,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .push(other.to_str().unwrap().to_owned());
-        for kind in [Kind::Codex, Kind::Claude, Kind::Omp] {
+        for kind in [Kind::Claude, Kind::Omp] {
             request.kind = kind;
             let output = command(&request, Some(&scratch))
                 .unwrap()
@@ -226,19 +240,66 @@ mod tests {
         assert!(!root.join("forbidden").exists());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn no_implicit_cwd_grant_or_silent_fallback() {
+    fn full_access_is_not_wrapped_and_restricted_modes_can_commit_from_a_linked_worktree() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let mut req = request(&root);
+        let dir = dir.path().canonicalize().unwrap();
+        let scratch = dir.join("tmp");
+        let main = dir.join("main");
+        fs::create_dir(&scratch).unwrap();
+        fs::create_dir(&main).unwrap();
+        let git = |cwd: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        };
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&main, &["worktree", "add", "-q", "../linked"]);
+        let linked = dir.join("linked");
+        let mut req = request(&linked);
+        let run = |req: &Request, script: &str| {
+            command(req, Some(&scratch))
+                .unwrap()
+                .current_dir(&linked)
+                .args(["-c", script])
+                .output()
+                .unwrap()
+        };
+        // Only the linked worktree is shared. Its objects live in `main`.
+        let output = run(
+            &req,
+            "echo change > file && git add file && git -c user.name=Test -c user.email=test@example.com commit -qm second",
+        );
+        assert!(output.status.success(), "{output:?}");
+        assert!(!run(&req, "echo no > ../main/file").status.success());
+
+        for kind in [Kind::Claude, Kind::Omp, Kind::Codex] {
+            req.kind = kind;
+            req.settings.access = AccessMode::FullAccess;
+            assert!(!external(&req), "{kind:?}");
+            let output = run(&req, "/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true && echo yes > ../main/file");
+            assert!(output.status.success(), "{kind:?}: {output:?}");
+        }
+        // Planning is read-only whatever the saved access is.
+        req.kind = Kind::Claude;
+        req.settings.plan = true;
+        assert!(external(&req));
+        assert!(!run(&req, "echo no > planned").status.success());
+    }
+
+    #[test]
+    fn codex_keeps_its_own_sandbox_and_every_managed_turn_needs_a_scratch_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(dir.path());
         assert!(command(&req, None).is_err());
-        req.cwd = root.parent().unwrap().into();
-        assert!(command(&req, Some(&root)).is_err());
-        req.cwd = root.clone();
-        req.settings.access = AccessMode::Auto;
+        req.kind = Kind::Codex;
         // A nested seatbelt profile breaks native Codex commands.
         assert!(!external(&req));
-        req.settings.filesystem_roots = Some(vec!["/".into()]);
-        assert!(command(&req, Some(&root)).is_err());
     }
 }

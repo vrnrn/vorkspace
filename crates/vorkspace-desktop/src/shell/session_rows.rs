@@ -17,13 +17,6 @@ impl Shell {
             .collect();
         // Folder access controls new work. History from nested folders and
         // removed roots remains readable, without adding a folder back.
-        let legacy_roots = (!self.workspace.filesystem_managed).then(|| {
-            self.workspace
-                .projects
-                .iter()
-                .map(|p| vorkspace_core::files::path_key(p))
-                .collect::<HashSet<_>>()
-        });
         let mut ids: Vec<_> = self
             .directory
             .ordered()
@@ -32,9 +25,6 @@ impl Shell {
             .filter(|&id| {
                 let s = self.session_metadata(id, cx);
                 (s.summary.has_messages || s.busy || self.directory.assignment(id).is_some())
-                    && legacy_roots.as_ref().is_none_or(|roots| {
-                        roots.contains(&vorkspace_core::files::path_key(&s.summary.cwd))
-                    })
                     && !bot_sessions.contains(&id)
                     && filters.matches(
                         s.summary,

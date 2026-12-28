@@ -264,7 +264,7 @@ impl Bots {
         let prompt = window.prompt(
             vorkui::PromptLevel::Warning,
             "Reset conversation?",
-            Some("The chat will be cleared. Its soul, memory and habits stay."),
+            Some("The chat will be cleared. Its soul, memory and habits stay. A Bot waiting for its reply is told about the reset."),
             &["Cancel", "Reset"],
             cx,
         );
@@ -288,7 +288,10 @@ impl Bots {
                 this.stop_chat(&id, cx);
                 let bot = this.roster.get_mut(&id).expect("validated reset target");
                 bot.session_id = None;
-                bot.asks.clear();
+                // Whoever is waiting hears that the work was dropped.
+                for ask in &mut bot.asks {
+                    ask.abandon("(The user reset this Bot’s chat before it replied.)");
+                }
                 bot.seen_rows = 0;
                 this.save(cx);
                 this.ensure_chat(&id, cx);

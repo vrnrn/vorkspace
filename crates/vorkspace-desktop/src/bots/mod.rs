@@ -274,7 +274,8 @@ impl Bots {
                 }
             });
         cx.subscribe(&shared_roster, |this, _, _: &WorkChanged, cx| {
-            this.drain_work_queue(cx)
+            this.drain_work_queue(cx);
+            this.deliver_cancelled(cx);
         })
         .detach();
         let task_subscription =
@@ -359,10 +360,21 @@ impl Bots {
         }
         this.open_report_chats(cx);
         this.restore_unread_habit_chats(cx);
-        this.recover_tasks(cx);
-        this.drain_work_queue(cx);
-        this.recover_peer_answers(cx);
+        this.recover_work(cx);
         this
+    }
+
+    /// Settle what ended without this app, then start what is still queued.
+    fn recover_work(&mut self, cx: &mut Context<Self>) {
+        self.recover_tasks(cx);
+        self.drain_work_queue(cx);
+        self.recover_peer_answers(cx);
+    }
+
+    pub(crate) fn runner_recovered(&mut self, cx: &mut Context<Self>) {
+        self.restore_active(cx);
+        self.recheck_habits(cx);
+        self.recover_work(cx);
     }
     pub(crate) fn is_bot_session(&self, id: i64) -> bool {
         self.roster
@@ -560,8 +572,7 @@ impl Bots {
         self.roster
             .bots
             .retain(|bot| !shared.removed.contains_key(&bot.id));
-        let folders_changed = committed.filesystem_roots() != self.roster.filesystem_roots()
-            || committed.has_filesystem_settings() != self.roster.has_filesystem_settings();
+        let folders_changed = committed.filesystem_roots() != self.roster.filesystem_roots();
         let changed = match self.roster.rebase_onto(committed) {
             Ok(changed) => changed,
             Err(error) => {
@@ -640,31 +651,10 @@ impl Bots {
         {
             return;
         }
-        self.load_bot_chat(id, None, false, cx);
+        self.load_bot_chat(id, None, cx);
     }
 
-    /// A review only needs the latest page to check the Bot’s settings.
-    /// It must not open a tab, steal focus, or load years of old history.
-    pub(crate) fn prepare_goal_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(view) = self.chats.get(id) {
-            if view.read(cx).peer_configuration_status().is_some() {
-                view.update(cx, |view, cx| view.load(cx));
-            }
-        } else if !self.awaiting_creation.contains(id)
-            && !self.loading_chats.contains(id)
-            && self.roster.get(id).is_some()
-        {
-            self.load_bot_chat(id, None, true, cx);
-        }
-    }
-
-    fn load_bot_chat(
-        &mut self,
-        id: &str,
-        ready: Option<peers::ChatReady>,
-        review: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn load_bot_chat(&mut self, id: &str, ready: Option<peers::ChatReady>, cx: &mut Context<Self>) {
         self.loading_chats.insert(id.into());
         let id = id.to_owned();
         // Serialize backing-session preparation with roster changes.
@@ -721,8 +711,7 @@ impl Bots {
                 };
                 bot.session_id = Some(summary.id);
                 bot.initial_configuration = None;
-                let page_chat =
-                    review || this.active.as_deref() == Some(id.as_str()) || ready.is_some();
+                let page_chat = this.active.as_deref() == Some(id.as_str()) || ready.is_some();
                 let view = cx.new_entity(|cx| Conversation::new(summary, this.store.clone(), cx));
                 this.conversation_views
                     .borrow_mut()
@@ -790,8 +779,15 @@ impl Bots {
         ) {
             self.refresh_main_question(id, view.read(cx).summary.id, cx);
         }
+        if matches!(event, SessionChanged::Available) {
+            self.deliver_task_results(id, cx);
+            self.deliver_peer_answers(id, cx);
+        }
         if matches!(event, SessionChanged::Loaded | SessionChanged::Settled) {
             self.answer_peers(id, cx);
+            if matches!(event, SessionChanged::Settled) {
+                self.close_failed_asks(id, None, cx);
+            }
             self.deliver_task_results(id, cx);
             self.deliver_peer_answers(id, cx);
         }
@@ -1046,7 +1042,7 @@ impl Bots {
         .detach();
     }
     pub(crate) fn activity(&self, id: &str, cx: &App) -> &'static str {
-        if self.waiting_for_user(id, cx) {
+        if self.needs_decision(id, cx) {
             return "needs-you";
         }
         let mut status = self

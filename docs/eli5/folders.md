@@ -14,7 +14,7 @@ Open **Tasks** on the left. A task is something you want done, like saving edits
 
 Open **Sessions** to see the actual conversations with Codex, Claude Code and other providers. One task might need a session to change the app and another to test it. Click the task number beside a session to return to the work log. A finished session means the Bot has a result to check.
 
-You can read a queued or running session. Talk to Chief if you want to change direction while the Bot is working. Use **Settings → Execution** to adjust how many sessions can run at once.
+You can read a queued or running session. A queued one says what it is waiting for, and you can cancel it from its task. Talk to Chief if you want to change direction while the Bot is working. Use **Settings → Execution** to adjust how many sessions can run at once.
 
 Press **⇧⌘H** to [see who’s waiting](home.md). Click a name and answer in that chat. Home also appears when you close the last tab.
 

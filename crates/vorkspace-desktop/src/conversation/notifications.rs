@@ -94,16 +94,6 @@ impl Conversation {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn visible_question(
-        &self,
-        id: &str,
-        cx: &vorkui::App,
-    ) -> Option<Entity<crate::composer::questions::QuestionCard>> {
-        let (card, _) = self.questions.front()?;
-        (self.decision_turn().is_some() && card.read(cx).id() == id).then(|| card.clone())
-    }
-
     /// The host also checks the active tab and pane before suppressing a notice.
     pub(crate) fn notification_reply_body(&self, cx: &vorkui::App) -> String {
         self.transcript.read(cx).notification_reply_body()

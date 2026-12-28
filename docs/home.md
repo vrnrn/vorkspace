@@ -2,9 +2,9 @@
 
 Choose **Home** in the rail, use **⇧⌘H**, or close the last tab. Home is the view shown when no pane is selected. Visiting it keeps open tabs, splits and drafts in place. A fresh workspace opens here with one main Bot, **Chief**. Launching a fresh workspace starts no provider conversations.
 
-**Needs you** lists each conversation that needs a response once. A row shows the Bot or session name and the number and kinds of requests. A working session can show its owner, Task number and session title. Select a row to open that conversation. Opening a row sends nothing. If you already have the chat open, you can respond there immediately.
+**Needs you** lists each conversation that needs a response once. A row shows the Bot or session name and the number and kinds of requests. A working session can show its owner, Task number and session title. Select a row to open that conversation. Opening a row sends nothing. The Dock badge, notifications and Bot avatars count the same requests, including questions, hires and reports that need a decision. If you already have the chat open, you can respond there immediately.
 
-Choose **Activity** for team history, optional team reviews, earlier requests and recent sessions. Vorkspace reads that history only while Activity is open.
+Choose **Activity** for team history, earlier requests and recent sessions. Vorkspace reads that history only while Activity is open.
 
 ## Start with Chief
 
@@ -19,7 +19,7 @@ Chief’s instructions distinguish conversation from actionable work. Discussion
 | **Home → Activity → Bot requests** | The original message, individual session results and replies that reached the requesting Bot. |
 | **Home → Activity → Recent sessions** | Shortcuts to conversations you can reopen directly. |
 
-Bots use separate working sessions so you can keep talking to Chief. The default limits are six concurrent working sessions overall and three per Bot. Adjust both under **Settings → Execution**. Extra work queues until a slot opens. Reducing a limit allows existing work to finish. Idle sessions use no slots.
+Bots use separate working sessions so you can keep talking to Chief. The default limits are six concurrent working sessions overall and three per Bot. Adjust both under **Settings → Execution**. Extra work queues until a slot opens. Reducing a limit allows existing work to finish. A queued session shows what it is waiting for, and **Cancel** on its Task withdraws it. Idle sessions use no slots.
 
 Chief can send a ticket owner a short request and separate technical notes. **Show details** expands those notes. Replies return to Chief automatically. **Show report** expands a long reply and **Copy** copies its full text. Open **Teammates** in Chief’s Sessions panel to inspect a participating Bot’s chat. Chief’s card shows pending teammate replies. While a request has outstanding sessions or teammate replies, Vorkspace keeps routine progress notifications quiet. Questions, failures and replies to unrelated requests stay visible. Use the Task itself to check verification and completion. A session can return a report while the ticket remains open.
 
@@ -52,28 +52,9 @@ Tables in chat fit the available width when the columns stay readable. When a ta
 
 ## Follow a request
 
-**Home → Activity → Bot requests** groups working sessions and teammate replies under the user message that started them. The list tracks execution and report delivery separately. A failed or stopped session can still send a report. A finished session or a ready reply can still be awaiting delivery, unconfirmed or undelivered. When the requesting Bot stops its own session, it already knows the outcome and no report is needed. Expand a request to page through earlier attempts, preview a result or jump to its saved conversation. Home reads six rows at a time. For requests with more than fifty work items, it shows the size threshold and leaves individual progress to the detail view. A saved source that has changed or disappeared loses its link. Older work with no explicit origin remains in the original conversation.
+**Home → Activity → Bot requests** groups working sessions and teammate replies under the user message that started them. The list tracks execution and report delivery separately. A failed or stopped session can still send a report. A finished session or a ready reply can still be awaiting delivery, unconfirmed or undelivered. When the requesting Bot stops its own session, it already knows the outcome and no report is needed. Expand a request to page through earlier attempts, preview a result or jump to its saved conversation. Home reads six rows at a time. For requests with more than fifty work items, it shows the size threshold and leaves individual progress to the detail view. A saved source that has changed or disappeared loses its link. When the app cannot confirm that a report arrived, the requesting chat offers **Mark received** and **Send again**. It never sends the report again by itself.
 
-For details, see [how requests and evidence are stored](data-storage.md#bot-request-history-and-evidence). Choose **Save as skill** on a successful session with an exact saved result to draft a [reusable skill](providers.md). The preview starts empty. Review the instructions and destination before saving, particularly in a shared repository. Closing the preview ends the opportunity to undo that save from Home.
-
-## Run a team review
-
-Use this optional flow when you want to choose reviewers and handpick excerpts for a lead. Chief handles ordinary assignments directly.
-
-1. Choose **Home → Activity → Team goal**, select a shared folder and write the goal and completion criteria. Choose a named lead and one to three other Bots. Decide who should ask questions and save the goal.
-2. Preview one worker or use **Preview for 3 workers** when three workers have the same pending assignment. The preview lists the recipients and shows the exact shared message. You can send it to the listed workers together. Each participant gets one read-only turn in its existing Bot conversation. Vorkspace passes the chosen folder and withholds its app-control tools. Prior conversation context remains available to that Bot.
-3. Workers with outstanding questions appear under **Needs you**. Answer them in any order in their own chats. Return to **Activity** to inspect each completed report, select excerpts and check the whole message to the lead. Home includes up to 600 characters per selected report. When several workers have all reported and you have no selection, **Preview all** selects their excerpts and shows you the full message. Remove an excerpt to discard that preview. The lead receives the workers’ accounts of the choices in those excerpts. Private drafts, approvals and separate question histories stay out of the handoff. Vorkspace verifies the selected sources and outgoing text again before sending.
-4. Compare the lead’s result against the saved evidence and choose **Close goal**. Use **End goal** to stop the round early. This keeps the record and requests cancellation of matching active turns. Work already performed may have taken effect.
-
-By default, each worker can ask you directly. Turn on **Ask through Chief** when Chief is the lead to ask workers for options and consequences. Once you send the selected reports, the lead is asked to combine any remaining choices into one form with up to three questions. This is an instruction for that review. A provider can still ask directly or return a report without a form. Approvals always stay with the conversation that requested them.
-
-Home checks every recipient before starting a group. If one chat has an unsent draft or a conflicting turn, you can resolve it or preview the other workers individually. After launch, each Bot has its own delivery state, Stop control and outcome. Check these states before starting another review.
-
-**Review again** opens an editable copy of a finished goal with the same folder, participants, criteria and question preference. Save it to create a new round. It carries over no selected excerpts or answers. Each Bot still uses its regular conversation, so say explicitly when it should ask for a new choice.
-
-Opening a preview brings the text into view. Return does not submit the message while the text itself has focus. Each review uses [narrower provider settings](providers.md#team-review-access) for that turn.
-
-Saving a goal starts no provider work. If delivery is uncertain, inspect the conversation before deciding what to do. Reopening Home never resends an assignment. Up to twenty goals can be open at once. Activity shows three goals per page with open goals first. Choose **Older** and **Newer** to move through the archive. Returning from a review keeps your place.
+For details, see [how requests and evidence are stored](data-storage.md#bot-request-history-and-evidence).
 
 ## Recurring work
 

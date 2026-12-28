@@ -148,6 +148,44 @@ impl Store {
         self.save_setting(&format!("{TICKET}{}", ticket.id), &encode(ticket)?)
     }
 
+    /// The person's way out of a session that is still waiting to start.
+    pub fn cancel_queued_session(&self, session: i64) -> Result<Roster, String> {
+        let tx = self.write_transaction()?;
+        let saved = self
+            .cancel_queued(&Roster::load(self)?, false, |task| task.session == session)?
+            .ok_or("This session has already started or ended.")?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(saved)
+    }
+
+    fn cancel_queued(
+        &self,
+        before: &Roster,
+        delivered: bool,
+        matches: impl Fn(&crate::bot::BotTask) -> bool,
+    ) -> Result<Option<Roster>, String> {
+        let mut next = before.clone();
+        let mut changed = false;
+        for task in next.bots.iter_mut().flat_map(|bot| &mut bot.tasks) {
+            if task.result.is_none() && task.queued_prompt.is_some() && matches(task) {
+                task.queued_prompt = None;
+                task.result = Some(crate::bot::TaskResult {
+                    outcome: crate::bot::TaskOutcome::Stopped,
+                    finished_at: now_ms(),
+                    summary: "Cancelled before it started".into(),
+                    end_row: None,
+                    history_revision: None,
+                    batch: None,
+                    delivered,
+                });
+                changed = true;
+            }
+        }
+        changed
+            .then(|| self.write_session_roster(before, &next))
+            .transpose()
+    }
+
     fn change_epic(
         &self,
         origin: Option<&RequestOrigin>,
@@ -244,12 +282,15 @@ impl Store {
                     updated_at: 0,
                     revision: 0,
                     origin: origin.cloned(),
+                    asked_from: None,
                 }
             }
             "tasks.log" | "tasks.update" => self.ticket(&field(input, "id", 50, false)?)?,
             _ => return Err("Unknown work action".into()),
         };
-        check_revision(input, ticket.revision)?;
+        if action != "tasks.log" {
+            check_revision(input, ticket.revision)?;
+        }
         if !manager && actor != Some(ticket.owner.as_str()) {
             return Err("Only the owner or Chief can change this task.".into());
         }
@@ -260,9 +301,7 @@ impl Store {
                 return Err("Ask Chief to reassign this task.".into());
             }
             if owner != ticket.owner && ticket.sessions.iter().any(|s| s.active()) {
-                return Err(
-                    "Finish or stop the active sessions before handing off this task.".into(),
-                );
+                return Err("Stop or cancel this task’s sessions before handing it off.".into());
             }
             if owner != ticket.owner && !created {
                 if self.has_open_ticket_question(&ticket.id)? {
@@ -357,8 +396,14 @@ impl Store {
         if let Some(status) = input.get("status") {
             let next: Status =
                 serde_json::from_value(status.clone()).map_err(|_| "Invalid task status")?;
-            if next.closed() && ticket.sessions.iter().any(|s| s.active()) {
+            if next.closed() && ticket.sessions.iter().any(|s| s.state == "Running") {
                 return Err("Finish or stop all sessions before closing this task.".into());
+            }
+            if next == Status::NeedsInput && next != ticket.status {
+                return Err(
+                    "Only an open question marks a task as needing input. Chief asks it with user_ask. Use blocked instead."
+                        .into(),
+                );
             }
             if next != ticket.status {
                 if ticket.status == Status::NeedsInput
@@ -380,6 +425,9 @@ impl Store {
             )
         {
             self.dependencies_ready(&ticket)?;
+        }
+        if !changes.is_empty() {
+            ticket.revision += 1;
         }
         if let Some(artifact) = input.get("artifact") {
             let value = field(input, "artifact", 1024, false)?;
@@ -406,6 +454,14 @@ impl Store {
         }
         ticket.append(actor_id, changes.join(" · "), None);
         self.put_ticket(&ticket)?;
+        if ticket.status.closed() && ticket.sessions.iter().any(|s| s.active()) {
+            // Closing the task withdraws work that never started. A Bot that
+            // closed its own task knows. Otherwise it is told once.
+            let known = actor == Some(ticket.owner.as_str());
+            self.cancel_queued(roster, known, |task| {
+                task.ticket.as_deref() == Some(ticket.id.as_str())
+            })?;
+        }
         Ok(ticket.id)
     }
 }

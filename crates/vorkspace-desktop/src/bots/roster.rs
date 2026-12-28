@@ -29,6 +29,12 @@ pub(super) type PreparedChat = (Session, Option<Settings>, Option<String>);
 
 type Documents = HashMap<String, Vec<Document>>;
 
+pub(crate) struct Decision {
+    pub(crate) session: i64,
+    pub(crate) id: String,
+    pub(crate) label: String,
+}
+
 /// A report refused before the provider accepted its input. A click belongs
 /// to this exact failed attempt, even when the same batch fails again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +45,8 @@ pub(crate) struct ReportRetry {
     pub(crate) attempt: String,
     pub(crate) title: String,
     pub(crate) reason: String,
+    /// The provider may already have this report. Only the user can decide.
+    pub(crate) unconfirmed: bool,
 }
 
 impl ReportRetry {
@@ -82,10 +90,22 @@ impl ReportRetry {
             if !seen.insert((session, id.to_owned())) {
                 return Ok(());
             }
-            if let super::peers::Delivery::Refused { attempt, reason } =
-                super::peers::prior_delivery(store, session, id)?
-            {
+            let waiting = match super::peers::prior_delivery(store, session, id)? {
+                super::peers::Delivery::Refused { attempt, reason } => {
+                    Some((attempt, reason, false))
+                }
+                super::peers::Delivery::Unconfirmed => store
+                    .local_submission_by_message(session, id)?
+                    .filter(|(receipt, _)| receipt.phase == "uncertain")
+                    .map(|(receipt, _)| {
+                        let reason = "The provider stopped before confirming this report. Check the chat to see whether it arrived.";
+                        (receipt.attempt_id, reason.into(), true)
+                    }),
+                _ => None,
+            };
+            if let Some((attempt, reason, unconfirmed)) = waiting {
                 retries.push(Self {
+                    unconfirmed,
                     bot: bot.to_owned(),
                     session,
                     id: id.to_owned(),
@@ -394,6 +414,20 @@ impl SharedRoster {
         })
     }
 
+    pub(super) fn resolve_report(
+        &mut self,
+        retry: ReportRetry,
+        received: bool,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            db.resolve_unconfirmed(retry.session, &retry.attempt, received)?;
+            let roster = Roster::load(db)?;
+            let change = Change::Reports(ReportRetry::read(db, &roster)?);
+            Ok((Some(Publication { roster, change }), ()))
+        })
+    }
+
     pub(crate) fn refresh_team(&mut self, cx: &mut Context<Self>) {
         let saved = self.write(cx, |db| {
             let roster = Roster::load(db)?;
@@ -408,8 +442,30 @@ impl SharedRoster {
         .detach();
     }
 
+    /// Everything a Bot chat is waiting for the user to settle. Home, the
+    /// Dock badge, notifications and Bot avatars all read this one list.
+    pub(crate) fn decisions(&self) -> impl Iterator<Item = Decision> + '_ {
+        let questions = self.questions().iter().map(|(&session, text)| Decision {
+            session,
+            id: format!("question-{text}"),
+            label: text.clone(),
+        });
+        let hires = self.team().proposals.iter().map(|proposal| Decision {
+            session: proposal.source.session,
+            id: format!("hire-{}", proposal.id),
+            label: format!("Hire {}?", proposal.candidate.label()),
+        });
+        let reports = self.report_retries().iter().map(|retry| Decision {
+            session: retry.session,
+            id: format!("report-{}-{}", retry.attempt, retry.unconfirmed),
+            label: format!("Report waiting: {}", retry.title),
+        });
+        questions.chain(hires).chain(reports)
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_decisions(&self) -> usize {
-        self.questions().len() + self.team().proposals.len() + self.report_retries().len()
+        self.decisions().count()
     }
 
     pub(crate) fn review_hire(
@@ -440,7 +496,7 @@ impl SharedRoster {
         })
     }
 
-    pub(super) fn update_roster(
+    pub(crate) fn update_roster(
         &mut self,
         edit: impl FnOnce(&mut Roster) + Send + 'static,
         cx: &mut Context<Self>,
@@ -720,7 +776,7 @@ impl SharedRoster {
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
         self.write(cx, move |db| match db.run_work_command(&owner, &call) {
-            Ok(value) => Ok((None, value)),
+            Ok(value) => Ok((Self::after_edit(db, &call.input)?, value)),
             Err(error) => {
                 db.finish_app_command(
                     call.session,
@@ -731,6 +787,35 @@ impl SharedRoster {
                 )?;
                 Err(error)
             }
+        })
+    }
+
+    /// Closing a task can cancel its queued sessions, which the roster owns.
+    fn after_edit(db: &Store, input: &serde_json::Value) -> Result<Option<Publication>, String> {
+        matches!(input["status"].as_str(), Some("done" | "cancelled"))
+            .then(|| Roster::load(db).map(Into::into))
+            .transpose()
+    }
+
+    pub(crate) fn edit_board(
+        &mut self,
+        action: &'static str,
+        input: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(vorkspace_core::work::Board, String), String>> {
+        self.write(cx, move |db| {
+            let saved = db.edit_work_item(action, &input)?;
+            Ok((Self::after_edit(db, &input)?, saved))
+        })
+    }
+
+    pub(crate) fn cancel_queued_session(
+        &mut self,
+        session: i64,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            Ok((Some(db.cancel_queued_session(session)?.into()), ()))
         })
     }
 

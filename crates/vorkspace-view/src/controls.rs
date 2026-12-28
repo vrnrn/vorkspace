@@ -209,6 +209,13 @@ fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled
         .whitespace_nowrap()
 }
 
+/// The later clicks of a double-click. An action that grants something must
+/// ignore them: the first click may already have brought up another request
+/// under the pointer.
+pub fn repeated(event: &vorkui::ClickEvent) -> bool {
+    event.click_count() > 1
+}
+
 pub fn primary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,

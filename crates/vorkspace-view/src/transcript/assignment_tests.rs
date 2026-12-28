@@ -1,9 +1,5 @@
 use super::*;
-use vorkspace_core::{
-    bot::tasks::{AssignmentKind, assignment_prompt},
-    store::Store,
-    transcript::Transcript,
-};
+use vorkspace_core::{bot::tasks::assignment_prompt, store::Store, transcript::Transcript};
 
 fn shown(view: &TranscriptView, start: usize) -> String {
     view.rows
@@ -21,7 +17,7 @@ fn internal_assignments_show_the_saved_request_and_keep_exact_machine_evidence_a
     let cx = &mut vorkui::TestAppContext::new();
     let human = "Review the CLI parser.\n\nDone when\nEvery concern has evidence.";
     let machine = "Review this as a worker. Work only in /private/work\n\nFollow the exact machine constraints.";
-    let prompt = assignment_prompt(AssignmentKind::ReviewWorker, human, machine);
+    let prompt = assignment_prompt(human, machine);
     let mut transcript = Transcript::default();
     let app = transcript.begin("bot-system");
     transcript.append(&prompt);
@@ -56,10 +52,7 @@ fn internal_assignments_show_the_saved_request_and_keep_exact_machine_evidence_a
             .find(|message| message.start == app)
             .unwrap();
         assert_eq!(message.role, "bot-system");
-        assert_eq!(
-            message.assignment.as_ref().unwrap().attribution(),
-            "Team review"
-        );
+        assert!(message.assignment.is_some());
         assert!(
             view.messages
                 .iter()
@@ -85,16 +78,11 @@ fn task_continuations_keep_their_own_assignment_boundaries_and_do_not_claim_huma
     let cx = &mut vorkui::TestAppContext::new();
     let mut transcript = Transcript::default();
     let first = transcript.begin("bot-system");
-    transcript.append(&assignment_prompt(
-        AssignmentKind::Task,
-        "Check the CLI parser",
-        "Machine first",
-    ));
+    transcript.append(&assignment_prompt("Check the CLI parser", "Machine first"));
     transcript.begin("assistant");
     transcript.append("The first check is done.");
     let continuation = transcript.begin("bot-system");
     transcript.append(&assignment_prompt(
-        AssignmentKind::Task,
         "Check the CLI parser",
         "Machine continuation",
     ));

@@ -148,11 +148,7 @@ fn command_choices(
                 .join(" · ")
         });
         let insertion = invocation(command);
-        let skill = command.skill_path.is_some()
-            || matches!(
-                command.origin.as_deref(),
-                Some("skill" | vorkspace_core::project_skills::LOCAL_ORIGIN)
-            );
+        let skill = command.skill_path.is_some() || command.origin.as_deref() == Some("skill");
         choices.push((
             score,
             Choice {
@@ -180,7 +176,6 @@ pub(crate) struct Completion {
     provider: Kind,
     bot: Option<Box<vorkspace_core::agent::BotContext>>,
     native_commands: Vec<NativeCommand>,
-    project_commands: Vec<NativeCommand>,
     native_checked: Option<Instant>,
     selected_skills: Vec<(String, String)>,
     native_loading: bool,
@@ -225,7 +220,6 @@ impl Completion {
             native_checked: None,
             selected_skills: Vec::new(),
             native_commands: Vec::new(),
-            project_commands: Vec::new(),
             native_loading: false,
             known: ["/plan", "/compact", "/review"]
                 .map(str::to_owned)
@@ -293,7 +287,6 @@ impl Completion {
             self.known.insert("/review".into());
         }
         self.native_commands.clear();
-        self.project_commands.clear();
         self.native_checked = None;
         self.sync(cx);
         cx.notify();
@@ -312,52 +305,7 @@ impl Completion {
         self.native_checked = Some(Instant::now());
         // Publication fills the gap before the provider next reports its
         // catalog. That report owns availability, including an empty list.
-        self.project_commands.clear();
         self.replace_commands(commands, cx);
-    }
-
-    /// Names and aliases already advertised by this composer catalog.
-    pub(crate) fn project_skill_names(&self) -> Vec<String> {
-        self.native_commands
-            .iter()
-            .flat_map(|command| {
-                std::iter::once(command.name.clone())
-                    .chain(command.aliases.clone())
-                    .chain(std::iter::once(command.invocation.clone()))
-            })
-            .collect()
-    }
-
-    /// A local file publication updates only this provider/project's existing
-    /// composer catalog and retires any discovery started before the mutation.
-    pub(crate) fn set_project_skill(
-        &mut self,
-        name: &str,
-        command: Option<NativeCommand>,
-        cx: &mut Context<Self>,
-    ) {
-        self.cancel_native_discovery();
-        let removing = command.is_none();
-        self.project_commands.retain(|command| command.name != name);
-        if let Some(command) = command.filter(|command| command.source == self.provider) {
-            self.project_commands.push(command);
-            if self.project_commands.len() > 128 {
-                self.project_commands.remove(0);
-            }
-        }
-        let native = self
-            .native_commands
-            .iter()
-            .filter(|command| {
-                command.origin.as_deref() != Some(vorkspace_core::project_skills::LOCAL_ORIGIN)
-                    && !(removing
-                        && command.name == name
-                        && (command.skill_path.is_some()
-                            || command.origin.as_deref() == Some("skill")))
-            })
-            .cloned()
-            .collect();
-        self.replace_commands(native, cx);
     }
 
     fn replace_commands(&mut self, commands: Vec<NativeCommand>, cx: &mut Context<Self>) {
@@ -368,15 +316,6 @@ impl Completion {
             .into_iter()
             .filter(|c| c.source == self.provider)
             .collect();
-        for command in &self.project_commands {
-            if !self.native_commands.iter().any(|native| {
-                native.name == command.name
-                    || native.aliases.contains(&command.name)
-                    || native.invocation == command.invocation
-            }) {
-                self.native_commands.push(command.clone());
-            }
-        }
         self.known
             .extend(self.native_commands.iter().map(invocation));
         self.selected_skills.retain(|(name, path)| {

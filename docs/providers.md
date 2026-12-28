@@ -12,7 +12,7 @@ Install and sign in to a supported local CLI. Choose a model and send a message.
 
 Click **Send** to start a turn or add a message to the active turn when the provider is ready. The CLI decides how to handle input during a turn. If startup, an approval, a question, or an outstanding delivery blocks a send, the draft stays in the composer for you to send when ready. **Stop** requests cancellation of the active turn.
 
-`/plan` applies a planning instruction to a new turn. `/compact` asks the selected CLI to compact an idle session where supported. Configure tools such as MCP servers and general skill availability in the provider CLI. Vorkspace can also save a reviewed [folder skill](#save-a-folder-skill) from a successful working session.
+`/plan` applies a planning instruction to a new turn. `/compact` asks the selected CLI to compact an idle session where supported. Configure tools such as MCP servers and general skill availability in the provider CLI.
 
 In omp, **Supervised** asks before writes and commands. **Read-only** and Plan restrict the available tools to reading and searching files. **Full access** selects omp’s automatic approval mode, subject to its own rules. Choosing omp from a chat using Auto or Auto-accept edits selects Supervised because omp offers different permissions.
 
@@ -37,36 +37,19 @@ A focused picker loads the provider list in the background without sending a pro
 
 ## Building with Chief
 
-An [ordinary request to Chief](home.md#start-with-chief) uses the conversation’s own provider and permissions. A new specialist receives a separate conversation and starts with planning turned off. Existing Bots keep their own settings. Normal builds can edit files and run tests within those settings. A [team review](#team-review-access) is a separate, explicitly started read-only workflow.
+An [ordinary request to Chief](home.md#start-with-chief) uses the conversation’s own provider and permissions. A new specialist receives a separate conversation and starts with planning turned off. Existing Bots keep their own settings. Normal builds can edit files and run tests within those settings.
 
 When Codex reports version 0.180 or later, Vorkspace sends app instructions and background material in `additionalContext` for new turns and live input. The visible prompt carries the user’s message or the teammate’s request. File contents, reports and technical notes stay separate from app instructions. Older CLIs receive the combined context in the prompt. The native Bot tools for teammates, questions, epics, tasks and sessions use the same [app permissions](agent-access.md#app-permissions) as their CLI equivalents. Static instructions tell the primary Bot to coordinate in chat and dispatch hands-on work to provider sessions. A working session receives its brief and a snapshot of its ticket’s title, description, criteria and revision. The ticket and brief stay outside trusted instructions. Working sessions have no access to Bot controls.
 
-## Team review access
+## Plan and read-only turns
 
-Vorkspace derives the review settings in the runner from the assigned Bot and its saved goal message. The CLI keeps its conversation and Bot notes. Vorkspace passes only the selected folder, removes the app and visual tool connections, and replaces the regular command guide with review instructions for that turn.
-
-- Codex opens a read-only thread or resumes the Bot’s existing one. Vorkspace turns off hooks, apps, plugins and additional agents for that process. It asks Codex for the effective tool configuration for this working directory and disables each listed MCP server by name on the thread. If Codex cannot provide that list, the review stops before submitting the prompt. Server credentials and settings are omitted from the outgoing overrides.
-- For a Codex team review, Vorkspace uses Plan collaboration for that turn with instructions to return a report and ask for any needed decisions through the blocking user input tool. The Bot’s ordinary Plan preference stays unchanged. A model must be selected or returned by Codex to set this mode. Explicit Plan turns also ask Codex to wait for decisions. Vorkspace displays the completed plan as a chat message, separate from the progress checklist. Blocking requests wait for an answer or a skip. An optional question can remain visible while the Bot continues. When Codex finishes normally, any open optional questions missing from the transcript are saved as text. Reply with a new message to continue. The expired form no longer appears on Home.
-- Claude Code uses restricted mode, strict MCP configuration, Plan permissions and the Read, Glob and Grep tools. User hooks, artifact publication, the Chrome connection and slash commands are disabled for this invocation.
-- omp uses its read-only tool set.
-
-The installed CLI must support these options. Provider restrictions still depend on the CLI and managed policies. The existing Bot conversation can include earlier information from earlier work. Use a separate Bot when the review needs separate history. Codex MCP confirmation forms are declined on read-only and Plan turns. Ordinary supervised conversations still ask for a decision.
-
-## Save a folder skill
-
-Choose **Save as skill** on a successful working session with an exact saved result. The session must still belong to its Bot and its folder must still be shared. Choose Codex or Claude Code, enter a name and description, and write the reusable steps. The draft starts empty. **Append saved result excerpt** explicitly adds up to 4,000 characters from the proven result for review. Ordinary navigation preserves the open preview.
-
-Review the complete file and destination before choosing **Save folder skill**. Codex uses `.agents/skills/<name>/SKILL.md` and Claude Code uses `.claude/skills/<name>/SKILL.md` within the session’s folder. Names use lowercase letters, digits and single hyphens, up to 64 characters. Reserved names, known command collisions, existing skill directories and symlinked destinations are refused. The complete file is limited to 16 KiB. Remove private details before saving because this is a file that may be committed or shared.
-
-Save publishes a complete new file without replacing an existing name and starts no provider turn or discovery process. Matching open session composers receive the new command immediately. The next provider inventory replaces that temporary publication entry and determines whether the skill remains available. Discovery and selected-skill behavior otherwise follow the provider rules above.
-
-**Undo save** removes only the unchanged file created by that preview, while the same Bot owns the source session and the folder is still shared. Continuing that session keeps Undo available but prevents saving a new skill from the older attempt. An edited, replaced or moved file is left alone. Unrelated files in the skill directory are retained. Undo updates matching composer catalogs without starting a provider. Closing the preview or restarting keeps the file and ends that preview’s Undo option.
+Explicit Plan turns ask Codex to wait for decisions. Vorkspace displays the completed plan as a chat message, separate from the progress checklist. Blocking requests wait for an answer or a skip. An optional question can remain visible while the Bot continues. When Codex finishes normally, any open optional questions missing from the transcript are saved as text. Reply with a new message. Codex MCP confirmation forms are declined on read-only and Plan turns. Ordinary supervised conversations still ask for a decision.
 
 ## Sign-in and limits
 
 Each provider uses the same signed-in identity across shared folders. The CLI owns its account and credentials. When a turn fails because the CLI is signed out, the chat offers **Sign in**, which starts the CLI’s own browser sign-in.
 
-When a CLI reports a rate limit, the conversation shows the reset time if supplied. If the refused prompt is in the composer, use **Send** to try it again. When the composer is empty and the provider session is still available, **Retry now** asks the agent to continue. Vorkspace does not schedule a retry.
+When a CLI reports a rate limit, the conversation shows the reset time if supplied. If the refused prompt is in the composer, use **Send** to try it again. When the composer is empty and the provider session is still available, **Retry now** asks the agent to continue. Vorkspace never resends your own message. Results and replies from other Bots wait during the limit and are delivered once the reset time passes or you dismiss the notice.
 
 A finished turn releases its provider process. The next turn starts a fresh process and can resume the same native conversation. Bot permissions are scoped to the active turn.
 

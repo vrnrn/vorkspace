@@ -2,7 +2,7 @@
 use super::*;
 use crate::notifications::{
     app_update::{self, AppUpdateEvent, InstalledUpdateNotice, WhatsNew, WhatsNewEvent},
-    approvals::{self, ApprovalNotices, SessionInputs},
+    approvals::{self, ApprovalNotices, PendingInput, SessionInputs},
     delivery::{self, Target},
     errors,
     file_error::{FileActionError, FileActionErrorEvent},
@@ -198,7 +198,6 @@ impl Shell {
             self.observations.push(cx.subscribe(
                 &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
-                    this.goal_chat_finished(event.summary.id, cx);
                     if !event.was_cancelled && !event.habit {
                         this.deliver_session_notice(
                             &event.summary,
@@ -273,37 +272,68 @@ impl Shell {
     }
 
     /// Advance banners and the Dock badge while an occluded window skips render.
-    fn process_notification_inputs(&mut self, cx: &mut Context<Self>) {
-        let snapshots: Vec<_> = self
-            .notification_state
-            .pending_input_sessions
-            .iter()
-            .filter_map(|&id| self.notification_chat(id, cx))
-            .filter_map(|view| self.input_snapshot(view.read(cx), false, cx))
-            .collect();
+    pub(super) fn process_notification_inputs(&mut self, cx: &mut Context<Self>) {
+        let snapshots = self.input_snapshots(false, cx);
         self.publish_pending_inputs(&snapshots, cx);
     }
 
-    fn input_snapshot(
-        &self,
-        chat: &Conversation,
-        check_visibility: bool,
-        cx: &App,
-    ) -> Option<SessionInputs> {
-        let pending = chat.pending_notification_inputs(cx);
-        if pending.is_empty() {
-            return None;
+    #[cfg(test)]
+    pub(super) fn dock_badge(&self) -> usize {
+        self.notification_state.badge
+    }
+
+    /// Provider requests and Bot decisions, one entry per conversation.
+    fn input_snapshots(&self, check_visibility: bool, cx: &App) -> Vec<SessionInputs> {
+        let mut decisions = HashMap::<i64, Vec<PendingInput>>::new();
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        for decision in shared.decisions() {
+            decisions
+                .entry(decision.session)
+                .or_default()
+                .push(PendingInput {
+                    request_id: decision.id,
+                    kind: approvals::InputKind::Question,
+                    label: decision.label,
+                    detail: String::new(),
+                });
         }
-        let id = chat.summary.id;
-        Some(SessionInputs {
-            session_id: id.to_string(),
-            title: chat.display_title().to_owned(),
-            provider: chat.summary.provider.clone(),
-            harness: Kind::display_label(&chat.summary.provider).to_owned(),
-            pending,
-            // An on-screen conversation already shows its request inline.
-            conversation_focused: check_visibility && self.notice_session_visible(id, cx),
-        })
+        let mut sessions: Vec<_> = self
+            .notification_state
+            .pending_input_sessions
+            .iter()
+            .chain(decisions.keys())
+            .copied()
+            .collect();
+        sessions.sort_unstable();
+        sessions.dedup();
+        sessions
+            .into_iter()
+            .filter_map(|id| {
+                let view = self.notification_chat(id, cx);
+                let chat = view.as_ref().map(|view| view.read(cx));
+                let mut pending = chat
+                    .map(|chat| chat.pending_notification_inputs(cx))
+                    .unwrap_or_default();
+                pending.extend(decisions.remove(&id).unwrap_or_default());
+                if pending.is_empty() {
+                    return None;
+                }
+                let bot = shared.committed().and_then(|roster| roster.of_session(id));
+                let provider = chat.map_or("", |chat| chat.summary.provider.as_str());
+                Some(SessionInputs {
+                    session_id: id.to_string(),
+                    title: chat
+                        .map(|chat| chat.display_title().to_owned())
+                        .or_else(|| bot.map(|bot| bot.label()))
+                        .unwrap_or_default(),
+                    provider: provider.to_owned(),
+                    harness: Kind::display_label(provider).to_owned(),
+                    pending,
+                    // An on-screen conversation already shows its request inline.
+                    conversation_focused: check_visibility && self.notice_session_visible(id, cx),
+                })
+            })
+            .collect()
     }
 
     fn publish_pending_inputs(&mut self, snapshots: &[SessionInputs], cx: &mut Context<Self>) {
@@ -396,18 +426,7 @@ impl Shell {
                 self.notification_state.sounds_enabled_at = now;
             }
         }
-        let mut snapshots = Vec::new();
-        for view in self
-            .notification_state
-            .pending_input_sessions
-            .iter()
-            .filter_map(|&id| self.notification_chat(id, cx))
-        {
-            let chat = view.read(cx);
-            if let Some(snapshot) = self.input_snapshot(chat, self.window.active, cx) {
-                snapshots.push(snapshot);
-            }
-        }
+        let snapshots = self.input_snapshots(self.window.active, cx);
         self.publish_pending_inputs(&snapshots, cx);
         self.notification_state.approvals.update(cx, |notices, cx| {
             // Home already lists each waiting conversation. Keep native

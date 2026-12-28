@@ -2,23 +2,12 @@ use super::*;
 
 pub(super) mod context;
 mod skills;
-
-const REVIEW_CONFIG_RPC: &str = "native-review-settings";
 const PLAN_INSTRUCTIONS: &str = concat!(
     "This is a planning turn. Inspect and propose a plan without changing files. ",
     "If you need a decision, use the synchronous tool named request_user_input and wait for its reply. ",
     "Do not use request_user_input_async for a decision. If you cannot wait, include the full question and choices in your reply. ",
     "A skipped or unanswered question is unresolved."
 );
-const TEAM_REVIEW_INSTRUCTIONS: &str = concat!(
-    "This is a read-only team review in Vorkspace. Follow your assigned role and give a short report in plain Markdown. ",
-    "Do not propose an implementation plan, edit files, start other work, send anything externally or contact other Bots. ",
-    "When your assigned role calls for collecting a decision, use the synchronous tool named request_user_input and wait for its reply. ",
-    "When the lead collects decisions, workers only report options and consequences. ",
-    "Do not use request_user_input_async or another asynchronous message for a decision. ",
-    "If a question is skipped or unanswered, mark it unresolved. Never substitute an earlier answer or an assumption."
-);
-
 impl Protocol {
     pub(super) fn codex_intercept(
         &mut self,
@@ -36,31 +25,12 @@ impl Protocol {
         if self.command_probe {
             return self.codex_skill_frame(v, stdin).map(Some);
         }
-        if v.get("method").is_none() && v["id"] == REVIEW_CONFIG_RPC {
-            if std::mem::take(&mut self.reading_review_config) {
-                // Never forward the configuration, credentials or diagnostic text.
-                // Codex merges nested settings. An empty map would leave user
-                // servers active, so disable each effective name individually.
-                let servers = v["result"]["config"]["mcp_servers"].as_object()
-                    .filter(|_| v["error"].is_null())
-                    .ok_or("Codex could not verify the tool settings for this team review. No assignment was sent.")?;
-                let overrides: serde_json::Map<_, _> = servers
-                    .keys()
-                    .map(|name| (name.clone(), json!({"enabled":false})))
-                    .collect();
-                self.codex_open_thread(Some(json!({"mcp_servers":overrides})), stdin)?;
-            }
-            return Ok(Some(Vec::new().into()));
-        }
         // Ignore duplicate replies. Provider-initiated requests can reuse IDs
         // from our requests and carry a method.
         if v.get("method").is_none()
             && v["id"].as_u64().is_some_and(|id| {
                 (id == 1 && self.initialized)
-                    || (id == CODEX_THREAD_RPC
-                        && (self.reading_review_config
-                            || self.prompted
-                            || self.opening_prompt.is_some()))
+                    || (id == CODEX_THREAD_RPC && (self.prompted || self.opening_prompt.is_some()))
             })
         {
             return Ok(Some(Vec::new().into()));
@@ -101,15 +71,9 @@ impl Protocol {
         Ok(None)
     }
 
-    fn codex_open_thread(
-        &mut self,
-        config: Option<Value>,
-        stdin: &mut impl Write,
-    ) -> Result<(), String> {
+    fn codex_open_thread(&mut self, stdin: &mut impl Write) -> Result<(), String> {
         let (policy, sandbox, sandbox_policy, reviewer) = self.codex_access();
-        let instructions = if self.request.settings.team_review {
-            TEAM_REVIEW_INSTRUCTIONS
-        } else if self.request.settings.plan {
+        let instructions = if self.request.settings.plan {
             PLAN_INSTRUCTIONS
         } else {
             concat!(
@@ -120,16 +84,13 @@ impl Protocol {
         };
         let mut params = json!({"cwd":self.request.cwd,"approvalPolicy":policy,"sandbox":sandbox,"sandboxPolicy":sandbox_policy,"approvalsReviewer":reviewer,
                             "developerInstructions":instructions});
-        if let Some(config) = config {
-            params["config"] = config;
-        }
         if let Some(roots) = &self.request.settings.filesystem_roots {
             params["runtimeWorkspaceRoots"] = json!(roots);
             if sandbox == "workspace-write" {
                 // thread/start and thread/resume read this setting from
                 // config. Only turn/start consumes the full sandboxPolicy.
                 params["config"]["sandbox_workspace_write"] = json!({
-                    "exclude_slash_tmp":true, "writable_roots":roots
+                    "writable_roots":roots
                 });
             }
         }
@@ -176,16 +137,7 @@ impl Protocol {
                     write_json(stdin, json!({"method":"initialized"}))?;
                     self.initialized = true;
                 }
-                if self.request.settings.team_review {
-                    self.reading_review_config = true;
-                    write_json(
-                        stdin,
-                        json!({"id":REVIEW_CONFIG_RPC,"method":"config/read",
-                        "params":{"includeLayers":false,"excludeOrigins":true,"cwd":self.request.cwd}}),
-                    )?;
-                } else {
-                    self.codex_open_thread(None, stdin)?;
-                }
+                self.codex_open_thread(stdin)?;
             }
             Some(CODEX_THREAD_RPC) if v.get("result").is_some() => {
                 return self.codex_start_turn(v, events, stdin);
@@ -289,8 +241,7 @@ impl Protocol {
         // In Codex, Plan collaboration marks native user questions as
         // blocking. Override the mode on this turn only. The user’s Plan
         // preference and ordinary Bot turns keep their existing behavior.
-        let review = self.request.settings.team_review;
-        let plan = self.request.settings.plan || review;
+        let plan = self.request.settings.plan;
         if plan {
             params["sandboxPolicy"] = json!({"type":"readOnly"});
             params["approvalPolicy"] = "never".into();
@@ -311,13 +262,9 @@ impl Protocol {
                 "settings":{
                     "model":model,
                     "reasoning_effort":self.request.settings.effort,
-                    "developer_instructions":plan.then_some(if review { TEAM_REVIEW_INSTRUCTIONS } else { PLAN_INSTRUCTIONS })
+                    "developer_instructions":plan.then_some(PLAN_INSTRUCTIONS)
                 }
             });
-        } else if review {
-            return Err(
-                "Choose a model for this Codex Bot before starting the team review.".into(),
-            );
         }
         if let Some(model) = &self.request.model {
             params["model"] = model.clone().into();

@@ -11,19 +11,6 @@ fn selection_removed(id: &str, roster: Option<&Roster>) -> bool {
     roster.is_some_and(|roster| roster.get(id).is_none())
 }
 
-pub(in crate::shell::home) fn eligible_for_project(bot: &Bot, project: &str) -> bool {
-    !project.is_empty() && !bot.name.trim().is_empty() && bot.works_on(project)
-}
-
-fn lead_for_project<'a>(
-    id: Option<&str>,
-    roster: Option<&'a Roster>,
-    project: &str,
-) -> Option<&'a Bot> {
-    selected(id, roster)
-        .filter(|bot| eligible_for_project(bot, project) && bot.session_id.is_some())
-}
-
 /// Use the same saved assignments that drive delivery. A quiet chat can
 /// still have teammates working or a completed report waiting to be read.
 fn main_detail(main: &Bot, roster: &Roster, activity: &str) -> String {
@@ -112,16 +99,6 @@ impl Shell {
             self.save_layout(cx);
             cx.notify();
         }
-    }
-
-    pub(in crate::shell::home) fn preferred_goal_lead(
-        &self,
-        project: &str,
-        cx: &App,
-    ) -> Option<String> {
-        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
-        lead_for_project(self.workspace.main_bot.as_deref(), roster, project)
-            .map(|bot| bot.id.clone())
     }
 
     fn choose_main_bot(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
@@ -383,15 +360,8 @@ mod tests {
         );
         assert!(!selection_removed("stable", None));
         assert!(!selection_removed("stable", Some(&roster)));
-        assert!(eligible_for_project(&roster.bots[0], "/work/team"));
-        assert!(lead_for_project(Some("stable"), Some(&roster), "/work/team").is_none());
-        roster.bots[0].session_id = Some(1);
-        assert!(lead_for_project(Some("stable"), Some(&roster), "/work/team").is_some());
-        assert!(lead_for_project(Some("stable"), Some(&roster), "/work/other").is_none());
-        assert!(!eligible_for_project(&roster.bots[0], "/work/other"));
         roster.bots[0].name = " ".into();
         assert!(selected(Some("stable"), Some(&roster)).is_none());
-        assert!(!eligible_for_project(&roster.bots[0], "/work/team"));
         roster.bots.clear();
         assert!(selection_removed("stable", Some(&roster)));
         assert!(selected(Some("stable"), Some(&roster)).is_none());
@@ -425,13 +395,11 @@ mod tests {
         let win = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
                 cx.new_entity(|cx| {
-                    Shell::new(
-                        Arc::new(Mutex::new(store)),
-                        vec![],
-                        String::new(),
-                        saved,
-                        cx,
-                    )
+                    let folders = store.filesystem_roots().unwrap();
+                    let mut workspace =
+                        Workspace::restore_sessions(saved.as_deref(), &[], "").unwrap();
+                    workspace.apply_filesystem(&folders);
+                    Shell::restored(Arc::new(Mutex::new(store)), vec![], workspace, cx)
                 })
             })
             .unwrap()
@@ -486,13 +454,12 @@ mod tests {
         let win = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
                 cx.new_entity(|cx| {
-                    Shell::new(
-                        Arc::new(Mutex::new(store)),
-                        vec![],
-                        project.clone(),
-                        saved,
-                        cx,
-                    )
+                    let folders = store.filesystem_roots().unwrap();
+                    let mut workspace =
+                        Workspace::restore_sessions(saved.as_deref(), &[], &project.clone())
+                            .unwrap();
+                    workspace.apply_filesystem(&folders);
+                    Shell::restored(Arc::new(Mutex::new(store)), vec![], workspace, cx)
                 })
             })
             .unwrap()
@@ -500,7 +467,6 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         let visual = &mut VisualTestContext::from_window(win.into(), cx);
-        assert!(visual.debug_bounds("home-new-goal").is_none());
         click(visual, "home-main-folders");
         assert!(visual.debug_bounds("settings-add-folders").is_some());
         win.update(visual, |shell, _, cx| {

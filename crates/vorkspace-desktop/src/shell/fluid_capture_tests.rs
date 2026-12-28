@@ -13,15 +13,7 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("home-work-narrow", Some(0), (850., 610.)),
     ("home-compact", Some(0), (1390., 890.)),
     ("home-compact-narrow", Some(0), (850., 610.)),
-    ("home-skill", Some(0), (1390., 890.)),
-    ("home-skill-narrow", Some(0), (850., 610.)),
     ("first-run-narrow", None, (850., 610.)),
-    ("home-team", Some(0), (1390., 890.)),
-    ("home-team-narrow", Some(0), (850., 610.)),
-    ("home-team-new", Some(0), (1390., 890.)),
-    ("home-team-new-narrow", Some(0), (850., 610.)),
-    ("home-team-review", Some(0), (1390., 890.)),
-    ("home-team-review-narrow", Some(0), (850., 610.)),
     ("home-evidence", Some(0), (1390., 890.)),
     ("home-evidence-narrow", Some(0), (850., 610.)),
     ("home-review", Some(0), (1390., 890.)),
@@ -334,15 +326,14 @@ fn fluid_capture() {
             let fixture = window
                 .update(&mut cx, |shell, window, cx| {
                     let id = sessions[0].id;
-                    let answers = (!matches!(*name, "home-clear" | "home-skill")
-                        && !name.starts_with("home-team"))
-                    .then(|| shell.sessions[&id].update(cx, |v, cx| v.inbox_fixture(cx)));
+                    let answers = (*name != "home-clear")
+                        .then(|| shell.sessions[&id].update(cx, |v, cx| v.inbox_fixture(cx)));
                     shell.close_title_tabs(&shell.visible_tabs(cx), None, window, cx);
                     answers
                 })
                 .unwrap();
             cx.run_until_parked();
-            if matches!(*name, "home-work" | "home-evidence" | "home-skill") {
+            if matches!(*name, "home-work" | "home-evidence") {
                 super::home::tests::click(
                     &mut vorkui::VisualTestContext::from_window(window.into(), &mut cx),
                     "home-activity",
@@ -353,40 +344,10 @@ fn fluid_capture() {
                     })
                     .unwrap();
                 cx.run_until_parked();
-                if matches!(*name, "home-evidence" | "home-skill") {
+                if *name == "home-evidence" {
                     window
                         .update(&mut cx, |shell, _, cx| {
                             shell.inspect_home_work_fixture(true, cx)
-                        })
-                        .unwrap();
-                    cx.run_until_parked();
-                }
-            }
-            if *name == "home-skill" {
-                window
-                    .update(&mut cx, |shell, w, cx| {
-                        shell.inspect_skill_fixture(false, w, cx)
-                    })
-                    .unwrap();
-                cx.run_until_parked();
-                window
-                    .update(&mut cx, |shell, w, cx| {
-                        shell.inspect_skill_fixture(true, w, cx)
-                    })
-                    .unwrap();
-                cx.run_until_parked();
-            }
-            if name.starts_with("home-team") {
-                window
-                    .update(&mut cx, |shell, w, cx| {
-                        shell.inspect_goal_fixture(name, w, cx)
-                    })
-                    .unwrap();
-                cx.run_until_parked();
-                if *name != "home-team-new" {
-                    window
-                        .update(&mut cx, |shell, window, cx| {
-                            shell.inspect_goal_report(*name == "home-team-review", window, cx)
                         })
                         .unwrap();
                     cx.run_until_parked();
@@ -587,9 +548,9 @@ fn fluid_capture() {
                     let manager = shell.bot_manager();
                     manager.update(cx, |manager, cx| {
                         if new {
-                            manager.create(vec![project.into()], w, cx)
+                            manager.create(w, cx)
                         } else {
-                            manager.create_named(vec![project.into()], w, cx);
+                            manager.create_named(w, cx);
                             match name.strip_prefix("bot-") {
                                 // The bot's own pane, not its settings.
                                 None | Some("peers" | "skills") => {
@@ -627,7 +588,7 @@ fn fluid_capture() {
                         let manager = shell.bot_manager();
                         // A second Bot, so the first can write to it.
                         manager.update(cx, |manager, cx| {
-                            manager.create_named(vec![project.into()], w, cx);
+                            manager.create_named(w, cx);
                             manager.dismiss_settings(w, cx);
                         });
                     })

@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf, spot};
 
+#[cfg(test)]
+thread_local! {
+    /// Folders a fixture may open files from without listing them in Settings.
+    pub(crate) static FIXTURE_FOLDERS: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A tab is keyed by one of its panes, including for non-session surfaces.
 pub(crate) type TabId = i64;
 
@@ -20,13 +27,6 @@ pub(crate) struct Workspace {
     pub active: Option<i64>,
     /// Display projection only. The saved roster is the authority for access.
     pub projects: Vec<String>,
-    #[serde(skip)]
-    pub filesystem_managed: bool,
-    /// Projects hidden by versions that could archive them. Restoring lists them again.
-    #[serde(rename = "project_archive", skip_serializing)]
-    formerly_archived: HashMap<String, bool>,
-    /// Explicit native removals suppress stale project lists.
-    pub deleted_projects: HashSet<String>,
     pub project: String,
     /// The main Bot coordinates ordinary requests and can lead optional team reviews.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,9 +60,6 @@ impl Default for Workspace {
             scope_focus: HashMap::new(),
             active: None,
             projects: Vec::new(),
-            filesystem_managed: false,
-            formerly_archived: HashMap::new(),
-            deleted_projects: HashSet::new(),
             project: String::new(),
             main_bot: None,
             project_focus: HashMap::new(),
@@ -114,14 +111,6 @@ impl Workspace {
             .transpose()
             .map_err(|error| format!("Cannot open the workspace settings: {error}"))?
             .unwrap_or_default();
-        let mut formerly_archived: Vec<_> = std::mem::take(&mut state.formerly_archived)
-            .into_iter()
-            .filter_map(|(path, archived)| archived.then_some(path))
-            .collect();
-        formerly_archived.sort();
-        for path in formerly_archived {
-            state.add_project(&path);
-        }
         if state.project.is_empty() {
             state.project = cwd.into();
         }
@@ -252,21 +241,6 @@ impl Workspace {
                 || state.app_panes.contains_key(id))
                 && !file_pane.tabs.is_empty()
         });
-        state.projects.retain(|p| {
-            !state
-                .deleted_projects
-                .contains(&vorkspace_core::files::path_key(p))
-        });
-        if state
-            .deleted_projects
-            .contains(&vorkspace_core::files::path_key(&state.project))
-        {
-            state.project = state.projects.first().cloned().unwrap_or_default();
-            state.active = None;
-        }
-        if state.is_project_available(cwd) {
-            state.add_project(cwd);
-        }
         let open: HashSet<_> = state.open_sessions().into_iter().collect();
         let file_owners = &state.file_owners;
         state.project_focus.retain(|project, id| {
@@ -280,7 +254,7 @@ impl Workspace {
                 .session_for_pane(active)
                 .and_then(|id| sessions.get(&id))
             {
-                if state.is_project_available(project) {
+                if !project.is_empty() {
                     state.project = project.to_owned();
                     state.project_focus.insert(project.to_owned(), active);
                 } else {
@@ -290,7 +264,7 @@ impl Workspace {
                 .app_panes
                 .get(&active)
                 .and_then(AppPane::layout_project)
-                .is_some_and(|project| !project.is_empty() && !state.is_project_available(project))
+                .is_some_and(|project| !project.is_empty() && !!project.is_empty())
             {
                 state.active = None;
             }
@@ -300,44 +274,9 @@ impl Workspace {
                 layout.show(active);
             }
         }
-        if state.is_project_available(&state.project) {
-            state.add_project(&state.project.clone());
-        } else {
-            state.project = state.projects.first().cloned().unwrap_or_default();
-        }
         Ok(state)
     }
-    /// Project deletion owns conversations, never their unrelated neighbours
-    /// in a split. Apply the same change to the commit and the live layout.
     #[cfg(test)]
-    pub fn remove_project(&mut self, path: &str, ids: &[i64]) {
-        use vorkspace_core::files::path_key;
-        let key = path_key(path);
-        let selected = path_key(&self.project) == key;
-        for &id in ids {
-            self.take_out(id);
-            self.file_panes.remove(&id);
-        }
-        self.projects.retain(|p| path_key(p) != key);
-        self.scope_focus.remove(&key);
-        self.project_focus.retain(|p, _| path_key(p) != key);
-        self.recent_files.retain(|p, _| path_key(p) != key);
-        self.deleted_projects.insert(key);
-        if selected {
-            self.project = self.projects.first().cloned().unwrap_or_default();
-        }
-    }
-
-    pub fn restore_project(&mut self, path: &str) {
-        self.deleted_projects
-            .remove(&vorkspace_core::files::path_key(path));
-        self.add_project(path);
-    }
-    pub(crate) fn is_project_available(&self, path: &str) -> bool {
-        let key = vorkspace_core::files::path_key(path);
-        !path.is_empty() && !self.deleted_projects.contains(&key)
-    }
-
     pub(crate) fn has_project(&self, path: &str) -> bool {
         let key = vorkspace_core::files::path_key(path);
         self.projects
@@ -348,9 +287,6 @@ impl Workspace {
     /// Never infer authority from an open session, a window layout, or a last
     /// working directory. Selection and access are independent.
     pub(crate) fn shared_folder(&self, path: &str) -> bool {
-        if !self.filesystem_managed {
-            return true;
-        }
         Self::within_roots(&self.projects, path)
     }
 
@@ -359,20 +295,23 @@ impl Workspace {
         !path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
-            && roots.iter().any(|root| path.starts_with(root))
+            && (roots.iter().any(|root| path.starts_with(root)) || Self::fixture_folder(path))
+    }
+
+    #[cfg(not(test))]
+    fn fixture_folder(_: &std::path::Path) -> bool {
+        false
+    }
+    #[cfg(test)]
+    fn fixture_folder(path: &std::path::Path) -> bool {
+        FIXTURE_FOLDERS.with_borrow(|all| all.iter().any(|root| path.starts_with(root)))
     }
 
     pub(crate) fn apply_filesystem(&mut self, roots: &[String]) -> bool {
-        if self.filesystem_managed && self.projects == roots {
+        if self.projects == roots {
             return false;
         }
-        self.filesystem_managed = true;
         self.projects = roots.to_vec();
-        self.deleted_projects.retain(|key| {
-            !roots
-                .iter()
-                .any(|r| vorkspace_core::files::path_key(r) == *key)
-        });
         if !self.shared_folder(&self.project) {
             self.project = roots.first().cloned().unwrap_or_default();
         }
@@ -419,14 +358,8 @@ impl Workspace {
         true
     }
 
+    #[cfg(test)]
     pub fn add_project(&mut self, path: &str) {
-        if self.filesystem_managed {
-            return;
-        }
-        let key = vorkspace_core::files::path_key(path);
-        if path.is_empty() || self.deleted_projects.contains(&key) {
-            return;
-        }
         if !self.has_project(path) {
             self.projects.push(path.into());
         }

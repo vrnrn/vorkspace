@@ -3,8 +3,8 @@ use crate::{store::Store, transcript::Row};
 use habits::{Habit, Schedule};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn named(roster: &Roster, name: &str, projects: Vec<String>) -> Bot {
-    let mut bot = roster.draft(projects);
+fn named(roster: &Roster, name: &str) -> Bot {
+    let mut bot = roster.draft();
     bot.name = name.into();
     bot
 }
@@ -12,7 +12,7 @@ fn named(roster: &Roster, name: &str, projects: Vec<String>) -> Bot {
 #[test]
 fn setup_does_not_create_an_identity_until_a_nonblank_name_is_confirmed() {
     let mut roster = Roster::default();
-    let mut draft = roster.draft(vec!["/project".into()]);
+    let mut draft = roster.draft();
     assert!(roster.bots.is_empty());
     assert!(roster.create(draft.clone()).is_err());
     draft.name = " \n\t ".into();
@@ -30,30 +30,20 @@ fn setup_does_not_create_an_identity_until_a_nonblank_name_is_confirmed() {
 fn identity_projects_order_and_hidden_sessions_survive_restart() {
     let temp = tempfile::tempdir().unwrap();
     let db = Store::test(&temp.path().join("native.sqlite")).unwrap();
-    let mut roster = Roster::default();
+    let mut roster = Roster {
+        filesystem: vec!["/one/app".into(), "/two/app".into()],
+        ..Roster::default()
+    };
     let a = roster
-        .create(named(
-            &roster,
-            "Reviewer",
-            vec!["/one/app".into(), "/two/app".into()],
-        ))
+        .create(named(&roster, "Reviewer"))
         .unwrap()
         .id
         .clone();
-    let other = roster
-        .create(named(&roster, "Writer", vec!["/else".into()]))
-        .unwrap()
-        .id
-        .clone();
-    let b = roster
-        .create(named(&roster, "Builder", vec!["/one/app".into()]))
-        .unwrap()
-        .id
-        .clone();
+    let other = roster.create(named(&roster, "Writer")).unwrap().id.clone();
+    let b = roster.create(named(&roster, "Builder")).unwrap().id.clone();
     assert!(roster.get(&a).unwrap().project(Some("app")).is_err());
     assert!(roster.get(&a).unwrap().project(Some("/outside")).is_err());
     assert_eq!(roster.get(&a).unwrap().project(None).unwrap(), "/one/app");
-    roster.get_mut(&a).unwrap().make_primary("/two/app");
     assert_eq!(roster.get(&b).unwrap().project(None).unwrap(), "/one/app");
     assert!(!roster.move_onto(&a, &a));
     assert!(!roster.move_onto(&a, "deleted"));
@@ -66,12 +56,12 @@ fn identity_projects_order_and_hidden_sessions_survive_restart() {
         saved.bots.iter().map(|m| &m.id).collect::<Vec<_>>(),
         vec![&b, &other, &a]
     );
-    assert_eq!(saved.get(&a).unwrap().project(None).unwrap(), "/two/app");
+    assert_eq!(saved.get(&a).unwrap().project(None).unwrap(), "/one/app");
     assert_eq!(
         saved.get(&a).unwrap().project(Some("/one/app")).unwrap(),
         "/one/app"
     );
-    assert_eq!(saved.get(&b).unwrap().projects, ["/one/app"]);
+    assert_eq!(saved.get(&b).unwrap().projects, ["/one/app", "/two/app"]);
     assert_eq!(saved.hidden_sessions, vec![17]);
     assert_ne!(saved.bots[0].shape, saved.bots[1].shape);
 }
@@ -216,7 +206,7 @@ fn confirmed_setup_configuration_survives_reopen_until_a_session_takes_ownership
     let directory = tempfile::tempdir().unwrap();
     let db = Store::test(&directory.path().join("native.sqlite")).unwrap();
     let mut roster = Roster::default();
-    let mut bot = named(&roster, "Ada", Vec::new());
+    let mut bot = named(&roster, "Ada");
     bot.initial_configuration = Some(Box::new(InitialConfiguration {
         provider: "claude".into(),
         settings: crate::agent::Settings {
@@ -316,11 +306,7 @@ fn settings_and_roster_merge_stale_writes_without_erasing_other_settings() {
 fn queued_roster_snapshots_preserve_remote_commits_and_unsaved_edits() {
     let db = Store::test(Path::new(":memory:")).unwrap();
     let mut initial = Roster::default();
-    let id = initial
-        .create(named(&initial, "Bot", vec![]))
-        .unwrap()
-        .id
-        .clone();
+    let id = initial.create(named(&initial, "Bot")).unwrap().id.clone();
     let mut local = initial.save_snapshot(&db).unwrap();
     let mut remote = local.fork();
 
@@ -328,7 +314,7 @@ fn queued_roster_snapshots_preserve_remote_commits_and_unsaved_edits() {
     let first = local.clone();
     local.get_mut(&id).unwrap().color = 0x3366cc;
     let second = local.clone();
-    local.get_mut(&id).unwrap().projects.push("/unsaved".into());
+    local.get_mut(&id).unwrap().specialty = "Unsaved".into();
 
     remote.get_mut(&id).unwrap().name = "Shared name".into();
     remote.save_snapshot(&db).unwrap();
@@ -338,25 +324,21 @@ fn queued_roster_snapshots_preserve_remote_commits_and_unsaved_edits() {
     let second = second.save_snapshot(&db).unwrap();
     assert_eq!(second.get(&id).unwrap().name, "Shared name");
     assert_eq!(second.get(&id).unwrap().color, 0x3366cc);
-    assert!(second.get(&id).unwrap().projects.is_empty());
+    assert!(second.get(&id).unwrap().specialty.is_empty());
 
     assert!(local.rebase_onto(&second).unwrap());
     assert_eq!(local.get(&id).unwrap().name, "Shared name");
     assert_eq!(local.get(&id).unwrap().shape, "hex");
-    assert_eq!(local.get(&id).unwrap().projects, ["/unsaved"]);
+    assert_eq!(local.get(&id).unwrap().specialty, "Unsaved");
     assert!(!local.rebase_onto(&second).unwrap());
-    assert_eq!(local.get(&id).unwrap().projects, ["/unsaved"]);
+    assert_eq!(local.get(&id).unwrap().specialty, "Unsaved");
 }
 
 #[test]
 fn unchanged_and_converged_roster_saves_skip_the_upsert() {
     let db = Store::test(Path::new(":memory:")).unwrap();
     let mut initial = Roster::default();
-    let id = initial
-        .create(named(&initial, "Bot", vec![]))
-        .unwrap()
-        .id
-        .clone();
+    let id = initial.create(named(&initial, "Bot")).unwrap().id.clone();
     let stale = initial.save_snapshot(&db).unwrap();
     let mut remote = stale.fork();
     remote.get_mut(&id).unwrap().name = "Shared name".into();
@@ -496,7 +478,7 @@ fn bot_prompt_explains_memory_file_reads_without_discovery() {
             root.path().to_owned(),
             "/Applications/Vork Space/vorkspace-desktop".into(),
         )
-        .prompt_context()
+        .prompt_context(false)
         .unwrap();
     assert!(context.contains("'/Applications/Vork Space/vorkspace-desktop' app ACTION --json JSON"));
     assert!(context.contains("{text,hash} of SOUL.md"));
@@ -506,4 +488,21 @@ fn bot_prompt_explains_memory_file_reads_without_discovery() {
     assert!(!context.contains("app help"));
     // Every Bot pays for this text, so additions must stay short.
     assert!(context.len() < 6_800, "{} bytes", context.len());
+}
+
+#[test]
+fn a_habit_is_never_told_to_use_tools_its_run_does_not_have() {
+    let root = tempfile::tempdir().unwrap();
+    let bot = Bot::default().launch_context(root.path().to_owned(), "/app".into());
+    for main in [false, true] {
+        let bot = crate::agent::BotContext {
+            main_bot: main,
+            ..bot.clone()
+        };
+        for text in [bot.prompt_context(true).unwrap(), bot.command_context(true)] {
+            assert!(text.contains(tasks::HABIT_GUIDE));
+            assert!(!text.contains(tasks::GUIDE) && !text.contains(chief::GUIDE));
+        }
+        assert!(bot.prompt_context(false).unwrap().contains(tasks::GUIDE));
+    }
 }

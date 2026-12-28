@@ -75,9 +75,9 @@ fn command_w_parks_bot_work_and_draft_and_restores_conversation() {
     let (window, other, session) = window(cx);
     window
         .update(cx, |shell, w, cx| {
-            shell.bot_manager().update(cx, |bots, cx| {
-                bots.create_named(vec!["/work/vorkspace".into()], w, cx)
-            });
+            shell
+                .bot_manager()
+                .update(cx, |bots, cx| bots.create_named(w, cx));
         })
         .unwrap();
     cx.run_until_parked();
@@ -139,7 +139,7 @@ fn one_bot_tab_keeps_its_chat_and_order_across_projects_and_restart() {
     window
         .update(cx, |shell, w, cx| {
             shell.bot_manager().update(cx, |m, cx| {
-                m.create_named(vec!["/work/vorkspace".into()], w, cx);
+                m.create_named(w, cx);
                 m.dismiss_settings(w, cx);
             });
         })
@@ -233,7 +233,7 @@ fn archiving_a_bot_prunes_its_saved_tabs() {
     window
         .update(cx, |shell, window, cx| {
             shell.bot_manager().update(cx, |bots, cx| {
-                bots.create_named(vec!["/work/vorkspace".into()], window, cx);
+                bots.create_named(window, cx);
             });
         })
         .unwrap();
@@ -280,7 +280,7 @@ fn bot_tab_reconciliation_preserves_unavailable_rosters() {
     window
         .update(cx, |shell, window, cx| {
             shell.bot_manager().update(cx, |bots, cx| {
-                bots.create_named(vec!["/work/vorkspace".into()], window, cx);
+                bots.create_named(window, cx);
                 bots.dismiss_settings(window, cx);
             });
         })

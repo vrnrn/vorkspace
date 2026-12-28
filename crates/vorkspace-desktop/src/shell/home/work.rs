@@ -41,14 +41,6 @@ impl Work {
         self.page = None;
     }
 
-    pub(super) fn previewed_record(&self) -> Option<&BotWorkRecord> {
-        let id = self.preview.as_ref()?;
-        let Page::Detail { tasks, .. } = self.page.as_ref()?.as_ref().ok()? else {
-            return None;
-        };
-        tasks.work.iter().find(|row| &row.id == id)
-    }
-
     fn read_page(&self) -> impl FnOnce(&Store) -> Result<Page, String> + Send + 'static {
         let origin = self.request.clone();
         let before = self.before.last().cloned();
@@ -95,7 +87,6 @@ impl Shell {
             return;
         }
         self.pages.home.work.visible = visible;
-        self.refresh_home_goals(true, cx);
         self.refresh_home_work(true, cx);
     }
 
@@ -326,7 +317,6 @@ impl Shell {
                     shell.pages.home.feedback =
                         Some("This saved message changed or is no longer available.");
                     shell.refresh_home_work(false, cx);
-                    shell.refresh_home_goals(false, cx);
                     cx.notify();
                 }
             });
@@ -539,8 +529,7 @@ impl Shell {
                                     this.open_work_source(session, None, w, cx);
                                 }
                             })),
-                    )
-                    .when(linked, |d| d.children(self.skill_button(record, cx)));
+                    );
                 d.child(
                     div()
                         .p_3()
@@ -559,8 +548,7 @@ impl Shell {
                         .when(record.evidence.is_none() && !summary.is_empty(), |d| {
                             d.child(quiet(format!("Saved summary · {summary}")))
                         })
-                        .child(actions)
-                        .children(self.skill_preview(record, cx)),
+                        .child(actions),
                 )
             })
     }

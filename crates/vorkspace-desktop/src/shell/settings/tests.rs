@@ -169,7 +169,10 @@ fn filesystem_and_execution_offer_independent_persistent_global_controls() {
         visual.run_until_parked();
     };
     assert!(visual.debug_bounds("settings-add-folders").is_some());
-    click(visual, "settings-remove-folder-0");
+    // The fixture's own two folders, then the one just added.
+    for _ in 0..3 {
+        click(visual, "settings-remove-folder-0");
+    }
     win.update(visual, |shell, _, cx| {
         assert!(
             locked(&shell.store)
@@ -206,8 +209,12 @@ fn withdrawn_history_stays_readable_without_seeding_splits_or_search() {
     let root = folder.path().canonicalize().unwrap();
     let path = root.to_str().unwrap();
     let (win, history, _) = crate::shell::tests::fixture_window(cx, 100, path);
+    crate::workspace::FIXTURE_FOLDERS.with_borrow_mut(Vec::clear);
     win.update(cx, |shell, _, cx| {
         shell.change_folders(vec![root.clone()], None, cx);
+        for folder in ["/work/another-project", "/work/vorkspace"] {
+            shell.change_folders(vec![], Some(folder.into()), cx);
+        }
     })
     .unwrap();
     cx.run_until_parked();

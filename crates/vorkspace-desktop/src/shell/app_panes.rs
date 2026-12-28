@@ -326,11 +326,6 @@ impl Shell {
         let Some(pane) = self.workspace.app_panes.get(&id).cloned() else {
             return;
         };
-        if let Some(project) = self.app_layout_scope(id, cx).map(str::to_owned)
-            && !self.allow_project_entry(&project, cx)
-        {
-            return;
-        }
         if let Some(project) = pane.layout_project()
             && !self.route_project(project, cx)
         {

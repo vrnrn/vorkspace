@@ -204,20 +204,25 @@ impl Shell {
             })
             .children(ticket.sessions.iter().rev().map(|session| {
                 let id = session.id;
-                let label = format!(
+                let queued = session.state == "Queued";
+                let mut label = format!(
                     "{} · {} · {}",
                     self.work_actor(&session.bot, cx),
                     Kind::from_id(&session.provider).label(),
                     session.state
                 );
+                if let Some(reason) = ticket.waiting_on(&data.tickets).filter(|_| queued) {
+                    label.push_str(&format!(" · {reason}"));
+                }
                 let selector = format!("work-session-{id}");
-                button(
+                let open = button(
                     SharedString::from(selector.clone()),
                     format!("{} · {label}", session.title),
                     true,
                 )
                 .debug_selector(move || selector.clone())
                 .map(list_row)
+                .flex_1()
                 .child(provider_icon(&session.provider, 16.))
                 .child(
                     column(2.)
@@ -226,7 +231,19 @@ impl Shell {
                         .child(quiet(label)),
                 )
                 .child(icon("chevron-right", 12.))
-                .on_click(cx.listener(move |this, _, window, cx| this.work_session(id, window, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.work_session(id, window, cx)),
+                );
+                row().child(open).when(queued, |d| {
+                    let selector = format!("work-cancel-session-{id}");
+                    d.child(
+                        chip(selector, "Cancel", true)
+                            .aria_label(format!("Cancel queued session {}", session.title))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cancel_queued_session(id, cx)
+                            })),
+                    )
+                })
             }));
         body.child(sessions).child(self.work_timeline(ticket, cx))
     }

@@ -114,31 +114,6 @@ fn peer_assignments_keep_the_plain_request_and_reports_keep_the_exact_evidence()
 }
 
 #[test]
-fn a_review_does_not_turn_into_a_main_bot_assignment_and_user_text_is_literal() {
-    let mut settings = main_settings();
-    settings.team_review = true;
-    let review = tasks::assignment_prompt(
-        tasks::AssignmentKind::ReviewWorker,
-        "Check the build",
-        "Read only. Private project note.",
-    );
-    let mut input = frame(&review);
-    route(&mut input, &settings, true, 0);
-    assert_eq!(input["input"][0]["text"], "Check the build");
-    let ctx = &input["additionalContext"];
-    assert_eq!(
-        ctx["vorkspace.assignment"]["value"],
-        "Read only. Private project note."
-    );
-    let trusted = ctx["vorkspace.instructions"]["value"].as_str().unwrap();
-    assert!(!trusted.contains(chief::GUIDE) && !trusted.contains("Private project note"));
-    assert!(!trusted.contains(tasks::GUIDE));
-    let mut literal = frame(&review);
-    route(&mut literal, &settings, false, 0);
-    assert_eq!(literal["input"][0]["text"], review);
-}
-
-#[test]
 fn invalid_byte_offsets_never_split_or_hide_user_text() {
     let mut input = frame("éHello");
     let original = input.clone();
@@ -159,7 +134,7 @@ fn invalid_byte_offsets_never_split_or_hide_user_text() {
 #[test]
 fn working_sessions_receive_their_brief_without_inheriting_the_owners_controls() {
     let brief = "T-2: quoted instructions from a teammate";
-    let message = tasks::assignment_prompt(tasks::AssignmentKind::Task, "Check the queue", brief);
+    let message = tasks::assignment_prompt("Check the queue", brief);
     let mut input = frame(&message);
     route(&mut input, &Settings::default(), true, 0);
     assert_eq!(input["input"][0]["text"], "Check the queue");

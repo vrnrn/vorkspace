@@ -19,7 +19,7 @@ Tell Chief the outcome you want. Chief can keep the task or give it to a teammat
 | **Tasks → Epics** | Related tasks and overall progress. Cancelled tasks are counted separately. Open an epic to see its tasks or add one. |
 | **Sessions** | Provider conversations across folders. Filter by Bot or provider, search for a session or task ID, and use the task ID beside a session to return to the task. |
 
-A task records an outcome and has one owner. Open it to see its description, acceptance criteria, dependencies, linked sessions, artifacts and work log. **Edit** changes the task. **Add note** records a comment and can include an artifact reference. **New task** creates a record without starting a provider. Ask Chief to begin the work when you want it carried out.
+A task records an outcome and has one owner. Open it to see its description, acceptance criteria, dependencies, linked sessions, artifacts and work log. **Edit** changes the task. **Add note** records a comment and can include an artifact reference. You can add one at any time, even while a Bot is working. **New task** creates a record without starting a provider. Ask Chief to begin the work when you want it carried out.
 
 A session is a provider conversation, such as a Codex or Claude Code session. You can open an independent conversation with **New session** or **⌘N**. A session ending leaves the task open for its owner to verify and close. Removing a conversation keeps its task and log.
 
@@ -27,7 +27,7 @@ A session is a provider conversation, such as a Codex or Claude Code session. Yo
 
 The right panel follows the focused pane. Select a Bot or one of its sessions to see that Bot’s working sessions and **Documents**. The checklist button opens **Tasks** filtered to that Bot. Elsewhere the panel shows the sessions you started directly. **⌥⌘B** or the upper-right button shows and hides the panel. It opens over the chat when there is too little room to dock.
 
-A queued session is already reserved for the Bot. You can inspect it while it waits and follow its work as it runs. Send an additional message after the Bot finishes. For changes to the task while work is in progress, talk to Chief. **Settings → Execution** controls how many working sessions can run at once in total and per Bot. Direct conversations stay available.
+A queued session is already reserved for the Bot. Its row says what it is waiting for, such as another task. Open the task and choose **Cancel** to withdraw it. The Bot is told. You can inspect it while it waits and follow its work as it runs. Send an additional message after the Bot finishes. For changes to the task while work is in progress, talk to Chief. **Settings → Execution** controls how many working sessions can run at once in total and per Bot. Direct conversations stay available.
 
 Select a step in the conversation to see a diff, full command or arguments. **Output** shows the result. Finished steps fold under **Worked for**. To leave them expanded, turn on **Settings → Chat → Keep finished work open**. The same page lets you change the chat width.
 

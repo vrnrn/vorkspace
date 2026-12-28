@@ -557,6 +557,7 @@ fn projects_without_tabs_land_on_one_reusable_blank_session() {
     };
     window
         .update(cx, |shell, w, cx| {
+            shell.share("/work/empty", cx);
             // Repeated selections before the async blank publishes must share one session.
             for _ in 0..5 {
                 shell.select_project("/work/empty".into(), w, cx);
@@ -777,7 +778,7 @@ fn rail_and_task_panel_buttons_keep_window_bounds_for_single_and_double_clicks()
         .update(cx, |shell, window, cx| {
             let manager = shell.bot_manager();
             manager.update(cx, |manager, cx| {
-                manager.create_named(Vec::new(), window, cx);
+                manager.create_named(window, cx);
                 manager.dismiss_settings(window, cx);
             });
         })
@@ -2304,6 +2305,15 @@ pub(super) fn fixture_window(
     state.open(b.id);
     let saved = serde_json::to_string(&state).unwrap();
     let store = Arc::new(Mutex::new(store));
+    crate::workspace::FIXTURE_FOLDERS.with_borrow_mut(|all| {
+        let temp = std::env::temp_dir();
+        *all = vec![
+            temp.canonicalize().unwrap(),
+            temp,
+            "/tmp".into(),
+            "/missing".into(),
+        ];
+    });
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
             cx.new_entity(|cx| {

@@ -476,3 +476,35 @@ fn a_selected_codex_skill_waits_in_the_bot_draft_until_the_next_turn() {
         })
         .unwrap();
 }
+
+#[test]
+fn held_back_reports_can_go_out_once_the_usage_limit_resets() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = chat(cx);
+    let view = window.root(cx).unwrap();
+    let ended = Rc::new(std::cell::Cell::new(0));
+    let _events = cx.update(|cx| {
+        let ended = ended.clone();
+        cx.subscribe(&view, move |_, event: &SessionChanged, _| {
+            if matches!(event, SessionChanged::Available) {
+                ended.set(ended.get() + 1);
+            }
+        })
+    });
+    let now = chrono::Utc::now().timestamp_millis();
+    for (resets_at, limited) in [
+        (Some(now + 60 * 60 * 1000), true),
+        (None, true),
+        (Some(now - 1), false),
+    ] {
+        view.update(cx, |view, cx| {
+            view.settings.usage_limit = Some(vorkspace_core::limit::Limit { resets_at });
+            view.arm_limit_reset(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.settings.usage_limit.is_some(), limited);
+        });
+    }
+    assert_eq!(ended.get(), 1);
+}

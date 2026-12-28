@@ -142,10 +142,12 @@ fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
     let compiler = roster.bots[1].session_id.unwrap();
     let designer = roster.bots[2].session_id.unwrap();
     let summaries = store.sessions().unwrap();
-    let mut workspace = Workspace::default();
-    workspace.project = project.clone();
+    let mut workspace = Workspace {
+        project: project.clone(),
+        main_bot: Some("chief".into()),
+        ..Workspace::default()
+    };
     workspace.add_project(&project);
-    workspace.main_bot = Some("chief".into());
     let saved = serde_json::to_string(&workspace).unwrap();
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {

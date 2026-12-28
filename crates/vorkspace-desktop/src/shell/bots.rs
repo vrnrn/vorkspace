@@ -11,38 +11,25 @@ impl Shell {
         let Some(roster) = roster.committed() else {
             return false;
         };
-        if roster.has_filesystem_settings() {
-            let changed = self.workspace.apply_filesystem(roster.filesystem_roots());
-            if changed {
-                self.files.mounted.retain(|id, pane| {
-                    self.workspace
-                        .file_panes
-                        .get(id)
-                        .is_some_and(|state| state.tabs == pane.read(cx).state.tabs)
-                });
-                if self
-                    .files
-                    .slide
-                    .as_ref()
-                    .is_some_and(|(id, _, _)| !self.files.mounted.contains_key(id))
-                {
-                    self.files.slide = None;
-                }
-                self.quick_open = None;
+        let changed = self.workspace.apply_filesystem(roster.filesystem_roots());
+        if changed {
+            self.files.mounted.retain(|id, pane| {
+                self.workspace
+                    .file_panes
+                    .get(id)
+                    .is_some_and(|state| state.tabs == pane.read(cx).state.tabs)
+            });
+            if self
+                .files
+                .slide
+                .as_ref()
+                .is_some_and(|(id, _, _)| !self.files.mounted.contains_key(id))
+            {
+                self.files.slide = None;
             }
-            return changed;
+            self.quick_open = None;
         }
-        let before = self.workspace.projects.len();
-        for bot in &roster.bots {
-            for path in &bot.projects {
-                if !self.workspace.projects.contains(path)
-                    && self.workspace.is_project_available(path)
-                {
-                    self.workspace.add_project(path);
-                }
-            }
-        }
-        self.workspace.projects.len() != before
+        changed
     }
 
     #[cfg(test)]

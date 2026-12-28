@@ -48,11 +48,13 @@ impl Store {
         // A concurrent manual status edit is authoritative. Never copy the
         // user's potentially sensitive answer out of the original chat.
         if t.status == crate::work::Status::NeedsInput {
+            let before = t.asked_from.take();
             t.status = if answered && self.dependencies_ready(&t).is_ok() {
-                crate::work::Status::InProgress
+                before.unwrap_or(crate::work::Status::InProgress)
             } else {
                 crate::work::Status::Blocked
             };
+            t.revision += 1;
         }
         if answered {
             t.append("user", "Replied in chat".into(), Some(session));
@@ -201,7 +203,14 @@ impl Store {
                     if self.has_open_ticket_question(id)? {
                         return Err("A question is already waiting on this task.".into());
                     }
+                    // The answer gets waiting work going. Work that was
+                    // already further along goes back to where it was.
+                    t.asked_from = Some(match t.status {
+                        crate::work::Status::InReview => t.status,
+                        _ => crate::work::Status::InProgress,
+                    });
                     t.status = crate::work::Status::NeedsInput;
+                    t.revision += 1;
                     t.append(
                         owner,
                         format!("Needs input · {}", question.trim()),

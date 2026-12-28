@@ -138,9 +138,9 @@ fn switching_focus_keeps_bot_and_file_siblings_alive() {
     let (window, _, session) = window(cx);
     window
         .update(cx, |shell, w, cx| {
-            shell.bot_manager().update(cx, |m, cx| {
-                m.create_named(vec!["/work/vorkspace".into()], w, cx)
-            });
+            shell
+                .bot_manager()
+                .update(cx, |m, cx| m.create_named(w, cx));
         })
         .unwrap();
     cx.run_until_parked();

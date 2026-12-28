@@ -160,8 +160,9 @@ fn a_refused_report_survives_reopening_and_retries_once_from_its_chat() {
 }
 
 #[test]
-fn losing_the_retry_acknowledgement_never_offers_another_send() {
-    const TEST: &str = "report_tests::losing_the_retry_acknowledgement_never_offers_another_send";
+fn a_lost_acknowledgement_waits_for_the_user_and_is_never_resent_by_itself() {
+    const TEST: &str =
+        "report_tests::a_lost_acknowledgement_waits_for_the_user_and_is_never_resent_by_itself";
     run(TEST, |root| {
         let (mut app, [chief]) = fixture(root, TEST, ["Chief"]);
         app.select_chief(&chief);
@@ -174,44 +175,46 @@ fn losing_the_retry_acknowledgement_never_offers_another_send() {
         app.home_click("bot-report-retry");
         app.wait("a retry with unknown effect", |m, cx| {
             m.chats[&chief].read(cx).bot_settled()
-                && m.shared_roster.read(cx).report_retries().is_empty()
+                && matches!(m.shared_roster.read(cx).report_retries(), [r] if r.unconfirmed)
                 && locked(&m.store)
                     .unwrap()
                     .local_submission_by_message(retry.session, &retry.id)
                     .unwrap()
                     .is_some_and(|(receipt, _)| receipt.phase == "uncertain")
         });
-        app.assert_pending_badge(0);
-        app.assert_visible("bot-report-retry", false);
+        app.assert_pending_badge(1);
         drop(app);
         let (mut app, []) = fixture(root, TEST, []);
         app.manager.update(&mut app.cx, |m, cx| {
             m.ensure_chat(&chief, cx);
             m.retry_report(&retry, cx);
         });
-        app.wait(
-            "delivery recovery to hold the unconfirmed report",
-            |m, _| m.unconfirmed_deliveries.contains(&retry.id),
-        );
-        app.manager.read_with(&app.cx, |m, cx| {
-            let shared = m.shared_roster.read(cx);
-            assert!(shared.report_retries().is_empty());
-            let result = shared.committed().unwrap().get(&chief).unwrap().tasks[0]
-                .result
-                .as_ref()
-                .unwrap();
-            assert_eq!(result.batch.as_ref(), Some(&retry.id));
-            assert!(!result.delivered);
-            let db = locked(&m.store).unwrap();
-            assert_eq!(
-                db.local_submissions(retry.session)
+        app.cx.run_until_parked();
+        let attempts = |app: &Fixture| {
+            app.manager.read_with(&app.cx, |m, _| {
+                locked(&m.store)
+                    .unwrap()
+                    .local_submissions(retry.session)
                     .unwrap()
                     .iter()
                     .filter(|r| r.user_turn_id == retry.id)
-                    .count(),
-                2
-            );
+                    .count()
+            })
+        };
+        assert_eq!(attempts(&app), 2, "reopening never sends it again");
+        app.open_attention(retry.session);
+        app.assert_visible("bot-report-retry", true);
+        app.home_click("bot-report-received");
+        app.wait("the report to count as delivered", |m, cx| {
+            let shared = m.shared_roster.read(cx);
+            shared.report_retries().is_empty()
+                && shared.committed().unwrap().get(&chief).unwrap().tasks[0]
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| result.delivered)
         });
+        assert_eq!(attempts(&app), 2);
+        app.assert_pending_badge(0);
     });
 }
 
@@ -252,12 +255,12 @@ fn a_retry_card_cannot_repeat_a_newer_send_from_another_window() {
             assert!(m.shared_roster.read(cx).report_retries().contains(&retry));
             m.retry_report(&retry, cx);
         });
-        app.wait("the obsolete retry action to disappear", |m, cx| {
-            m.shared_roster.read(cx).report_retries().is_empty()
-                && m.unconfirmed_deliveries.contains(&retry.id)
-        });
-        app.assert_pending_badge(0);
-        app.assert_visible("bot-report-request", false);
+        app.wait(
+            "the obsolete retry action to disappear",
+            |m, cx| matches!(m.shared_roster.read(cx).report_retries(), [r] if r.unconfirmed),
+        );
+        app.assert_pending_badge(1);
+        app.assert_visible("bot-report-received", true);
         assert_eq!(
             db.local_submissions(retry.session)
                 .unwrap()

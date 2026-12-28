@@ -4,13 +4,13 @@ Tell Chief what you want to build. Chief can keep the task or assign it to an ex
 
 ## Share folders once
 
-Go to **Settings → Filesystem** and choose **Add folder**. Every Bot and working session can use the folders you share, including teammates who join later. If you have an older setup, choose which folders the whole team should use. You can chat with Chief before sharing anything.
+Go to **Settings → Filesystem** and choose **Add folder**. Every Bot and working session can use the folders you share, including teammates who join later. You can chat with Chief before sharing anything.
 
 You can name the folder you want to work in. Otherwise the team starts with the first available one. If a drive is disconnected, reconnect it to use that folder again.
 
 Finish or stop active turns before removing a folder. **Remove** keeps the files on disk and the conversation history in Vorkspace. To continue a session based there, share the folder again. If the parent folder is still shared, the team can still reach everything inside it.
 
-Bots have built-in tools for looking up work and making changes. A Bot that can only read cannot use those tools to make edits. Your coding tool’s own permissions still apply. Shared folders control where work starts and where tools can normally write. They do not hide every other file on your computer. Coding tools also need temporary files, saved sign-in information and some build caches.
+Bots have built-in tools for looking up work and making changes. A Bot that can only read cannot use those tools to make edits. Your coding tool’s own permissions still apply. Shared folders control where work starts and where tools can normally write. They do not hide every other file on your computer. **Full access** can change anything you can. The other modes keep changes to the shared folders, temporary folders and build caches, which prevents accidents but is not a lock. In **Auto**, Codex can ask before doing something bigger, such as a commit or an install. Coding tools also need temporary files, saved sign-in information and some build caches.
 
 ## Follow tasks and sessions
 
@@ -38,7 +38,7 @@ If delivery is uncertain, check the recipient’s conversation before sending th
 
 ## Come back to ongoing work
 
-Each Bot keeps its instructions, memory and conversation. The folder named after a Bot points to its own files. Vorkspace checks that shortcut before using it. A scheduled habit gets a separate session. Accepted work can continue after you quit. Vorkspace reconnects or shows the saved result when you return. New habit runs start while the app is open.
+Each Bot keeps its instructions, memory and conversation. The folder named after a Bot points to its own files. Vorkspace checks that shortcut before using it. A scheduled habit gets a separate session. Accepted work can continue after you quit. Vorkspace reconnects or shows the saved result when you return. New habit runs start while the app is open. If the app was closed or your Mac was asleep for too long, the run shows as **Missed**.
 
 ## Run a Habit when a file changes
 
@@ -48,8 +48,6 @@ If a run fails or its result is unclear, inspect what happened before choosing *
 
 ## Follow a request’s work
 
-Request history keeps the messages and sessions that belong to a request together. You can inspect the original request and saved answer while those messages remain available. Older work without a known connection stays separate.
-
-You can review a successful session and [save its reusable steps as a skill](providers.md#save-a-folder-skill).
+Request history keeps the messages and sessions that belong to a request together. You can inspect the original request and saved answer while those messages remain available.
 
 [Technical guide](../agent-access.md)

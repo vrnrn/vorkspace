@@ -268,12 +268,8 @@ impl Bots {
                 self.send_peer(call, &bot, cx);
                 return;
             }
-            "tasks.start" | "tasks.send" | "tasks.stop" | "sessions.start" | "sessions.send"
-            | "sessions.stop" | "sessions.list" | "sessions.read" => {
-                self.task_action(call, bot, cx);
-                return;
-            }
-            "tasks.read" if call.input["id"].is_number() => {
+            "sessions.start" | "sessions.send" | "sessions.stop" | "sessions.list"
+            | "sessions.read" => {
                 self.task_action(call, bot, cx);
                 return;
             }

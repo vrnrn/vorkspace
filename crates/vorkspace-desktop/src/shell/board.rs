@@ -227,15 +227,15 @@ impl Shell {
             draft.set_busy(true, cx);
         }
         cx.notify();
-        let db = self.store.clone();
         let roster = self.app_core.read(cx).bot_roster.clone();
-        let write = cx
-            .background_executor()
-            .spawn(async move { locked(&db)?.edit_work_item(action, &input) });
+        let write = roster.update(cx, |roster, cx| roster.edit_board(action, input, cx));
         // Closing a tab is not a request to abort a committed write. Inform
         // every window, even if the original window has since disappeared.
         cx.spawn(async move |shell, cx| {
-            let result = write.await;
+            let result = write
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Couldn’t confirm this change.".into()));
             let saved = result.is_ok();
             let _ = shell.update(cx, |shell, cx| {
                 let work = &mut shell.pages.board;
@@ -264,6 +264,28 @@ impl Shell {
                 cx.notify();
             });
             if saved {
+                cx.update(|cx| roster.update(cx, |_, cx| cx.emit(crate::bots::WorkChanged)));
+            }
+        })
+        .detach();
+    }
+
+    /// Withdraw a session that has not started. Its Bot is told.
+    fn cancel_queued_session(&mut self, session: i64, cx: &mut Context<Self>) {
+        let roster = self.app_core.read(cx).bot_roster.clone();
+        let saved = roster.update(cx, |roster, cx| roster.cancel_queued_session(session, cx));
+        cx.spawn(async move |shell, cx| {
+            let result = saved
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Couldn’t confirm this change.".into()));
+            let ok = result.is_ok();
+            let _ = shell.update(cx, |shell, cx| {
+                shell.pages.board.error = result.err();
+                shell.refresh_board(cx);
+                cx.notify();
+            });
+            if ok {
                 cx.update(|cx| roster.update(cx, |_, cx| cx.emit(crate::bots::WorkChanged)));
             }
         })

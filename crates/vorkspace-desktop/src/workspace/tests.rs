@@ -1,39 +1,6 @@
 use super::*;
 
 #[test]
-fn projects_archived_by_older_versions_are_listed_again() {
-    let saved = serde_json::json!({
-        "projects": ["/work/other"], "project": "/work/other", "active": 42, "tabs": [42],
-        "project_archive": {"/work/old": true, "/work/kept": false, "/work/gone": true},
-        "deleted_projects": ["/work/gone"]
-    })
-    .to_string();
-    let sessions = [(42, "/work/old".into())];
-    let state = Workspace::restore(Some(&saved), &sessions, "/work/other");
-    assert_eq!(state.projects, ["/work/other", "/work/old"]);
-    assert!(state.tabs.contains(&42));
-    let saved = serde_json::to_string(&state).unwrap();
-    assert!(!saved.contains("project_archive"));
-    let state = Workspace::restore(Some(&saved), &sessions, "/work/other");
-    assert_eq!(state.projects, ["/work/other", "/work/old"]);
-}
-
-#[test]
-fn deleted_project_stays_hidden_until_explicit_reopen() {
-    let mut state = Workspace::default();
-    state.add_project("/keep");
-    state.project = "/keep".into();
-    state.deleted_projects.insert("/gone".into());
-    state.add_project("/gone/");
-    assert!(!state.projects.contains(&"/gone/".into()));
-    let saved = serde_json::to_string(&state).unwrap();
-    let mut state = Workspace::restore(Some(&saved), &[], "/keep");
-    state.restore_project("/gone/");
-    assert!(state.projects.contains(&"/gone/".into()));
-    assert!(!state.deleted_projects.contains("/gone"));
-}
-
-#[test]
 fn navigation_prunes_closed_tabs_and_a_new_visit_discards_forward() {
     let mut h = VisitHistory::default();
     h.record(1);
@@ -180,7 +147,7 @@ fn restore_prunes_stale_tabs_and_preserves_an_intentionally_empty_workspace() {
     assert_eq!(s.tabs, vec![1]);
     assert_eq!(s.active, None);
     assert_eq!(s.project, "/work/b");
-    assert_eq!(s.projects, vec!["/work/b"]);
+    assert!(s.projects.is_empty(), "a working folder is not a grant");
     let s = Workspace::restore(Some("{}"), &[(1, "/work/a".into())], "/work/a");
     assert!(s.tabs.is_empty());
 }
@@ -238,6 +205,5 @@ fn withdrawing_a_folder_keeps_session_history_and_only_closes_its_own_files() {
     assert!(workspace.file_panes.is_empty());
     assert!(!workspace.app_panes.contains_key(&standalone));
     assert_eq!(workspace.tabs, [10]);
-    workspace.add_project("/first");
     assert!(!workspace.shared_folder("/first"));
 }

@@ -2,57 +2,23 @@
 use super::*;
 
 impl Store {
-    /// Complete one fresh goal turn through ordinary acceptance and settlement.
-    /// No provider process or account takes part in this fixture.
-    pub fn complete_bot_goal_for_test(
-        &self,
-        dispatch: &crate::store::BotGoalDispatch,
-        answer: &str,
-    ) -> Result<(), String> {
-        let attempt = crate::session::new_id();
+    /// Leave one confirmed user message running, as a provider turn would.
+    pub fn accept_test_request(&self, session: i64, id: &str) -> Result<(), String> {
         self.reserve_local_submission(
-            dispatch.session,
+            session,
             crate::store::SubmissionInput {
-                attempt_id: attempt.clone(),
-                user_turn_id: dispatch.message_id.clone(),
-                payload_json: serde_json::json!({"prompt": dispatch.prompt}).to_string(),
+                attempt_id: id.into(),
+                user_turn_id: id.into(),
+                payload_json: serde_json::json!({"text":"Build undo"}).to_string(),
                 user_turn: Some(serde_json::json!({
-                    "id": dispatch.message_id, "role": "user", "text": dispatch.prompt,
+                    "id":id,"role":"user","text":"Build undo","internal":false
                 })),
             },
         )?;
-        let source = self.test_source(dispatch.session)?;
-        self.dispatch_submission(&source, &attempt)?;
-        let mut writer = self.start_turn_history(dispatch.session)?;
-        let rows = [
-            Row {
-                role: "user".into(),
-                text: dispatch.prompt.clone(),
-                first: true,
-                sent_at: None,
-            },
-            Row {
-                role: "assistant".into(),
-                text: answer.into(),
-                first: true,
-                sent_at: None,
-            },
-        ];
-        self.write_turn_rows(
-            dispatch.session,
-            0,
-            &rows,
-            Some(crate::store::Prompt::Initial {
-                source: &source,
-                attempt: &attempt,
-                title: None,
-                settings: &crate::agent::Settings::default(),
-                receipt: &crate::agent::TurnInfo::default(),
-            }),
-            &mut writer,
-        )?;
-        self.settle_local_submission(&attempt, "completed", None)?;
-        Ok(())
+        self.dispatch_local_submission(id)?;
+        let tx = self.write_transaction()?;
+        self.accept_dispatch(&tx, session, id)?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn seed_turn(

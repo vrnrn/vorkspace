@@ -86,10 +86,8 @@ pub(in crate::provider) fn route(
         } else if let Some((assignment, details)) = tasks::assignment_presentation(message) {
             assigned = true;
             visible = assignment.body;
-            if assignment.kind == tasks::AssignmentKind::Task && !settings.team_review {
-                instructions.push_str("\n\n");
-                instructions.push_str(tasks::WORKER_GUIDE);
-            }
+            instructions.push_str("\n\n");
+            instructions.push_str(tasks::WORKER_GUIDE);
             instructions.push_str("\n\nThe input describes the assignment. Use its accompanying work instructions for the requested scope, constraints and any supplied evidence.");
             context["vorkspace.assignment"] = json!({
                 "kind":"untrusted", "name":"vorkspace_assignment", "value":details
@@ -107,7 +105,7 @@ pub(in crate::provider) fn route(
     if let Some(bot) = settings
         .bot
         .as_ref()
-        .filter(|_| !settings.plan && !settings.team_review && settings.habit_run_id.is_none())
+        .filter(|_| !settings.plan && settings.habit_run_id.is_none())
     {
         // Only this static guide is trusted. Profile files, tickets, folders
         // and incoming assignment details remain in the background.

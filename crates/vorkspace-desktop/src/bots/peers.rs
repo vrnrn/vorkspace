@@ -220,8 +220,56 @@ pub(super) fn prior_report_delivery(
 }
 
 impl Bots {
+    /// Marking a report received settles it like any accepted delivery.
+    /// Sending again turns this attempt into a refused one and retries it.
+    pub(super) fn resolve_report(
+        &mut self,
+        retry: &ReportRetry,
+        received: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shared_roster.read(cx).report_retries().contains(retry) {
+            return;
+        }
+        let retry = retry.clone();
+        let saved = self.shared_roster.update(cx, |shared, cx| {
+            shared.resolve_report(retry.clone(), received, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = saved
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Your choice was not saved.".into()));
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.error = Some(error);
+                    cx.notify();
+                    return;
+                }
+                this.unconfirmed_deliveries.remove(&retry.id);
+                if received {
+                    this.deliver_task_results(&retry.bot, cx);
+                    this.deliver_peer_answers(&retry.bot, cx);
+                    return;
+                }
+                let refused = this
+                    .shared_roster
+                    .read(cx)
+                    .report_retries()
+                    .iter()
+                    .find(|r| r.attempt == retry.attempt && !r.unconfirmed)
+                    .cloned();
+                if let Some(refused) = refused {
+                    this.retry_report(&refused, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn retry_report(&mut self, retry: &ReportRetry, cx: &mut Context<Self>) {
-        if self.delivering_results.contains(&retry.bot)
+        if retry.unconfirmed
+            || self.delivering_results.contains(&retry.bot)
             || !self.shared_roster.read(cx).report_retries().contains(retry)
             || self
                 .chats
@@ -326,7 +374,7 @@ impl Bots {
                 );
             }
             let (ready, waiting) = async_channel::bounded(1);
-            self.load_bot_chat(&target.id, Some(ready), false, cx);
+            self.load_bot_chat(&target.id, Some(ready), cx);
             (None, Some(waiting))
         };
         let followup = opened.as_ref().and_then(|view| {
@@ -568,9 +616,19 @@ impl Bots {
                     timer.await;
                     close.close();
                 });
-                receive_result.recv().await.map_err(|_| {
-                    format!("{label} did not confirm delivery. The message was not resent.")
-                })??;
+                let delivered = receive_result.recv().await.unwrap_or_else(|_| {
+                    Err(format!(
+                        "{label} did not confirm delivery. The message was not resent."
+                    ))
+                });
+                if let Err(error) = delivered {
+                    if !was_running {
+                        let _ = this.update(cx, |this, cx| {
+                            this.close_failed_asks(&target.id, Some(request), cx);
+                        });
+                    }
+                    return Err(error);
+                }
                 // Settlement may already have happened before its receipt was
                 // observed. The saved obligation makes this check idempotent.
                 this.update(cx, |this, cx| this.answer_peers(&target.id, cx))
@@ -615,6 +673,74 @@ impl Bots {
                     cx.notify();
                 }
                 then(this, &bot, saved, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A provider that refuses an assignment leaves no prompt in the chat to
+    /// answer from. Its receipt is the only evidence, so close the request
+    /// from that. `sent` names a request whose send just failed. Without it,
+    /// a missing receipt can still mean the send is being prepared.
+    pub(super) fn close_failed_asks(
+        &mut self,
+        id: &str,
+        sent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .chats
+            .get(id)
+            .is_none_or(|chat| chat.read(cx).turn_in_flight())
+        {
+            return;
+        }
+        let shared = self.shared_roster.read(cx);
+        let Some(bot) = shared.committed().and_then(|roster| roster.get(id)) else {
+            return;
+        };
+        let Some(session) = bot.session_id else {
+            return;
+        };
+        let waiting: Vec<_> = bot
+            .asks
+            .iter()
+            .filter(|ask| ask.state == AskState::New)
+            .map(|ask| ask.id.clone())
+            .collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let store = self.store.clone();
+        let id = id.to_owned();
+        let read = cx.background_executor().spawn(async move {
+            let db = locked(&store)?;
+            let mut failed = Vec::new();
+            for request in waiting {
+                let reason = match db.bot_peer_request_submission(session, &request)? {
+                    Some(receipt) if receipt.outcome.as_deref() == Some("failed") => {
+                        receipt.error.unwrap_or_default()
+                    }
+                    None if sent.as_ref() == Some(&request) => String::new(),
+                    _ => continue,
+                };
+                failed.push((request, reason));
+            }
+            Ok::<_, String>(failed)
+        });
+        cx.spawn(async move |this, cx| {
+            let failed = read.await;
+            let _ = this.update(cx, |this, cx| match failed {
+                Ok(failed) => {
+                    for (request, reason) in failed {
+                        let text = format!("(The assignment was not delivered. {reason})");
+                        this.record_peer_reply(&id, request, None, text, cx);
+                    }
+                }
+                Err(error) => {
+                    this.error = Some(format!("Bot message · {error}"));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -950,6 +1076,9 @@ impl Bots {
 
     /// Turns can end while the app is closed. Opening the chat answers for them.
     pub(super) fn recover_peer_answers(&mut self, cx: &mut Context<Self>) {
+        if turn_driver::startup_error(cx).is_some() {
+            return;
+        }
         let shared = self.shared_roster.read(cx);
         let active: HashSet<_> = turn_driver::active(cx)
             .into_iter()
@@ -964,7 +1093,7 @@ impl Bots {
             .flat_map(|(bot, session)| {
                 bot.asks
                     .iter()
-                    .filter(|ask| ask.state == AskState::New && ask.asked_at.is_none())
+                    .filter(|ask| ask.state == AskState::New)
                     .map(move |ask| (bot.id.clone(), session, ask.id.clone()))
             })
             .collect();
@@ -973,14 +1102,7 @@ impl Bots {
             .into_iter()
             .flat_map(|roster| &roster.bots)
             .filter(|bot| bot.asks.iter().any(|ask| ask.state != AskState::Finished))
-            .map(|bot| {
-                (
-                    bot.id.clone(),
-                    bot.asks
-                        .iter()
-                        .any(|ask| ask.asked_at.is_some() && ask.state != AskState::Finished),
-                )
-            })
+            .map(|bot| bot.id.clone())
             .collect();
         if !prepared.is_empty() {
             let store = self.store.clone();
@@ -1042,25 +1164,7 @@ impl Bots {
             })
             .detach();
         }
-        for (bot, legacy) in owing {
-            if legacy {
-                self.edit_peer(
-                    &bot,
-                    |owner| {
-                        for ask in &mut owner.asks {
-                            ask.close_unlinked();
-                        }
-                    },
-                    |this, bot, saved, cx| {
-                        if saved {
-                            for asker in this.owed_answers(Some(bot), cx) {
-                                this.deliver_peer_answers(&asker, cx);
-                            }
-                        }
-                    },
-                    cx,
-                );
-            }
+        for bot in owing {
             self.ensure_chat(&bot, cx);
         }
         for asker in self.owed_answers(None, cx) {

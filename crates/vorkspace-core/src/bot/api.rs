@@ -22,10 +22,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "sessions.start" => "ticket title instructions cwd harness model",
         "sessions.read" | "sessions.stop" => "id",
         "sessions.send" => "id message",
-        "tasks.start" => "title instructions project harness model",
         "tasks.read" => "id logLimit logOffset",
-        "tasks.stop" => "id",
-        "tasks.send" => "id message",
         "bots.create" => "name specialty reason evidence",
         "bots.send" => "to message details ticket",
         "user.ask" => "question ticket",
@@ -128,7 +125,7 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .ok_or("Provide kind")?;
             let required = match kind {
-                "session" | "task" => Some("id"),
+                "session" => Some("id"),
                 "bot" | "botDocument" => Some("bot"),
                 "file" => Some("path"),
                 "tasks" | "sessions" | "search" => None,
@@ -158,7 +155,7 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 return Err("targetPaneId requires placement right or down, and split placement requires targetPaneId".into());
             }
             let allowed: &[&str] = match kind {
-                "session" | "task" => &["id"],
+                "session" => &["id"],
                 "bot" => &["bot"],
                 "botDocument" => &["bot", "document"],
                 "file" => &["path"],
@@ -258,13 +255,13 @@ mod tests {
         )
         .is_ok());
         for (input, valid) in [
-            (json!({"kind":"task","id":3}), true),
+            (json!({"kind":"session","id":3}), true),
             (
-                json!({"kind":"task","id":3,"placement":"right","targetPaneId":-4}),
+                json!({"kind":"session","id":3,"placement":"right","targetPaneId":-4}),
                 true,
             ),
-            (json!({"kind":"task"}), false),
-            (json!({"kind":"task","id":"3"}), false),
+            (json!({"kind":"session"}), false),
+            (json!({"kind":"session","id":"3"}), false),
             (json!({"kind":"search","id":3}), false),
         ] {
             assert_eq!(validate("workspace.open", &input).is_ok(), valid, "{input}");

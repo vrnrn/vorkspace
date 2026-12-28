@@ -132,7 +132,9 @@ impl Shell {
     }
     #[cfg(test)]
     pub(super) fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
-        self.workspace.restore_project(&summary.cwd);
+        if !self.workspace.has_project(&summary.cwd) {
+            self.workspace.projects.push(summary.cwd.clone());
+        }
         self.add_loaded(summary, cx);
     }
 
@@ -145,9 +147,7 @@ impl Shell {
         if self.sessions.contains_key(&summary.id) {
             return None;
         }
-        let project = summary.cwd.clone();
         let view = self.add_loaded_with_install(summary, Some(install), cx)?;
-        self.workspace.restore_project(&project);
         Some(view)
     }
 
@@ -193,9 +193,6 @@ impl Shell {
         let record = self.directory.get(id);
         let draft = record.is_some_and(|record| record.draft);
         let known = record.is_some();
-        if !self.allow_project_entry(&summary.cwd, cx) {
-            return None;
-        }
         if !self.can_open_session(id, install, cx) {
             return None;
         }

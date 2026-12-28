@@ -34,13 +34,15 @@ fn work_window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, String) {
         .into_owned();
     store.initialize_main_bot(Some(&folder)).unwrap();
     let mut roster = Roster::load(&store).unwrap();
-    let mut coworker = roster.draft(vec![]);
+    let mut coworker = roster.draft();
     coworker.name = "River".into();
     let id = roster.create(coworker).unwrap().id.clone();
     roster.save(&store).unwrap();
-    let mut state = Workspace::default();
-    state.main_bot = Some(roster.bots[0].id.clone());
-    state.project = folder.clone();
+    let mut state = Workspace {
+        main_bot: Some(roster.bots[0].id.clone()),
+        project: folder.clone(),
+        ..Workspace::default()
+    };
     state.add_project(&folder);
     state.preferences.ui_scale = 80;
     let saved = serde_json::to_string(&state).unwrap();
@@ -380,7 +382,7 @@ fn populated_store(
     db.initialize_main_bot(Some(&cwd)).unwrap();
     let mut roster = Roster::load(&db).unwrap();
     let chief = roster.bots[0].id.clone();
-    let mut bot = roster.draft(vec![]);
+    let mut bot = roster.draft();
     bot.name = "River".into();
     let owner = roster.create(bot).unwrap().id.clone();
     roster.save(&db).unwrap();
@@ -466,9 +468,11 @@ fn populated_store(
     } else {
         db.sessions().unwrap()
     };
-    let mut state = Workspace::default();
-    state.main_bot = Some(chief);
-    state.project = cwd.clone();
+    let mut state = Workspace {
+        main_bot: Some(chief),
+        project: cwd.clone(),
+        ..Workspace::default()
+    };
     state.add_project(&cwd);
     state.preferences.ui_scale = 80;
     state.task_panel_open = false;

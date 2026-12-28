@@ -35,7 +35,6 @@ struct Live {
 #[derive(Default)]
 struct Projection {
     snapshot: Update,
-    team_review: bool,
     peer_hop: u8,
     peer_request: Option<String>,
     request_origin: Option<vorkspace_core::bot::RequestOrigin>,
@@ -144,9 +143,7 @@ impl Projection {
         // certain. A task from the original turn may race a new live input.
         if matches!(
             call.action.as_str(),
-            "tasks.start"
-                | "tasks.send"
-                | "sessions.start"
+            "sessions.start"
                 | "sessions.send"
                 | "tasks.create"
                 | "tasks.update"
@@ -241,19 +238,6 @@ fn serve(
                         break;
                     }
                     if let vorkspace_core::agent::Decision::Send(message) = &control.decision {
-                        if state.team_review {
-                            // The accepted goal message must remain the sole
-                            // source of this turn's result after a reconnect too.
-                            state.publish(Update {
-                                input_result: Some((
-                                    message.id.clone(),
-                                    Err("Wait until the team review finishes.".into()),
-                                )),
-                                input_refused: true,
-                                ..Default::default()
-                            });
-                            continue;
-                        }
                         let origin = request_origin(
                             state.session,
                             &message.id,
@@ -366,7 +350,6 @@ impl Service {
         let cancel = Arc::new(AtomicBool::new(false));
         let (controls, rx) = mpsc::channel();
         let projection = Arc::new(Mutex::new(Projection {
-            team_review: input.team_review(),
             session,
             request_origin: request_origin(
                 session,
@@ -384,10 +367,7 @@ impl Service {
             },
             ..Default::default()
         }));
-        // A review can return evidence but cannot use the app to fan out,
-        // edit its own permissions, or contact another Bot.
-        let (server, mut waiting) = if info.bot.is_some() && !input.compact && !input.team_review()
-        {
+        let (server, mut waiting) = if info.bot.is_some() && !input.compact {
             let (server, calls) = match bridge::Server::start() {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -764,7 +744,7 @@ mod tests {
             peer_request: None,
             session: 7,
             request_id: "task".into(),
-            action: "tasks.start".into(),
+            action: "sessions.start".into(),
             input: serde_json::json!({}),
             reply,
         });
@@ -873,7 +853,7 @@ mod tests {
             peer_hop: 0,
             peer_request: None,
             session: 7,
-            action: "tasks.start".into(),
+            action: "sessions.start".into(),
             request_id: "early".into(),
             input: serde_json::json!({}),
             reply,
@@ -897,72 +877,6 @@ mod tests {
         });
         assert_eq!(view.peer_request, None);
         assert_eq!(view.peer_depth(), 2);
-    }
-
-    #[test]
-    fn a_team_review_refuses_new_prompts_but_keeps_answers_after_attach() {
-        let (client, socket) = UnixStream::pair().unwrap();
-        let timeout = Duration::from_secs(3);
-        client.set_read_timeout(Some(timeout)).unwrap();
-        let (messages, outgoing) = async_channel::bounded(2);
-        let view = Arc::new(Mutex::new(Projection {
-            team_review: true,
-            request_origin: Some(origin("original")),
-            subscriber: Some(messages.clone()),
-            ..Default::default()
-        }));
-        let (controls, provider) = mpsc::channel();
-        let backing = Arc::downgrade(&view);
-        let runner = thread::spawn(move || {
-            serve(&socket, messages, outgoing, controls, backing).unwrap();
-        });
-        read::<Result<(), String>>(&client).unwrap().unwrap();
-        for (id, internal) in [("user", false), ("peer", true)] {
-            write(
-                &client,
-                &Input::Control(Control {
-                    id: id.into(),
-                    decision: Decision::Send(LiveInput {
-                        id: id.into(),
-                        text: "new scope".into(),
-                        attachments: vec![],
-                        internal,
-                        peer_hop: u8::from(internal),
-                    }),
-                }),
-            )
-            .unwrap();
-            let Output::Update(update) = read::<Output>(&client).unwrap() else {
-                panic!("expected a refusal")
-            };
-            // The refusal-vs-uncertainty bit belongs only to the runner.
-            // The observer receives the exact error and originating input ID.
-            assert_eq!(
-                update.input_result,
-                Some((
-                    id.into(),
-                    Err("Wait until the team review finishes.".into())
-                ))
-            );
-            let state = view.lock().unwrap();
-            assert_eq!(state.request_origin, Some(origin("original")));
-            assert!(state.pending_origins.is_empty() && state.pending_hops.is_empty());
-        }
-        write(
-            &client,
-            &Input::Control(Control {
-                id: "question".into(),
-                decision: Decision::Answer(vec![vec!["Yes".into()]]),
-            }),
-        )
-        .unwrap();
-        // The first control to reach the provider must be the answer.
-        let control = provider.recv_timeout(timeout).unwrap();
-        assert_eq!(control.id, "question");
-        assert!(matches!(control.decision, Decision::Answer(_)));
-        assert!(provider.try_recv().is_err());
-        drop(client);
-        runner.join().unwrap();
     }
 
     #[test]

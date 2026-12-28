@@ -28,7 +28,7 @@ epics.create {title,description?}
 epics.update {id,title?,description?,revision?}
 epics.list {limit?,offset?}
 tasks.create {title,description?,owner?,epic?,priority?,criteria?,dependencies?}: owner Bot ID defaults to you, last two fields are string lists
-tasks.update {id,owner?,epic?,status?,priority?,title?,description?,criteria?,dependencies?,note?,revision?}: todo|in-progress|blocked|needs-input|in-review|done|cancelled, low|normal|high|urgent
+tasks.update {id,owner?,epic?,status?,priority?,title?,description?,criteria?,dependencies?,note?,revision?}: todo|in-progress|blocked|in-review|done|cancelled, low|normal|high|urgent
 tasks.log {id,note,artifact?}
 tasks.list {owner?,epic?,status?,limit?,offset?}
 tasks.read {id,logLimit?,logOffset?}: sessions and latest 50 log entries

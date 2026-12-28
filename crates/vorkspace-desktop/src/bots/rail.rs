@@ -92,7 +92,7 @@ impl Bots {
                     .size(px(20.))
                     .relative()
                     .mr(px(-2.))
-                    .on_click(cx.listener(move |this, _, w, cx| this.create(Vec::new(), w, cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
             )
         });
         div()
@@ -120,9 +120,7 @@ impl Bots {
                         })
                         .child(icon("plus", 16.))
                         .child("New bot")
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.create(Vec::new(), w, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
                 )
             })
             .children(roster.iter().map(|bot| {

@@ -14,7 +14,6 @@ pub(crate) mod model_cache;
 mod private_file;
 pub mod process;
 pub mod project_appearance;
-pub mod project_skills;
 pub mod provider;
 pub mod resources;
 pub mod response;

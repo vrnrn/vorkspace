@@ -270,8 +270,8 @@ impl TranscriptView {
                     body
                 }
             }
-        } else if let Some(assignment) = assignment {
-            self.assignment_message_body(message_start, &assignment, first, body, cx)
+        } else if assignment.is_some() {
+            self.assignment_message_body(message_start, first, body, cx)
         } else {
             body
         };

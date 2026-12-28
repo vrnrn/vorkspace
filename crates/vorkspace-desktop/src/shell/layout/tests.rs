@@ -28,7 +28,7 @@ fn mixed_window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, Entity<Bots>, 
         .update(cx, |shell, w, cx| {
             let manager = shell.bot_manager();
             manager.update(cx, |m, cx| {
-                m.create_named(Vec::new(), w, cx);
+                m.create_named(w, cx);
                 m.dismiss_settings(w, cx);
             });
             let id = manager.read(cx).active.clone().unwrap();

@@ -118,7 +118,7 @@ impl DataSource {
 fn default_database(home: &Path, folder: &str) -> PathBuf {
     home.join("Library/Application Support")
         .join(folder)
-        .join(format!("format-{}", vorkspace_core::store::DATA_FORMAT))
+        .join("format-10")
         .join("vorkspace.db")
 }
 
@@ -255,7 +255,7 @@ pub(crate) fn prepare() -> Option<Startup> {
     if options.check_data {
         let count = db.check_data().unwrap_or_else(|error| fail(&error, 1));
         eprintln!(
-            "Database: {}\n{} saved sessions in the current Vorkspace format.",
+            "Database: {}\n{} saved sessions.",
             database.display(),
             count
         );
@@ -321,7 +321,6 @@ fn prepare_startup(mut db: Store, database: &Path, options: Options) -> Result<S
             (explicit_project && Path::new(&cwd).is_dir() && Path::new(&cwd).parent().is_some())
                 .then_some(cwd.as_str());
         db.initialize_main_bot(project)?;
-        db.initialize_filesystem()?;
     }
     let saved = db.ui_state()?;
     let core = PreparedCore::read(&db);
@@ -332,9 +331,7 @@ fn prepare_startup(mut db: Store, database: &Path, options: Options) -> Result<S
     // With no tabs, Home owns the first frame. A conversation is created
     // only when the person starts one.
     let mut workspace = Workspace::restore_sessions(saved.as_deref(), &sessions, &cwd)?;
-    if let Some(roots) = db.configured_filesystem()? {
-        workspace.apply_filesystem(&roots);
-    }
+    workspace.apply_filesystem(&db.filesystem_roots()?);
     Ok(Startup {
         metadata: db.session_sidebar_metadata(&workspace.projects),
         db: Arc::new(Mutex::new(db)),
@@ -464,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrading_a_saved_workspace_restores_history_without_granting_its_folders() {
+    fn a_saved_layout_restores_history_without_granting_its_folders() {
         let data = tempfile::tempdir().unwrap();
         let previous = tempfile::tempdir().unwrap();
         let folder = previous.path().canonicalize().unwrap();
@@ -473,7 +470,7 @@ mod tests {
         let db = open_app_store(&database).unwrap();
         let session = db.create("codex", cwd).unwrap();
         let mut roster = vorkspace_core::bot::Roster::default();
-        let mut owner = roster.draft(vec![cwd.to_string()]);
+        let mut owner = roster.draft();
         owner.name = "Riley".into();
         let id = roster.create(owner).unwrap().id.clone();
         roster.save(&db).unwrap();
@@ -504,7 +501,7 @@ mod tests {
         let after = vorkspace_core::bot::Roster::load(&db).unwrap();
         assert!(after.get(&id).unwrap().projects.is_empty());
         assert_eq!(db.session(session.id).unwrap().unwrap().cwd, cwd);
-        assert_eq!(db.available_filesystem().unwrap(), Some(vec![]));
+        assert!(db.available_filesystem().unwrap().is_empty());
     }
 
     #[test]

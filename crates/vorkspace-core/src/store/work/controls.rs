@@ -12,8 +12,8 @@ impl Store {
     ) -> Result<(Roster, Value), String> {
         crate::bot::api::validate(&call.action, &call.input)?;
         let stop = match call.action.as_str() {
-            "sessions.stop" | "tasks.stop" => true,
-            "sessions.send" | "tasks.send" => false,
+            "sessions.stop" => true,
+            "sessions.send" => false,
             _ => return Err("Unknown session change.".into()),
         };
         let session = crate::session::id(&call.input["id"]).ok_or("Provide a session ID")?;
@@ -29,16 +29,11 @@ impl Store {
         if prefs.plan || prefs.access == crate::agent::AccessMode::ReadOnly {
             return Err("A read-only conversation cannot change a session.".into());
         }
-        if call.action.starts_with("sessions.")
-            || before.has_filesystem_settings()
-            || call.request_origin.is_some()
-        {
-            self.check_work_request(
-                bot,
-                call.request_origin.as_ref(),
-                call.peer_request.as_deref(),
-            )?;
-        }
+        self.check_work_request(
+            bot,
+            call.request_origin.as_ref(),
+            call.peer_request.as_deref(),
+        )?;
         let mut next = before.clone();
         let current = next
             .get_mut(owner)
@@ -90,10 +85,8 @@ impl Store {
                     "Wait for the current conversation to finish before resuming it.".into(),
                 );
             }
-            if before.has_filesystem_settings() {
-                let binding = self.session(session)?.ok_or("This session was removed.")?;
-                self.working_directory(Some(&binding.cwd))?;
-            }
+            let binding = self.session(session)?.ok_or("This session was removed.")?;
+            self.working_directory(Some(&binding.cwd))?;
             current.queued_prompt = Some(crate::bot::api::text(&call.input, "message", 64 * 1024)?);
             current.message_id = Some(crate::bot::new_id());
             current.started_at = now_ms().max(current.started_at.saturating_add(1));

@@ -42,17 +42,9 @@ If a table is too wide for the chat, look just below it. The arrows show where m
 
 ## What happened to my request?
 
-In **Home → Activity → Bot requests**, you might see **Session failed** and **Report received** together. That means the Bot got the failure report. If delivery is unconfirmed, the app doesn’t yet know whether the report arrived. When a Bot stops its own session, it already knows what happened. Choose your original message to see who picked up each part and read their results. For long requests, page through the work to see each result. Open a result to see it in the chat. If the original has changed or disappeared, Home leaves that link out.
+In **Home → Activity → Bot requests**, you might see **Session failed** and **Report received** together. That means the Bot got the failure report. If the app can’t tell whether a report arrived, it asks you in that chat. Choose **Mark received** or **Send again**. When a Bot stops its own session, it already knows what happened. Choose your original message to see who picked up each part and read their results. For long requests, page through the work to see each result. Open a result to see it in the chat. If the original has changed or disappeared, Home leaves that link out.
 
-A successful session can give you a starting point for a [skill](providers.md). Write the steps you want to keep. Read the file before saving it to the shared folder. Other people with access to the folder may see it. You can undo the save while the preview is open if the file is still unchanged.
-
-## Get a second opinion
-
-If you want to pick reviewers yourself, choose **Home → Activity → Team goal**, pick a shared folder and describe what counts as done. Pick one lead and one to three other Bots. Save the plan. If several Bots need the same message, preview it once, check their names and send it to all of them together. You can also send to one Bot at a time. They each get one read-only turn in their usual chat. Their previous conversation and notes are still available. Vorkspace turns off the controls for contacting other Bots and handing out more work. See [which tools they can use](providers.md#team-reviews).
-
-To have one Bot collect your decisions, turn on **Ask through Chief** before you save. The name follows your chosen lead. The other Bots get instructions to explain their options and leave the questions to Chief. A Bot can still ask you directly. Any request for permission stays separate.
-
-Read the reports and choose what the lead should see. If you want to include everyone’s results, **Preview all** puts the excerpts together so you can check them before sending. Check that each excerpt includes the right decision. The lead only gets the excerpts you pick from this review. Check the full message before you send it. **Close goal** finishes the review. **End goal** asks the Bots still working on it to stop. You can still read their saved results. Choose **Older** under **Team goals** to find a past review. **Review again** copies the brief, team and question setting into a new draft. The Bots still know their old chats, so ask them to check with you again if an old answer might have changed.
+## Check a file on a schedule
 
 To have a Bot check a file regularly, open its [Habit settings](agent-access.md) and choose **Only when changed**. The first check remembers the file. Later checks can run the Habit when its contents change.
 

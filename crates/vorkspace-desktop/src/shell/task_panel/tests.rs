@@ -37,7 +37,7 @@ fn the_panel_follows_the_bot_in_view_and_floats_when_the_window_is_narrow() {
     window
         .update(visual, |shell, w, cx| {
             shell.bot_manager().update(cx, |bots, cx| {
-                bots.create_named(Vec::new(), w, cx);
+                bots.create_named(w, cx);
                 bots.dismiss_settings(w, cx);
             });
         })

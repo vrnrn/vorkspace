@@ -194,7 +194,9 @@ impl Requests {
             &retry.reason
         };
         let title = format!("Report waiting · {}", retry.title);
+        let unconfirmed = retry.unconfirmed;
         let retry = retry.clone();
+        let received = retry.clone();
         request_panel("bot-report-request", &title)
             .child(div().flex().items_center().gap_2()
                 .child(icon("message-square", 15.).text_color(warning()))
@@ -202,16 +204,35 @@ impl Requests {
                 .children(self.next_request(cx)))
             .child(div().flex().flex_wrap().items_center().gap_2()
                 .child(div().min_w(px(140.)).flex_1().child(explanation.to_owned()))
+                .when(unconfirmed, |d| d.child(
+                    secondary_button("bot-report-received", "Mark this report as received", false, false)
+                        .debug_selector(|| "bot-report-received".into())
+                        .child("Mark received")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.refresh(cx);
+                            if matches!(this.pending.requests.get(this.selected), Some(Request::Report(current)) if current == &received)
+                                && let Some(manager) = this.manager.upgrade()
+                            {
+                                manager.update(cx, |bots, cx| bots.resolve_report(&received, true, cx));
+                            }
+                        })),
+                ))
                 .child(
-                    secondary_button("bot-report-retry", "Retry report delivery", false, waiting || busy)
+                    secondary_button("bot-report-retry", if unconfirmed { "Send this report again" } else { "Retry report delivery" }, false, waiting || busy)
                         .debug_selector(|| "bot-report-retry".into())
-                        .child("Retry delivery")
+                        .child(if unconfirmed { "Send again" } else { "Retry delivery" })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.refresh(cx);
                             if matches!(this.pending.requests.get(this.selected), Some(Request::Report(current)) if current == &retry)
                                 && let Some(manager) = this.manager.upgrade()
                             {
-                                manager.update(cx, |bots, cx| bots.retry_report(&retry, cx));
+                                manager.update(cx, |bots, cx| {
+                                    if retry.unconfirmed {
+                                        bots.resolve_report(&retry, false, cx);
+                                    } else {
+                                        bots.retry_report(&retry, cx);
+                                    }
+                                });
                             }
                         })),
                 ))
@@ -417,12 +438,21 @@ impl Requests {
                     )
                     .when(!blocked, |d| {
                         d.child(
-                            primary_button("hire-approve", approve, self.submitting)
-                                .debug_selector(|| "hire-approve".into())
-                                .child(approve)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            primary_button(
+                                SharedString::from(format!("hire-approve-{}", proposal.id)),
+                                approve,
+                                self.submitting,
+                            )
+                            .debug_selector(|| "hire-approve".into())
+                            .child(approve)
+                            .on_click(cx.listener(
+                                move |this, event, _, cx| {
+                                    if crate::controls::repeated(event) {
+                                        return;
+                                    }
                                     this.decide(&id, HireDecision::Hire(size), cx);
-                                })),
+                                },
+                            )),
                         )
                     }),
             )

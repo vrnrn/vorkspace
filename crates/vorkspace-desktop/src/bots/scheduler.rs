@@ -38,8 +38,7 @@ impl Scheduler {
     }
 
     pub(super) fn arm(&mut self, has_bots: bool, cx: &mut Context<Bots>) {
-        let schedule =
-            (has_bots && self.running.is_empty() && !self.busy).then_some(self.next_check);
+        let schedule = (has_bots && !self.busy).then_some(self.next_check);
         let deadline = if cx.has_global::<crate::Exit>()
             || crate::conversation::turn_driver::startup_error(cx).is_some()
         {
@@ -117,20 +116,18 @@ impl Bots {
         {
             return;
         }
-        if !self.scheduler.running.is_empty() {
-            let expired = self.scheduler.expired(now);
-            for id in expired {
-                if let Some(run) = self.scheduler.running.get_mut(&id) {
-                    run.failure =
-                        Some("Habit timed out while waiting for work or an answer".into());
-                    run.view.update(cx, |view, cx| view.bot_stop(cx));
-                    self.habit_changed(id, cx);
-                }
+        for id in self.scheduler.expired(now) {
+            if let Some(run) = self.scheduler.running.get_mut(&id) {
+                run.failure = Some("Habit timed out while waiting for work or an answer".into());
+                run.view.update(cx, |view, cx| view.bot_stop(cx));
+                self.habit_changed(id, cx);
             }
-            self.scheduler.arm(!self.roster.bots.is_empty(), cx);
-            return;
         }
         if self.scheduler.busy || self.roster.bots.is_empty() {
+            return;
+        }
+        if now < self.scheduler.next_check {
+            self.scheduler.arm(true, cx);
             return;
         }
         // Never interpret a claim as interrupted while its result is being saved.
@@ -139,10 +136,13 @@ impl Bots {
             self.scheduler.arm(!self.roster.bots.is_empty(), cx);
             return;
         }
+        // This app owns the runs it is showing. Reading their receipts here
+        // could settle one that is only just starting or being saved.
         let ids = self
             .roster
             .bots
             .iter()
+            .filter(|bot| !self.scheduler.running.values().any(|run| run.bot == bot.id))
             .map(|bot| bot.id.clone())
             .collect::<Vec<_>>();
         self.scheduler.busy = true;

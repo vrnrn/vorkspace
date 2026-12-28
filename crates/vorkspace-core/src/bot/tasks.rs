@@ -10,37 +10,17 @@ const ASSIGNMENT_OPEN: &str = "<vorkspace_assignment>\n";
 const ASSIGNMENT_CLOSE: &str = "\n</vorkspace_assignment>\n\n";
 const MAX_ASSIGNMENT_BYTES: usize = 32 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AssignmentKind {
-    Task,
-    ReviewWorker,
-    ReviewLead,
-}
-
 /// Presentation for a proven app-authored prompt. Its raw instructions remain
 /// after the header and are never replaced by this display form.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssignmentPresentation {
-    pub kind: AssignmentKind,
     pub body: String,
 }
 
-impl AssignmentPresentation {
-    pub fn attribution(&self) -> &'static str {
-        match self.kind {
-            AssignmentKind::Task => "Task assignment",
-            AssignmentKind::ReviewWorker => "Team review",
-            AssignmentKind::ReviewLead => "Review synthesis",
-        }
-    }
-}
-
 /// The caller owns app authorship. Do not wrap ordinary composer messages.
-pub fn assignment_prompt(kind: AssignmentKind, body: &str, instructions: &str) -> String {
+pub fn assignment_prompt(body: &str, instructions: &str) -> String {
     let presentation = AssignmentPresentation {
-        kind,
         body: body.to_owned(),
     };
     let header = serde_json::to_string(&presentation)
@@ -87,6 +67,10 @@ pub(crate) fn working_instructions(ticket: Option<&crate::work::Ticket>, brief: 
     prompt.push_str(brief);
     prompt
 }
+
+/// A scheduled run works alone in its own session. It has no tasks, working
+/// sessions or person to ask, so the ordinary guide would send it in circles.
+pub(crate) const HABIT_GUIDE: &str = "This is a scheduled run in its own session. Do the work here yourself, inside the shared folders. Tasks, epics and working sessions belong to your ordinary chat and are unavailable in this run. Nobody is watching to answer questions. If you cannot finish, report what you found and what is needed.";
 
 pub(crate) const GUIDE: &str = r#"Keep this chat free for conversation and coordination. Respect requests to wait or just plan. Discussion needs no ticket.
 For every actionable request use tasks_list to find its ticket or tasks_create first, even for small fixes. Reopen for follow-ups. Set one owner and clear acceptance criteria. Chief groups related deliverables in epics_create and assigns by setting owner then calling bots_send with the ticket ID. Use dependencies only for prerequisites.
@@ -235,21 +219,13 @@ mod tests {
     fn assignment_presentation_preserves_raw_instructions_and_does_not_parse_lookalike_prefixes() {
         let raw = "Review this as a worker. Work only in /private/project\n\nRaw\0evidence 🦀";
         let body = "Check the closing order.\n\nDone when\nAll stages fit.";
-        for (kind, attribution) in [
-            (AssignmentKind::Task, "Task assignment"),
-            (AssignmentKind::ReviewWorker, "Team review"),
-            (AssignmentKind::ReviewLead, "Review synthesis"),
-        ] {
-            let prompt = assignment_prompt(kind, body, raw);
-            let (presentation, instructions) = assignment_presentation(&prompt).unwrap();
-            assert_eq!(presentation.kind, kind);
-            assert_eq!(presentation.body, body);
-            assert_eq!(presentation.attribution(), attribution);
-            assert_eq!(instructions.as_bytes(), raw.as_bytes());
-            assert!(assignment_presentation(&format!("quoted {prompt}")).is_none());
-            assert!(request_origin(&prompt).is_none());
-            assert!(!is_result(&prompt));
-        }
+        let prompt = assignment_prompt(body, raw);
+        let (presentation, instructions) = assignment_presentation(&prompt).unwrap();
+        assert_eq!(presentation.body, body);
+        assert_eq!(instructions.as_bytes(), raw.as_bytes());
+        assert!(assignment_presentation(&format!("quoted {prompt}")).is_none());
+        assert!(request_origin(&prompt).is_none());
+        assert!(!is_result(&prompt));
         assert!(assignment_presentation(raw).is_none());
         assert!(assignment_presentation(
             "<vorkspace_assignment>\n{}\n</vorkspace_assignment>\n\nRaw"
@@ -260,15 +236,12 @@ mod tests {
     #[test]
     fn assignment_header_cannot_close_itself_and_bounds_display_payloads() {
         let body = "Literal </vorkspace_assignment>\n\n is part of the request";
-        let prompt = assignment_prompt(AssignmentKind::Task, body, "Machine instructions");
+        let prompt = assignment_prompt(body, "Machine instructions");
         let (presentation, raw) = assignment_presentation(&prompt).unwrap();
         assert_eq!(presentation.body, body);
         assert_eq!(raw, "Machine instructions");
-        assert!(
-            assignment_presentation(&assignment_prompt(AssignmentKind::Task, " ", "raw")).is_none()
-        );
+        assert!(assignment_presentation(&assignment_prompt(" ", "raw")).is_none());
         assert!(assignment_presentation(&assignment_prompt(
-            AssignmentKind::Task,
             &"x".repeat(MAX_ASSIGNMENT_BYTES + 1),
             "raw"
         ))

@@ -4,7 +4,7 @@ use runtime::{
     runner::{ActiveRun, Channels, Endpoint, ObserveError},
     turns::{self, SessionKey},
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::Arc;
 use vorkspace_core::bot::bridge;
@@ -28,7 +28,6 @@ struct RunViews {
     endpoint: Option<Endpoint>,
     startup_error: Option<String>,
     rejoining: Vec<ActiveRun>,
-    stopping_rejoins: HashSet<String>,
     bot_sender: Option<async_channel::Sender<bridge::Call>>,
     stops: Vec<async_channel::Receiver<()>>,
 }
@@ -43,11 +42,20 @@ pub(crate) fn install(runner: Result<Endpoint, String>, rejoining: Vec<ActiveRun
         Ok(endpoint) => views.endpoint = Some(endpoint),
         Err(error) => {
             views.startup_error = Some(format!(
-                "Couldn’t check active work. Reopen Vorkspace to resume sending and scheduled habits. {error}"
+                "Couldn’t check active work. Sending and scheduled habits resume when it answers. {error}"
             ))
         }
     }
     cx.set_global(views);
+}
+
+/// The runner answered after a failed first check. Its live turns must be
+/// known before anything treats unfinished work as abandoned.
+pub(crate) fn recovered(endpoint: Endpoint, rejoining: Vec<ActiveRun>, cx: &mut App) {
+    let runs = cx.default_global::<RunViews>();
+    runs.endpoint = Some(endpoint);
+    runs.rejoining = rejoining;
+    runs.startup_error = None;
 }
 
 pub(crate) fn startup_error(cx: &App) -> Option<&str> {
@@ -152,57 +160,8 @@ pub(crate) fn stop_rejoining_bot(bot: &str, cx: &mut App) {
         .extract_if(.., |run| run.bot.as_deref() == Some(bot))
         .collect::<Vec<_>>();
     for run in deleted {
-        runs.stopping_rejoins.remove(&run.id);
         runs.request_stop(run.id, None);
     }
-}
-
-/// The runner can own an assignment before its chat is reattached on launch.
-/// Keep the same identity through that transition and after a view is released.
-pub(crate) fn goal_run(
-    store: &Database,
-    member: &vorkspace_core::store::BotGoalMember,
-    cx: &App,
-) -> Option<String> {
-    let runs = cx.try_global::<RunViews>()?;
-    if let Some(active) = runs.views.get(&SessionKey::new(store, member.session)) {
-        if active.message_id.as_deref() != Some(&member.message_id)
-            || !runs.runtime.owns(store, member.session, &active.token)
-        {
-            return None;
-        }
-        return active.remote.as_ref().map(|(id, _)| id.clone());
-    }
-    runs.rejoining
-        .iter()
-        .find(|run| {
-            run.session == member.session
-                && run.bot.as_deref() == Some(&member.bot_id)
-                && run.message_id == member.message_id
-        })
-        .map(|run| run.id.clone())
-}
-
-pub(crate) fn stop_goal_run(
-    store: &Database,
-    member: &vorkspace_core::store::BotGoalMember,
-    expected: &str,
-    cx: &mut App,
-) -> bool {
-    if goal_run(store, member, cx).as_deref() != Some(expected) {
-        return false;
-    }
-    let runs = cx.default_global::<RunViews>();
-    if let Some(active) = runs.views.get(&SessionKey::new(store, member.session)) {
-        let token = active.token.clone();
-        return stop_running(store, member.session, &token, cx);
-    }
-    // This first attempt has no observer and a short retry window. Preserve the
-    // intent until the exact run is observed, even if the socket is still down.
-    if runs.stopping_rejoins.insert(expected.to_owned()) {
-        runs.request_stop(expected.to_owned(), None);
-    }
-    true
 }
 
 pub(super) fn stop_remote(store: &Database, session: i64, token: &TurnToken, cx: &mut App) -> bool {
@@ -233,21 +192,6 @@ impl Conversation {
             cx.default_global::<RunViews>().rejoining.insert(index, run);
             return false;
         };
-        let stopping = cx
-            .default_global::<RunViews>()
-            .stopping_rejoins
-            .remove(&run.id);
-        if !stopping
-            && let Some(bot) = &run.bot
-            && vorkspace_core::store::is_bot_goal_message(&run.message_id, bot)
-        {
-            self.check_rejoined_goal(
-                bot.clone(),
-                run.message_id.clone(),
-                admission.worker.token(),
-                cx,
-            );
-        }
         self.begin_turn(cx);
         if run.bot.is_some()
             && let Some(prompt) = self
@@ -277,9 +221,6 @@ impl Conversation {
         projection.message_id = Some(run.message_id);
         let connection = admission.observe(run.id, None, projection, None, cx);
         self.connect_turn(connection, Some(run.access), cx);
-        if stopping {
-            self.stop(cx);
-        }
         true
     }
 }

@@ -153,8 +153,14 @@ impl Shell {
                     } else {
                         ticket.map_or("Idle", |(_, ws)| ws.state.as_str())
                     };
-                    let label =
+                    let mut label =
                         format!("{name} · {} · {status}", Kind::from_id(&s.provider).label());
+                    if let Some(reason) = ticket
+                        .filter(|_| status == "Queued")
+                        .and_then(|(t, _)| t.waiting_on(&data.tickets))
+                    {
+                        label.push_str(&format!(" · {reason}"));
+                    }
                     let selector = format!("sessions-row-{id}");
                     let open = button(
                         SharedString::from(selector.clone()),

@@ -1,6 +1,7 @@
 //! Delegation from end to end, with the production runner, socket, app
 //! bridge and storage. Only the provider CLI is a local stand-in.
 use super::*;
+use crate::conversation::turn_driver;
 use std::{
     fs,
     os::{fd::OwnedFd, unix::fs::PermissionsExt, unix::net::UnixStream},
@@ -26,8 +27,6 @@ const MAIN_REPLY: &str = "a_confirmed_human_reply_refreshes_the_main_question_be
 const LIVE_MAIN: &str = "main_live_followups_share_one_assignment_and_cannot_steer_another_request";
 #[path = "decision_tests.rs"]
 mod decision_tests;
-#[path = "goal_tests.rs"]
-mod goal_tests;
 #[path = "report_tests.rs"]
 mod report_tests;
 const ROLE: &str = "VORKSPACE_DELEGATION_ROLE";
@@ -48,37 +47,14 @@ def call(request, action, input):
                 "request_id": request, "action": action, "input": input}
         app.sendall((json.dumps(wire) + "\n").encode())
         return json.loads(app.makefile().readline())
+def start(request, title, instructions):
+    ticket = call(request + "-ticket", "tasks.create", {"title": title})
+    assert ticket["ok"], ticket
+    return call(request, "sessions.start", {"ticket": ticket["result"]["id"], "title": title, "instructions": instructions})
 def say(text):
     note("item/agentMessage/delta", itemId="text", delta=text)
 def plan(*steps):
     note("turn/plan/updated", turnId="turn", plan=[{"step": s, "status": t} for s, t in steps])
-def review_choices(text, thread):
-    # Every process deliberately uses the same wire ID. A stale or misrouted
-    # reply will fail its own provider, even if Home happens to look correct.
-    name = re.search(r"You are (\w+)\. This is a single read-only team review", text)[1]
-    expected = {"Tempo":"Harbor", "Sable":"Relay", "Kit":"Glass"}
-    together = "GROUP-CHOICES" in text
-    lead = name == "Chief"
-    if lead:
-        for worker, choice in expected.items():
-            assert f"{worker} options" in text if together else f"{worker} received {choice}" in text
-        if not together:
-            say("VERIFIED-INDIVIDUAL")
-            return
-        assert "one structured question form" in text
-    elif together:
-        assert "The lead collects decisions" in text
-        say(name + " options")
-        return
-    items = list(expected) if lead else [name]
-    questions = [{"id":who, "question":f"Choice for {who}?",
-                  "options":[{"label":label} for label in expected.values()]} for who in items]
-    send({"id":0, "method":"item/tool/requestUserInput", "params":{
-        "threadId":thread, "turnId":"turn", "isBlocking":True, "questions":questions}})
-    reply = json.loads(sys.stdin.readline())
-    assert reply["id"] == 0, reply
-    assert reply["result"]["answers"] == {who:{"answers":[expected[who]]} for who in items}, reply
-    say("VERIFIED-TOGETHER" if lead else f"{name} received {expected[name]}")
 def wait_for(name):
     gate = os.path.join(os.environ["HOME"], "release-" + name)
     deadline = time.monotonic() + 25
@@ -97,15 +73,12 @@ for line in sys.stdin:
     method, params = request.get("method"), request.get("params", {})
     if method == "initialize":
         send({"id": request["id"], "result": {}})
-    elif method == "config/read":
-        assert params.get("excludeOrigins") and not params.get("includeLayers")
-        send({"id": request["id"], "result": {"config": {"mcp_servers": {
-            "local-provider": {"command": "unused", "env": {"secret": "private-setting"}}
-        }}}})
     elif method in ("thread/start", "thread/resume"):
-        review = params.get("config", {}).get("mcp_servers")
         thread = params.get("threadId") or f"thread-{os.getpid()}"
         held = os.path.join(os.environ["HOME"], "held-" + thread)
+        if os.path.exists(os.path.join(os.environ["HOME"], "fail-start")):
+            send({"id": request["id"], "error": {"code": -32000, "message": "not signed in"}})
+            break
         if method == "thread/resume" and os.path.exists(held) and not os.path.exists(os.path.join(os.environ["HOME"], "release-report")):
             send({"id": request["id"], "error": {"code": -32000, "message": f"thread {thread} already has an active writer"}})
             break
@@ -117,37 +90,7 @@ for line in sys.stdin:
             break
         send({"id": request["id"], "result": {"turn": {"id": "turn"}}})
         text = "\n".join(item.get("text", "") for item in params["input"])
-        if "DESKTOP-TEAM-CHECK" in text:
-            assert review == {"local-provider": {"enabled": False}}
-            assert "private-setting" not in text
-            for feature in ["hooks", "apps", "plugins", "multi_agent", "multi_agent_v2"]:
-                assert sys.argv[sys.argv.index(feature) - 1] == "--disable"
-            assert "VORKSPACE_APP_ENDPOINT" not in os.environ
-            assert "VORKSPACE_APP_TOKEN" not in os.environ
-            assert "VORKSPACE_VISUAL_ENDPOINT" not in os.environ
-            assert params["sandboxPolicy"]["type"] == "readOnly", params
-            assert params["approvalPolicy"] == "never", params
-            mode = params["collaborationMode"]
-            assert mode["mode"] == "plan" and mode["settings"]["model"], mode
-            assert "synchronous tool named request_user_input" in mode["settings"]["developer_instructions"]
-            assert all(item["type"]=="text" for item in params["input"]), params
-            home = os.environ["HOME"]
-            if "CONCURRENT-CHOICES" in text or "GROUP-CHOICES" in text:
-                review_choices(text, thread)
-            elif "Use only the worker excerpts the user selected below." in text:
-                assert "WORKER-EVIDENCE-1" in text, text
-                assert "WORKER-EVIDENCE-2" not in text and "BEYOND-EXCERPT" not in text, text
-                with open(os.path.join(home, "goal-lead"), "x") as f: f.write("one")
-                say("FINAL-EVIDENCE-VERIFIED")
-            elif "WAIT-FOR-STOP" in text:
-                with open(os.path.join(home, "goal-started"), "x") as f: f.write("one")
-                say("review started")
-                wait_for("stop")
-            else:
-                count = 2 if os.path.exists(os.path.join(home, "goal-1")) else 1
-                with open(os.path.join(home, "goal-" + str(count)), "x") as f: f.write("one")
-                say(f"WORKER-EVIDENCE-{count}\n" + ("check " * 105) + "BEYOND-EXCERPT")
-        elif "hold-report-thread" in text:
+        if "hold-report-thread" in text:
             with open(os.path.join(os.environ["HOME"], "held-" + thread), "x"):
                 pass
             if "with-hire" in text:
@@ -283,6 +226,31 @@ for line in sys.stdin:
             name = text.split("refresh-worker-")[-1].split()[0]
             wait_for("refresh-workers")
             say("PAUSED-REPORT-" + name)
+        elif "ask failing peer" in text:
+            flag = os.path.join(os.environ["HOME"], "fail-start")
+            open(flag, "w").close()
+            reply = call("failing-peer", "bots.send", {"to": "Beta", "message": "instant-peer-report"})
+            os.remove(flag)
+            assert not reply["ok"] and "not signed in" in reply["error"], reply
+            say("PEER-REFUSED")
+        elif "refuse-steer" in text:
+            steer = json.loads(sys.stdin.readline())
+            assert steer["method"] == "turn/steer", steer
+            send({"id": steer["id"], "error": {"code": -32000, "message": "no active turn to steer"}})
+            say("answer-original")
+        elif "steer refused session" in text:
+            job = start("refused", "Check refused", "refuse-steer")
+            assert job["ok"], job
+            wait_for("steer")
+            for attempt in range(200):
+                reply = call(f"steer-{attempt}", "sessions.send", {"id": job["result"]["id"], "message": "also check this"})
+                assert not reply["ok"], reply
+                if "no active turn to steer" in reply["error"]:
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError(reply)
+            say("STEER-REFUSED")
         elif "ask instant peer" in text:
             reply = call("instant-peer", "bots.send", {"to": "Beta", "message": "instant-peer-report"})
             assert reply["ok"], reply
@@ -301,7 +269,7 @@ for line in sys.stdin:
             say("READY")
         elif "start check " in text:
             name = text.split("start check ")[-1].split()[0]
-            reply = call(f"check-{name}", "tasks.start", {"title": f"Check {name}", "instructions": f"work-{name}"})
+            reply = start(f"check-{name}", f"Check {name}", f"work-{name}")
             assert reply["ok"], reply
             say("DELEGATED " + name)
         elif "please ask" in text:
@@ -312,13 +280,13 @@ for line in sys.stdin:
             plan(("Check", "completed"), ("Report", "completed"))
             if "answer-again" in text:
                 session = int(re.search(r'Session (\d+) on T-\d+ "Check again"', text)[1])
-                reply = call("continue-again", "tasks.send", {"id": session, "message": "work-followup"})
+                reply = call("continue-again", "sessions.send", {"id": session, "message": "work-followup"})
                 assert reply["ok"], reply
             say("REPORT " + " ".join(sorted(w for w in text.split() if w.startswith("answer-"))))
         elif "please delegate" in text:
             plan(("Check", "inProgress"), ("Report", "pending"))
             for name in ("one", "two"):
-                reply = call(f"start-{name}", "tasks.start", {"title": f"Check {name}", "instructions": f"work-{name}"})
+                reply = start(f"start-{name}", f"Check {name}", f"work-{name}")
                 assert reply["ok"], reply
             say("DELEGATED")
         else:
@@ -482,9 +450,7 @@ fn fixture<'a, const N: usize>(
     let ids = names.map(|name| {
         window
             .update(&mut cx, |_, window, cx| {
-                manager.update(cx, |m, cx| {
-                    m.create_named(vec![project.clone()], window, cx)
-                });
+                manager.update(cx, |m, cx| m.create_named(window, cx));
             })
             .unwrap();
         cx.run_until_parked();
@@ -1437,5 +1403,139 @@ fn tickets_route_work_to_separate_sessions_and_log_both_reports() {
                 assert_ne!(session.id, ticket.origin.as_ref().unwrap().session);
             }
         }
+    });
+}
+
+#[test]
+fn a_teammate_that_cannot_start_releases_its_assignment() {
+    const TEST: &str = "a_teammate_that_cannot_start_releases_its_assignment";
+    run(TEST, |root| {
+        let (mut app, [beta, alpha]) = fixture(root, TEST, ["Beta", "Alpha"]);
+        app.send(&alpha, "ask failing peer");
+        app.wait_for(&alpha, "HEARD (The assignment was not delivered.");
+        app.wait_for_answers();
+        // The same teammate can take work again without a relaunch.
+        app.send(&alpha, "ask instant peer");
+        app.wait_for(&alpha, "HEARD IMMEDIATE-PEER-REPORT");
+        app.wait_for_answers();
+        app.manager.read_with(&app.cx, |m, cx| {
+            let roster = m.shared_roster.read(cx).committed().unwrap();
+            assert!(roster.get(&beta).unwrap().asks.is_empty());
+        });
+    });
+}
+
+#[test]
+fn a_refused_follow_up_keeps_the_result_of_the_original_run() {
+    const TEST: &str = "a_refused_follow_up_keeps_the_result_of_the_original_run";
+    run(TEST, |root| {
+        let (mut app, [beta]) = fixture(root, TEST, ["Beta"]);
+        app.send(&beta, "steer refused session");
+        app.wait("the session to run", |m, cx| {
+            let roster = m.shared_roster.read(cx).committed().unwrap();
+            roster.get(&beta).unwrap().tasks.iter().any(|task| {
+                turn_driver::working_turn(&m.store, task.session, task.message_id.as_deref(), cx)
+                    .is_some()
+            })
+        });
+        app.release("steer");
+        app.wait_for(&beta, "REPORT answer-original");
+        app.manager.read_with(&app.cx, |m, cx| {
+            let roster = m.shared_roster.read(cx).committed().unwrap();
+            let result = roster.get(&beta).unwrap().tasks[0].result.as_ref().unwrap();
+            assert_eq!(result.outcome, TaskOutcome::Done);
+        });
+    });
+}
+
+#[test]
+fn an_unreachable_runner_pauses_work_instead_of_failing_it() {
+    const TEST: &str = "an_unreachable_runner_pauses_work_instead_of_failing_it";
+    run(TEST, |root| {
+        let (mut app, [beta]) = fixture(root, TEST, ["Beta"]);
+        app.manager.update(&mut app.cx, |m, _| {
+            let limits = vorkspace_core::work::ExecutionLimits {
+                global: 6,
+                per_bot: 1,
+            };
+            locked(&m.store)
+                .unwrap()
+                .set_execution_limits(limits)
+                .unwrap();
+        });
+        app.send(&beta, "please delegate");
+        app.wait_for(&beta, "DELEGATED");
+        app.wait("one live session and one queued", |m, cx| {
+            let tasks = &m
+                .shared_roster
+                .read(cx)
+                .committed()
+                .unwrap()
+                .get(&beta)
+                .unwrap()
+                .tasks;
+            tasks.len() == 2
+                && tasks.iter().any(|t| t.queued_prompt.is_some())
+                && tasks.iter().filter(|t| t.queued_prompt.is_none()).all(|t| {
+                    let db = locked(&m.store).unwrap();
+                    let all = db.local_submissions(t.session).unwrap();
+                    all.last().is_some_and(|s| s.phase == "accepted")
+                })
+        });
+        // The app goes away. Its runner and the provider keep working.
+        let Fixture {
+            root,
+            cx,
+            _runner: runner,
+            manager,
+            ..
+        } = app;
+        drop(manager);
+        drop(cx);
+
+        let database = root.join("data/vorkspace.db");
+        let store: Database = Arc::new(Mutex::new(Store::open_vorkspace(&database).unwrap()));
+        let mut cx = vorkui::HeadlessAppContext::new(crate::assets::Assets);
+        vorkspace_ui::clock::use_test_clock(&cx);
+        cx.update(|cx| turn_driver::install(Err("No answer".into()), Vec::new(), cx));
+        let (saved, sessions) = {
+            let db = locked(&store).unwrap();
+            (db.ui_state().unwrap(), db.sessions().unwrap())
+        };
+        let project = root.join("project").to_string_lossy().into_owned();
+        let window = cx
+            .open_window(vorkui::size(px(1440.), px(900.)), |_, cx| {
+                cx.new_entity(|cx| Shell::new(store.clone(), sessions, project, saved, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let roster = bot::Roster::load(&locked(&store).unwrap()).unwrap();
+        let tasks = &roster.get(&beta).unwrap().tasks;
+        assert!(tasks.iter().all(|task| task.result.is_none()), "{tasks:?}");
+        assert!(tasks.iter().any(|task| task.queued_prompt.is_some()));
+
+        // Once the runner answers, both sessions finish and report normally.
+        let manager = window
+            .update(&mut cx, |shell, _, _| shell.bot_manager())
+            .unwrap();
+        let mut app = Fixture {
+            root,
+            cx,
+            _runner: runner,
+            manager,
+            window,
+        };
+        app.cx.advance_clock(Duration::from_secs(6));
+        app.release("one");
+        app.release("two");
+        app.wait("both reports after reconnecting", |m, cx| {
+            let roster = m.shared_roster.read(cx).committed().unwrap();
+            let tasks = &roster.get(&beta).unwrap().tasks;
+            tasks.iter().all(|task| {
+                task.result
+                    .as_ref()
+                    .is_some_and(|r| r.outcome == TaskOutcome::Done && r.delivered)
+            })
+        });
     });
 }

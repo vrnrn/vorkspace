@@ -8,7 +8,6 @@ impl TranscriptView {
     pub(super) fn assignment_message_body(
         &self,
         start: usize,
-        assignment: &vorkspace_core::bot::tasks::AssignmentPresentation,
         first: bool,
         body: AnyElement,
         cx: &mut Context<Self>,
@@ -44,7 +43,7 @@ impl TranscriptView {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(content(0.55))
-                        .child(assignment.attribution())
+                        .child("Task assignment")
                         .child(
                             div()
                                 .id(("copy-app-instructions", start))

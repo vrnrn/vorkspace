@@ -199,6 +199,39 @@ fn encoded(value: &impl Serialize) -> Result<String, String> {
 }
 
 impl Store {
+    /// Every session run and assignment passes through here in the same
+    /// transaction that would start it.
+    fn check_run_budget(&self, record: &BotWorkRecord) -> Result<(), String> {
+        let starting = match &record.kind {
+            BotWorkKind::Task { task } => task.result.is_none(),
+            BotWorkKind::Peer { state, .. } => *state == AskState::New,
+        };
+        if !starting {
+            return Ok(());
+        }
+        let prefix = format!("{WORK}{}", suffix(&record.origin));
+        let used: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN EXISTS(SELECT 1 FROM settings WHERE key=?3) THEN NULL
+                        ELSE (SELECT COUNT(*) FROM settings WHERE key>?1 AND key<?2) END",
+                params![
+                    prefix,
+                    format!("{prefix}\u{10ffff}"),
+                    work_key(&record.origin, &record.id)
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if used.is_some_and(|used| used >= crate::work::RUNS_PER_REQUEST) {
+            return Err(format!(
+                "This request has already started {} sessions and assignments. Report progress and ask the user whether to continue.",
+                crate::work::RUNS_PER_REQUEST
+            ));
+        }
+        Ok(())
+    }
+
     fn save_bot_work(&self, roster: &Roster, mut record: BotWorkRecord) -> Result<(), String> {
         let source_exists: bool = self
             .conn
@@ -237,6 +270,7 @@ impl Store {
             owner.id.clone()
         };
         record.title = crate::response::limit(&record.title, 160);
+        self.check_run_budget(&record)?;
         let previous =
             if record.evidence.is_none() || matches!(record.kind, BotWorkKind::Peer { .. }) {
                 self.setting(&work_key(&record.origin, &record.id))?
@@ -321,9 +355,11 @@ impl Store {
                 if prior == Some(task) {
                     continue;
                 }
-                if let Some(prior) = prior
-                    .filter(|prior| prior.message_id != task.message_id && prior.result.is_none())
-                {
+                if let Some(prior) = prior.filter(|prior| {
+                    prior.message_id != task.message_id
+                        && (prior.result.is_none()
+                            || (task.result.is_some() && prior.started_at == task.started_at))
+                }) {
                     if let (Some(origin), Some(message)) =
                         (&prior.request_origin, &prior.message_id)
                     {

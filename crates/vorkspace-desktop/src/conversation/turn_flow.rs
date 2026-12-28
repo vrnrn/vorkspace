@@ -82,25 +82,12 @@ impl Turn {
 }
 
 enum PromptSource {
-    Composer {
-        origin: String,
-        plan: bool,
-    },
+    Composer { origin: String, plan: bool },
     Direct,
     Task(String),
-    Goal {
-        message: String,
-        project: String,
-        excerpts: Vec<(String, usize)>,
-    },
-    Internal {
-        hop: u8,
-        id: String,
-    },
+    Internal { hop: u8, id: String },
     Habit(String),
 }
-#[path = "goal_turn.rs"]
-mod goal_turn;
 
 impl Conversation {
     /// The same identity used by Running Work. A reconnecting or stopped
@@ -271,9 +258,6 @@ impl Conversation {
     }
 
     fn live_delivery_allowed(&self, kind: Kind, cx: &vorkui::App) -> Result<(), &'static str> {
-        if self.is_goal_turn() {
-            return Err("Wait for the team review to finish before sending another message.");
-        }
         if self.turn.state == TurnState::CheckingOutcome {
             return Err("Checking the previous turn. Your message is still here.");
         }
@@ -497,13 +481,10 @@ impl Conversation {
         &mut self,
         prompt: String,
         message: String,
+        receipt: Option<async_channel::Sender<Result<(), String>>>,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        let prompt = vorkspace_core::bot::tasks::assignment_prompt(
-            vorkspace_core::bot::tasks::AssignmentKind::Task,
-            &self.summary.title,
-            &prompt,
-        );
+        let prompt = vorkspace_core::bot::tasks::assignment_prompt(&self.summary.title, &prompt);
         let kind = self.execution_provider()?;
         if self.settings.usage_limit.is_some() {
             return Err("This session reached its usage limit".into());
@@ -514,11 +495,16 @@ impl Conversation {
         if self.turn_in_flight() {
             self.live_delivery_available(kind, cx)?;
             return if self.offer_live_input(LiveInput {
-                id: message,
+                id: message.clone(),
                 text: prompt,
                 internal: true,
                 ..Default::default()
             }) {
+                self.bot_ui.peer_delivery = receipt.map(|receipt| super::bot::PeerDelivery {
+                    live_id: Some(message),
+                    origin: None,
+                    receipt,
+                });
                 Ok(true)
             } else {
                 Err("The session ended before sending".into())
@@ -655,26 +641,6 @@ impl Conversation {
                 settings.attachments.clear();
                 settings.codex_review = false;
                 settings.codex_skills.clear();
-                message
-            }
-            PromptSource::Goal {
-                message,
-                project,
-                excerpts,
-            } => {
-                settings.goal_excerpts = excerpts;
-                // Only the request receives this narrower context. The Bot's
-                // next ordinary chat retains its own projects and settings.
-                settings.access = AccessMode::ReadOnly;
-                settings.attachments.clear();
-                settings.environment.clear();
-                settings.codex_skills.clear();
-                settings.codex_review = false;
-                settings.internal_message = true;
-                settings.habit_run_id = None;
-                if let Some(bot) = &mut settings.bot {
-                    bot.projects = vec![project];
-                }
                 message
             }
             PromptSource::Direct => vorkspace_core::session::new_id(),

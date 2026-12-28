@@ -31,29 +31,10 @@ impl SettingsWrites {
 }
 
 impl Shell {
-    /// The deletion transaction writes its own layout. A flush which has already
-    /// read the old value holds the store lock and must finish before that commit.
-    #[cfg(test)]
-    pub(in crate::shell) fn hold_layout_for_removal(
-        &mut self,
-        key: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.deleting_project = Some(key);
-        self.app_core.update(cx, |core, _| {
-            *core.writes.pending.lock().unwrap() = None;
-            core.last_layout = None;
-        });
-    }
-
     pub(in crate::shell) fn save_window_state(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        // Project removal publishes the latest navigation when it completes.
-        if self.deleting_project.is_some() {
-            return Ok(());
-        }
         let layout = serde_json::to_string(&self.workspace).map_err(|error| error.to_string())?;
         self.app_core.update(cx, |core, cx| {
             if core.last_layout.as_deref() == Some(&layout) {

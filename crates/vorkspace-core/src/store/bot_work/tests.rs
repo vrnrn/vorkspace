@@ -824,6 +824,7 @@ fn per_request_work_pages_return_each_saved_attempt_once_and_owner_deletion_prun
     let (mut roster, origin, worker) = setup(&store);
     for index in 0..3 {
         let mut next = task(Some(origin.clone()), worker, &format!("attempt-{index}"));
+        next.started_at += index;
         finish(&mut next, 2);
         let result = next.result.as_mut().unwrap();
         if index == 0 {

@@ -93,7 +93,7 @@ fn team_size(db: &Store) -> TeamSize {
 fn add_teammates(db: &Store, count: usize) {
     let mut roster = Roster::load(db).unwrap();
     for _ in 0..count {
-        let mut bot = roster.draft(Vec::new());
+        let mut bot = roster.draft();
         bot.name = format!("Teammate {}", roster.bots.len());
         roster.create(bot).unwrap();
     }
@@ -386,7 +386,7 @@ fn archive_and_restore_keep_identity_saved_documents_and_chat_without_a_new_gran
     let db = Store::open_vorkspace(&path).unwrap();
     let (_, lead) = setup(&db);
     let mut roster = Roster::load(&db).unwrap();
-    let mut bot = roster.draft(Vec::new());
+    let mut bot = roster.draft();
     bot.name = "Patch".into();
     let id = bot.id.clone();
     let session = db.create("codex", "/repo").unwrap().id;
@@ -457,7 +457,7 @@ fn stale_confirmations_and_unfinished_work_block_archival() {
     let db = Store::test(std::path::Path::new(":memory:")).unwrap();
     let (_, lead) = setup(&db);
     let mut roster = Roster::load(&db).unwrap();
-    let mut worker = roster.draft(Vec::new());
+    let mut worker = roster.draft();
     worker.name = "Keeper".into();
     let id = worker.id.clone();
     let chat = db.create("codex", "/repo").unwrap().id;
@@ -903,7 +903,7 @@ fn two_saved_questions_and_a_declined_hire_resolve_independently() {
     db.save_agent_preferences(second_chat, &Settings::default())
         .unwrap();
     let mut roster = Roster::load(&db).unwrap();
-    let mut bot = roster.draft(Vec::new());
+    let mut bot = roster.draft();
     bot.name = "River".into();
     bot.session_id = Some(second_chat);
     let second_lead = roster.create(bot).unwrap().id.clone();

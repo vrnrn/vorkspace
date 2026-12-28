@@ -242,7 +242,8 @@ mod tests {
         assert!(visual.debug_bounds(&row).is_some());
         assert!(visual.debug_bounds("hire-approve").is_none());
         win.update(visual, |shell, _, _| {
-            assert_eq!(shell.pending_home_count(), 1)
+            assert_eq!(shell.pending_home_count(), 1);
+            assert_eq!(shell.dock_badge(), 1, "the Dock agrees with Home");
         })
         .unwrap();
         assert!(visual.debug_bounds("home-main-bot-open").is_none());
@@ -252,6 +253,7 @@ mod tests {
         assert!(visual.debug_bounds(&row).is_none());
         win.update(visual, |shell, _, cx| {
             assert_eq!(shell.pending_home_count(), 0);
+            assert_eq!(shell.dock_badge(), 0);
             let shared = shell.app_core.read(cx).bot_roster.read(cx);
             assert_eq!(shared.team().history[0].action, "expired");
             assert_eq!(shared.team().history[0].name, "Patch");

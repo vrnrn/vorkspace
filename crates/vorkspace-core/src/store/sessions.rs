@@ -8,7 +8,6 @@ mod receipts;
 #[cfg(test)]
 use receipts::project_turns;
 use receipts::{record_projected_turn, turn_key};
-pub mod project;
 mod search;
 mod settings;
 #[cfg(any(test, feature = "test-support"))]
@@ -109,7 +108,6 @@ impl Store {
         let store = Self {
             conn,
             path,
-            project_deletions: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             test_directory: None,
             schema_cookie: std::cell::Cell::new(cookie),
@@ -117,6 +115,8 @@ impl Store {
             read_only,
             #[cfg(any(test, feature = "test-support"))]
             setting_write_failure: Default::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            fixture_folders: Default::default(),
         };
         Ok(store)
     }
@@ -206,8 +206,6 @@ impl Store {
         title: Option<&str>,
         settings: &Settings,
     ) -> Result<Session, String> {
-        self.check_project_creation(cwd)?;
-
         self.require_writable()?;
         let label = crate::kind::Kind::require(provider)?.label();
         let now = crate::time::now_ms().min(i64::MAX as u64) as i64;
@@ -284,7 +282,11 @@ impl Store {
         self.delete_sessions(tx, &[id])
     }
 
-    fn delete_sessions(&self, tx: rusqlite::Transaction<'_>, ids: &[i64]) -> Result<(), String> {
+    pub(super) fn delete_sessions(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        ids: &[i64],
+    ) -> Result<(), String> {
         let mut projects = HashMap::<String, Vec<i64>>::new();
         for &id in ids {
             if self.local_turn_active(id)? {

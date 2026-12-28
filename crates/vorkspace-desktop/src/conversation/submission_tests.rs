@@ -4,7 +4,7 @@ use vorkui::TestAppContext;
 
 #[test]
 fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exact() {
-    use vorkspace_core::bot::tasks::{AssignmentKind, assignment_presentation};
+    use vorkspace_core::bot::tasks::assignment_presentation;
     let cx = &mut TestAppContext::new();
     let window = loaded_conversation(cx);
     window
@@ -16,7 +16,7 @@ fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exa
             view.turn.set_ready(true);
             let machine = "Work only in /private/project. Check the final handover.";
             assert!(
-                view.send_task_prompt(machine.into(), "task-follow-up".into(), cx)
+                view.send_task_prompt(machine.into(), "task-follow-up".into(), None, cx)
                     .unwrap()
             );
             let Decision::Send(task) = received.try_recv().unwrap().decision else {
@@ -25,7 +25,6 @@ fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exa
             assert!(task.internal);
             assert_eq!(task.id, "task-follow-up");
             let (presentation, exact) = assignment_presentation(&task.text).unwrap();
-            assert_eq!(presentation.kind, AssignmentKind::Task);
             assert_eq!(presentation.body, "Check the closing order");
             assert_eq!(exact, machine);
             let literal = task.text;

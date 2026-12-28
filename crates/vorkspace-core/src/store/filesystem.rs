@@ -22,29 +22,39 @@ fn canonical(path: &Path) -> Result<String, String> {
         .map_err(|_| "This folder name cannot be represented as text.".into())
 }
 
-fn still_granted(root: &str) -> bool {
-    // A root that was replaced with a symlink must never silently grant the
-    // target, even when it no longer exists at application launch.
-    canonical(Path::new(root)).is_ok_and(|actual| actual == root)
-}
-
 impl Store {
-    /// A pre-upgrade roster may contain independent assignments. Giving their
-    /// union to everyone would widen access without a user decision. Existing
-    /// conversations remain available and never turn their cwd into a grant.
-    pub fn initialize_filesystem(&self) -> Result<(), String> {
-        if self.configured_filesystem()?.is_none() {
-            self.update_filesystem(Vec::new(), None)?;
+    fn resolve(&self, path: &Path) -> Result<String, String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(path) = path.to_str().filter(|path| {
+            self.fixture_folders
+                .borrow()
+                .iter()
+                .any(|root| Path::new(path).starts_with(root))
+        }) {
+            return Ok(path.to_owned());
         }
-        Ok(())
+        canonical(path)
+    }
+
+    fn still_granted(&self, root: &str) -> bool {
+        // A root that was replaced with a symlink must never silently grant the
+        // target, even when it no longer exists at application launch.
+        self.resolve(Path::new(root))
+            .is_ok_and(|actual| actual == root)
+    }
+
+    /// Share fixture folders without requiring them to exist.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn share_for_test(&self, roots: &[impl AsRef<str>]) -> Result<(), String> {
+        let roots: Vec<_> = roots.iter().map(|r| r.as_ref().to_owned()).collect();
+        self.fixture_folders.borrow_mut().clone_from(&roots);
+        let mut roster = Roster::load(self)?;
+        roster.filesystem = roots;
+        roster.save(self)
     }
 
     /// Saved choices include offline folders, so they can still be removed.
     pub fn filesystem_roots(&self) -> Result<Vec<String>, String> {
-        Ok(self.configured_filesystem()?.unwrap_or_default())
-    }
-
-    pub fn configured_filesystem(&self) -> Result<Option<Vec<String>>, String> {
         let raw: Option<String> = self
             .conn
             .query_row(
@@ -59,15 +69,15 @@ impl Store {
             serde_json::from_str(&roots).map_err(|e| format!("Cannot read shared folders: {e}"))
         })
         .transpose()
+        .map(Option::unwrap_or_default)
     }
 
     /// Used off the UI thread at point of use. A missing folder stays visible
     /// in Settings but is never forwarded to a provider.
-    pub fn available_filesystem(&self) -> Result<Option<Vec<String>>, String> {
-        Ok(self.configured_filesystem()?.map(|mut roots| {
-            roots.retain(|root| still_granted(root));
-            roots
-        }))
+    pub fn available_filesystem(&self) -> Result<Vec<String>, String> {
+        let mut roots = self.filesystem_roots()?;
+        roots.retain(|root| self.still_granted(root));
+        Ok(roots)
     }
 
     /// Apply an edit to the latest saved list. A stale window adding a new
@@ -84,7 +94,7 @@ impl Store {
         let tx = self.write_transaction()?;
         let previous = Roster::load(self)?;
         let mut next = previous.clone();
-        let roots = next.filesystem.get_or_insert_with(Vec::new);
+        let roots = &mut next.filesystem;
         if let Some(remove) = remove {
             // Each live CLI has the whole set. Its process permissions cannot
             // be changed after launch. Don't claim a revocation has taken
@@ -125,9 +135,7 @@ impl Store {
         settings: &mut crate::agent::Settings,
     ) -> Result<(), String> {
         settings.filesystem_roots = None;
-        let Some(mut roots) = self.available_filesystem()? else {
-            return Ok(());
-        };
+        let roots = self.available_filesystem()?;
         let cwd = Path::new(&session.cwd);
         let mut own_home = false;
         if let Some(bot) = &mut settings.bot {
@@ -152,20 +160,10 @@ impl Store {
                 own_home =
                     home == expected && expected.canonicalize().ok().as_ref() == Some(&expected);
             }
-            if settings.team_review {
-                let [requested] = bot.projects.as_slice() else {
-                    return Err("Choose one folder for this team review.".into());
-                };
-                let path = canonical(Path::new(requested))?;
-                if !roots.iter().any(|root| Path::new(&path).starts_with(root)) {
-                    return Err("This review folder is no longer shared.".into());
-                }
-                roots = vec![path];
-            }
             bot.projects.clone_from(&roots);
         }
         if !own_home {
-            let path = canonical(cwd)?;
+            let path = self.resolve(cwd)?;
             if !roots.iter().any(|root| Path::new(&path).starts_with(root)) {
                 return Err(
                     "To continue this session, add its folder in Settings → Filesystem.".into(),
@@ -187,11 +185,7 @@ impl Store {
         settings: &crate::agent::Settings,
     ) -> Result<crate::session::Session, String> {
         let tx = self.write_transaction()?;
-        let cwd = if self.configured_filesystem()?.is_some() {
-            self.working_directory(Some(cwd))?
-        } else {
-            cwd.to_owned()
-        };
+        let cwd = self.working_directory(Some(cwd))?;
         let session = self.create_configured(provider, &cwd, title, settings)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(session)
@@ -200,7 +194,7 @@ impl Store {
     /// Choose the first available directory when omitted. A supplied folder
     /// may be an unambiguous top-level name or a directory nested in a grant.
     pub fn working_directory(&self, requested: Option<&str>) -> Result<String, String> {
-        let roots = self.available_filesystem()?.unwrap_or_default();
+        let roots = self.available_filesystem()?;
         let default = roots
             .first()
             .ok_or("Add an available folder in Settings → Filesystem.")?;
@@ -217,7 +211,7 @@ impl Store {
                 _ => Err("Choose a shared folder by its absolute path.".into()),
             };
         }
-        let resolved = canonical(path)?;
+        let resolved = self.resolve(path)?;
         if roots
             .iter()
             .any(|root| Path::new(&resolved).starts_with(root))
@@ -241,13 +235,12 @@ mod tests {
         let db = Store::test(&db_path).unwrap();
         let mut old = Roster::default();
         for name in ["Chief", "River"] {
-            let mut bot = old.draft(vec![format!("/private-{name}")]);
+            let mut bot = old.draft();
             bot.name = name.into();
             old.create(bot).unwrap();
         }
         old.save(&db).unwrap();
         // Old per-Bot authority must not become an app-wide grant.
-        db.initialize_filesystem().unwrap();
         let mut stale = Roster::load(&db).unwrap();
         assert!(stale.bots.iter().all(|bot| bot.projects.is_empty()));
         let roots = vec![folder.to_str().unwrap().to_owned()];
@@ -255,7 +248,7 @@ mod tests {
             .update_filesystem(vec![folder.clone(), folder.join(".")], None)
             .unwrap();
         assert!(current.bots.iter().all(|bot| bot.projects == roots));
-        let mut teammate = stale.draft(vec!["/private".into()]);
+        let mut teammate = stale.draft();
         teammate.name = "Aster".into();
         stale.create(teammate).unwrap();
         stale.save(&db).unwrap();
@@ -274,11 +267,10 @@ mod tests {
         reopened
             .initialize_main_bot(Some(roots[0].as_str()))
             .unwrap();
-        reopened.initialize_filesystem().unwrap();
         let after = Roster::load(&reopened).unwrap();
         assert_eq!(after.bots[1].name, "Riley");
         assert!(after.bots.iter().all(|bot| bot.projects.is_empty()));
-        assert_eq!(reopened.available_filesystem().unwrap(), Some(vec![]));
+        assert!(reopened.available_filesystem().unwrap().is_empty());
         assert!(reopened.working_directory(None).is_err());
     }
 
@@ -404,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_home_is_private_and_review_scope_never_inherits_every_shared_folder() {
+    fn a_bot_home_is_private_and_follows_the_shared_folders() {
         use crate::agent::Settings;
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
@@ -433,17 +425,8 @@ mod tests {
         assert_eq!(settings.bot.as_ref().unwrap().projects.len(), 2);
         let other = db.create("claude", alias.to_str().unwrap()).unwrap();
         assert!(db.bind_filesystem(&other, &mut settings).is_err());
-        settings.team_review = true;
-        settings.bot.as_mut().unwrap().projects = vec![a.to_str().unwrap().into()];
-        db.bind_filesystem(&session, &mut settings).unwrap();
-        assert_eq!(
-            settings.filesystem_roots,
-            Some(vec![a.to_str().unwrap().into()])
-        );
         db.update_filesystem(vec![], Some(a.to_str().unwrap().into()))
             .unwrap();
-        assert!(db.bind_filesystem(&session, &mut settings).is_err());
-        settings.team_review = false;
         db.bind_filesystem(&session, &mut settings).unwrap();
         assert_eq!(settings.bot.unwrap().projects, [b.to_str().unwrap()]);
     }

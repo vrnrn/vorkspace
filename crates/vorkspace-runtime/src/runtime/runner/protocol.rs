@@ -19,8 +19,6 @@ pub(super) struct Start {
     codex_skills: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     codex_review: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    goal_excerpts: Vec<(String, usize)>,
 }
 
 impl Start {
@@ -38,7 +36,6 @@ impl Start {
             attachments: std::mem::take(&mut settings.attachments),
             codex_skills: std::mem::take(&mut settings.codex_skills),
             codex_review: settings.codex_review,
-            goal_excerpts: std::mem::take(&mut settings.goal_excerpts),
             input,
         }
     }
@@ -54,7 +51,6 @@ impl Start {
         settings.attachments = self.attachments;
         settings.codex_skills = self.codex_skills;
         settings.codex_review = self.codex_review;
-        settings.goal_excerpts = self.goal_excerpts;
         let meta = ActiveRun {
             id: self.id,
             session: input.summary.id,

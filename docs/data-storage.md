@@ -9,9 +9,9 @@
 | `VORKSPACE_DEV_DATA_DIR=/absolute/path npm run dev -- --dev-data` | `/absolute/path/vorkspace.db` |
 | `npm run dev -- --vorkspace-db /absolute/path/store.db` | The named database and its containing folder |
 
-The default desktop and development locations each use the current storage format number. Changing that number starts an empty store in its own folder and leaves previous files in place. Ordinary builds with the same format reuse the store. Explicit paths always select exactly the supplied location.
+The default locations stay the same across builds. The folder name `format-10` is just a name. Explicit paths always select exactly the supplied location.
 
-Use a dedicated empty folder when creating a store. The app serializes first creation and prepares the SQLite schema in a private temporary file before publishing it without overwriting an existing database. Existing stores must have the current format marker and required schema. Vorkspace leaves earlier installations untouched. If an explicitly selected store is incompatible, choose a fresh folder.
+Use a dedicated empty folder when creating a store. The app serializes first creation and prepares the SQLite schema in a private temporary file before publishing it without overwriting an existing database. An existing file must be a Vorkspace database with the expected tables. Anything else is refused and left unchanged.
 
 The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require development data. Add `--check-data` to open an existing store read-only, check SQLite consistency and foreign keys, and print its session count.
 
@@ -21,8 +21,8 @@ The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require de
 | --- | --- |
 | Workspace layout, preferences, shared folders, conversation groups and Bot roster | SQLite in the selected data folder. |
 | Main Bot and decisions | First launch saves the new roster and `workspace.main_bot` together. A saved empty roster or a cleared selection survives restart. Each specialist keeps its specialty and creator ID in the roster. A question lives at `bot-question:<session>`. New questions record the last reserved submission at `bot-question-after:<session>`. Only a later accepted human message in the same chat resolves it. `ticket-question/<session>` identifies the affected task. Removing a chat closes the question without an answer and expires that chat’s pending hires. |
-| Shared access | The roster’s `filesystem` field stores the shared folder list. Existing data without that field starts with an empty list. Opening old chats, restoring tabs or changing Explorer selection cannot grant folder access. |
-| Tasks and epics | SQLite settings rows under `work/ticket/` and `work/epic/` store individual records. Monotonic counters allocate IDs. A task stores its current owner, status, optional epic, criteria, dependencies, linked sessions, artifacts and dated activity. Revisions protect in-progress human edits. |
+| Shared access | The roster’s `filesystem` field stores the shared folder list. An empty list shares nothing. Bots receive the list when the roster loads and never store a copy. Opening old chats, restoring tabs or changing Explorer selection cannot grant folder access. |
+| Tasks and epics | SQLite settings rows under `work/ticket/` and `work/epic/` store individual records. Monotonic counters allocate IDs. A task stores its current owner, status, optional epic, criteria, dependencies, linked sessions, artifacts and dated activity. Revisions protect in-progress human edits. Log entries do not count as edits. |
 | Working sessions | The roster retains the ticket ID, request identity, session ID and any queued instructions. A database writer takes each queued prompt once. The settings row `execution-limits` controls simultaneous work. The ticket log survives removal of a session. An accepted queued continuation or stop changes the session, ticket log and corresponding command receipt in one transaction. |
 | Team decisions | Separate settings records keep the team budget, pending proposals, decisions and archived Bot snapshots. Restoring a teammate preserves the Bot ID and history, with the workspace’s current shared folders. |
 | Bot documents | SQLite stores reports by Bot and document ID, separately from the roster. Listings use metadata. The visible reader and `artifacts.read` load one body and its labels in a single query. When the window appears or gains focus the app checks SQLite for external commits before refreshing its catalog. |
@@ -31,7 +31,6 @@ The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require de
 | Bot request history and evidence | SQLite stores a derived index of explicit request links, bounded working session and peer metadata, and exact source locators. Existing local submissions remain the delivery authority. |
 | Native conversation context, history and credentials | The provider CLI keeps these in its own configuration and storage. Development data uses the same CLI sign-ins as the desktop. Files stay in their original folders. |
 | Bot files | `bots/<id>/` holds `SOUL.md`, `MEMORY.md`, topic notes and `habits.json`. A named entry in `bot-workspaces/` points to the same files. `SESSION.md` records the provider reference and resume command when available. |
-| Saved folder skills | Reviewed `SKILL.md` files live in the working folder’s `.agents/skills/<name>/` for Codex or `.claude/skills/<name>/` for Claude Code. They are ordinary files and can be committed or shared with the folder. |
 | Images | Pasted images are private files in `composer-attachments/`. |
 
 ## Drafts, delivery and Habits
@@ -52,19 +51,15 @@ An optional file condition keeps hashes and observation metadata in `habits.json
 
 A working session, its initial queue entry, ticket log, command receipt and card commit in one transaction. The owner can continue that same session or open another. Status updates from execution record progress without closing the ticket. An assignment to a new owner keeps earlier sessions and their original authors. Archiving an owner transfers open tickets to the main Bot.
 
-A linked question stores the task ID at `ticket-question/<session>`. The original chat keeps the answer. The work log records that the user replied. An accepted human reply resumes a waiting task if its dependencies are complete. Unfinished dependencies or closing the source chat without an answer leave the task blocked. Manual status edits are preserved.
+A linked question stores the task ID at `ticket-question/<session>`. The original chat keeps the answer. The work log records that the user replied. An accepted human reply resumes a waiting task if its dependencies are complete. A task that was in review returns to review. Unfinished dependencies or closing the source chat without an answer leave the task blocked. Manual status edits are preserved.
 
 ## Bot request history and evidence
 
 The app saves a hiring proposal or a question in the same transaction as its command result. The user’s approval creates the teammate. Home links to the source conversation without making a second form. The main Bot’s assignments keep the original user message ID and the Bot that owes a reply. Accepted follow-ups during the same assignment reuse that reply. Opening a teammate’s chat or restarting the app leaves the delivery state intact. Drafts, automatic reports and failed sends leave a pending question intact.
 
-The request index is projected when the roster changes and keeps earlier session attempts after continuation. It does not infer request ownership from nearby messages or backfill legacy work. Indexed ordering supports bounded pages without sorting the entire request archive. The index stores compact metadata rather than copied transcripts. Result delivery is recomputed from the existing submission receipt, so an accepted delivery can appear before the roster acknowledges it.
+The request index is projected when the roster changes and keeps earlier session attempts after continuation. It does not infer request ownership from nearby messages. Indexed ordering supports bounded pages without sorting the entire request archive. The index stores compact metadata rather than copied transcripts. Result delivery is recomputed from the existing submission receipt, so an accepted delivery can appear before the roster acknowledges it.
 
 Accepted prompts record their exact source block. Completed working sessions and peer turns capture result locators at durable settlement. Result previews verify the saved block’s fingerprint and limit the returned text. A later continuation keeps the original source, while editing or deleting that block invalidates its preview. Unproven, internal or unavailable prompt sources do not become guessed evidence. Deleting a source or worker conversation, or removing its Bot, prunes the corresponding derived history.
-
-A [team goal](home.md#run-a-team-review) stores its selected folder, completion criteria, participants, assignment IDs, state and references to verified results. The goal and its ordering entry change in one transaction. A page reads only its range of ordered keys, with open goals first. The chosen excerpt limits and sources are saved when reserving the lead’s message. The actual outgoing text belongs to that conversation. Ending a goal persists the cancellation before asking matching turns to stop. On reconnection, the desktop checks the exact Bot, conversation and assignment before stopping work. Removing a participating Bot or deleting its assigned conversation removes the associated goal.
-
-Saving a folder skill revalidates the session attempt and current access to its folder before writing the reviewed file. The preview and its explicit Undo belong to the open interface. Closing that preview or restarting leaves the saved file in place. See [folder skills](providers.md#save-a-folder-skill).
 
 ## Maintenance
 

@@ -40,14 +40,6 @@ pub struct TurnInput {
     pub message_id: String,
 }
 
-impl TurnInput {
-    fn team_review(&self) -> bool {
-        self.settings.bot.as_ref().is_some_and(|bot| {
-            vorkspace_core::store::is_bot_goal_message(&self.message_id, &bot.id)
-        })
-    }
-}
-
 fn publish(
     tx: &async_channel::Sender<Update>,
     cancel: &AtomicBool,
@@ -106,13 +98,7 @@ fn turn_prompt(
     let added = settings
         .bot
         .as_ref()
-        .map(|bot| {
-            if settings.team_review {
-                bot.review_context()
-            } else {
-                bot.prompt_context()
-            }
-        })
+        .map(|bot| bot.prompt_context(settings.habit_run_id.is_some()))
         .transpose()?;
     let prompt = if let Some(handoff) = &settings.handoff {
         vorkspace_core::response::wrap_handoff_prompt(&handoff.from, &handoff.brief, &prompt)

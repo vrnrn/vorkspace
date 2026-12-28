@@ -9,10 +9,8 @@ use vorkui::Div;
 mod decisions;
 #[cfg(test)]
 pub(super) mod fixtures;
-mod goals;
 mod hiring;
 mod main_bot;
-mod skills;
 #[cfg(test)]
 pub(super) mod tests;
 mod work;
@@ -21,19 +19,16 @@ mod work;
 pub(super) struct Home {
     scroll: ScrollHandle,
     work: work::Work,
-    goals: goals::Goals,
-    skills: skills::Skills,
     inbox_focus: Option<FocusHandle>,
     feedback: Option<&'static str>,
     main_bot_picker: bool,
     show_activity: bool,
     hiring: hiring::Hiring,
-    pub(super) main_questions: usize,
 }
 
 impl Shell {
     pub(super) fn pending_home_count(&self) -> usize {
-        self.notification_state.waiting + self.pages.home.main_questions
+        self.notification_state.waiting
     }
 
     pub(super) fn home_focus(&mut self, cx: &mut Context<Self>) -> FocusHandle {
@@ -48,7 +43,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_title_tab_file_focus();
         self.remember_active_title_tab();
         self.prepare_app_selection(None, cx);
@@ -144,8 +139,6 @@ impl Shell {
             .when(first_run, |d| d.child(self.home_start(cx)))
             .when(activity, |d| {
                 d.children(self.team_history(cx))
-                    .children(self.goal_section(compact, cx))
-                    .children(self.skill_draft_notice(cx))
                     .children(self.work_section(compact, cx))
                     .children(self.recent_sessions(cx))
             });
@@ -184,15 +177,6 @@ impl Shell {
         } else {
             "New session"
         };
-        // A new workspace with just its main Bot has nobody to review yet.
-        let has_team = self.workspace.main_bot.is_none()
-            || self
-                .app_core
-                .read(cx)
-                .bot_roster
-                .read(cx)
-                .committed()
-                .is_some_and(|roster| roster.bots.len() > 1);
         div()
             .flex()
             .flex_wrap()
@@ -205,9 +189,6 @@ impl Shell {
                     .when(!compact, |d| d.child("Tasks"))
                     .on_click(cx.listener(|this, _, window, cx| this.show_board(None, window, cx))),
             )
-            .when(has_team && !self.workspace.projects.is_empty(), |d| {
-                d.child(self.new_goal_button(compact, cx))
-            })
             .child(
                 (if self.workspace.main_bot.is_some() {
                     secondary_button("home-new-task", create, false, false)
@@ -277,7 +258,7 @@ impl Shell {
                                 "Give it a name, choose a provider and set up its work.",
                             )
                             .on_click(move |_, window, cx| {
-                                manager.update(cx, |bots, cx| bots.create(Vec::new(), window, cx));
+                                manager.update(cx, |bots, cx| bots.create(window, cx));
                             }),
                         )
                     })

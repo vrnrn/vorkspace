@@ -75,7 +75,7 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
         this_update(self, cx);
     }
-    pub(super) fn change_folders(
+    pub(crate) fn change_folders(
         &mut self,
         add: Vec<std::path::PathBuf>,
         remove: Option<String>,

@@ -244,6 +244,37 @@ impl Habit {
         format!("habit:{session}:{at}:{}", self.id)
     }
 
+    /// Say so when an occurrence passed without running. One entry covers the
+    /// whole gap, however many times it repeats.
+    fn record_missed(&mut self, now: u64) {
+        let blocked = self
+            .only_when_changed
+            .as_ref()
+            .is_some_and(|change| change.blocked.is_some());
+        if blocked || self.next_run_at == 0 {
+            return;
+        }
+        let error = if self.running_since.is_some() {
+            "The previous run was still going."
+        } else {
+            "Vorkspace was closed, asleep or busy at the scheduled time."
+        };
+        self.last_run_at = Some(self.next_run_at);
+        self.last_outcome = Some("missed".into());
+        self.last_error = Some(error.into());
+        self.runs.insert(
+            0,
+            Run {
+                at: self.next_run_at.min(now),
+                duration_ms: 0,
+                outcome: "missed".into(),
+                report: None,
+                error: Some(error.into()),
+            },
+        );
+        self.runs.truncate(20);
+    }
+
     pub fn finish(&mut self, run: Run) {
         if let Some(change) = &mut self.only_when_changed {
             change.finish(
@@ -416,7 +447,7 @@ fn read_history<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<Run>,
         .filter(|run| {
             matches!(
                 run.outcome.as_str(),
-                "posted" | "quiet" | "failed" | "interrupted"
+                "posted" | "quiet" | "failed" | "interrupted" | "missed"
             )
         })
         .take(20)
@@ -498,6 +529,7 @@ pub fn check_schedule(
                 habit.finish(run);
             }
             if expired(habit) {
+                habit.record_missed(now);
                 habit.next_run_at = habit.schedule.next(now)?;
             }
         }

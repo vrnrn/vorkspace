@@ -162,7 +162,7 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
     );
     req.settings.claude_command_context = Some("private".into());
     let mut bot = crate::bot::Bot::default().launch_context("/bot".into(), "/unused".into());
-    bot.projects = vec!["/assigned project".into(), "relative".into()];
+    bot.name = "Sam".into();
     req.settings.bot = Some(bot);
     let cancelled = Arc::new(AtomicBool::new(true));
     assert_eq!(
@@ -177,7 +177,6 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
     for expected in [
         "--no-session-persistence",
         "--strict-mcp-config",
-        "--add-dir\n/assigned project\n",
         r#""disableAllHooks":true"#,
         "stream-json",
     ] {
@@ -189,7 +188,6 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
         "--append-system-prompt",
         "private",
         "original-session",
-        "relative",
     ] {
         assert!(!args.contains(excluded), "{args}");
     }

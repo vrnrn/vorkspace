@@ -2,7 +2,7 @@
 mod agent_configuration;
 #[cfg(test)]
 mod database_tests;
-pub use crate::database::{initialization_file, DATA_FORMAT};
+pub use crate::database::initialization_file;
 pub use agent_configuration::ProviderSource;
 mod app_commands;
 pub use app_commands::AppCommandAdmission;
@@ -12,11 +12,6 @@ mod bot_evidence;
 mod bot_main;
 pub use bot_evidence::{BotEvidenceSource, BotWorkEvidence};
 pub use bot_main::team::{HireDecision, HireProposal, Team, TeamSize};
-mod bot_goals;
-pub use bot_goals::{
-    is_bot_goal_message, BotGoal, BotGoalApprovedExcerpt, BotGoalDispatch, BotGoalDraft,
-    BotGoalMember, BotGoalMemberStatus, BotGoalReadPage, BotGoalState, BotGoalView,
-};
 mod bot_work;
 mod work;
 pub use bot_work::{
@@ -39,7 +34,6 @@ mod session_metadata;
 pub use session_metadata::SessionSidebarMetadata;
 mod history_diagnostics;
 mod sessions;
-pub use sessions::project;
 pub use sessions::{IndexedHistoryCursor, IndexedHistoryPage};
 mod turn_history;
 pub use turn_history::{Prompt, TurnHistory};
@@ -106,35 +100,13 @@ pub struct Store {
     read_only: bool,
     #[cfg(any(test, feature = "test-support"))]
     setting_write_failure: RefCell<Option<(String, String)>>,
-    project_deletions: std::collections::HashSet<String>,
+    /// Folders a fixture shares by name. They need not exist on disk.
+    #[cfg(any(test, feature = "test-support"))]
+    fixture_folders: RefCell<Vec<String>>,
     #[cfg(any(test, feature = "test-support"))]
     test_directory: Option<std::sync::Arc<tempfile::TempDir>>,
 }
 impl Store {
-    /// Runtime admission guard held until the project deletion publishes its result.
-    pub fn begin_project_deletion(&mut self, path: &str) -> Result<(), String> {
-        let key = crate::files::path_key(path);
-        if !self.project_deletions.insert(key) {
-            return Err("Folder removal is already in progress.".into());
-        }
-        Ok(())
-    }
-    pub fn end_project_deletion(&mut self, path: &str) {
-        self.project_deletions.remove(&crate::files::path_key(path));
-    }
-    fn check_project_creation(&self, path: &str) -> Result<(), String> {
-        let key = crate::files::path_key(path);
-        if self.project_deletions.iter().any(|root| {
-            std::path::Path::new(&key).starts_with(std::path::Path::new(root))
-                || match (std::fs::canonicalize(&key), std::fs::canonicalize(root)) {
-                    (Ok(path), Ok(root)) => path.starts_with(root),
-                    _ => false,
-                }
-        }) {
-            return Err("This folder is being removed. Try again afterward.".into());
-        }
-        Ok(())
-    }
     /// SQLite changes this connection-local value when another connection commits.
     pub fn data_version(&self) -> Result<i64, String> {
         data_version(&self.conn).map_err(|e| e.to_string())

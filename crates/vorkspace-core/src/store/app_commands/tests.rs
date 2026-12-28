@@ -263,6 +263,7 @@ fn cold_hidden_and_habit_targets_are_protected_at_the_mutation_owner() {
     assert!(store.check_app_target(caller, outside, "/project").is_err());
     let mut roster = Roster {
         hidden_sessions: vec![target],
+        filesystem: vec!["/project".into()],
         ..Default::default()
     };
     roster.save(&store).unwrap();
@@ -273,7 +274,7 @@ fn cold_hidden_and_habit_targets_are_protected_at_the_mutation_owner() {
     let bot = roster
         .create(crate::bot::Bot {
             name: "Test bot".into(),
-            ..roster.draft(vec!["/project".into()])
+            ..roster.draft()
         })
         .unwrap()
         .id
@@ -291,11 +292,14 @@ fn cold_hidden_and_habit_targets_are_protected_at_the_mutation_owner() {
 fn bot_assignments_and_session_ownership_guard_folder_commands() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let caller = store.create("codex", "/project").unwrap().id;
-    let mut roster = crate::bot::Roster::default();
+    let mut roster = crate::bot::Roster {
+        filesystem: vec!["/project".into(), "/assigned".into()],
+        ..Default::default()
+    };
     let bot = roster
         .create(crate::bot::Bot {
             name: "Test bot".into(),
-            ..roster.draft(vec!["/project".into(), "/assigned".into()])
+            ..roster.draft()
         })
         .unwrap()
         .id
@@ -318,7 +322,7 @@ fn bot_assignments_and_session_ownership_guard_folder_commands() {
     let other = roster
         .create(crate::bot::Bot {
             name: "Test bot".into(),
-            ..roster.draft(vec!["/project".into()])
+            ..roster.draft()
         })
         .unwrap()
         .id

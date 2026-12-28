@@ -37,7 +37,6 @@ mod navigation_tests;
 mod notifications;
 #[cfg(test)]
 mod perf_tests;
-mod project_delete;
 mod quick_open;
 mod search;
 mod session_directory;
@@ -357,7 +356,6 @@ pub(crate) struct Shell {
     bot_conversations: crate::bots::BotConversations,
     pages: AppPages,
     pub(crate) workspace: Workspace,
-    deleting_project: Option<String>,
     focus: FocusHandle,
     project_rail_toggle_focus: FocusHandle,
     sidebar_focus: FocusHandle,
@@ -369,7 +367,6 @@ pub(crate) struct Shell {
     /// User navigation invalidates pending requests that would otherwise
     /// focus a new session in a tab or project the user has already left.
     navigation_revision: u64,
-    pending_project_creations: HashMap<String, usize>,
     tabs: TabStripState,
     error: Option<String>,
     explorer: Option<Entity<Explorer>>,
@@ -424,7 +421,33 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         vorkspace_ui::clock::use_test_clock(cx);
-        let workspace = Workspace::restore_sessions(saved.as_deref(), &summaries, &cwd).unwrap();
+        let mut workspace =
+            Workspace::restore_sessions(saved.as_deref(), &summaries, &cwd).unwrap();
+        // Fixtures share the folders they name, the way Settings would.
+        let roots = {
+            let db = locked(&store).unwrap();
+            if db.filesystem_roots().unwrap().is_empty() {
+                let mut roots = workspace.projects.clone();
+                if !cwd.is_empty() && !roots.contains(&cwd) {
+                    roots.push(cwd.clone());
+                }
+                db.share_for_test(&roots).unwrap();
+            }
+            db.filesystem_roots().unwrap()
+        };
+        workspace.apply_filesystem(&roots);
+        Self::restored(store, summaries, workspace, cx)
+    }
+
+    /// Open a fixture with exactly the folders its roster shares.
+    #[cfg(test)]
+    pub(crate) fn restored(
+        store: Database,
+        summaries: Vec<Session>,
+        workspace: Workspace,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        vorkspace_ui::clock::use_test_clock(cx);
         let (metadata, core) = locked(&store)
             .map(|db| {
                 (
@@ -436,6 +459,34 @@ impl Shell {
         let core = AppCore::install(&store, core, cx);
         Self::new_with_metadata(core, &summaries, workspace, &metadata, cx)
     }
+    /// Add a folder the way Settings does.
+    #[cfg(test)]
+    pub(crate) fn share(&mut self, folder: &str, cx: &mut Context<Self>) {
+        {
+            let db = locked(&self.store).unwrap();
+            let mut roots = db.filesystem_roots().unwrap();
+            if !roots.iter().any(|root| root == folder) {
+                roots.push(folder.to_owned());
+            }
+            db.share_for_test(&roots).unwrap();
+        }
+        if !self.workspace.has_project(folder) {
+            self.workspace.projects.push(folder.to_owned());
+        }
+        let folder = folder.to_owned();
+        let roster = self.app_core.read(cx).bot_roster.clone();
+        roster.update(cx, |roster, cx| {
+            roster.update_roster(
+                move |r| {
+                    if !r.filesystem.contains(&folder) {
+                        r.filesystem.push(folder);
+                    }
+                },
+                cx,
+            )
+        });
+    }
+
     pub(crate) fn new_with_metadata(
         app_core: Entity<AppCore>,
         summaries: &[Session],
@@ -524,7 +575,6 @@ impl Shell {
             bot_conversations: Default::default(),
             pages: AppPages::default(),
             workspace,
-            deleting_project: None,
             focus: init_focus,
             project_rail_toggle_focus: init_project_rail_toggle_focus,
             sidebar_focus: init_sidebar_focus,
@@ -551,7 +601,6 @@ impl Shell {
             },
             history: VisitHistory::default(),
             navigation_revision: 0,
-            pending_project_creations: HashMap::new(),
             tabs: TabStripState {
                 hover: None,
                 file_focus: HashMap::new(),
@@ -597,8 +646,55 @@ impl Shell {
         this.update_chat_visibility(cx);
         this.apply_preferences(cx);
         this.restore_initial_navigation(cx);
+        this.watch_runner(cx);
 
         this
+    }
+
+    /// Sending stays paused until the runner says which turns are live.
+    fn watch_runner(&self, cx: &mut Context<Self>) {
+        use crate::conversation::turn_driver;
+        let Some(shown) = turn_driver::startup_error(cx).map(str::to_owned) else {
+            return;
+        };
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(5))
+                    .await;
+                if this.upgrade().is_none() {
+                    return;
+                }
+                let store = store.clone();
+                let found = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let path = locked(&store)?.database_path().to_owned();
+                        let endpoint =
+                            vorkspace_runtime::runtime::runner::Endpoint::for_database(&path)?;
+                        let active = endpoint.active()?;
+                        Ok::<_, String>((endpoint, active))
+                    })
+                    .await;
+                let Ok((endpoint, active)) = found else {
+                    continue;
+                };
+                let _ = this.update(cx, |shell, cx| {
+                    turn_driver::recovered(endpoint, active, cx);
+                    if shell.error.as_ref() == Some(&shown) {
+                        shell.error = None;
+                    }
+                    shell.restore_session_views(cx);
+                    if let Some(bots) = shell.bots.clone() {
+                        bots.update(cx, |bots, cx| bots.runner_recovered(cx));
+                    }
+                    cx.notify();
+                });
+                return;
+            }
+        })
+        .detach();
     }
 
     fn initial_bot_views(&mut self, cx: &mut Context<Self>) -> Entity<crate::bots::Bots> {
@@ -633,24 +729,23 @@ impl Shell {
         let roster = this.app_core.read(cx).bot_roster.clone();
         this.include_bot_projects(roster.read(cx), cx);
         this.sync_session_assignments(cx);
-        this.pages.home.main_questions = roster.read(cx).pending_decisions();
         this.observations
             .push(cx.observe(&roster, |this, roster, cx| {
                 this.sync_session_assignments(cx);
                 let roster = roster.read(cx);
                 let included = this.include_bot_projects(roster, cx);
                 let deleted = roster.deleted_bot();
-                let questions = roster.pending_decisions();
+                let waiting = this.pending_home_count();
+                this.process_notification_inputs(cx);
                 if included {
                     for view in this.sessions.values() {
                         view.update(cx, |view, cx| view.shared_folders_changed(cx));
                     }
                 }
-                if this.pages.home.main_questions != questions {
-                    this.pages.home.main_questions = questions;
+                if this.pending_home_count() != waiting {
                     this.invalidate_chrome(cx);
                     cx.notify();
-                } else if questions > 0
+                } else if waiting > 0
                     && this.workspace.active.is_none()
                     && this.pages.settings.is_none()
                 {
@@ -662,7 +757,6 @@ impl Shell {
                 this.reconcile_main_bot(cx);
                 let pruned = deleted && this.prune_deleted_bot_tabs(cx);
                 this.refresh_home_work(deleted, cx);
-                this.refresh_home_goals(deleted, cx);
                 if included || pruned {
                     this.invalidate_chrome(cx);
                     this.publish_layout(cx);
@@ -1466,20 +1560,16 @@ impl Shell {
         project_name(path)
     }
 
-    /// Access from history and search must not silently bring back a deleted project.
+    /// History and search never grant access to a folder.
     fn route_project(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
         if path.is_empty() {
             return true;
         }
-        if !self.allow_project_entry(path, cx) {
-            return false;
-        }
-        if !self.workspace.is_project_available(path) || !self.workspace.shared_folder(path) {
+        if !self.workspace.shared_folder(path) {
             self.error = Some("To use this folder, add it in Settings → Filesystem.".into());
             cx.notify();
             return false;
         }
-        self.workspace.add_project(path);
         true
     }
 
@@ -1524,11 +1614,6 @@ impl Shell {
             // visit to Home must still win over an older request.
             return;
         }
-        let creation_key = blank_key.clone();
-        *self
-            .pending_project_creations
-            .entry(creation_key.clone())
-            .or_default() += 1;
         let settings = self.new_chat_settings(kind, cx);
         let navigation_revision = self.navigation_revision;
         let mut install = self.session_install(cx);
@@ -1548,7 +1633,6 @@ impl Shell {
                 previous.await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.finish_project_creation(&creation_key);
                 let navigation_revision = if only_if_empty {
                     this.tabs
                         .pending_project_blanks

@@ -14,6 +14,10 @@ pub struct ReplySource {
     pub completed: bool,
 }
 
+/// Sessions and teammate assignments one message from the user can start.
+/// Working limits bound how many run at once, not how long this goes on.
+pub const RUNS_PER_REQUEST: i64 = 100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionLimits {
     pub global: usize,
@@ -112,8 +116,13 @@ pub struct Ticket {
     pub sessions: Vec<WorkSession>,
     pub created_at: u64,
     pub updated_at: u64,
+    /// Counts edits to the fields above the log, so an open editor is only
+    /// interrupted by something it could overwrite.
     pub revision: u64,
     pub origin: Option<RequestOrigin>,
+    /// Where the status returns once an open question is answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_from: Option<Status>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,9 +149,26 @@ impl WorkSession {
 }
 
 impl Ticket {
+    /// Why a queued session on this ticket cannot start yet.
+    pub fn waiting_on(&self, tickets: &[Ticket]) -> Option<String> {
+        match self.status {
+            Status::Blocked => return Some(format!("{} is blocked", self.id)),
+            Status::NeedsInput => return Some("Waiting for your reply".into()),
+            _ => {}
+        }
+        self.dependencies.iter().find_map(|id| {
+            match tickets.iter().find(|t| t.id == *id).map(|t| t.status) {
+                Some(Status::Done) => None,
+                Some(Status::Cancelled) => Some(format!(
+                    "{id} was cancelled. Remove it from this task’s dependencies"
+                )),
+                _ => Some(format!("Waiting on {id}")),
+            }
+        })
+    }
+
     pub(crate) fn append(&mut self, actor: &str, text: String, session: Option<i64>) {
         self.updated_at = crate::time::now_ms().max(self.updated_at.saturating_add(1));
-        self.revision += 1;
         self.log.push(Entry {
             at: self.updated_at,
             actor: actor.to_owned(),

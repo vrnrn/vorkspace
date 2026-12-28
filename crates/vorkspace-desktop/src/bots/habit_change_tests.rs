@@ -191,10 +191,11 @@ fn selected_project_file_uses_real_scheduled_baseline_skip_and_symlink_refusal()
         .to_string_lossy()
         .into_owned();
     std::fs::write(project.path().join("status.txt"), "Build passed").unwrap();
-    s.manager.update(cx, |manager, cx| {
-        manager.scheduler.busy = true;
-        manager.edit_settings_bot(&s.id, |bot| bot.projects.push(selected.clone()), cx);
-    });
+    s.window
+        .update(cx, |shell, _, cx| shell.share(&selected, cx))
+        .unwrap();
+    s.manager
+        .update(cx, |manager, _| manager.scheduler.busy = true);
     cx.run_until_parked();
     let sessions = locked(&s.store).unwrap().sessions().unwrap().len();
     show(&s, Route::NewHabit, Vec::new(), cx);

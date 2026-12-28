@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     bot::{TaskOutcome, TaskResult},
-    store::{AppCommandAdmission, SubmissionInput},
+    store::AppCommandAdmission,
 };
 
 struct Setup {
@@ -24,7 +24,7 @@ fn setup() -> Setup {
     db.initialize_main_bot(Some(&cwd)).unwrap();
     let mut roster = Roster::load(&db).unwrap();
     let chief = roster.bots[0].id.clone();
-    let mut member = roster.draft(vec![]);
+    let mut member = roster.draft();
     member.name = "River".into();
     let river = roster.create(member).unwrap().id.clone();
     for bot in &mut roster.bots {
@@ -56,22 +56,7 @@ fn caller(db: &Store, owner: &str) -> i64 {
         .unwrap()
 }
 fn accept_request(db: &Store, session: i64, attempt: &str) {
-    db.reserve_local_submission(
-        session,
-        SubmissionInput {
-            attempt_id: attempt.into(),
-            user_turn_id: attempt.into(),
-            payload_json: json!({"text":"Build undo"}).to_string(),
-            user_turn: Some(
-                json!({"id":attempt,"role":"user","text":"Build undo","internal":false}),
-            ),
-        },
-    )
-    .unwrap();
-    db.dispatch_local_submission(attempt).unwrap();
-    let tx = db.write_transaction().unwrap();
-    db.accept_dispatch(&tx, session, attempt).unwrap();
-    tx.commit().unwrap();
+    db.accept_test_request(session, attempt).unwrap();
 }
 fn working_call(f: &Setup, owner: &str, id: &str) -> Call {
     let session = caller(&f.db, owner);
@@ -151,10 +136,10 @@ fn tickets_outlive_chats_and_reassignment_preserves_each_contribution() {
     assert!(db
         .edit_work("tasks.update", &json!({"id":id,"owner":f.river}))
         .is_err());
+    assert_eq!(db.take_waiting_sessions().unwrap().1.len(), 1);
     assert!(db
         .edit_work("tasks.update", &json!({"id":id,"status":"done"}))
         .is_err());
-    assert_eq!(db.take_waiting_sessions().unwrap().1.len(), 1);
     assert_eq!(db.ticket(&id).unwrap().status, Status::InProgress);
     finish(db, &f.chief, s, TaskOutcome::Failed);
     assert_eq!(db.ticket(&id).unwrap().status, Status::InProgress);
@@ -280,7 +265,7 @@ fn queue_survives_restart_honors_both_limits_and_never_reissues_a_taken_prompt()
         first
     );
     assert!(db.take_waiting_sessions().unwrap().1.is_empty());
-    let before = db.ticket(&b).unwrap().revision;
+    let before = db.ticket(&b).unwrap().log.len();
     finish(&db, &f.chief, urgent, TaskOutcome::Done);
     let mut roster = Roster::load(&second).unwrap();
     roster.get_mut(&f.chief).unwrap().tasks[1]
@@ -290,7 +275,7 @@ fn queue_survives_restart_honors_both_limits_and_never_reissues_a_taken_prompt()
         .delivered = true;
     roster.save(&second).unwrap();
     assert_eq!(
-        db.ticket(&b).unwrap().revision,
+        db.ticket(&b).unwrap().log.len(),
         before + 1,
         "delivery must not repeat a work log"
     );
@@ -555,7 +540,6 @@ fn only_a_successful_dispatch_is_quiet_and_the_final_report_still_arrives() {
         ("in-progress", true, true),
         ("in-progress", false, false),
         ("blocked", true, false),
-        ("needs-input", true, false),
     ] {
         let f = setup();
         let db = &f.db;
@@ -1006,4 +990,154 @@ fn a_peer_cannot_stop_another_request_or_continue_a_handed_off_session() {
         .contains("current owner"));
     assert_eq!(info(), previous);
     assert_eq!(db.ticket(&id).unwrap().owner, f.chief);
+}
+
+#[test]
+fn closing_or_cancelling_releases_a_session_that_can_never_start() {
+    let f = setup();
+    let db = &f.db;
+    let first = create(db, "First", &f.chief);
+    let second = create(db, "Second", &f.chief);
+    db.edit_work("tasks.update", &json!({"id":first,"status":"done"}))
+        .unwrap();
+    db.edit_work("tasks.update", &json!({"id":second,"dependencies":[first]}))
+        .unwrap();
+    let session = queue(&f, &f.chief, &second, "codex").unwrap();
+    for (status, reason) in [
+        ("todo", "Waiting on T-1"),
+        (
+            "cancelled",
+            "T-1 was cancelled. Remove it from this task’s dependencies",
+        ),
+    ] {
+        db.edit_work("tasks.update", &json!({"id":first,"status":status}))
+            .unwrap();
+        assert!(db.take_waiting_sessions().unwrap().1.is_empty());
+        let board = db.work_board().unwrap();
+        let ticket = board.tickets.iter().find(|t| t.id == second).unwrap();
+        assert_eq!(ticket.waiting_on(&board.tickets).as_deref(), Some(reason));
+    }
+    let task = |session| {
+        Roster::load(db)
+            .unwrap()
+            .get(&f.chief)
+            .unwrap()
+            .tasks
+            .iter()
+            .find(|t| t.session == session)
+            .unwrap()
+            .clone()
+    };
+    // Cancel only the session. The task stays open and its Bot is told.
+    db.cancel_queued_session(session).unwrap();
+    let result = task(session).result.unwrap();
+    assert_eq!(result.outcome, TaskOutcome::Stopped);
+    assert!(!result.delivered, "the owner still hears about it");
+    assert_eq!(db.ticket(&second).unwrap().sessions[0].state, "Stopped");
+    assert!(db.cancel_queued_session(session).is_err(), "only once");
+
+    // Closing the task withdraws whatever is still queued with it.
+    db.edit_work("tasks.update", &json!({"id":second,"dependencies":[]}))
+        .unwrap();
+    let again = queue(&f, &f.chief, &second, "codex").unwrap();
+    db.edit_work("tasks.update", &json!({"id":second,"status":"cancelled"}))
+        .unwrap();
+    assert_eq!(task(again).result.unwrap().outcome, TaskOutcome::Stopped);
+    assert!(db.take_waiting_sessions().unwrap().1.is_empty());
+
+    // Work that is actually running still has to be stopped first.
+    db.edit_work("tasks.update", &json!({"id":second,"status":"todo"}))
+        .unwrap();
+    let running = queue(&f, &f.chief, &second, "codex").unwrap();
+    assert_eq!(db.take_waiting_sessions().unwrap().1.len(), 1);
+    assert!(db.cancel_queued_session(running).is_err());
+    assert!(db
+        .edit_work("tasks.update", &json!({"id":second,"status":"done"}))
+        .is_err());
+}
+
+#[test]
+fn log_entries_never_conflict_with_an_open_edit_but_status_changes_do() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Work", &f.chief);
+    let opened = db.ticket(&id).unwrap().revision;
+    db.edit_work(
+        "tasks.log",
+        &json!({"id":id,"note":"First finding","artifact":"report.md"}),
+    )
+    .unwrap();
+    queue(&f, &f.chief, &id, "codex").unwrap();
+    db.edit_work(
+        "tasks.update",
+        &json!({"id":id,"revision":opened,"title":"Renamed"}),
+    )
+    .unwrap();
+    let edited = db.ticket(&id).unwrap().revision;
+    db.take_waiting_sessions().unwrap();
+    assert_eq!(db.ticket(&id).unwrap().status, Status::InProgress);
+    assert!(db
+        .edit_work(
+            "tasks.update",
+            &json!({"id":id,"revision":edited,"status":"in-review"})
+        )
+        .is_err());
+    assert!(
+        db.edit_work("tasks.update", &json!({"id":id,"status":"needs-input"}))
+            .is_err(),
+        "only an open question marks a task as needing input"
+    );
+}
+
+#[test]
+fn one_request_cannot_start_unbounded_work() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Loop", &f.chief);
+    db.set_execution_limits(ExecutionLimits {
+        global: 64,
+        per_bot: 64,
+    })
+    .unwrap();
+    for _ in 0..crate::work::RUNS_PER_REQUEST {
+        let session = queue(&f, &f.chief, &id, "codex").unwrap();
+        db.take_waiting_sessions().unwrap();
+        finish(db, &f.chief, session, TaskOutcome::Done);
+    }
+    let sessions = db.sessions().unwrap().len();
+    let error = queue(&f, &f.chief, &id, "codex").unwrap_err();
+    assert!(error.contains("ask the user"), "{error}");
+    assert_eq!(db.sessions().unwrap().len(), sessions, "nothing half-made");
+}
+
+#[test]
+fn chief_can_review_and_rework_as_many_rounds_as_a_request_needs() {
+    use crate::bot::peers;
+    let f = setup();
+    let roster = Roster::load(&f.db).unwrap();
+    let (chief, river) = (roster.get(&f.chief).unwrap(), roster.get(&f.river).unwrap());
+    let origin = Some(RequestOrigin {
+        session: chief.session_id.unwrap(),
+        message_id: "ask".into(),
+    });
+    let mut depth = 0;
+    for _ in 0..12 {
+        let (prompt, sent) =
+            peers::request_for_main(chief, "Rework it", None, depth, "id".into(), origin.clone())
+                .unwrap();
+        assert_eq!(peers::origin(&prompt).unwrap().hop, 1);
+        let (reply, back) = peers::reply_for(river, "Done", sent, None, origin.clone()).unwrap();
+        assert!(peers::origin(&reply).is_some());
+        depth = back;
+    }
+    // A chain that keeps going deeper still ends.
+    let mut depth = 0;
+    let passed = (0..12)
+        .map_while(|_| {
+            peers::request_for(river, "You do it", depth, "id".into(), origin.clone())
+                .ok()
+                .map(|(_, next)| depth = next)
+        })
+        .count();
+    assert_eq!(passed, usize::from(peers::MAX_HOPS));
 }

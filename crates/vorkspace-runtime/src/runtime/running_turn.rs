@@ -253,22 +253,7 @@ impl RunningTurn {
         kind: Kind,
         binary: PathBuf,
     ) -> Result<(Request, Option<Server>), String> {
-        let review_round = self.input.team_review();
         let settings = &mut self.input.settings;
-        settings.team_review = review_round;
-        if review_round {
-            if settings.bot.as_ref().is_none_or(|b| b.projects.len() != 1)
-                || !settings.attachments.is_empty()
-                || !settings.codex_skills.is_empty()
-                || settings.pending_provider_switch.is_some()
-                || settings.handoff.is_some()
-            {
-                return Err("Review the team goal again before sending.".into());
-            }
-            settings.access = vorkspace_core::agent::AccessMode::ReadOnly;
-            settings.disable_claude_hooks = true;
-            settings.environment.clear();
-        }
         let summary = &self.input.summary;
         locked(&self.store)?.bind_filesystem(summary, settings)?;
         self.bot.clone_from(&settings.bot);
@@ -281,8 +266,9 @@ impl RunningTurn {
             // The next ordinary message can still carry the pending recap.
             settings.handoff = None;
             if kind == Kind::Claude {
+                let habit = settings.habit_run_id.is_some();
                 settings.claude_command_context =
-                    settings.bot.as_ref().map(BotContext::command_context);
+                    settings.bot.as_ref().map(|bot| bot.command_context(habit));
             }
             prompt
         } else {
@@ -327,7 +313,7 @@ impl RunningTurn {
                 prompt.strip_suffix(&self.input.prompt).map_or(0, str::len);
         }
         // The bridge environment is transport-only and never serialized.
-        let visual_bridge = if !raw_native_command && !review_round {
+        let visual_bridge = if !raw_native_command {
             Some(Server::start(summary.id)?)
         } else {
             None
@@ -686,6 +672,7 @@ fn a_codex_review_does_not_mix_the_handoff_or_file_context_into_its_target() {
     std::fs::write(dir.path().join("parser.rs"), "not a review instruction").unwrap();
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let summary = store.create("codex", dir.path().to_str().unwrap()).unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
     let mut turn = RunningTurn::new(
         TurnInput {
             compact: false,
@@ -712,78 +699,25 @@ fn a_codex_review_does_not_mix_the_handoff_or_file_context_into_its_target() {
 }
 
 #[test]
-fn a_team_review_uses_restricted_context_even_if_the_bot_normally_has_full_access() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
-    let summary = store
-        .create("claude", dir.path().to_str().unwrap())
-        .unwrap();
-    let bot = BotContext {
-        id: bot::new_id(),
-        name: "Review Bot".into(),
-        main_bot: true,
-        specialty: String::new(),
-        projects: vec!["/approved-project".into()],
-        initial_soul: Some("Keep the findings concise".into()),
-        root: dir.path().into(),
-        executable: dir.path().join("Example App"),
-    };
-    let settings = Settings {
-        access: vorkspace_core::agent::AccessMode::FullAccess,
-        environment: [("VORKSPACE_APP_TOKEN".into(), "ordinary".into())].into(),
-        bot: Some(bot.clone()),
-        ..Default::default()
-    };
-    let message_id = format!("goal-{}-worker-{}", bot::new_id(), bot.id);
-    let mut turn = RunningTurn::new(
-        TurnInput {
-            compact: false,
-            summary,
-            settings: settings.clone(),
-            prompt: "Find missing tests".into(),
-            message_id,
-        },
-        Arc::new(Mutex::new(store)),
-        Arc::new(AtomicBool::new(false)),
-        async_channel::unbounded().0,
-    );
-    let (request, visual) = turn.prepare_request(Kind::Claude, "unused".into()).unwrap();
-    assert!(visual.is_none());
-    assert!(request.settings.team_review && request.settings.disable_claude_hooks);
-    assert_eq!(
-        request.settings.access,
-        vorkspace_core::agent::AccessMode::ReadOnly
-    );
-    assert!(request.settings.environment.is_empty());
-    assert!(request.prompt.contains("Keep the findings concise"));
-    assert!(request.prompt.contains("/approved-project"));
-    assert!(request.prompt.contains("Find missing tests"));
-    assert!(
-        !request.prompt.contains("sessions.start") && !request.prompt.contains("artifacts.write")
-    );
-    assert!(!settings.team_review && !settings.disable_claude_hooks);
-    assert_eq!(
-        settings.access,
-        vorkspace_core::agent::AccessMode::FullAccess
-    );
-}
-
-#[test]
 fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let summary = store
         .create("claude", dir.path().to_str().unwrap())
         .unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
+    let mut roster = bot::Roster::load(&store).unwrap();
+    let mut owner = roster.draft();
+    owner.name = "Example".into();
+    owner.session_id = Some(summary.id);
+    let owner = roster.create(owner).unwrap().clone();
+    roster.save(&store).unwrap();
     let bot = BotContext {
-        id: "fixture".into(),
-        name: "Example".into(),
-        main_bot: false,
-        specialty: String::new(),
-        projects: vec!["/project".into()],
         initial_soul: Some("User supplied soul".into()),
-        root: dir.path().into(),
-        executable: dir.path().join("Example App"),
+        ..owner.launch_context(
+            vorkspace_core::store::bot_root(&store),
+            dir.path().join("Example App"),
+        )
     };
     let handoff = Handoff {
         from: "codex".into(),
@@ -816,7 +750,7 @@ fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_
         .unwrap();
     assert_eq!(request.prompt, "/plugin:review @arg  --test");
     let instructions = request.settings.claude_command_context.as_deref().unwrap();
-    assert!(instructions.contains("/project") && instructions.contains("sessions.start"));
+    assert!(instructions.contains(&summary.cwd) && instructions.contains("sessions.start"));
     assert!(!instructions.contains("User supplied"));
     assert!(
         command.bot_context.is_none() && request.settings.handoff.is_none() && visual.is_none()
@@ -834,6 +768,7 @@ fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_
 fn delivered_input_stays_after_the_reply_it_interrupted_across_storage_rows() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let summary = store.create("claude", "/demo").unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
     let id = summary.id;
     let db = Arc::new(Mutex::new(store));
     let (tx, rx) = async_channel::unbounded();
@@ -916,6 +851,7 @@ fn opening_commit_is_signalled_after_the_receipt_even_on_a_silent_retry() {
     for quiet in [false, true] {
         let store = Store::test(std::path::Path::new(":memory:")).unwrap();
         let summary = store.create("codex", "/demo").unwrap();
+        store.share_for_test(&[&summary.cwd]).unwrap();
         let id = summary.id;
         let db = Arc::new(Mutex::new(store));
         let (tx, rx) = async_channel::unbounded();
@@ -974,6 +910,7 @@ fn opening_commit_is_signalled_after_the_receipt_even_on_a_silent_retry() {
 fn output_before_a_silent_command_is_saved_on_schedule() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let summary = store.create("codex", "/demo").unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
     let id = summary.id;
     let db = Arc::new(Mutex::new(store));
     let (tx, rx) = async_channel::unbounded();

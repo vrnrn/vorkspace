@@ -259,10 +259,7 @@ impl Shell {
             });
             return None;
         }
-        if owner.is_some_and(|id| self.deleting.contains(&id))
-            || self.project_is_deleting(cwd)
-            || self.project_is_deleting(&self.workspace.project)
-        {
+        if owner.is_some_and(|id| self.deleting.contains(&id)) {
             return None;
         }
         {

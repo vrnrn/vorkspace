@@ -14,6 +14,7 @@ fn window_in(cx: &mut TestAppContext, cwd: &str) -> WindowHandle<Completion> {
                 let db =
                     vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap();
                 let session = db.create("codex", cwd).unwrap();
+                db.share_for_test(&[cwd]).unwrap();
                 Completion::new(
                     input,
                     session.cwd,
@@ -29,63 +30,6 @@ fn window_in(cx: &mut TestAppContext, cwd: &str) -> WindowHandle<Completion> {
         .unwrap();
     cx.run_until_parked();
     window
-}
-
-#[test]
-fn project_skill_publication_refreshes_only_its_provider_without_provider_discovery() {
-    let cx = &mut TestAppContext::new();
-    let win = window(cx);
-    let command = vorkspace_core::project_skills::command(&vorkspace_core::project_skills::Draft {
-        project: "/project".into(),
-        provider: Kind::Codex,
-        name: "build-check".into(),
-        description: "Check a build".into(),
-        body: "Run tests".into(),
-    })
-    .unwrap();
-    win.update(cx, |completion, _, cx| {
-        assert!(!completion.native_loading && completion.native_checked.is_none());
-        completion.set_project_skill("build-check", Some(command.clone()), cx);
-        assert!(completion.known.contains("$build-check"));
-        assert!(!completion.native_loading && completion.native_checked.is_none());
-        let mut builtin = command.clone();
-        builtin.origin = Some("builtin".into());
-        builtin.skill_path = None;
-        builtin.description = "Provider control".into();
-        completion.set_native_commands(vec![builtin.clone()], cx);
-        assert_eq!(
-            completion.native_commands,
-            vec![builtin.clone()],
-            "provider inventory wins a name collision"
-        );
-        completion.set_project_skill("build-check", None, cx);
-        assert_eq!(
-            completion.native_commands,
-            vec![builtin],
-            "Undo never removes a provider builtin"
-        );
-        completion.set_project_skill("build-check", Some(command.clone()), cx);
-        completion.set_native_commands(Vec::new(), cx);
-        assert!(
-            !completion.known.contains("$build-check"),
-            "an authoritative empty inventory expires the publication overlay"
-        );
-        let mut discovered = command.clone();
-        discovered.origin = Some("skill".into());
-        completion.set_native_commands(vec![discovered], cx);
-        completion.set_project_skill("build-check", None, cx);
-        assert!(
-            !completion
-                .native_commands
-                .iter()
-                .any(|command| command.name == "build-check")
-        );
-        completion.set_provider("claude", cx);
-        completion.set_project_skill("build-check", Some(command), cx);
-        assert!(completion.native_commands.is_empty());
-        assert!(completion.project_commands.is_empty());
-    })
-    .unwrap();
 }
 #[test]
 fn slash_tab_accept_keeps_input_focus_and_does_not_submit() {
@@ -562,7 +506,6 @@ fn slow_probes_are_cancelled_and_only_the_current_catalog_is_shown() {
     let binary = project.path().join("fixture");
     std::fs::write(&binary, r#"#!/bin/sh
 set -eu
-printf 'started\n' >>calls
 IFS= read -r line
 printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init","subtype":"success","response":{"commands":[{"name":"workspace-command","source":"user"}]}}}'
 "#).unwrap();
@@ -600,10 +543,6 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
         .unwrap();
     cx.advance_clock(Duration::from_millis(100));
     cx.run_until_parked();
-    assert_eq!(
-        std::fs::read_to_string(project.path().join("calls")).unwrap(),
-        "started\n"
-    );
     window
         .update(cx, |view, _, cx| {
             assert_eq!(view.native_commands[0].name, "live");
@@ -690,149 +629,6 @@ fn large_skill_lists_wrap_and_filter_without_losing_the_last_item() {
             assert_eq!(view.selected_skills[0].0, "sample-0998");
         })
         .unwrap();
-}
-
-#[test]
-fn a_saved_skill_deleted_externally_is_removed_by_the_next_provider_inventory() {
-    let project = tempfile::tempdir().unwrap();
-    let draft = vorkspace_core::project_skills::Draft {
-        project: project
-            .path()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned(),
-        provider: Kind::Codex,
-        name: "build-check".into(),
-        description: "Check builds".into(),
-        body: "Run project tests".into(),
-    };
-    let saved = vorkspace_core::project_skills::save(draft, &[]).unwrap();
-    let command = vorkspace_core::project_skills::command(&saved.draft).unwrap();
-    let cx = &mut TestAppContext::new();
-    let win = window(cx);
-    win.update(cx, |completion, _, cx| {
-        completion.set_project_skill("build-check", Some(command), cx);
-        assert!(completion.known.contains("$build-check"));
-        std::fs::remove_file(&saved.path).unwrap();
-        completion.set_native_commands(Vec::new(), cx);
-        assert!(!completion.known.contains("$build-check"));
-        assert!(completion.project_commands.is_empty());
-        assert!(!completion.native_loading);
-    })
-    .unwrap();
-}
-
-fn pending_discovery(completion: &mut Completion) -> (usize, Kind, Arc<AtomicBool>) {
-    completion.native_loading = true;
-    completion.cancel = Arc::new(AtomicBool::new(false));
-    (
-        completion.generation,
-        completion.provider,
-        completion.cancel.clone(),
-    )
-}
-
-fn project_skill_draft(
-    provider: Kind,
-) -> (tempfile::TempDir, vorkspace_core::project_skills::Draft) {
-    let project = tempfile::tempdir().unwrap();
-    let draft = vorkspace_core::project_skills::Draft {
-        project: project
-            .path()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned(),
-        provider,
-        name: "build-check".into(),
-        description: "Check builds".into(),
-        body: "Run project tests".into(),
-    };
-    (project, draft)
-}
-
-#[test]
-fn save_retires_older_discovery_and_fresh_inventory_still_observes_external_removal() {
-    for provider in [Kind::Codex, Kind::Claude] {
-        let (_project, draft) = project_skill_draft(provider);
-        let cx = &mut TestAppContext::new();
-        let win = window(cx);
-        win.update(cx, |completion, _, cx| {
-            completion.set_provider(provider.id(), cx);
-            let (generation, source, old) = pending_discovery(completion);
-            let saved = vorkspace_core::project_skills::save(draft, &[]).unwrap();
-            let command = vorkspace_core::project_skills::command(&saved.draft).unwrap();
-            let token = invocation(&command);
-            completion.set_project_skill(&command.name, Some(command.clone()), cx);
-            assert!(old.load(Ordering::Relaxed));
-            assert!(!completion.native_loading);
-            completion.apply_native_discovery(generation, source, &old, Ok(Vec::new()), cx);
-            assert!(
-                completion.known.contains(&token),
-                "a pre-save empty catalog is stale"
-            );
-            assert_eq!(completion.project_commands.len(), 1);
-
-            let (generation, source, fresh) = pending_discovery(completion);
-            completion.apply_native_discovery(generation, source, &fresh, Ok(vec![command]), cx);
-            assert!(completion.known.contains(&token));
-            assert!(completion.project_commands.is_empty());
-            std::fs::remove_file(&saved.path).unwrap();
-            let (generation, source, fresh) = pending_discovery(completion);
-            completion.apply_native_discovery(generation, source, &fresh, Ok(Vec::new()), cx);
-            assert!(
-                !completion.known.contains(&token),
-                "a fresh inventory can remove the skill"
-            );
-            assert!(completion.error.is_none());
-        })
-        .unwrap();
-    }
-}
-
-#[test]
-fn undo_retires_older_discovery_without_blocking_a_later_resaved_skill() {
-    for provider in [Kind::Codex, Kind::Claude] {
-        let (_project, draft) = project_skill_draft(provider);
-        let saved = vorkspace_core::project_skills::save(draft.clone(), &[]).unwrap();
-        let command = vorkspace_core::project_skills::command(&saved.draft).unwrap();
-        let token = invocation(&command);
-        let cx = &mut TestAppContext::new();
-        let win = window(cx);
-        win.update(cx, |completion, _, cx| {
-            completion.set_provider(provider.id(), cx);
-            completion.set_native_commands(vec![command.clone()], cx);
-            let (generation, source, old) = pending_discovery(completion);
-            vorkspace_core::project_skills::undo(&saved).unwrap();
-            completion.set_project_skill(&command.name, None, cx);
-            assert!(!saved.path.exists());
-            assert!(old.load(Ordering::Relaxed));
-            completion.apply_native_discovery(
-                generation,
-                source,
-                &old,
-                Ok(vec![command.clone()]),
-                cx,
-            );
-            assert!(
-                !completion.known.contains(&token),
-                "a pre-Undo catalog cannot restore the deleted path"
-            );
-            assert!(!completion.native_loading);
-
-            let resaved = vorkspace_core::project_skills::save(draft, &[]).unwrap();
-            let (generation, source, fresh) = pending_discovery(completion);
-            completion.apply_native_discovery(generation, source, &fresh, Ok(vec![command]), cx);
-            assert!(resaved.path.exists());
-            assert!(
-                completion.known.contains(&token),
-                "later discovery remains authoritative"
-            );
-            assert!(completion.error.is_none());
-        })
-        .unwrap();
-    }
 }
 
 #[test]

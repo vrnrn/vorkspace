@@ -145,11 +145,7 @@ impl Request {
     /// Both Claude and omp accept this flag per extra working directory.
     fn add_shared_directories(&self, command: &mut Command) {
         let settings = &self.settings;
-        if let Some(folders) = settings
-            .filesystem_roots
-            .as_ref()
-            .or_else(|| settings.bot.as_ref().map(|bot| &bot.projects))
-        {
+        if let Some(folders) = settings.filesystem_roots.as_ref() {
             for folder in folders {
                 let path = std::path::Path::new(folder);
                 if path.is_absolute() && self.cwd != path {
@@ -220,7 +216,6 @@ fn claude_session_rules(request: &Value) -> Vec<&Value> {
 struct Protocol {
     initialized: bool,
     codex_context: bool,
-    reading_review_config: bool,
     prompted: bool,
     compact: bool,
     command_probe: bool,
@@ -267,7 +262,6 @@ impl Protocol {
             request,
             initialized: false,
             codex_context: false,
-            reading_review_config: false,
             prompted: false,
             compact: false,
             command_probe: false,

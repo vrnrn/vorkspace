@@ -168,6 +168,16 @@ impl Bots {
         Ok(true)
     }
 
+    /// Any open decision in this Bot's chat, not only a question.
+    pub(super) fn needs_decision(&self, id: &str, cx: &App) -> bool {
+        let shared = self.shared_roster.read(cx);
+        shared
+            .committed()
+            .and_then(|roster| roster.get(id))
+            .and_then(|bot| bot.session_id)
+            .is_some_and(|session| shared.decisions().any(|d| d.session == session))
+    }
+
     pub(super) fn waiting_for_user(&self, id: &str, cx: &App) -> bool {
         let shared = self.shared_roster.read(cx);
         shared
@@ -208,15 +218,18 @@ impl Bots {
         .detach();
     }
 
-    /// Keep questions and failures visible even while related work is running.
+    /// Failures stay visible while related work is running. A decision has
+    /// already raised its own notice, which says what is needed.
     pub(super) fn quiet_completion(&self, id: &str, chat: &Conversation, cx: &App) -> bool {
-        if self.waiting_for_user(id, cx)
-            || chat.turn_state()
-                != crate::conversation::TurnState::Settled(
-                    vorkspace_runtime::runtime::TurnOutcome::Completed,
-                )
+        if chat.turn_state()
+            != crate::conversation::TurnState::Settled(
+                vorkspace_runtime::runtime::TurnOutcome::Completed,
+            )
         {
             return false;
+        }
+        if self.needs_decision(id, cx) {
+            return true;
         }
         let Some(row) = chat
             .bot_rows(cx)

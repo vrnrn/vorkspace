@@ -145,13 +145,6 @@ pub struct Settings {
     /// Only an explicit project-composer command opens Codex's review mode.
     #[serde(skip)]
     pub codex_review: bool,
-    /// Derived by the runner from the reserved goal message. Never persisted
-    /// or accepted from a socket as a change to ordinary chat preferences.
-    #[serde(skip)]
-    pub team_review: bool,
-    /// Worker choices only accompany the lead's one reviewed submission.
-    #[serde(skip)]
-    pub goal_excerpts: Vec<(String, usize)>,
     pub revision: u64,
     pub model: Option<String>,
     pub effort: Option<String>,

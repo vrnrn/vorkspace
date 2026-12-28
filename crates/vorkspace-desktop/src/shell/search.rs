@@ -46,8 +46,7 @@ impl Shell {
     }
 
     fn search_scope_available(&self, cwd: &str, bot: Option<&str>, cx: &App) -> bool {
-        !self.project_is_deleting(cwd)
-            && (cwd.is_empty() || self.workspace.shared_folder(cwd))
+        (cwd.is_empty() || self.workspace.shared_folder(cwd))
             && bot.is_none_or(|id| {
                 self.app_core
                     .read(cx)
@@ -119,12 +118,7 @@ impl Shell {
             }
             (None, _) => (self.focused_folder(cx).to_owned(), None),
         };
-        if !self.allow_project_entry(&cwd, cx) {
-            return;
-        }
-        if self.workspace.filesystem_managed
-            && (cwd.is_empty() || !self.workspace.shared_folder(&cwd))
-        {
+        if cwd.is_empty() || !self.workspace.shared_folder(&cwd) {
             self.open_settings(crate::settings::Section::Filesystem, window, cx);
             return;
         }
@@ -456,6 +450,7 @@ mod tests {
         let (window, renamed, _) = crate::shell::tests::window(cx);
         let victim = window
             .update(cx, |shell, w, cx| {
+                shell.share(&cwd, cx);
                 shell.select_project(cwd.clone(), w, cx);
                 let mut summary = {
                     let mut store = locked(&shell.store).unwrap();
@@ -629,7 +624,10 @@ mod tests {
         }
         let (window, _, _) = crate::shell::tests::window(cx);
         window
-            .update(cx, |shell, w, cx| shell.select_project(cwd.clone(), w, cx))
+            .update(cx, |shell, w, cx| {
+                shell.share(&cwd, cx);
+                shell.select_project(cwd.clone(), w, cx)
+            })
             .unwrap();
         cx.run_until_parked();
         let (session, pane, view) = window
@@ -733,6 +731,8 @@ mod tests {
         let (window, _, _) = crate::shell::tests::window(cx);
         window
             .update(cx, |shell, w, cx| {
+                shell.share(&a.path().to_string_lossy(), cx);
+                shell.share(&b_project, cx);
                 shell.select_project(a.path().to_string_lossy().into_owned(), w, cx);
                 shell.open_app_search(w, cx);
                 let first = shell.pages.search.as_ref().unwrap().view.clone();
@@ -828,7 +828,10 @@ mod tests {
         }
         let (window, _, _) = crate::shell::tests::window(cx);
         window
-            .update(cx, |shell, w, cx| shell.select_project(root.clone(), w, cx))
+            .update(cx, |shell, w, cx| {
+                shell.share(&root, cx);
+                shell.select_project(root.clone(), w, cx)
+            })
             .unwrap();
         cx.run_until_parked();
         let open = |cx: &mut vorkui::TestAppContext, path: &str, pin| {
@@ -880,15 +883,14 @@ mod tests {
     fn search_tab_restores_bot_scope_but_global_search_uses_the_current_project() {
         let cx = &mut TestAppContext::new();
         let project = tempfile::tempdir().unwrap();
-        let assigned = tempfile::tempdir().unwrap();
         let root = project.path().to_str().unwrap();
-        let assigned = assigned.path().to_str().unwrap();
         let (window, conversation, _) = crate::shell::tests::fixture_window(cx, 100, root);
         window
             .update(cx, |shell, w, cx| {
+                shell.share(root, cx);
                 shell.open(conversation, w, cx);
                 shell.bot_manager().update(cx, |bots, cx| {
-                    bots.create_named(vec![assigned.into()], w, cx);
+                    bots.create_named(w, cx);
                     bots.dismiss_settings(w, cx);
                 });
             })
@@ -901,7 +903,7 @@ mod tests {
                 shell.open_project_file_search(None, w, cx);
                 let pane = shell.workspace.active.unwrap();
                 let search = shell.pages.search.as_ref().unwrap();
-                assert_eq!(search.cwd, assigned);
+                assert_eq!(search.cwd, root);
                 assert_eq!(search.bot.as_deref(), Some(bot.as_str()));
                 search.view.update(cx, |view, cx| {
                     view.restore_draft(("needle".into(), Scope::FileContents), cx);
@@ -910,7 +912,7 @@ mod tests {
                 shell.open(conversation, w, cx);
                 shell.open(pane, w, cx);
                 let search = shell.pages.search.as_ref().unwrap();
-                assert_eq!(search.cwd, assigned);
+                assert_eq!(search.cwd, root);
                 assert_eq!(search.bot.as_deref(), Some(bot.as_str()));
                 assert_eq!(
                     search.view.read(cx).draft(cx),
@@ -938,6 +940,7 @@ mod tests {
         window
             .update(cx, |shell, w, cx| {
                 let cwd = shell.session_summary(session, cx).unwrap().cwd.clone();
+                shell.share(&folder.path().to_string_lossy(), cx);
                 shell.select_project(folder.path().to_string_lossy().into_owned(), w, cx);
                 shell.open_app_search(w, cx);
                 let search = shell.workspace.active.unwrap();

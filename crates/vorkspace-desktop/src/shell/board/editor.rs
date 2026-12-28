@@ -253,18 +253,19 @@ impl Draft {
         }
         if !is_new {
             patch.insert("id".into(), self.initial["id"].clone());
-            patch.insert("revision".into(), self.initial["revision"].clone());
+            // A note only adds to the log. It cannot overwrite anything.
+            if !matches!(self.kind, Edit::Note(_)) {
+                patch.insert("revision".into(), self.initial["revision"].clone());
+            }
         }
         Some(Value::Object(patch))
     }
 
     fn newer_version(&self, data: &Board) -> Option<Value> {
         let revision = match &self.kind {
-            Edit::Task(id) | Edit::Note(id) => {
-                data.tickets.iter().find(|item| &item.id == id)?.revision
-            }
+            Edit::Task(id) => data.tickets.iter().find(|item| &item.id == id)?.revision,
             Edit::Epic(id) => data.epics.iter().find(|item| &item.id == id)?.revision,
-            Edit::NewTask(_) | Edit::NewEpic => return None,
+            Edit::Note(_) | Edit::NewTask(_) | Edit::NewEpic => return None,
         };
         (self.initial["revision"].as_u64() != Some(revision)).then(|| self.kind.target(data))?
     }
@@ -412,7 +413,11 @@ impl Shell {
                 if key == Picker::Status && matches!(draft.kind, Edit::NewTask(_)) {
                     continue;
                 }
-                let choices = self.work_options(key, data, cx);
+                let mut choices = self.work_options(key, data, cx);
+                if key == Picker::Status && draft.status != Status::NeedsInput.id() {
+                    // Only an open question puts a task in this state.
+                    choices.retain(|(id, _)| id != Status::NeedsInput.id());
+                }
                 if key == Picker::Owner && choices.is_empty() {
                     body = body.child(quiet("Add a Bot to assign the task to before saving."));
                 }

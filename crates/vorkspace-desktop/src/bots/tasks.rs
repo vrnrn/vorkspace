@@ -15,6 +15,10 @@ use vorkspace_runtime::runtime::TurnOutcome;
 const RESULT_BATCH: std::time::Duration =
     std::time::Duration::from_millis(if cfg!(test) { 200 } else { 4_000 });
 
+const SETTLE_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a running session may take to confirm a follow-up.
+const STEER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
+
 /// A task's live state, published by the workspace that runs it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LiveTask {
@@ -206,9 +210,9 @@ impl Bots {
 
     pub(super) fn task_action(&mut self, call: Call, bot: Bot, cx: &mut Context<Self>) {
         let result = match call.action.as_str() {
-            "tasks.start" | "sessions.start" => return self.start_task(call, bot, cx),
-            "tasks.send" | "sessions.send" => return self.continue_task(call, bot, cx),
-            "tasks.read" | "sessions.read" => return self.read_task(call, bot, cx),
+            "sessions.start" => return self.start_task(call, bot, cx),
+            "sessions.send" => return self.continue_task(call, bot, cx),
+            "sessions.read" => return self.read_task(call, bot, cx),
             "sessions.list" => {
                 let shared = self.shared_roster.read(cx);
                 let tasks: Vec<_> = shared
@@ -223,7 +227,7 @@ impl Bots {
                         "detail":look.map(|look| look.detail)})
                 }).collect::<Vec<_>>()}))
             }
-            "tasks.stop" | "sessions.stop" => {
+            "sessions.stop" => {
                 let expected = match self.owned_task(&bot.id, &call, cx) {
                     Ok(expected) => expected,
                     Err(error) => return self.finish_call(call, Err(error), cx),
@@ -327,7 +331,9 @@ impl Bots {
     /// Admission is event driven. Only the writer that took the prompt may
     /// launch it, and idle sessions never occupy the budget.
     pub(crate) fn drain_work_queue(&mut self, cx: &mut Context<Self>) {
+        // Taking a prompt is durable. Never take one that cannot be sent.
         if cx.has_global::<crate::Exit>()
+            || turn_driver::startup_error(cx).is_some()
             || !self.shared_roster.read(cx).committed().is_some_and(|r| {
                 r.bots
                     .iter()
@@ -453,7 +459,7 @@ impl Bots {
                     .task_view(session, cx)
                     .ok_or("The session is not available")?;
                 view.update(cx, |view, cx| {
-                    view.send_task_prompt(prompt.clone(), message.clone(), cx)
+                    view.send_task_prompt(prompt.clone(), message.clone(), None, cx)
                 })
             });
             if sent != Ok(false) {
@@ -484,7 +490,7 @@ impl Bots {
     /// and receipt have committed. Never act on the next run of that session.
     fn revise_task(&mut self, call: Call, bot: String, expected: BotTask, cx: &mut Context<Self>) {
         let session = expected.session;
-        let stopping = matches!(call.action.as_str(), "sessions.stop" | "tasks.stop");
+        let stopping = call.action == "sessions.stop";
         let interrupted = expected
             .peer_request
             .clone()
@@ -594,6 +600,8 @@ impl Bots {
         };
         let prompt_id = bot::new_id();
         let current_id = prompt_id.clone();
+        let started_at = task.started_at;
+        let previous_id = task.message_id.clone();
         let hop = call.peer_hop;
         self.edit_tasks(
             &bot.id,
@@ -626,28 +634,101 @@ impl Bots {
                 });
                 cx.spawn(async move |this, cx| {
                     let prompt = checked.await;
-                    let _ = this.update(cx, |this, cx| {
-                        let result = prompt.and_then(|prompt| {
+                    let (receipt, confirmed) = async_channel::bounded(1);
+                    let message = prompt_id.clone();
+                    let bot = owner.clone();
+                    let offered = this
+                        .update(cx, |this, cx| {
+                            let prompt = prompt?;
                             if !current(this.shared_roster.read(cx), &owner, &prompt_id) {
                                 return Err("The session changed before sending.".into());
                             }
                             view.update(cx, |view, cx| {
                                 if !view.owns_running_turn(&token)
-                                    || !view.send_task_prompt(prompt, prompt_id, cx)?
+                                    || !view.send_task_prompt(
+                                        prompt,
+                                        prompt_id,
+                                        Some(receipt),
+                                        cx,
+                                    )?
                                 {
-                                    return Err("The session ended before sending.".into());
+                                    return Err("The session ended before sending.".to_owned());
                                 }
-                                Ok(json!({
-                                    "id":session, "status":"working",
-                                    "note":"Its result arrives automatically. End your turn without polling."
-                                }))
+                                Ok(())
                             })
-                        });
+                        })
+                        .map_err(|error| error.to_string())
+                        .and_then(|result| result);
+                    let result = match offered {
+                        Err(error) => Err((error, true)),
+                        Ok(()) => {
+                            let close = confirmed.clone();
+                            let timer = cx.background_executor().timer(STEER_TIMEOUT);
+                            let _timeout = cx.background_executor().spawn(async move {
+                                timer.await;
+                                close.close();
+                            });
+                            match confirmed.recv().await {
+                                Ok(Ok(())) => Ok(()),
+                                // The run never saw this message.
+                                Ok(Err(error)) => Err((error, true)),
+                                Err(_) => Err((
+                                    "The session did not confirm this message. It may still act on it. It was not repeated.".to_owned(),
+                                    false,
+                                )),
+                            }
+                        }
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        let result = match result {
+                            Ok(()) => Ok(json!({
+                                "id":session, "status":"working",
+                                "note":"Its result arrives automatically. End your turn without polling."
+                            })),
+                            Err((error, unseen)) => {
+                                if unseen {
+                                    this.restore_run_message(
+                                        &bot,
+                                        (session, started_at),
+                                        message,
+                                        previous_id,
+                                        cx,
+                                    );
+                                }
+                                Err(error)
+                            }
+                        };
                         this.finish_call(call, result, cx);
                     });
                 })
                 .detach();
             },
+            cx,
+        );
+    }
+
+    /// The answer belongs to the last message the provider accepted. Point the
+    /// run back at it when a follow-up was refused, even if it just finished.
+    fn restore_run_message(
+        &mut self,
+        bot: &str,
+        (session, started_at): (i64, u64),
+        refused: String,
+        accepted: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_tasks(
+            bot,
+            move |tasks| {
+                if let Some(task) = tasks.iter_mut().find(|task| {
+                    task.session == session
+                        && task.started_at == started_at
+                        && task.message_id.as_ref() == Some(&refused)
+                }) {
+                    task.message_id = accepted;
+                }
+            },
+            |this, bot, cx| this.deliver_task_results(bot, cx),
             cx,
         );
     }
@@ -674,21 +755,55 @@ impl Bots {
         self.shared_roster.update(cx, |shared, _| {
             shared.live_tasks.remove(&session);
         });
-        self.edit_tasks(
-            bot,
-            move |tasks| {
-                settle(
-                    tasks,
-                    (session, started_at),
-                    outcome,
-                    &summary,
-                    end_row,
-                    history_revision,
-                )
-            },
-            |this, bot, cx| this.deliver_task_results(bot, cx),
-            cx,
-        );
+        let bot = bot.to_owned();
+        let text = summary.clone();
+        let saved = self.shared_roster.update(cx, |shared, cx| {
+            shared.edit_tasks(
+                bot.clone(),
+                move |tasks| {
+                    settle(
+                        tasks,
+                        (session, started_at),
+                        outcome,
+                        &text,
+                        end_row,
+                        history_revision,
+                    )
+                },
+                cx,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = saved
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The session record was not saved".into()));
+            let failed = result.is_err();
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    return this.task_error(error, cx);
+                }
+                this.notify_task_cards(&bot, cx);
+                this.drain_work_queue(cx);
+                this.deliver_task_results(&bot, cx);
+            });
+            if failed {
+                // An unsaved result would hold this session's slot and its
+                // report until the next launch. Settling twice is harmless.
+                cx.background_executor().timer(SETTLE_RETRY).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.finish_task(
+                        &bot,
+                        (session, started_at),
+                        outcome,
+                        summary,
+                        (end_row, history_revision),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// The workspace calls this when any session's turn ends.
@@ -808,6 +923,31 @@ impl Bots {
             }
         }
         (finished, running)
+    }
+
+    /// The person can cancel queued work from the board. No turn ends for it,
+    /// so nothing else would tell the Bot that is waiting.
+    pub(super) fn deliver_cancelled(&mut self, cx: &mut Context<Self>) {
+        let waiting: Vec<_> = self
+            .shared_roster
+            .read(cx)
+            .committed()
+            .into_iter()
+            .flat_map(|roster| &roster.bots)
+            .filter(|bot| {
+                bot.tasks.iter().any(|task| {
+                    task.result.as_ref().is_some_and(|result| {
+                        !result.delivered
+                            && result.batch.is_none()
+                            && result.outcome == TaskOutcome::Stopped
+                    })
+                })
+            })
+            .map(|bot| bot.id.clone())
+            .collect();
+        for bot in waiting {
+            self.deliver_task_results(&bot, cx);
+        }
     }
 
     /// Hand one request's undelivered results to the Bot at a time. A busy
@@ -1015,6 +1155,10 @@ impl Bots {
 
     /// Tasks can finish while the app is closed. Their saved submissions say how.
     pub(super) fn recover_tasks(&mut self, cx: &mut Context<Self>) {
+        // Without the list of live turns, running work looks abandoned.
+        if turn_driver::startup_error(cx).is_some() {
+            return;
+        }
         let running: HashSet<i64> = turn_driver::active(cx)
             .into_iter()
             .map(|run| run.session)
@@ -1051,14 +1195,28 @@ impl Bots {
         let read = cx.background_executor().spawn(async move {
             unfinished
                 .into_iter()
-                .map(|(bot, run, message)| {
+                .filter_map(|(bot, run, message)| {
                     let (session, _) = run;
-                    let last = locked(&store)
-                        .and_then(|db| db.local_submissions(session))
-                        .ok()
-                        .and_then(|mut all| all.pop())
-                        .filter(|s| message.as_ref().is_none_or(|id| id == &s.user_turn_id));
+                    let last = message.as_deref().map(|message| {
+                        locked(&store).and_then(|db| db.run_receipt(session, message))
+                    });
+                    let last = match last.transpose() {
+                        Ok(last) => last.flatten(),
+                        Err(error) => {
+                            eprintln!("Could not check session {session}: {error}");
+                            return None;
+                        }
+                    };
                     let (outcome, summary, end_row, revision) = match last {
+                        // Its runner still owns it. The result arrives normally.
+                        Some(receipt)
+                            if matches!(
+                                receipt.phase.as_str(),
+                                "reserved" | "dispatching" | "accepted"
+                            ) =>
+                        {
+                            return None;
+                        }
                         Some(receipt) if receipt.outcome.as_deref() == Some("completed") => {
                             match locked(&store)
                                 .and_then(|db| db.indexed_history_page(session, None, 1))
@@ -1084,7 +1242,7 @@ impl Bots {
                             None,
                         ),
                     };
-                    (bot, run, outcome, summary, end_row, revision)
+                    Some((bot, run, outcome, summary, end_row, revision))
                 })
                 .collect::<Vec<_>>()
         });

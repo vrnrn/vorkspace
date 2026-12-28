@@ -4,7 +4,7 @@ use crate::{bot::Roster, store::Store};
 fn bot(name: &str) -> Bot {
     Bot {
         name: name.into(),
-        ..Roster::default().draft(vec!["/project".into()])
+        ..Roster::default().draft()
     }
 }
 
@@ -118,7 +118,8 @@ fn codex_does_not_follow_a_replaced_owner_directory() {
 fn session_pointer_cannot_be_overwritten_by_a_retired_session() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bots");
-    let bot = bot("Sam's Bot");
+    let mut bot = bot("Sam's Bot");
+    bot.projects = vec!["/project".into()];
     let home = ensure(&root, &bot).unwrap();
     let store = Store::test(&temp.path().join("native.sqlite")).unwrap();
     let mut first = store.create("codex", home.to_str().unwrap()).unwrap();

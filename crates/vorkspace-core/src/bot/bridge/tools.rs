@@ -9,8 +9,7 @@ pub(crate) fn available(environment: &HashMap<String, String>, session: &str) ->
         && environment[OPERATOR_ENV[2]] == session
 }
 
-// Both providers discover the same operations. Keep the whitelist separate
-// from CLI compatibility aliases so arbitrary app commands cannot pass here.
+// Both providers discover the same operations. Only listed ones pass.
 fn work_action(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "bots_list" => "bots.list",
@@ -35,7 +34,7 @@ fn work_action(tool: &str) -> Option<&'static str> {
 }
 
 // Only the public non-work actions belong here. Never infer permission from
-// a prefix or from validate(), which also knows private compatibility routes.
+// a prefix.
 const APP_ACTIONS: &[&str] = &[
     "models.list",
     "workspace.list",
@@ -108,6 +107,9 @@ pub(crate) fn definitions() -> Vec<Value> {
     let list = json!({"type":"array","items":text,"maxItems":64});
     let priority = json!({"type":"string","enum":crate::work::Priority::ALL.map(|p|p.id())});
     let status = json!({"type":"string","enum":crate::work::Status::ALL.map(|s|s.id())});
+    // Only user_ask marks a task as needing input.
+    let settable = json!({"type":"string","enum":crate::work::Status::ALL.iter()
+        .filter(|s| **s != crate::work::Status::NeedsInput).map(|s| s.id()).collect::<Vec<_>>()});
     let details = json!({"type":"string","description":"Use the exact Bot ID returned by bots_list. Omit for yourself."});
     let tools = [
         ("bots_list", "Find teammates, their specialties, availability, headcount and hiring budget.", json!({}), json!([])),
@@ -131,7 +133,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         ("tasks_create","Record actionable work and its owner. Use sessions_start to execute or bots_send to notify another owner.",
             json!({"title":title,"description":text,"owner":details,"priority":priority,"epic":text,"criteria":list,"dependencies":list}),json!(["title"])),
         ("tasks_update","Change a ticket, reassign it or record verified completion. Review current work before changing it.",
-            json!({"id":id,"revision":number,"status":status,"owner":details,"note":text,"title":title,"description":text,"priority":priority,"epic":text,"criteria":list,"dependencies":list}),json!(["id"])),
+            json!({"id":id,"revision":number,"status":settable,"owner":details,"note":text,"title":title,"description":text,"priority":priority,"epic":text,"criteria":list,"dependencies":list}),json!(["id"])),
         ("tasks_list","Find tasks, owners, status and outstanding work for the request.",json!({"owner":text,"epic":text,"status":status,"offset":{"type":"integer","minimum":0},"limit":number}),json!([])),
         ("tasks_log","Log an outcome, verification or blocker, optionally linking an artifact.",json!({"id":id,"note":text,"artifact":text}),json!(["id","note"])),
         ("tasks_read","Read a ticket, its sessions and recent work log. Skip logOffset newest entries and return up to logLimit entries (default 50, maximum 100) in chronological order.",json!({"id":id,"logOffset":{"type":"integer","minimum":0},"logLimit":number}),json!(["id"])),
