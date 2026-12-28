@@ -318,7 +318,7 @@ impl Bots {
                                     .child(panels::empty_state(
                                         "sticky-note",
                                         &format!(
-                                            "Nothing remembered yet. {} keeps what it learns about you and your projects here.",
+                                            "Nothing remembered yet. {} keeps what it learns about you and your work here.",
                                             bot.label()
                                         ),
                                     )),

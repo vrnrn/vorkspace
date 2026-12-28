@@ -138,6 +138,20 @@ impl Window {
         };
         let route = self.focus_route();
         if !route.is_empty() {
+            if self.input.tracked.as_ref() != Some(&focus) {
+                let target = self.frame.regions[route[0]].bounds;
+                for &index in &route[1..] {
+                    let region = &self.frame.regions[index];
+                    if region.rules.reveal_focus
+                        && let Some(scroll) = &region.rules.scroll
+                    {
+                        if scroll.reveal_bounds(target) {
+                            self.invalidate(region.owner);
+                        }
+                        break;
+                    }
+                }
+            }
             self.input.ancestors = route[1..]
                 .iter()
                 .filter_map(|&i| self.frame.regions[i].rules.focus.clone())

@@ -14,6 +14,7 @@ mod titlebar;
 mod workspace_commands;
 pub(crate) use app_core::{AppCore, PreparedCore, bot_write_barriers};
 mod app_panes;
+mod board;
 pub(crate) mod bots;
 mod classic_rail;
 mod classic_sidebar;
@@ -22,6 +23,7 @@ mod file_panes;
 mod fluid_capture_tests;
 #[cfg(test)]
 mod glide_tests;
+mod home;
 #[cfg(test)]
 mod hover_cursor_tests;
 #[cfg(test)]
@@ -81,9 +83,9 @@ use vorkspace_ui::{
 };
 use vorkui::{
     AnyElement, App, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels,
-    Point, Role, ScrollHandle, SharedString, StyleRefinement, Subscription, Window, actions, div,
-    prelude::*, px, rgba,
+    FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Role,
+    ScrollHandle, SharedString, StyleRefinement, Subscription, Window, actions, div, prelude::*,
+    px, rgba,
 };
 
 actions!(
@@ -92,6 +94,9 @@ actions!(
         NewCodex,
         NewClaude,
         OpenProject,
+        ShowHome,
+        ShowBoard,
+        ShowSessions,
         CloseTab,
         CloseAllTabs,
         VisitBack,
@@ -206,7 +211,7 @@ const TAB_CLOSE_MIN_WIDTH: f32 = 72.;
 const STRIP_NEW_TAB: f32 = TAB_PLATE_HEIGHT + 2.;
 // Title bar labels, with their shortcuts.
 const TOGGLE_SIDEBAR_LABEL: &str = "Toggle Rail (⌘B)";
-const TOGGLE_TASKS_LABEL: &str = "Toggle Tasks (⌥⌘B)";
+const TOGGLE_TASKS_LABEL: &str = "Toggle sessions panel (⌥⌘B)";
 const TOGGLE_EXPLORER_LABEL: &str = "Toggle Sidebar (⇧⌘B)";
 const MOD: &str = "⌘";
 const REVEAL_LABEL: &str = "Reveal in Finder";
@@ -550,7 +555,7 @@ impl Shell {
             tabs: TabStripState {
                 hover: None,
                 file_focus: HashMap::new(),
-                pending_project_blanks: HashSet::new(),
+                pending_project_blanks: HashMap::new(),
                 new_tab_task: None,
                 drag: None,
                 skip_tab_click: false,
@@ -614,6 +619,7 @@ impl Shell {
                 bot_owner,
                 this.workspace.preferences.clone(),
                 bot_active,
+                this.workspace.main_bot.clone(),
                 this.notification_state.region.clone(),
                 cx,
             )
@@ -622,21 +628,57 @@ impl Shell {
 
     fn bind_initial_bots(&mut self, bots: &Entity<crate::bots::Bots>, cx: &mut Context<Self>) {
         let this = self;
-        // Only saved folder choices join the project rail. Drafts and canceled
-        // file pickers must leave it alone.
+        // Only saved folder choices apply. Drafts and canceled file
+        // pickers must leave the shared folder list alone.
         let roster = this.app_core.read(cx).bot_roster.clone();
-        this.include_bot_projects(roster.read(cx));
+        this.include_bot_projects(roster.read(cx), cx);
+        this.sync_session_assignments(cx);
+        this.pages.home.main_questions = roster.read(cx).pending_decisions();
         this.observations
             .push(cx.observe(&roster, |this, roster, cx| {
+                this.sync_session_assignments(cx);
                 let roster = roster.read(cx);
-                let included = this.include_bot_projects(roster);
-                let pruned = roster.deleted_bot() && this.prune_deleted_bot_tabs(cx);
+                let included = this.include_bot_projects(roster, cx);
+                let deleted = roster.deleted_bot();
+                let questions = roster.pending_decisions();
+                if included {
+                    for view in this.sessions.values() {
+                        view.update(cx, |view, cx| view.shared_folders_changed(cx));
+                    }
+                }
+                if this.pages.home.main_questions != questions {
+                    this.pages.home.main_questions = questions;
+                    this.invalidate_chrome(cx);
+                    cx.notify();
+                } else if questions > 0
+                    && this.workspace.active.is_none()
+                    && this.pages.settings.is_none()
+                {
+                    // A replacement can keep the same badge count. Refresh the
+                    // row and its click target together on the visible page.
+                    cx.notify();
+                }
+                this.sync_settings_context(cx);
+                this.reconcile_main_bot(cx);
+                let pruned = deleted && this.prune_deleted_bot_tabs(cx);
+                this.refresh_home_work(deleted, cx);
+                this.refresh_home_goals(deleted, cx);
                 if included || pruned {
                     this.invalidate_chrome(cx);
                     this.publish_layout(cx);
                     cx.notify();
                 }
             }));
+        this.observations.push(
+            cx.subscribe(&roster, |this, _, _: &crate::bots::WorkChanged, cx| {
+                this.refresh_board(cx)
+            }),
+        );
+        this.observations.push(
+            cx.subscribe(&roster, |this, _, _: &crate::bots::BoardChanged, cx| {
+                this.refresh_board(cx)
+            }),
+        );
         this.observations.push(cx.subscribe(
             &roster,
             |this, _, saved: &crate::bots::DocumentSaved, cx| {
@@ -693,7 +735,7 @@ impl Shell {
     fn restore_initial_navigation(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.navigation_revision == 0 {
+                if this.navigation_revision == 0 && this.workspace.active.is_some() {
                     let saved_app = this.workspace.active.filter(|id| {
                         this.workspace
                             .app_panes
@@ -702,8 +744,21 @@ impl Shell {
                     });
                     if let Some(id) = saved_app {
                         this.open(id, window, cx);
-                    } else if !this.restore_scope_tab(true, window, cx) {
-                        this.ensure_project_session(window, cx);
+                    } else if !this.restore_scope_tab(true, window, cx)
+                        && let Some(active) = this.workspace.active
+                        && this.workspace.app_panes.contains_key(&active)
+                    {
+                        // An unavailable Bot may return. Keep its tab and any
+                        // siblings, but never leave a blank pane in front.
+                        if let Some(focus) = this
+                            .workspace
+                            .active_tab()
+                            .and_then(|tab| this.available_tab_focus(tab, cx))
+                        {
+                            this.open(focus, window, cx);
+                        } else {
+                            this.show_home(window, cx);
+                        }
                     }
                 }
                 this.publish_layout(cx);
@@ -748,6 +803,7 @@ impl Shell {
     }
 
     fn update_chat_visibility(&mut self, cx: &mut Context<Self>) {
+        self.sync_home_visibility(cx);
         if let Some(manager) = self.bots.clone() {
             let context = self.workspace_bot_context();
             manager.update(cx, |manager, cx| {
@@ -895,7 +951,7 @@ impl Shell {
                 ..Settings::default()
             };
             let db = locked(&store)?;
-            let summary = db.create_configured(
+            let summary = db.create_direct_session(
                 &transfer.target.provider,
                 &transfer.cwd,
                 Some(&transfer.title),
@@ -1056,6 +1112,10 @@ impl Shell {
             }
             return;
         }
+        if self.workspace.active.is_none() {
+            window.focus(&self.home_focus(cx), cx);
+            return;
+        }
         if let Some(search) = &self.pages.search {
             window.focus(&search.view.focus_handle(cx), cx);
             return;
@@ -1110,7 +1170,7 @@ impl Shell {
                 return;
             };
             let project = view.read(cx).summary.cwd.clone();
-            if !self.route_project(&project, cx) {
+            if self.workspace.shared_folder(&project) && !self.route_project(&project, cx) {
                 return;
             }
         }
@@ -1143,7 +1203,10 @@ impl Shell {
         };
         let cwd = &self.session_metadata(id, cx).summary.cwd;
         let blank = |pane: i64| {
-            if self.workspace.file_owners.contains_key(&pane) || !self.has_session(pane, cx) {
+            if self.workspace.file_owners.contains_key(&pane)
+                || self.directory.assignment(pane).is_some()
+                || !self.has_session(pane, cx)
+            {
                 return false;
             }
             let s = self.session_metadata(pane, cx);
@@ -1173,15 +1236,19 @@ impl Shell {
             return;
         };
         let project = view.read(cx).summary.cwd.clone();
-        if !self.route_project(&project, cx) {
-            return;
+        // Revoking a folder leaves old conversations readable. Never infer a
+        // new grant or switch the file browser to that historical directory.
+        if self.workspace.shared_folder(&project) {
+            if !self.route_project(&project, cx) {
+                return;
+            }
+            self.workspace.project = project;
+            self.workspace
+                .project_focus
+                .insert(self.workspace.project.clone(), id);
         }
         self.leave_app_search(cx);
         self.history.record(id);
-        self.workspace.project = project;
-        self.workspace
-            .project_focus
-            .insert(self.workspace.project.clone(), id);
         if self.session_history.selected().contains(&id) {
             view.update(cx, |v, cx| v.load(cx));
         }
@@ -1194,9 +1261,6 @@ impl Shell {
         self.finish_navigation(window, cx);
     }
     pub(crate) fn close(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tab_can_close(id, cx) {
-            return;
-        }
         self.close_menu(cx);
         self.close_containing_tab(id, window, cx);
     }
@@ -1358,6 +1422,7 @@ impl Shell {
         if let Some(id) = self.directory.ordered().iter().copied().find(|id| {
             let s = self.session_metadata(*id, cx);
             self.session_available_here(*id, cx)
+                && self.directory.assignment(*id).is_none()
                 && s.summary.cwd == self.workspace.project
                 && !s.summary.has_messages
                 && !s.busy
@@ -1389,31 +1454,10 @@ impl Shell {
         }
     }
     fn open_project(&mut self, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open project".into()),
-        });
-        cx.spawn(async move |this, cx| match picker.await {
-            Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.first() {
-                    let path = path.to_string_lossy().into_owned();
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if this.allow_project_entry(&path, cx) {
-                            this.workspace.restore_project(&path);
-                            this.open_project_from_user(path, window, cx);
-                        }
-                    });
-                }
-            }
-            Ok(Ok(None)) => {}
-            error => {
-                let _ = this.update(cx, |this, cx| {
-                    this.error = Some(format!("Could not open folder: {error:?}"));
-                    cx.notify();
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.open_settings(crate::settings::Section::Filesystem, window, cx);
+            });
         })
         .detach();
     }
@@ -1430,8 +1474,8 @@ impl Shell {
         if !self.allow_project_entry(path, cx) {
             return false;
         }
-        if !self.workspace.is_project_available(path) {
-            self.error = Some("Open this project's folder again to use its conversations.".into());
+        if !self.workspace.is_project_available(path) || !self.workspace.shared_folder(path) {
+            self.error = Some("To use this folder, add it in Settings → Filesystem.".into());
             cx.notify();
             return false;
         }
@@ -1469,7 +1513,15 @@ impl Shell {
             return;
         }
         let blank_key = vorkspace_core::files::path_key(&cwd);
-        if only_if_empty && !self.tabs.pending_project_blanks.insert(blank_key.clone()) {
+        if only_if_empty
+            && self
+                .tabs
+                .pending_project_blanks
+                .insert(blank_key.clone(), self.navigation_revision)
+                .is_some()
+        {
+            // Reselecting a project can join its pending creation. An intervening
+            // visit to Home must still win over an older request.
             return;
         }
         let creation_key = blank_key.clone();
@@ -1484,7 +1536,7 @@ impl Shell {
             let cwd = cwd.clone();
             async move {
                 let store = locked(&store)?;
-                let summary = store.create_configured(kind.id(), &cwd, None, &settings)?;
+                let summary = store.create_direct_session(kind.id(), &cwd, None, &settings)?;
                 install.track(summary.id);
                 Ok::<_, String>((summary, settings, install))
             }
@@ -1497,9 +1549,14 @@ impl Shell {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.finish_project_creation(&creation_key);
-                if only_if_empty {
-                    this.tabs.pending_project_blanks.remove(&blank_key);
-                }
+                let navigation_revision = if only_if_empty {
+                    this.tabs
+                        .pending_project_blanks
+                        .remove(&blank_key)
+                        .unwrap_or(navigation_revision)
+                } else {
+                    navigation_revision
+                };
                 match result {
                     Ok((summary, settings, mut install)) => {
                         let id = summary.id;
@@ -1510,13 +1567,10 @@ impl Shell {
                         view.update(cx, |view, cx| view.seed_new_settings(settings, cx));
                         this.publish_prepared(&view, Some(&mut install), cx);
                         if this.workspace.project != cwd
-                            || if only_if_empty {
-                                this.workspace.active.is_some()
-                                    || this.bot_active()
-                                    || this.pages.settings.is_some()
-                            } else {
-                                this.navigation_revision != navigation_revision
-                            }
+                            || this.navigation_revision != navigation_revision
+                            || (only_if_empty
+                                && (this.workspace.active.is_some()
+                                    || this.pages.settings.is_some()))
                         {
                             this.invalidate_chrome(cx);
                             cx.notify();
@@ -1895,7 +1949,16 @@ impl Shell {
                 cx.listener(|this, _: &NewCodex, _, cx| this.create(this.default_kind(), cx)),
             )
             .on_action(cx.listener(|this, _: &NewClaude, _, cx| this.create(Kind::Claude, cx)))
-            .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
+            .on_action(cx.listener(|this, _: &OpenProject, window, cx| {
+                this.open_settings(crate::settings::Section::Filesystem, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowBoard, window, cx| this.show_board(None, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowSessions, window, cx| this.show_sessions(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowHome, window, cx| this.show_home(window, cx)))
     }
 
     fn shell_tab_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
@@ -1925,9 +1988,6 @@ impl Shell {
                 // An empty strip can still have a new-tab request in flight.
                 this.navigation_revision += 1;
                 this.close_title_tabs(&this.visible_tabs(cx), None, window, cx);
-                if !this.bot_active() {
-                    this.ensure_project_session(window, cx);
-                }
             }))
             .on_action(
                 cx.listener(|this, _: &CloseOtherTabs, window, cx| {

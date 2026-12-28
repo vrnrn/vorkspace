@@ -406,6 +406,9 @@ impl Store {
         if input.session_id != receipt.session_id || input.user_turn_id != receipt.user_turn_id {
             return Err("This receipt does not belong to the message.".into());
         }
+        if outcome == "completed" {
+            self.clear_answered_question(input.session_id, &input.attempt_id)?;
+        }
         Ok(())
     }
 
@@ -468,6 +471,32 @@ impl Store {
         })
     }
 
+    /// Publish approved goal excerpts only with the existing local input
+    /// reservation. Any later reservation failure rolls both writes back.
+    pub fn reserve_goal_lead_submission(
+        &self,
+        source: &super::ProviderSource,
+        input: SubmissionInput,
+        excerpts: &[(String, usize)],
+    ) -> Result<SubmissionReservation, String> {
+        let prompt = input
+            .user_turn
+            .as_ref()
+            .and_then(|turn| turn["text"].as_str())
+            .filter(|text| text.len() <= 65_536)
+            .ok_or("A goal lead reservation requires its bounded original prompt")?
+            .to_owned();
+        let expected = super::BotGoalDispatch {
+            session: source.session,
+            message_id: input.user_turn_id.clone(),
+            prompt,
+        };
+        self.reserve_submission_checked(source.session, input, || {
+            self.check_provider_source(source)?;
+            self.approve_bot_goal_lead_reservation(&expected, excerpts)
+        })
+    }
+
     fn reserve_submission_checked(
         &self,
         session: i64,
@@ -499,6 +528,9 @@ impl Store {
         if claim.receipt.session_id != source.session {
             return Err("Local receipt belongs to another conversation".into());
         }
+        if claim.claimed {
+            self.check_bot_goal_dispatch(&claim.receipt)?;
+        }
         tx.commit().map_err(|error| error.to_string())?;
         Ok(claim)
     }
@@ -521,7 +553,7 @@ impl Store {
         if changed != 1 {
             return Err("This session no longer owns the message being sent.".into());
         }
-        Ok(())
+        self.clear_answered_question(id, attempt)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -544,7 +576,55 @@ impl Store {
         outcome: &str,
         error: Option<String>,
     ) -> Result<SubmissionReceipt, String> {
-        settle(&self.conn, attempt, outcome, error)
+        if outcome != "completed" {
+            return settle(&self.conn, attempt, outcome, error);
+        }
+        let candidate: Option<(String, i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT phase,session_id,user_turn_id FROM local_submissions WHERE attempt_id=?1",
+                [attempt],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let tracked = match &candidate {
+            Some((phase, session, message)) if phase == "accepted" => {
+                super::bot_goals::goal_message_id(message).is_some()
+                    || self.has_bot_task_result_link(*session, message)?
+                    || self.has_bot_peer_source(*session)?
+            }
+            _ => false,
+        };
+        if !tracked {
+            return settle(&self.conn, attempt, outcome, error);
+        }
+        let tx = self.write_transaction()?;
+        let was_accepted: bool = tx
+            .query_row(
+                "SELECT phase='accepted' FROM local_submissions WHERE attempt_id=?1",
+                [attempt],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let receipt = settle(&tx, attempt, outcome, error)?;
+        // A live-input acceptance is not the completion of its provider turn.
+        // Only an already accepted initial turn can publish a goal result.
+        if was_accepted && outcome == "completed" {
+            if let Err(error) = self.index_bot_goal_settlement(&receipt) {
+                // Optional provenance must not make a confirmed provider turn
+                // appear unconfirmed or authorize a second send.
+                eprintln!("Could not index team goal result: {error}");
+            }
+            if let Err(error) = self.index_bot_task_settlement(&receipt) {
+                eprintln!("Could not index task result: {error}");
+            }
+            if let Err(error) = self.index_bot_peer_settlement(&receipt) {
+                eprintln!("Could not index peer result: {error}");
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(receipt)
     }
     /// Recover a scheduled occurrence through the same receipt that admits its CLI input.
     pub fn local_submission_by_message(
@@ -555,7 +635,7 @@ impl Store {
         let lookup = || {
             self.conn.query_row(
                 "SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json,updated_at
-                 FROM local_submissions WHERE session_id=?1 AND user_turn_id=?2 ORDER BY created_at DESC LIMIT 1",
+                 FROM local_submissions WHERE session_id=?1 AND user_turn_id=?2 ORDER BY created_at DESC,rowid DESC LIMIT 1",
                 params![session, message],
                 |row| Ok((receipt_row(row)?, row.get::<_, i64>(8)?.max(0) as u64)),
             ).optional().map_err(|error| error.to_string())

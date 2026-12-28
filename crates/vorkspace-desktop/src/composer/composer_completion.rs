@@ -10,9 +10,11 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use vorkspace_core::{
+    agent::{AccessMode, BotContext, Settings},
     composer::{self, Token, Trigger},
     files::ProjectFile,
     provider::{Kind, NativeCommand},
+    store::{Database, locked},
 };
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
@@ -98,7 +100,7 @@ fn command_choices(
             local("permissions", "Choose what the agent can do");
             local("skills", "Browse Codex skills or type $ in your message");
             if project {
-                local("mention", "Find a file in this project");
+                local("mention", "Find a file in this folder");
                 local(
                     "review",
                     "Review uncommitted changes or give specific instructions",
@@ -146,7 +148,11 @@ fn command_choices(
                 .join(" · ")
         });
         let insertion = invocation(command);
-        let skill = command.skill_path.is_some() || command.origin.as_deref() == Some("skill");
+        let skill = command.skill_path.is_some()
+            || matches!(
+                command.origin.as_deref(),
+                Some("skill" | vorkspace_core::project_skills::LOCAL_ORIGIN)
+            );
         choices.push((
             score,
             Choice {
@@ -168,11 +174,13 @@ fn command_choices(
 pub(crate) struct Completion {
     input: Entity<input::Input>,
     cwd: String,
+    source: (Database, i64),
     token: Option<Token>,
     dismissed: Option<Token>,
     provider: Kind,
     bot: Option<Box<vorkspace_core::agent::BotContext>>,
     native_commands: Vec<NativeCommand>,
+    project_commands: Vec<NativeCommand>,
     native_checked: Option<Instant>,
     selected_skills: Vec<(String, String)>,
     native_loading: bool,
@@ -198,12 +206,18 @@ impl Drop for Completion {
     }
 }
 impl Completion {
-    pub(crate) fn new(input: Entity<input::Input>, cwd: String, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        input: Entity<input::Input>,
+        cwd: String,
+        source: (Database, i64),
+        cx: &mut Context<Self>,
+    ) -> Self {
         input.update(cx, |input, cx| input.enable_inline_commands(cx));
         let observe = cx.observe(&input, |this, _, cx| this.sync(cx));
         Self {
             input,
             cwd,
+            source,
             token: None,
             dismissed: None,
             provider: Kind::Codex,
@@ -211,6 +225,7 @@ impl Completion {
             native_checked: None,
             selected_skills: Vec::new(),
             native_commands: Vec::new(),
+            project_commands: Vec::new(),
             native_loading: false,
             known: ["/plan", "/compact", "/review"]
                 .map(str::to_owned)
@@ -278,6 +293,7 @@ impl Completion {
             self.known.insert("/review".into());
         }
         self.native_commands.clear();
+        self.project_commands.clear();
         self.native_checked = None;
         self.sync(cx);
         cx.notify();
@@ -292,11 +308,59 @@ impl Completion {
             return;
         }
         // A running session's inventory supersedes any earlier discovery.
-        if self.native_loading {
-            self.cancel.store(true, Ordering::Relaxed);
-            self.native_loading = false;
-        }
+        self.cancel_native_discovery();
         self.native_checked = Some(Instant::now());
+        // Publication fills the gap before the provider next reports its
+        // catalog. That report owns availability, including an empty list.
+        self.project_commands.clear();
+        self.replace_commands(commands, cx);
+    }
+
+    /// Names and aliases already advertised by this composer catalog.
+    pub(crate) fn project_skill_names(&self) -> Vec<String> {
+        self.native_commands
+            .iter()
+            .flat_map(|command| {
+                std::iter::once(command.name.clone())
+                    .chain(command.aliases.clone())
+                    .chain(std::iter::once(command.invocation.clone()))
+            })
+            .collect()
+    }
+
+    /// A local file publication updates only this provider/project's existing
+    /// composer catalog and retires any discovery started before the mutation.
+    pub(crate) fn set_project_skill(
+        &mut self,
+        name: &str,
+        command: Option<NativeCommand>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_native_discovery();
+        let removing = command.is_none();
+        self.project_commands.retain(|command| command.name != name);
+        if let Some(command) = command.filter(|command| command.source == self.provider) {
+            self.project_commands.push(command);
+            if self.project_commands.len() > 128 {
+                self.project_commands.remove(0);
+            }
+        }
+        let native = self
+            .native_commands
+            .iter()
+            .filter(|command| {
+                command.origin.as_deref() != Some(vorkspace_core::project_skills::LOCAL_ORIGIN)
+                    && !(removing
+                        && command.name == name
+                        && (command.skill_path.is_some()
+                            || command.origin.as_deref() == Some("skill")))
+            })
+            .cloned()
+            .collect();
+        self.replace_commands(native, cx);
+    }
+
+    fn replace_commands(&mut self, commands: Vec<NativeCommand>, cx: &mut Context<Self>) {
         for command in &self.native_commands {
             self.known.remove(&invocation(command));
         }
@@ -304,6 +368,15 @@ impl Completion {
             .into_iter()
             .filter(|c| c.source == self.provider)
             .collect();
+        for command in &self.project_commands {
+            if !self.native_commands.iter().any(|native| {
+                native.name == command.name
+                    || native.aliases.contains(&command.name)
+                    || native.invocation == command.invocation
+            }) {
+                self.native_commands.push(command.clone());
+            }
+        }
         self.known
             .extend(self.native_commands.iter().map(invocation));
         self.selected_skills.retain(|(name, path)| {
@@ -384,15 +457,43 @@ impl Completion {
         self.rank(cx);
         cx.notify();
     }
+    /// Picker discovery is read-only and does not reserve a provider turn.
+    /// Never use the directory captured when the conversation first opened
+    /// as proof that a folder can still be scanned or a CLI may start there.
+    fn discovery_settings(
+        source: &(Database, i64),
+        cwd: &str,
+        bot: Option<BotContext>,
+    ) -> Result<Settings, String> {
+        let mut settings = Settings {
+            bot,
+            access: AccessMode::ReadOnly,
+            ..Default::default()
+        };
+        let db = locked(&source.0)?;
+        let session = db
+            .session(source.1)?
+            .filter(|session| session.cwd == cwd)
+            .ok_or("This session’s folder changed. Reopen the session.")?;
+        db.bind_filesystem(&session, &mut settings)?;
+        Ok(settings)
+    }
+
+    pub(crate) fn folders_changed(&mut self, cx: &mut Context<Self>) {
+        self.reset_catalog(cx);
+    }
+
     fn load_files(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
         let cwd = self.cwd.clone();
         let generation = self.generation;
-        let work = cx
-            .background_executor()
-            .spawn(async move { vorkspace_core::files::list_project_files(&cwd, &cancel) });
+        let source = self.source.clone();
+        let work = cx.background_executor().spawn(async move {
+            Self::discovery_settings(&source, &cwd, None)?;
+            vorkspace_core::files::list_project_files(&cwd, &cancel)
+        });
         cx.spawn(async move |this, cx| {
             let files = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -427,6 +528,7 @@ impl Completion {
         self.native_loading = true;
         self.cancel = Arc::new(AtomicBool::new(false));
         let provider = self.provider;
+        let source = self.source.clone();
         let bot = self.bot.as_deref().cloned();
         let cwd = self.cwd.clone();
         let generation = self.generation;
@@ -435,6 +537,10 @@ impl Completion {
         let delay = cx.background_executor().timer(Duration::from_millis(80));
         let work = cx.background_executor().spawn(async move {
             delay.await;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            let settings = Self::discovery_settings(&source, &cwd, bot)?;
             if cancel.load(Ordering::Relaxed) {
                 return Err("Stopped".into());
             }
@@ -449,10 +555,7 @@ impl Completion {
                     prompt: String::new(),
                     provider_id: None,
                     model: None,
-                    settings: vorkspace_core::agent::Settings {
-                        bot,
-                        ..Default::default()
-                    },
+                    settings,
                 },
                 cancel,
             )
@@ -460,23 +563,41 @@ impl Completion {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation != generation
-                    || this.provider != provider
-                    || cancelled.load(Ordering::Relaxed)
-                {
-                    return;
-                }
-                this.native_loading = false;
-                match result {
-                    Ok(commands) => this.set_native_commands(commands, cx),
-                    Err(error) => {
-                        this.error = Some(error);
-                        cx.notify();
-                    }
-                }
+                this.apply_native_discovery(generation, provider, &cancelled, result, cx);
             });
         })
         .detach();
+    }
+
+    fn cancel_native_discovery(&mut self) {
+        if self.native_loading {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.native_loading = false;
+        }
+    }
+
+    fn apply_native_discovery(
+        &mut self,
+        generation: usize,
+        provider: Kind,
+        cancelled: &AtomicBool,
+        result: Result<Vec<NativeCommand>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation != generation
+            || self.provider != provider
+            || cancelled.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        self.native_loading = false;
+        match result {
+            Ok(commands) => self.set_native_commands(commands, cx),
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
     }
     fn highlight(&mut self, cx: &mut Context<Self>) {
         let text = &self.input.read(cx).content;

@@ -1,6 +1,6 @@
 # File viewer
 
-Pick a file in Explorer, press ⌘P to find it by name, or follow a link in a Bot conversation. The file opens in a tab or split. A link to a line opens the source at that location. You can read highlighted code, find text with ⌘F, and copy it with ⌘C. Markdown and HTML can show the rendered page. Use **Open in Default App** to edit a file in another app. Videos and `.scope` files open in your Mac's default app when you choose them.
+Add a folder under **Settings → Filesystem** to share it with your team. Pick a file in Explorer, press ⌘P to find it by name, or follow a link in a Bot conversation. The file opens in a tab or split. A link to a line opens the source at that location. You can read highlighted code, find text with ⌘F, and copy it with ⌘C. Markdown and HTML can show the rendered page. Use **Open in Default App** to edit a file in another app. Videos and `.scope` files open in your Mac's default app when you choose them.
 
 Press ⌘⇧F or use Search in Explorer to find words across a folder. **File contents** lets you match case, search whole words, use a regular expression, and include or skip files by pattern. Pick a result to see the matching line. Pin it to keep the file open while you look at other matches.
 

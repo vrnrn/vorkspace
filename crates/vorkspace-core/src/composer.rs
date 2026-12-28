@@ -249,7 +249,7 @@ pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<
                 if !path.starts_with(&root) || !path.is_file() {
                     continue;
                 }
-                blocks.push(format!("Referenced project file: {}", path.display()));
+                blocks.push(format!("Referenced file: {}", path.display()));
             }
         }
     }

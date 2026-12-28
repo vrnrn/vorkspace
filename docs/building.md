@@ -14,7 +14,7 @@ Check the Metal compiler with `xcrun --sdk macosx metal --version`. If it is mis
 ## Development
 
 ```sh
-npm run dev -- --cwd /path/to/project
+npm run dev -- --cwd /path/to/folder
 ```
 
 The development runner builds with the `native-dev` Cargo profile and opens `target/native-dev/vorkspace.app` using your normal desktop data. Type **r** then Enter in the shell running npm to rebuild and reopen the app. The runner reports when it launches the app, and the app reports when its first frame is drawn. A failed build leaves the current app running. Ctrl+C stops the development runner and requests normal app shutdown.
@@ -26,7 +26,7 @@ The development runner builds with the `native-dev` Cargo profile and opens `tar
 | `--dev-data` | Use isolated development data. Set `VORKSPACE_DEV_DATA_DIR` to choose its directory. |
 | `--vorkspace-data` | Use the default desktop database. |
 | `--vorkspace-db PATH` | Select an explicit database. See [data selection](data-storage.md). |
-| `--cwd PATH` | Open the specified project. |
+| `--cwd PATH` | Use this folder at startup. An explicit path can initialize the first shared folder in a fresh workspace. Manage existing access under **Settings → Filesystem**. |
 | `--check-data` | Validate and list the selected database read-only, then exit. |
 | `--fixture`, `--chat-fixture`, `--visual-fixture` | Seed sample conversations in `--dev-data` mode. |
 

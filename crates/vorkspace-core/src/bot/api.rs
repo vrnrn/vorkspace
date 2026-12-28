@@ -9,21 +9,36 @@ pub fn text(v: &Value, key: &str, max: usize) -> Result<String, String> {
 /// Reject misspelled fields and ambiguous types before any app mutation.
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let fields = match action {
-        "models.list" | "soul.read" | "habits.list" | "bots.list" | "tasks.list" => "",
+        "models.list" | "soul.read" | "habits.list" | "bots.list" | "sessions.list" => "",
+        "epics.list" => "limit offset",
+        "tasks.list" => "owner epic status limit offset",
+        "tasks.create" => "title description owner epic priority criteria dependencies",
+        "tasks.update" => {
+            "id revision title description owner epic status priority criteria dependencies note"
+        }
+        "tasks.log" => "id note artifact revision",
+        "epics.create" => "title description",
+        "epics.update" => "id revision title description",
+        "sessions.start" => "ticket title instructions cwd harness model",
+        "sessions.read" | "sessions.stop" => "id",
+        "sessions.send" => "id message",
         "tasks.start" => "title instructions project harness model",
-        "tasks.read" | "tasks.stop" => "id",
+        "tasks.read" => "id logLimit logOffset",
+        "tasks.stop" => "id",
         "tasks.send" => "id message",
-        "bots.send" => "to message",
-        "folders.list" => "project",
-        "workspace.list" => "project",
-        "workspace.open" => "project kind id bot document path placement targetPaneId",
-        "workspace.focus" => "project paneId",
-        "workspace.close" => "project paneId",
-        "workspace.move" => "project paneId tabId targetPaneId edge",
-        "workspace.detach" => "project paneId index",
-        "workspace.reorder" => "project tabId index",
-        "workspace.resize" => "project tabId sashPath index ratio",
-        "folders.move" => "sessionId folderId newFolderName project",
+        "bots.create" => "name specialty reason evidence",
+        "bots.send" => "to message details ticket",
+        "user.ask" => "question ticket",
+        "folders.list" => "cwd project",
+        "workspace.list" => "cwd project",
+        "workspace.open" => "cwd project kind id bot document path placement targetPaneId",
+        "workspace.focus" => "cwd project paneId",
+        "workspace.close" => "cwd project paneId",
+        "workspace.move" => "cwd project paneId tabId targetPaneId edge",
+        "workspace.detach" => "cwd project paneId index",
+        "workspace.reorder" => "cwd project tabId index",
+        "workspace.resize" => "cwd project tabId sashPath index ratio",
+        "folders.move" => "sessionId folderId newFolderName cwd project",
         "artifacts.list" => "kind limit offset",
         "artifacts.read" => "id",
         "artifacts.write" => "id kind title body summary",
@@ -50,7 +65,15 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                     return Err(format!("{key} must be a positive session number"));
                 }
             }
-            "limit" | "offset" | "index" => {
+            "criteria" | "dependencies" => {
+                if value
+                    .as_array()
+                    .is_none_or(|items| items.len() > 64 || items.iter().any(|s| !s.is_string()))
+                {
+                    return Err(format!("{key} must be a list of up to 64 strings"));
+                }
+            }
+            "limit" | "offset" | "logLimit" | "logOffset" | "index" | "revision" => {
                 if value.as_u64().is_none() {
                     return Err(format!("{key} must be a non-negative integer"));
                 }
@@ -66,6 +89,11 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         .is_some_and(|value| !matches!(value.as_str(), Some("tab" | "right" | "down")))
     {
         return Err("placement must be tab, right or down".into());
+    }
+    if action == "sessions.start" {
+        text(input, "ticket", 50)?;
+        text(input, "title", 200)?;
+        text(input, "instructions", 64 * 1024)?;
     }
     if action.starts_with("workspace.") {
         validate_workspace(action, input)?;
@@ -100,10 +128,10 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .ok_or("Provide kind")?;
             let required = match kind {
-                "task" => Some("id"),
+                "session" | "task" => Some("id"),
                 "bot" | "botDocument" => Some("bot"),
                 "file" => Some("path"),
-                "search" => None,
+                "tasks" | "sessions" | "search" => None,
                 _ => return Err("Unknown workspace pane kind".into()),
             };
             if let Some(key) = required {
@@ -115,7 +143,9 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 .get("id")
                 .is_some_and(|id| crate::session::id(id).is_none())
             {
-                return Err("id must be a task number from tasks.start or tasks.list".into());
+                return Err(
+                    "id must be a session number from sessions.start or sessions.list".into(),
+                );
             }
             if kind == "botDocument" && input.get("document").is_none() {
                 return Err("Provide document".into());
@@ -128,14 +158,14 @@ fn validate_workspace(action: &str, input: &Value) -> Result<(), String> {
                 return Err("targetPaneId requires placement right or down, and split placement requires targetPaneId".into());
             }
             let allowed: &[&str] = match kind {
-                "task" => &["id"],
+                "session" | "task" => &["id"],
                 "bot" => &["bot"],
                 "botDocument" => &["bot", "document"],
                 "file" => &["path"],
                 _ => &[],
             };
             if let Some(extra) = input.as_object().unwrap().keys().find(|key| {
-                !["project", "kind", "placement", "targetPaneId"].contains(&key.as_str())
+                !["cwd", "project", "kind", "placement", "targetPaneId"].contains(&key.as_str())
                     && !allowed.contains(&key.as_str())
             }) {
                 return Err(format!("{kind} panes do not take {extra}"));
@@ -183,6 +213,9 @@ pub fn is_read_only(action: &str) -> bool {
         action,
         "models.list"
             | "bots.list"
+            | "sessions.list"
+            | "sessions.read"
+            | "epics.list"
             | "tasks.list"
             | "tasks.read"
             | "workspace.list"

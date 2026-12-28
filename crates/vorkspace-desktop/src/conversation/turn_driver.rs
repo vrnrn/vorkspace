@@ -4,7 +4,7 @@ use runtime::{
     runner::{ActiveRun, Channels, Endpoint, ObserveError},
     turns::{self, SessionKey},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::sync::Arc;
 use vorkspace_core::bot::bridge;
@@ -16,6 +16,7 @@ use vorkui::{App, Entity, Global, WeakEntity};
 struct Active {
     token: TurnToken,
     remote: Option<(String, i64)>,
+    message_id: Option<String>,
     updates: Option<async_channel::WeakSender<Update>>,
     view: WeakEntity<Conversation>,
 }
@@ -27,6 +28,7 @@ struct RunViews {
     endpoint: Option<Endpoint>,
     startup_error: Option<String>,
     rejoining: Vec<ActiveRun>,
+    stopping_rejoins: HashSet<String>,
     bot_sender: Option<async_channel::Sender<bridge::Call>>,
     stops: Vec<async_channel::Receiver<()>>,
 }
@@ -150,8 +152,57 @@ pub(crate) fn stop_rejoining_bot(bot: &str, cx: &mut App) {
         .extract_if(.., |run| run.bot.as_deref() == Some(bot))
         .collect::<Vec<_>>();
     for run in deleted {
+        runs.stopping_rejoins.remove(&run.id);
         runs.request_stop(run.id, None);
     }
+}
+
+/// The runner can own an assignment before its chat is reattached on launch.
+/// Keep the same identity through that transition and after a view is released.
+pub(crate) fn goal_run(
+    store: &Database,
+    member: &vorkspace_core::store::BotGoalMember,
+    cx: &App,
+) -> Option<String> {
+    let runs = cx.try_global::<RunViews>()?;
+    if let Some(active) = runs.views.get(&SessionKey::new(store, member.session)) {
+        if active.message_id.as_deref() != Some(&member.message_id)
+            || !runs.runtime.owns(store, member.session, &active.token)
+        {
+            return None;
+        }
+        return active.remote.as_ref().map(|(id, _)| id.clone());
+    }
+    runs.rejoining
+        .iter()
+        .find(|run| {
+            run.session == member.session
+                && run.bot.as_deref() == Some(&member.bot_id)
+                && run.message_id == member.message_id
+        })
+        .map(|run| run.id.clone())
+}
+
+pub(crate) fn stop_goal_run(
+    store: &Database,
+    member: &vorkspace_core::store::BotGoalMember,
+    expected: &str,
+    cx: &mut App,
+) -> bool {
+    if goal_run(store, member, cx).as_deref() != Some(expected) {
+        return false;
+    }
+    let runs = cx.default_global::<RunViews>();
+    if let Some(active) = runs.views.get(&SessionKey::new(store, member.session)) {
+        let token = active.token.clone();
+        return stop_running(store, member.session, &token, cx);
+    }
+    // This first attempt has no observer and a short retry window. Preserve the
+    // intent until the exact run is observed, even if the socket is still down.
+    if runs.stopping_rejoins.insert(expected.to_owned()) {
+        runs.request_stop(expected.to_owned(), None);
+    }
+    true
 }
 
 pub(super) fn stop_remote(store: &Database, session: i64, token: &TurnToken, cx: &mut App) -> bool {
@@ -179,8 +230,24 @@ impl Conversation {
         };
         let run = runs.rejoining.remove(index);
         let Some(admission) = admit(&self.store, self.summary.id, cx.weak_entity(), cx) else {
+            cx.default_global::<RunViews>().rejoining.insert(index, run);
             return false;
         };
+        let stopping = cx
+            .default_global::<RunViews>()
+            .stopping_rejoins
+            .remove(&run.id);
+        if !stopping
+            && let Some(bot) = &run.bot
+            && vorkspace_core::store::is_bot_goal_message(&run.message_id, bot)
+        {
+            self.check_rejoined_goal(
+                bot.clone(),
+                run.message_id.clone(),
+                admission.worker.token(),
+                cx,
+            );
+        }
         self.begin_turn(cx);
         if run.bot.is_some()
             && let Some(prompt) = self
@@ -210,6 +277,9 @@ impl Conversation {
         projection.message_id = Some(run.message_id);
         let connection = admission.observe(run.id, None, projection, None, cx);
         self.connect_turn(connection, Some(run.access), cx);
+        if stopping {
+            self.stop(cx);
+        }
         true
     }
 }
@@ -225,6 +295,21 @@ pub(super) fn available(store: &Database, session: i64, cx: &App) -> bool {
             && !runs.rejoining.iter().any(|run| run.session == session)
             && runs.runtime.available(store, session)
     })
+}
+
+/// Capture the running turn before an asynchronous stop is committed.
+/// A prompt still being admitted can be matched by its original message.
+pub(crate) fn working_turn(
+    store: &Database,
+    session: i64,
+    message: Option<&str>,
+    cx: &App,
+) -> Option<TurnToken> {
+    let runs = cx.try_global::<RunViews>()?;
+    let active = runs.views.get(&SessionKey::new(store, session))?;
+    (message.is_none_or(|id| active.message_id.as_deref() == Some(id))
+        && runs.runtime.owns(store, session, &active.token))
+    .then(|| active.token.clone())
 }
 
 pub(crate) fn running_view(
@@ -291,6 +376,7 @@ pub(super) fn admit(
         Active {
             token: worker.token(),
             remote: None,
+            message_id: None,
             updates: None,
             view: view.clone(),
         },
@@ -340,6 +426,7 @@ impl Admission {
         if let Some(active) = runs.views.get_mut(&self.worker.key()) {
             active.updates = Some(tx.downgrade());
             active.remote = Some((id.clone(), self.worker.session()));
+            active.message_id.clone_from(&projection.message_id);
         }
         let cancel = self.worker.cancel_handle();
         let (worker, projection_owner) = self.into_worker();
@@ -403,8 +490,10 @@ impl Admission {
                 });
             })
             .detach();
+        let mut connection = Connection::new(controls, cancel);
+        connection.message_id.clone_from(&projection.message_id);
         project(view, rx, projection, Some((projection_owner, done)), cx);
-        Connection::new(controls, cancel)
+        connection
     }
 }
 
@@ -548,6 +637,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             assert_eq!(running_view(&store, id, &next, cx), Some(successor));
+            assert!(working_turn(&store, id, Some("previous-run"), cx).is_none());
+            assert_eq!(working_turn(&store, id, None, cx).as_ref(), Some(&next));
             assert!(!stop_running(&store, id, &token, cx));
             assert!(!available(&store, id, cx));
             assert!(owner.release(cx));

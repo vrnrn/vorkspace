@@ -49,7 +49,7 @@ fn skills_for(cwd: &std::path::Path, result: &Value) -> Result<Vec<NativeCommand
                 .find(|entry| entry["cwd"].as_str().map(std::path::Path::new) == Some(cwd))
         })
         .and_then(|entry| entry["skills"].as_array())
-        .ok_or("Codex returned no skill list for this project")?;
+        .ok_or("Codex returned no skill list for this folder")?;
     let mut seen = std::collections::HashSet::new();
     Ok(rows
         .iter()

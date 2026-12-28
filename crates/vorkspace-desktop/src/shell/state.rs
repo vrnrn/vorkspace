@@ -24,6 +24,8 @@ pub(super) struct SidebarState {
 
 #[derive(Default)]
 pub(super) struct AppPages {
+    pub(super) home: home::Home,
+    pub(super) board: board::WorkPages,
     pub(super) bot_document_tabs: HashMap<i64, Entity<crate::bots::BotDocumentPane>>,
     pub(super) bot_pane_views: HashMap<i64, Entity<app_panes::BotPaneView>>,
     pub(super) settings: Option<Entity<crate::settings::SettingsView>>,
@@ -62,7 +64,7 @@ pub(super) struct ProjectRailState {
 pub(super) struct TabStripState {
     pub(super) hover: Option<i64>,
     pub(super) file_focus: HashMap<i64, i64>,
-    pub(super) pending_project_blanks: HashSet<String>,
+    pub(super) pending_project_blanks: HashMap<String, u64>,
     pub(super) new_tab_task: Option<vorkui::Task<()>>,
     pub(super) drag: Option<TabDrag>,
     pub(super) skip_tab_click: bool,

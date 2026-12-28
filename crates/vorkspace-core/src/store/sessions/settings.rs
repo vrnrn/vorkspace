@@ -33,6 +33,10 @@ impl Store {
     }
 
     pub(super) fn delete_session_settings(&self, id: i64) -> Result<(), String> {
+        self.delete_bot_work_session(id)?;
+        self.retire_chat_decisions(id)?;
+        self.delete_accepted_prompt_locators(id)?;
+        self.delete_bot_goals_session(id)?;
         sql(self
             .conn
             .execute("DELETE FROM settings WHERE key='bot-context:'||?1", [id]))?;

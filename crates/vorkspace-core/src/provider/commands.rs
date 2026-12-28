@@ -194,6 +194,7 @@ pub fn discover_commands(
             // Match the actual Bot's --add-dir list. Discovery still gets no
             // bridge credentials, prior messages, hooks or session binding.
             bot: request.settings.bot.take(),
+            filesystem_roots: request.settings.filesystem_roots.take(),
             access: AccessMode::ReadOnly,
             disable_claude_hooks: true,
             ..Default::default()

@@ -3,6 +3,8 @@ use super::files;
 use chrono::{DateTime, Datelike, Duration, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
+pub mod change;
+pub use change::FileChange;
 pub(crate) const MAX: usize = 20;
 const MAX_NAME_CHARS: usize = 120;
 const MAX_INSTRUCTIONS_BYTES: usize = 32000;
@@ -74,22 +76,24 @@ impl Schedule {
     }
     pub fn next(&self, after: u64) -> Result<u64, String> {
         self.validate()?;
-        let start = DateTime::from_timestamp_millis(after as i64)
-            .ok_or("Invalid schedule date")?
-            .with_timezone(&Local);
+        let first = after
+            .checked_add(60_000 - after % 60_000)
+            .and_then(|at| i64::try_from(at).ok())
+            .ok_or("Invalid schedule date")?;
+        let mut at = DateTime::from_timestamp_millis(first).ok_or("Invalid schedule date")?;
         let hour = self.time[..2].parse::<u32>().unwrap();
         let minute = self.time[3..].parse::<u32>().unwrap();
-        // Iterate real minutes across DST transitions. Wall-clock predicates
-        // avoid invalid or duplicated local-time arithmetic.
-        let mut at =
-            start.with_second(0).unwrap().with_nanosecond(0).unwrap() + Duration::minutes(1);
+        // Round and advance real minutes in UTC. Mutating Local wall time can
+        // return None during a repeated hour. Keep the existing predicate
+        // policy: both repeated instants qualify; nonexistent times are skipped.
         for _ in 0..8 * 24 * 60 {
-            let day = at.weekday().num_days_from_sunday();
+            let local = at.with_timezone(&Local);
+            let day = local.weekday().num_days_from_sunday();
             let matches = if self.schedule_kind == "hourly" {
-                at.minute() == self.minute
+                local.minute() == self.minute
             } else {
-                at.hour() == hour
-                    && at.minute() == minute
+                local.hour() == hour
+                    && local.minute() == minute
                     && match self.schedule_kind.as_str() {
                         "weekdays" => (1..=5).contains(&day),
                         "weekly" => day == self.day_of_week,
@@ -99,7 +103,9 @@ impl Schedule {
             if matches {
                 return Ok(at.timestamp_millis().max(0) as u64);
             }
-            at += Duration::minutes(1);
+            at = at
+                .checked_add_signed(Duration::minutes(1))
+                .ok_or("Invalid schedule date")?;
         }
         Err("No next habit run found".into())
     }
@@ -130,6 +136,8 @@ pub struct Habit {
     pub running_session: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_card: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_when_changed: Option<FileChange>,
 }
 fn yes() -> bool {
     true
@@ -197,6 +205,7 @@ impl Habit {
             running_since: None,
             running_session: None,
             from_card: None,
+            only_when_changed: None,
         })
     }
 
@@ -223,13 +232,26 @@ impl Habit {
     pub fn due(&self, now: u64) -> bool {
         self.running_since.is_none()
             && (self.run_requested
-                || self.enabled && self.next_run_at <= now && now - self.next_run_at <= GRACE_MS)
+                || self.enabled
+                    && self
+                        .only_when_changed
+                        .as_ref()
+                        .is_none_or(|change| change.blocked.is_none())
+                    && self.next_run_at <= now
+                    && now - self.next_run_at <= GRACE_MS)
     }
     pub fn submission_id(&self, session: i64, at: u64) -> String {
         format!("habit:{session}:{at}:{}", self.id)
     }
 
     pub fn finish(&mut self, run: Run) {
+        if let Some(change) = &mut self.only_when_changed {
+            change.finish(
+                matches!(run.outcome.as_str(), "posted" | "quiet"),
+                run.at.saturating_add(run.duration_ms),
+                run.error.as_deref(),
+            );
+        }
         self.last_run_at = Some(run.at);
         self.last_outcome = Some(run.outcome.clone());
         self.last_error = run.error.clone();
@@ -278,6 +300,62 @@ pub fn request_run(root: &Path, bot: &str, id: &str) -> Result<Habit, String> {
     })
 }
 
+/// Changing the source starts a fresh baseline; active work keeps ownership
+/// of its captured snapshot until it settles.
+pub fn configure_change(
+    root: &Path,
+    bot: &str,
+    id: &str,
+    condition: Option<FileChange>,
+    projects: &[String],
+) -> Result<(), String> {
+    let condition = condition
+        .map(|condition| FileChange::new(condition.project, condition.path))
+        .transpose()?;
+    if let Some(condition) = &condition {
+        condition.validate()?;
+        condition.assigned_project(projects)?;
+    }
+    change_habit(root, bot, id, |habit| {
+        if habit.running_since.is_some() || habit.run_requested {
+            return Err("Wait for this Habit to finish before changing its condition".into());
+        }
+        let same_source = match (&habit.only_when_changed, &condition) {
+            (Some(current), Some(next)) => {
+                crate::files::path_key(&current.project) == crate::files::path_key(&next.project)
+                    && current.path == next.path
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if same_source {
+            return Ok(());
+        }
+        habit.only_when_changed = condition.clone();
+        Ok(())
+    })
+}
+
+/// Deliberate recovery after the person has reviewed a failed or uncertain
+/// occurrence. The next check samples the current file before any new turn.
+pub fn retry_change(root: &Path, bot: &str, id: &str, now: u64) -> Result<(), String> {
+    change_habit(root, bot, id, |habit| {
+        if habit.running_since.is_some() || habit.run_requested || !habit.enabled {
+            return Err(
+                "Resume the Habit and wait for active work before retrying the change".into(),
+            );
+        }
+        let condition = habit
+            .only_when_changed
+            .as_mut()
+            .ok_or("This Habit has no file condition")?;
+        if condition.blocked.take().is_some() {
+            habit.next_run_at = now;
+        }
+        Ok(())
+    })
+}
+
 pub fn remove(root: &Path, bot: &str, id: &str) -> Result<bool, String> {
     update(root, bot, |all| {
         let before = all.len();
@@ -320,6 +398,9 @@ fn parse(text: Option<&str>) -> Result<Vec<Habit>, String> {
             return Err("A habit needs a name and instructions".into());
         }
         h.schedule.validate()?;
+        if let Some(condition) = &h.only_when_changed {
+            condition.validate()?;
+        }
     }
     Ok(habits)
 }
@@ -373,6 +454,12 @@ impl ScheduleCheck {
             next_at: habits
                 .iter()
                 .filter(|habit| habit.enabled)
+                .filter(|habit| {
+                    habit
+                        .only_when_changed
+                        .as_ref()
+                        .is_none_or(|change| change.blocked.is_none())
+                })
                 .map(|habit| habit.next_run_at)
                 .min(),
             recovered,
@@ -419,13 +506,41 @@ pub fn check_schedule(
 }
 
 pub fn claim_due(root: &Path, id: &str, now: u64) -> Result<Option<Habit>, String> {
+    claim_due_with_projects(root, id, now, || Ok(Vec::new()))
+}
+
+pub fn claim_due_with_projects(
+    root: &Path,
+    id: &str,
+    now: u64,
+    mut projects: impl FnMut() -> Result<Vec<String>, String>,
+) -> Result<Option<Habit>, String> {
     update(root, id, |all| {
         if all.iter().any(|habit| habit.running_since.is_some()) {
             return Ok(None);
         }
-        if let Some(habit) = all.iter_mut().find(|habit| habit.due(now)) {
+        for habit in all.iter_mut().filter(|habit| habit.due(now)) {
+            let manual = habit.run_requested;
+            if let Some(condition) = habit.only_when_changed.as_mut().filter(|_| !manual) {
+                let run = match projects() {
+                    Ok(projects) => condition.observe(&projects, now),
+                    Err(error) => {
+                        condition.checks = condition.checks.saturating_add(1);
+                        condition.last_check_at = Some(now);
+                        condition.last_error = Some(error.chars().take(500).collect());
+                        false
+                    }
+                };
+                if !run {
+                    habit.next_run_at = habit.schedule.next(now)?;
+                    continue;
+                }
+            }
             habit.running_since = Some(now);
-            let manual = std::mem::take(&mut habit.run_requested);
+            habit.run_requested = false;
+            if let Some(condition) = &mut habit.only_when_changed {
+                condition.attempts = condition.attempts.saturating_add(1);
+            }
             if !manual || habit.next_run_at <= now {
                 habit.next_run_at = habit.schedule.next(now)?;
             }
@@ -478,6 +593,353 @@ pub fn report(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedules_advance_real_minutes_through_dst_folds_and_gaps() {
+        const CHILD: &str = "VORKSPACE_HABIT_DST_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "bot::habits::tests::schedules_advance_real_minutes_through_dst_folds_and_gaps",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TZ", "America/Los_Angeles")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        use chrono::TimeZone;
+        let utc = |month, day, hour, minute| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, month, day, hour, minute, 0)
+                .single()
+                .unwrap()
+                .timestamp_millis() as u64
+        };
+        let first_fold = utc(11, 1, 8, 30);
+        let second_fold = utc(11, 1, 9, 30);
+        assert_eq!(
+            DateTime::from_timestamp_millis(first_fold as i64)
+                .unwrap()
+                .with_timezone(&Local)
+                .hour(),
+            1
+        );
+        let daily = Schedule {
+            time: "01:30".into(),
+            ..Schedule::default()
+        };
+        assert_eq!(
+            daily.next(first_fold).unwrap(),
+            second_fold,
+            "both repeated instants retain the existing matching policy"
+        );
+        assert_eq!(daily.next(second_fold).unwrap(), utc(11, 2, 9, 30));
+        assert_eq!(
+            Schedule::default().next(first_fold).unwrap(),
+            utc(11, 1, 17, 0)
+        );
+        assert_eq!(
+            Schedule::default().next(second_fold).unwrap(),
+            utc(11, 1, 17, 0)
+        );
+        let hourly = Schedule {
+            schedule_kind: "hourly".into(),
+            minute: 30,
+            ..Schedule::default()
+        };
+        assert_eq!(hourly.next(first_fold).unwrap(), second_fold);
+        assert_eq!(hourly.next(utc(3, 8, 9, 59)).unwrap(), utc(3, 8, 10, 30));
+        let skipped = Schedule {
+            time: "02:30".into(),
+            ..Schedule::default()
+        };
+        assert_eq!(
+            skipped.next(utc(3, 8, 9, 0)).unwrap(),
+            utc(3, 9, 9, 30),
+            "the missing local time skips to the next valid day"
+        );
+        assert!(Schedule::default().next(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn saving_an_unchanged_condition_preserves_newer_pending_work_and_baseline() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let now = 1_792_411_200_000;
+        std::fs::write(project.path().join("status.txt"), "A").unwrap();
+        let (habit, projects) = conditional(root.path(), project.path(), now);
+        let claim =
+            |at| claim_due_with_projects(root.path(), "bot", at, || Ok(projects.clone())).unwrap();
+        assert!(claim(now).is_none());
+        let stale_form = load(root.path(), "bot").unwrap()[0]
+            .only_when_changed
+            .clone();
+        std::fs::write(project.path().join("status.txt"), "B").unwrap();
+        force_due(root.path(), now + 1000);
+        assert!(claim(now + 1000).is_some());
+        finish_change(root.path(), now + 1000, "interrupted");
+        let current = load(root.path(), "bot").unwrap()[0]
+            .only_when_changed
+            .clone();
+        configure_change(root.path(), "bot", &habit.id, stale_form, &projects).unwrap();
+        let saved = load(root.path(), "bot").unwrap()[0]
+            .only_when_changed
+            .clone();
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            serde_json::to_value(current).unwrap()
+        );
+        assert!(
+            claim(now + 2000).is_none(),
+            "a stale no-op save cannot clear the recovery block"
+        );
+        configure_change(
+            root.path(),
+            "bot",
+            &habit.id,
+            Some(FileChange::new(projects[0].clone(), "another-status.txt".into()).unwrap()),
+            &projects,
+        )
+        .unwrap();
+        let changed = load(root.path(), "bot").unwrap()[0]
+            .only_when_changed
+            .clone()
+            .unwrap();
+        assert!(
+            changed.baseline.is_none() && changed.pending.is_none() && changed.blocked.is_none()
+        );
+        assert_eq!(
+            changed.checks, 0,
+            "a different source still starts a new baseline"
+        );
+    }
+
+    fn conditional(root: &Path, project: &Path, now: u64) -> (Habit, Vec<String>) {
+        let projects = vec![project
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()];
+        let mut habit = Habit::new(
+            "Build status".into(),
+            "Review status".into(),
+            Schedule::default(),
+            now,
+        )
+        .unwrap();
+        habit.only_when_changed =
+            Some(FileChange::new(projects[0].clone(), "status.txt".into()).unwrap());
+        habit.next_run_at = now;
+        (add(root, "bot", habit).unwrap(), projects)
+    }
+
+    fn force_due(root: &Path, now: u64) {
+        update(root, "bot", |all| {
+            all[0].next_run_at = now;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn finish_change(root: &Path, now: u64, outcome: &str) {
+        update(root, "bot", |all| {
+            all[0].finish(Run {
+                at: now,
+                duration_ms: 100,
+                outcome: outcome.into(),
+                report: None,
+                error: (outcome == "failed" || outcome == "interrupted")
+                    .then(|| "Review this attempt".into()),
+            });
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn conditional_habits_baseline_skip_and_advance_only_the_handled_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let now = 1_792_411_200_000;
+        std::fs::write(project.path().join("status.txt"), "A").unwrap();
+        let (_, projects) = conditional(root.path(), project.path(), now);
+        let claim = |now| {
+            claim_due_with_projects(root.path(), "bot", now, || Ok(projects.clone())).unwrap()
+        };
+        assert!(
+            claim(now).is_none(),
+            "first read is a baseline, not a provider turn"
+        );
+        let baseline = load(root.path(), "bot").unwrap()[0]
+            .only_when_changed
+            .as_ref()
+            .unwrap()
+            .baseline
+            .clone();
+        force_due(root.path(), now + 1000);
+        assert!(claim(now + 1000).is_none());
+        std::fs::write(project.path().join("status.txt"), "B").unwrap();
+        force_due(root.path(), now + 2000);
+        let b = claim(now + 2000).unwrap();
+        let condition = b.only_when_changed.unwrap();
+        assert_eq!(condition.baseline, baseline);
+        let handled_b = condition.in_flight.clone();
+        assert_eq!(condition.pending, handled_b);
+        assert!(
+            claim(now + 2001).is_none(),
+            "only one occurrence can own the Bot"
+        );
+        std::fs::write(project.path().join("status.txt"), "C").unwrap();
+        finish_change(root.path(), now + 2000, "quiet");
+        let saved = load(root.path(), "bot")
+            .unwrap()
+            .remove(0)
+            .only_when_changed
+            .unwrap();
+        assert_eq!(saved.baseline, handled_b);
+        assert_eq!(saved.handled, 1);
+        force_due(root.path(), now + 3000);
+        let c = claim(now + 3000).unwrap().only_when_changed.unwrap();
+        assert_ne!(
+            c.in_flight.as_ref().unwrap().digest,
+            c.baseline.as_ref().unwrap().digest
+        );
+        assert_eq!(c.checks, 4);
+        assert_eq!(c.skipped, 2);
+        assert_eq!(c.attempts, 2);
+    }
+
+    #[test]
+    fn failed_and_interrupted_changes_survive_reopen_and_require_explicit_retry() {
+        for outcome in ["failed", "interrupted"] {
+            let root = tempfile::tempdir().unwrap();
+            let project = tempfile::tempdir().unwrap();
+            let now = 1_792_411_200_000;
+            std::fs::write(project.path().join("status.txt"), "A").unwrap();
+            let (habit, projects) = conditional(root.path(), project.path(), now);
+            let claim = |now| {
+                claim_due_with_projects(root.path(), "bot", now, || Ok(projects.clone())).unwrap()
+            };
+            assert!(claim(now).is_none());
+            std::fs::write(project.path().join("status.txt"), "B").unwrap();
+            force_due(root.path(), now + 1000);
+            let running = claim(now + 1000).unwrap();
+            let snapshot = running.only_when_changed.unwrap();
+            assert!(configure_change(root.path(), "bot", &habit.id, None, &projects).is_err());
+            // The same recovery path is used after reopening an interrupted run.
+            check_schedule(root.path(), "bot", now + 2000, |_, at| {
+                Ok(Some(Run {
+                    at,
+                    duration_ms: 1000,
+                    outcome: outcome.into(),
+                    report: None,
+                    error: Some("Review this attempt".into()),
+                }))
+            })
+            .unwrap();
+            let reopened = load(root.path(), "bot").unwrap().remove(0);
+            let change = reopened.only_when_changed.unwrap();
+            assert_eq!(change.baseline, snapshot.baseline);
+            assert_eq!(change.pending, snapshot.pending);
+            assert!(change.in_flight.is_none());
+            assert!(change.blocked.is_some());
+            force_due(root.path(), now + 3000);
+            assert!(
+                claim(now + 3000).is_none(),
+                "never replay a failed/uncertain provider action automatically"
+            );
+            request_run(root.path(), "bot", &habit.id).unwrap();
+            let manual = claim(now + 3000).unwrap();
+            assert!(manual.only_when_changed.unwrap().in_flight.is_none());
+            finish_change(root.path(), now + 3000, "posted");
+            let change = load(root.path(), "bot")
+                .unwrap()
+                .remove(0)
+                .only_when_changed
+                .unwrap();
+            assert_eq!(
+                change.baseline, snapshot.baseline,
+                "manual runs do not move the cursor"
+            );
+            assert!(change.blocked.is_some());
+            retry_change(root.path(), "bot", &habit.id, now + 4000).unwrap();
+            assert!(claim(now + 4000).is_some());
+            finish_change(root.path(), now + 4000, "posted");
+            let change = load(root.path(), "bot")
+                .unwrap()
+                .remove(0)
+                .only_when_changed
+                .unwrap();
+            assert_eq!(
+                change.baseline.as_ref().unwrap().digest,
+                snapshot.pending.unwrap().digest
+            );
+            assert!(change.pending.is_none() && change.blocked.is_none());
+        }
+    }
+
+    #[test]
+    fn failed_reads_keep_the_baseline_and_wait_for_the_next_scheduled_check() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let now = 1_792_411_200_000;
+        std::fs::write(project.path().join("status.txt"), "A").unwrap();
+        let (_, projects) = conditional(root.path(), project.path(), now);
+        let claim = |now| {
+            claim_due_with_projects(root.path(), "bot", now, || Ok(projects.clone())).unwrap()
+        };
+        assert!(claim(now).is_none());
+        let baseline = load(root.path(), "bot").unwrap()[0]
+            .only_when_changed
+            .as_ref()
+            .unwrap()
+            .baseline
+            .clone();
+        std::fs::remove_file(project.path().join("status.txt")).unwrap();
+        force_due(root.path(), now + 1000);
+        assert!(claim(now + 1000).is_none());
+        let saved = load(root.path(), "bot").unwrap().remove(0);
+        assert!(saved.next_run_at > now + 1000);
+        let change = saved.only_when_changed.unwrap();
+        assert_eq!(change.baseline, baseline);
+        assert!(change.last_error.is_some());
+        assert_eq!(change.attempts, 0);
+        assert!(claim(now + 1001).is_none());
+        std::fs::write(project.path().join("status.txt"), "B").unwrap();
+        force_due(root.path(), now + 2000);
+        assert!(claim(now + 2000).is_some());
+    }
+
+    #[test]
+    fn legacy_habits_keep_their_schedule_and_do_not_read_project_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        let now = 1_792_411_200_000;
+        let mut habit =
+            Habit::new("Digest".into(), "Read".into(), Schedule::default(), now).unwrap();
+        habit.next_run_at = now;
+        add(root.path(), "bot", habit).unwrap();
+        let text = files::read(root.path(), "bot", "habits.json")
+            .unwrap()
+            .text
+            .unwrap();
+        assert!(!text.contains("onlyWhenChanged"));
+        let legacy = parse(Some(&text)).unwrap();
+        assert!(legacy[0].only_when_changed.is_none());
+        assert!(claim_due_with_projects(root.path(), "bot", now, || panic!(
+            "ordinary schedules do not need a file permission read"
+        ))
+        .unwrap()
+        .is_some());
+    }
 
     #[test]
     fn creating_and_editing_habits_share_limits_without_clipping() {

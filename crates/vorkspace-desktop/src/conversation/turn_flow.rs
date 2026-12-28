@@ -13,6 +13,8 @@ pub(super) struct Turn {
     pub(super) notification_cancelled: bool,
     pub(super) peer: Option<peers::Origin>,
     pub(super) reporting: bool,
+    // The latest acknowledged input survives connection teardown for notifications.
+    pub(super) accepted_bot_message: Option<String>,
     connection: Option<Connection>,
 }
 
@@ -22,6 +24,7 @@ pub(super) struct Connection {
     sender: Sender<Control>,
     cancel: Arc<AtomicBool>,
     ready: bool,
+    pub(super) message_id: Option<String>,
 }
 
 impl Connection {
@@ -30,6 +33,7 @@ impl Connection {
             sender,
             cancel,
             ready: false,
+            message_id: None,
         }
     }
 }
@@ -78,13 +82,43 @@ impl Turn {
 }
 
 enum PromptSource {
-    Composer { origin: String, plan: bool },
+    Composer {
+        origin: String,
+        plan: bool,
+    },
     Direct,
     Task(String),
-    Internal { hop: u8, id: String },
+    Goal {
+        message: String,
+        project: String,
+        excerpts: Vec<(String, usize)>,
+    },
+    Internal {
+        hop: u8,
+        id: String,
+    },
     Habit(String),
 }
+#[path = "goal_turn.rs"]
+mod goal_turn;
+
 impl Conversation {
+    /// The same identity used by Running Work. A reconnecting or stopped
+    /// turn can have stale cards on screen, but can't accept a decision.
+    pub(super) fn turn_message_id(&self) -> Option<&str> {
+        self.turn.connection.as_ref()?.message_id.as_deref()
+    }
+
+    pub(crate) fn accepted_bot_message(&self) -> Option<&str> {
+        self.turn.accepted_bot_message.as_deref()
+    }
+
+    pub(crate) fn decision_turn(&self) -> Option<TurnToken> {
+        let connection = self.turn.connection.as_ref()?;
+        (self.turn.state == TurnState::Running && !connection.cancel.load(Ordering::Acquire))
+            .then(|| TurnToken::from(&connection.cancel))
+    }
+
     pub(crate) fn owns_running_turn(&self, token: &TurnToken) -> bool {
         self.responding()
             && self
@@ -150,6 +184,12 @@ impl Conversation {
         Kind::require(&self.summary.provider)
     }
     pub(super) fn send(&mut self, cx: &mut Context<Self>) {
+        // A keyboard submit can arrive after a Bot has reserved this
+        // session, even before the composer has rendered the change.
+        if self.assignment.is_some() {
+            cx.notify();
+            return;
+        }
         if self.composer_draft.submitting() {
             self.persist_composer(cx);
             return;
@@ -223,6 +263,17 @@ impl Conversation {
     }
 
     fn live_delivery_available(&self, kind: Kind, cx: &vorkui::App) -> Result<(), &'static str> {
+        self.live_delivery_allowed(kind, cx)?;
+        if !self.responding() || !self.turn.ready() {
+            return Err("Waiting for the agent to accept messages.");
+        }
+        Ok(())
+    }
+
+    fn live_delivery_allowed(&self, kind: Kind, cx: &vorkui::App) -> Result<(), &'static str> {
+        if self.is_goal_turn() {
+            return Err("Wait for the team review to finish before sending another message.");
+        }
         if self.turn.state == TurnState::CheckingOutcome {
             return Err("Checking the previous turn. Your message is still here.");
         }
@@ -244,9 +295,6 @@ impl Conversation {
                 .any(|(q, _)| q.read(cx).blocks_input())
         {
             return Err("Answer the open request before sending a message.");
-        }
-        if !self.responding() || !self.turn.ready() {
-            return Err("Waiting for the agent to accept messages.");
         }
         Ok(())
     }
@@ -274,10 +322,15 @@ impl Conversation {
 
     /// A turn has one last message. Do not promise it to two senders or
     /// let a new request take over a report that is already being written.
-    pub(crate) fn peer_request_id(&self, sender: &str) -> Result<String, String> {
+    pub(crate) fn peer_request_id(
+        &self,
+        sender: &str,
+        request_origin: Option<&vorkspace_core::bot::RequestOrigin>,
+    ) -> Result<String, String> {
         if self.turn_in_flight() {
             if let Some(origin) = &self.turn.peer
                 && origin.id == sender
+                && origin.request_origin.as_ref() == request_origin
                 && let Some(request) = &origin.request
             {
                 return Ok(request.clone());
@@ -287,6 +340,54 @@ impl Conversation {
             }
         }
         Ok(vorkspace_core::bot::new_id())
+    }
+
+    /// A main Bot may refine its own running assignment. A cached peer alone
+    /// is insufficient: an accepted human interjection owns the later input.
+    pub(crate) fn main_peer_followup_request(
+        &self,
+        sender: &str,
+        request_origin: Option<&vorkspace_core::bot::RequestOrigin>,
+        cx: &vorkui::App,
+    ) -> Option<&str> {
+        let root = request_origin.filter(|origin| origin.valid())?;
+        if self.turn.state != TurnState::Running
+            || self.turn.reporting
+            || self.settings.plan
+            || self.settings.pending_provider_switch.is_some()
+            || !self.composer_draft.ready_for_replacement()
+            || self.input.read(cx).is_composing()
+            || !self.input.read(cx).content.is_empty()
+            || self.attaching
+            || !self.attachments.is_empty()
+            || !self.pending_attachments.is_empty()
+            || !self.questions.is_empty()
+            || self.completion.read(cx).has_selected_skills()
+            || !self.turn.connected()
+            || self
+                .live_delivery_allowed(self.execution_provider().ok()?, cx)
+                .is_err()
+        {
+            return None;
+        }
+        let active = self.turn.peer.as_ref().filter(|origin| {
+            !origin.answer && origin.id == sender && origin.request_origin.as_ref() == Some(root)
+        })?;
+        let request = active.request.as_deref()?;
+        let prompt = self
+            .bot_rows(cx)
+            .iter()
+            .rev()
+            .find(|row| row.first && row.is_prompt())?;
+        if prompt.role != "bot-system" || !peers::from_main(&prompt.text) {
+            return None;
+        }
+        let latest = peers::origin(&prompt.text)?;
+        (!latest.answer
+            && latest.id == sender
+            && latest.request.as_deref() == Some(request)
+            && latest.request_origin.as_ref() == Some(root))
+        .then_some(request)
     }
 
     pub(crate) fn send_peer_prompt(
@@ -379,7 +480,18 @@ impl Conversation {
         }
         launched
     }
-    /// Give a delegated task its instructions or a follow-up. `Ok(false)` means
+    /// Reject a premature steer before it can replace the first queued message.
+    pub(crate) fn work_steer_target(&self, cx: &vorkui::App) -> Result<TurnToken, String> {
+        let kind = self.execution_provider()?;
+        if self.settings.usage_limit.is_some() || self.composer_draft.submitting() {
+            return Err("The working session cannot accept another message yet.".into());
+        }
+        self.live_delivery_available(kind, cx)?;
+        self.decision_turn()
+            .ok_or_else(|| "The working session is not ready to accept messages.".into())
+    }
+
+    /// Give a working session its instructions or a follow-up. `Ok(false)` means
     /// the conversation is still opening and the caller should try again.
     pub(crate) fn send_task_prompt(
         &mut self,
@@ -387,23 +499,29 @@ impl Conversation {
         message: String,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
+        let prompt = vorkspace_core::bot::tasks::assignment_prompt(
+            vorkspace_core::bot::tasks::AssignmentKind::Task,
+            &self.summary.title,
+            &prompt,
+        );
         let kind = self.execution_provider()?;
         if self.settings.usage_limit.is_some() {
-            return Err("This task reached its usage limit".into());
+            return Err("This session reached its usage limit".into());
         }
         if self.composer_draft.submitting() {
-            return Err("The user is sending this task a message".into());
+            return Err("The user is sending a message in this session".into());
         }
         if self.turn_in_flight() {
             self.live_delivery_available(kind, cx)?;
             return if self.offer_live_input(LiveInput {
                 id: message,
                 text: prompt,
+                internal: true,
                 ..Default::default()
             }) {
                 Ok(true)
             } else {
-                Err("The task's turn ended before sending".into())
+                Err("The session ended before sending".into())
             };
         }
         if !self.loaded || self.history_unloaded || self.history_loading() {
@@ -460,6 +578,11 @@ impl Conversation {
         source: PromptSource,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.assignment.is_some()
+            && matches!(source, PromptSource::Direct | PromptSource::Composer { .. })
+        {
+            return false;
+        }
         if let Err(error) = self.execution_provider() {
             self.status = error;
             cx.notify();
@@ -527,7 +650,33 @@ impl Conversation {
                 settings.peer_hop = hop;
                 id
             }
-            PromptSource::Task(message) => message,
+            PromptSource::Task(message) => {
+                settings.internal_message = true;
+                settings.attachments.clear();
+                settings.codex_review = false;
+                settings.codex_skills.clear();
+                message
+            }
+            PromptSource::Goal {
+                message,
+                project,
+                excerpts,
+            } => {
+                settings.goal_excerpts = excerpts;
+                // Only the request receives this narrower context. The Bot's
+                // next ordinary chat retains its own projects and settings.
+                settings.access = AccessMode::ReadOnly;
+                settings.attachments.clear();
+                settings.environment.clear();
+                settings.codex_skills.clear();
+                settings.codex_review = false;
+                settings.internal_message = true;
+                settings.habit_run_id = None;
+                if let Some(bot) = &mut settings.bot {
+                    bot.projects = vec![project];
+                }
+                message
+            }
             PromptSource::Direct => vorkspace_core::session::new_id(),
         };
         self.prepare_turn_settings(&mut settings, &model_label, cx);

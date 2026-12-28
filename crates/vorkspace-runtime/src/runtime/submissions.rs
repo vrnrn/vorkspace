@@ -55,8 +55,17 @@ impl Submissions {
             ),
         }
     }
-    fn reserve_input(&self, input: SubmissionInput) -> Result<(), String> {
-        let reservation = locked(&self.store)?.reserve_submission(&self.source, input)?;
+    fn reserve_input(
+        &self,
+        input: SubmissionInput,
+        excerpts: &[(String, usize)],
+    ) -> Result<(), String> {
+        let store = locked(&self.store)?;
+        let reservation = if excerpts.is_empty() {
+            store.reserve_submission(&self.source, input)?
+        } else {
+            store.reserve_goal_lead_submission(&self.source, input, excerpts)?
+        };
         if !reservation.created {
             return Err("This local attempt was already accepted and was not replayed".into());
         }
@@ -79,7 +88,7 @@ impl Submissions {
             input.attempt_id.clone_from(run);
         }
         let attempt = input.attempt_id.clone();
-        self.reserve_input(input)?;
+        self.reserve_input(input, &settings.goal_excerpts)?;
         self.initial = Some(attempt);
         Ok(())
     }
@@ -88,12 +97,15 @@ impl Submissions {
         attempt: &str,
         message_id: &str,
     ) -> Result<(), String> {
-        self.reserve_input(SubmissionInput {
-            attempt_id: attempt.into(),
-            user_turn_id: message_id.into(),
-            payload_json: serde_json::json!({"operation": "compact"}).to_string(),
-            user_turn: None,
-        })?;
+        self.reserve_input(
+            SubmissionInput {
+                attempt_id: attempt.into(),
+                user_turn_id: message_id.into(),
+                payload_json: serde_json::json!({"operation": "compact"}).to_string(),
+                user_turn: None,
+            },
+            &[],
+        )?;
         self.initial = Some(attempt.into());
         Ok(())
     }

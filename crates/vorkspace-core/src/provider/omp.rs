@@ -29,6 +29,7 @@ pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
         "always-ask"
     };
     command.args(["--mode", "rpc", "--approval-mode", approval]);
+    request.add_shared_directories(command);
     if probe {
         command.arg("--no-session");
     }

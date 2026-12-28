@@ -1,6 +1,8 @@
-//! The right panel: tasks of the Bot in view, or the user's own, and the Bot's documents.
+//! The right panel lists conversations, a Bot’s assigned work and its documents.
 use super::*;
 use vorkspace_ui::radius;
+
+mod teammates;
 
 const WIDTH: f32 = 300.;
 const BUTTON: f32 = 24.;
@@ -13,7 +15,7 @@ const DOCKED_CHAT: f32 = 480.;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum PanelTab {
     #[default]
-    Tasks,
+    Sessions,
     Documents,
 }
 
@@ -98,33 +100,9 @@ impl Shell {
         true
     }
 
-    /// The sidebar's Tasks entry: a blank task beside the user's own list.
-    pub(super) fn open_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.task_panel.tab = PanelTab::Tasks;
-        self.leave_settings(window, cx);
-        self.show_task_panel(cx);
-        let blank = self.directory.ordered().iter().copied().find(|id| {
-            let session = self.session_metadata(*id, cx);
-            session.summary.cwd == self.workspace.project
-                && !session.summary.has_messages
-                && !session.busy
-                && self.workspace.tab_of(*id).is_some()
-                && self.task_owner(*id, cx).is_none()
-        });
-        match blank {
-            Some(id) => self.open(id, window, cx),
-            None => self.create(self.default_kind(), cx),
-        }
-    }
-
-    /// The entry in the left sidebar. It reads like a Bot, but holds the
-    /// tasks the user started without one.
-    pub(super) fn rail_tasks_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let own: Vec<_> = self
-            .sidebar_session_ids(cx)
-            .into_iter()
-            .filter(|id| self.task_owner(*id, cx).is_none())
-            .collect();
+    /// The global session browser retains the activity marks from the rail.
+    pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let own = self.sidebar_session_ids(cx);
         let working = own
             .iter()
             .filter(|id| {
@@ -136,13 +114,14 @@ impl Shell {
             .iter()
             .filter(|id| self.unseen_finished.contains(id))
             .count();
-        let active = self.pages.search.is_none()
-            && self.task_scope(cx).is_none()
-            && self
-                .workspace
-                .active
-                .and_then(|id| self.workspace.session_for_pane(id))
-                .is_some();
+        let active = self.on_work_page(crate::workspace::AppPane::Sessions)
+            || self.pages.search.is_none()
+                && self.task_scope(cx).is_none()
+                && self
+                    .workspace
+                    .active
+                    .and_then(|id| self.workspace.session_for_pane(id))
+                    .is_some();
         div()
             .px_2()
             .pb_3()
@@ -152,9 +131,9 @@ impl Shell {
                     .debug_selector(|| "rail-tasks".into())
                     .role(Role::Button)
                     .aria_label(match (working, unread) {
-                        (0, 0) => "Tasks".into(),
-                        (0, unread) => format!("Tasks, {unread} finished"),
-                        (working, _) => format!("Tasks, {working} working"),
+                        (0, 0) => "Sessions".into(),
+                        (0, unread) => format!("Sessions, {unread} finished"),
+                        (working, _) => format!("Sessions, {working} working"),
                     })
                     .aria_selected(active)
                     .map(vorkspace_ui::theme::tab_reachable)
@@ -171,21 +150,26 @@ impl Shell {
                         s.bg(vorkspace_ui::fluid::hover(0.08))
                             .text_color(content(1.))
                     })
-                    .child(icon("list-todo", 16.).flex_shrink_0())
-                    .child(div().flex_1().min_w_0().truncate().child("Tasks"))
+                    .child(icon("message-multiple", 16.).flex_shrink_0())
+                    .child(div().flex_1().min_w_0().truncate().child("Sessions"))
+                    // A background run can outlive every open chat. A
+                    // pulse here relayouts even an unrelated task or Home.
                     .when(working > 0, |d| {
-                        d.child(vorkspace_ui::session_mark::ProgressDots)
+                        d.child(
+                            vorkspace_ui::fluid::badge(working.to_string(), accent_color())
+                                .debug_selector(move || format!("rail-sessions-working-{working}")),
+                        )
                     })
-                    .when(working + unread > 0, |d| {
+                    .when(working == 0 && unread > 0, |d| {
                         d.child(
                             div()
                                 .flex_shrink_0()
                                 .text_size(px(12.))
                                 .text_color(content(0.5))
-                                .child(if working > 0 { working } else { unread }.to_string()),
+                                .child(unread.to_string()),
                         )
                     })
-                    .on_click(cx.listener(|this, _, window, cx| this.open_tasks(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.show_sessions(window, cx))),
             )
             .into_any_element()
     }
@@ -198,7 +182,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = match tab {
-            PanelTab::Tasks => "task-panel-tasks",
+            PanelTab::Sessions => "task-panel-tasks",
             PanelTab::Documents => "task-panel-documents",
         };
         let active = tab == selected;
@@ -258,7 +242,7 @@ impl Shell {
         let tab = if scope.is_some() {
             self.task_panel.tab
         } else {
-            PanelTab::Tasks
+            PanelTab::Sessions
         };
         let body = match (&scope, &bots, tab) {
             (Some(bot), Some(bots), PanelTab::Documents) => {
@@ -272,7 +256,7 @@ impl Shell {
             .id("task-panel")
             .debug_selector(|| "task-panel".into())
             .role(Role::Complementary)
-            .aria_label("Tasks and documents")
+            .aria_label("Sessions and documents")
             .size_full()
             .flex()
             .flex_col()
@@ -285,7 +269,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(self.panel_tab(PanelTab::Tasks, tab, "Tasks".into(), cx))
+                    .child(self.panel_tab(PanelTab::Sessions, tab, "Sessions".into(), cx))
                     .when(scope.is_some(), |d| {
                         d.child(self.panel_tab(
                             PanelTab::Documents,
@@ -299,6 +283,15 @@ impl Shell {
                         ))
                     })
                     .child(div().flex_1())
+                    .when_some(scope, |d, bot| {
+                        d.child(
+                            icon_button("task-panel-board", "View assigned tasks", "list-todo")
+                                .debug_selector(|| "task-panel-board".into())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.show_board(Some(bot.clone()), window, cx);
+                                })),
+                        )
+                    })
                     .when_some(settings, |d, (bot, bots)| {
                         d.child(
                             icon_button("task-panel-settings", "Bot settings", "settings")

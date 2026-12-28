@@ -2,6 +2,59 @@
 use super::*;
 
 impl Store {
+    /// Complete one fresh goal turn through ordinary acceptance and settlement.
+    /// No provider process or account takes part in this fixture.
+    pub fn complete_bot_goal_for_test(
+        &self,
+        dispatch: &crate::store::BotGoalDispatch,
+        answer: &str,
+    ) -> Result<(), String> {
+        let attempt = crate::session::new_id();
+        self.reserve_local_submission(
+            dispatch.session,
+            crate::store::SubmissionInput {
+                attempt_id: attempt.clone(),
+                user_turn_id: dispatch.message_id.clone(),
+                payload_json: serde_json::json!({"prompt": dispatch.prompt}).to_string(),
+                user_turn: Some(serde_json::json!({
+                    "id": dispatch.message_id, "role": "user", "text": dispatch.prompt,
+                })),
+            },
+        )?;
+        let source = self.test_source(dispatch.session)?;
+        self.dispatch_submission(&source, &attempt)?;
+        let mut writer = self.start_turn_history(dispatch.session)?;
+        let rows = [
+            Row {
+                role: "user".into(),
+                text: dispatch.prompt.clone(),
+                first: true,
+                sent_at: None,
+            },
+            Row {
+                role: "assistant".into(),
+                text: answer.into(),
+                first: true,
+                sent_at: None,
+            },
+        ];
+        self.write_turn_rows(
+            dispatch.session,
+            0,
+            &rows,
+            Some(crate::store::Prompt::Initial {
+                source: &source,
+                attempt: &attempt,
+                title: None,
+                settings: &crate::agent::Settings::default(),
+                receipt: &crate::agent::TurnInfo::default(),
+            }),
+            &mut writer,
+        )?;
+        self.settle_local_submission(&attempt, "completed", None)?;
+        Ok(())
+    }
+
     pub fn seed_turn(
         &self,
         session: i64,
@@ -14,16 +67,52 @@ impl Store {
     }
 
     pub fn test_live_input(&self, id: i64, message: &str) -> crate::store::SubmissionReceipt {
+        self.test_live_text(id, message, "test")
+    }
+
+    fn test_live_text(
+        &self,
+        id: i64,
+        message: &str,
+        text: &str,
+    ) -> crate::store::SubmissionReceipt {
         let input = crate::store::SubmissionInput {
             attempt_id: crate::session::new_id(),
             user_turn_id: message.into(),
             payload_json: "{}".into(),
             user_turn: Some(
-                serde_json::json!({"id":message,"role":"user","text":"test","attachments":[]}),
+                serde_json::json!({"id":message,"role":"user","text":text,"attachments":[]}),
             ),
         };
         self.begin_live_input(&self.test_source(id).unwrap(), input)
             .unwrap()
+    }
+
+    /// Accept an ordinary message with matching source text in a UI fixture.
+    pub fn deliver_test_prompt(
+        &self,
+        session: i64,
+        start: usize,
+        message: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let prompt = crate::store::Prompt::LiveInput {
+            input: &self.test_live_text(session, message, text),
+            receipt: None,
+        };
+        self.write_history_rows(
+            self.write_transaction()?,
+            session,
+            start,
+            &[Row {
+                role: "user".into(),
+                text: text.into(),
+                first: true,
+                sent_at: None,
+            }],
+            Some(prompt),
+            None,
+        )
     }
 
     pub fn deliver_message(

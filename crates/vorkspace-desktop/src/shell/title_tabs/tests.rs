@@ -227,7 +227,7 @@ fn rapid_new_tabs_follow_request_order() {
 }
 
 #[test]
-fn deleting_a_bot_prunes_its_saved_tabs() {
+fn archiving_a_bot_prunes_its_saved_tabs() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = window(cx);
     window
@@ -252,7 +252,7 @@ fn deleting_a_bot_prunes_its_saved_tabs() {
     let delete = visual.debug_bounds("bot-delete").unwrap();
     visual.simulate_click(delete.center(), Default::default());
     visual.run_until_parked();
-    visual.simulate_prompt_answer("Delete");
+    visual.simulate_prompt_answer("Archive");
     visual.run_until_parked();
     window
         .update(visual, |shell, _, cx| {

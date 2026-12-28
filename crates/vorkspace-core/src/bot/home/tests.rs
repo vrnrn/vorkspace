@@ -78,6 +78,43 @@ fn collisions_and_path_characters_never_replace_other_folders() {
 }
 
 #[test]
+fn codex_rejects_changed_links_and_leaves_ordinary_project_paths_alone() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bots");
+    let main = bot("Chief");
+    let home = ensure(&root, &main).unwrap();
+    let teammate = bot("Sam");
+    let other = ensure(&root, &teammate).unwrap();
+    let project = temp.path().join("old project");
+    symlink(&other, &project).unwrap();
+    assert_eq!(codex_cwd(&root, &main.id, &project).unwrap(), project);
+    assert!(codex_cwd(&root, &teammate.id, &home).is_err());
+    assert!(codex_cwd(&root, "../project", &home).is_err());
+    std::fs::remove_file(&home).unwrap();
+    assert!(codex_cwd(&root, &main.id, &home).is_err());
+    symlink(&other, &home).unwrap();
+    assert!(codex_cwd(&root, &main.id, &home).is_err());
+}
+
+#[test]
+fn codex_does_not_follow_a_replaced_owner_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("bots");
+    let main = bot("Chief");
+    let home = ensure(&root, &main).unwrap();
+    let owner = root.join(&main.id);
+    let original = root.join("moved");
+    std::fs::rename(&owner, &original).unwrap();
+    std::os::unix::fs::symlink(&original, &owner).unwrap();
+    assert_eq!(
+        home.canonicalize().unwrap(),
+        original.canonicalize().unwrap()
+    );
+    assert!(codex_cwd(&root, &main.id, &home).is_err());
+}
+
+#[test]
 fn session_pointer_cannot_be_overwritten_by_a_retired_session() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("bots");
@@ -99,9 +136,16 @@ fn session_pointer_cannot_be_overwritten_by_a_retired_session() {
         .find(|line| line.starts_with("codex "))
         .unwrap();
     let args = shlex::split(command).unwrap();
+    let owner = root.join(&bot.id).canonicalize().unwrap();
+    let cd = pointer
+        .lines()
+        .find(|line| line.starts_with("cd "))
+        .unwrap();
+    assert_eq!(shlex::split(cd).unwrap(), ["cd", owner.to_str().unwrap()]);
     assert!(args
         .windows(2)
-        .any(|pair| pair == ["--cd", home.to_str().unwrap()]));
+        .any(|pair| pair == ["--cd", owner.to_str().unwrap()]));
+    assert!(pointer.contains(&format!("Working directory: {}", home.display())));
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--add-dir", "/project"]));

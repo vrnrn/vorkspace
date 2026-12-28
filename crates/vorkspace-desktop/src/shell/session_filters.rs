@@ -56,7 +56,8 @@ impl Shell {
             .filter(|kind| {
                 self.directory.ordered().iter().any(|id| {
                     let session = self.session_metadata(*id, cx);
-                    keys.contains(&vorkspace_core::files::path_key(&session.summary.cwd))
+                    (self.workspace.filesystem_managed
+                        || keys.contains(&vorkspace_core::files::path_key(&session.summary.cwd)))
                         && session.summary.has_messages
                         && session.summary.provider == kind.id()
                 })
@@ -75,7 +76,7 @@ impl Shell {
             }
         }
         if projects.len() > 1 {
-            items.push(MenuItem::Header("Project".into()));
+            items.push(MenuItem::Header("Folder".into()));
             for path in &projects {
                 let key = vorkspace_core::files::path_key(path);
                 items.push(

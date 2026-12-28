@@ -2,7 +2,7 @@
 
 The search field becomes more visible when you focus it. The results stay in your tab when you switch back to a chat.
 
-Use tabs and splits to arrange a chat beside a file or a search. Search remembers your query as you change projects. An empty general search shows recent items. Use **File contents** to search inside files in a folder.
+Use tabs and splits to arrange a chat beside a file or a search. Search remembers your query as you switch folders. An empty general search shows recent items. Use **File contents** to search inside files in a folder.
 
 In Settings, search **Shortcuts** for a key or command. To hear when a Bot or task finishes or needs you, turn on **General → Notifications**.
 

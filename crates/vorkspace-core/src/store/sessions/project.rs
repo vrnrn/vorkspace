@@ -18,7 +18,7 @@ pub fn session_ids<'a>(
             )
         })
     {
-        return Err("Open the project using its absolute folder path first.".into());
+        return Err("Open this folder using its absolute path first.".into());
     }
     let key = path_key(path);
     let mut ids = Vec::new();
@@ -26,7 +26,7 @@ pub fn session_ids<'a>(
         if path_key(&session.cwd) == key {
             ids.push(session.id);
         } else if within(&session.cwd, path) {
-            return Err("A conversation uses a nested project. Remove it separately first.".into());
+            return Err("A conversation uses a nested folder. Remove it separately first.".into());
         }
     }
     ids.sort_unstable();
@@ -40,12 +40,14 @@ pub fn check_bots(roster: &Roster, path: &str, ids: &[i64]) -> Result<(), String
         .find(|bot| bot.projects.iter().any(|p| within(p, path)))
     {
         return Err(format!(
-            "Remove this folder from {}’s Bot settings before removing the project.",
+            "{} still uses this folder. Check Settings → Filesystem.",
             bot.name
         ));
     }
     if roster.internal_session_ids().any(|id| ids.contains(&id)) {
-        return Err("A Bot is associated with this project's conversations; remove that association separately first.".into());
+        return Err(
+            "A Bot still uses conversations in this folder. Remove that association first.".into(),
+        );
     }
     Ok(())
 }
@@ -71,7 +73,7 @@ impl Store {
                         .is_ok_and(|candidate| candidate.starts_with(&root))
                 {
                     return Err(
-                        "A conversation uses an alias of this project. Remove it separately first."
+                        "A conversation uses an alias of this folder. Remove it separately first."
                             .into(),
                     );
                 }

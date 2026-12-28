@@ -1,6 +1,23 @@
 use super::*;
 
+pub(super) mod context;
 mod skills;
+
+const REVIEW_CONFIG_RPC: &str = "native-review-settings";
+const PLAN_INSTRUCTIONS: &str = concat!(
+    "This is a planning turn. Inspect and propose a plan without changing files. ",
+    "If you need a decision, use the synchronous tool named request_user_input and wait for its reply. ",
+    "Do not use request_user_input_async for a decision. If you cannot wait, include the full question and choices in your reply. ",
+    "A skipped or unanswered question is unresolved."
+);
+const TEAM_REVIEW_INSTRUCTIONS: &str = concat!(
+    "This is a read-only team review in Vorkspace. Follow your assigned role and give a short report in plain Markdown. ",
+    "Do not propose an implementation plan, edit files, start other work, send anything externally or contact other Bots. ",
+    "When your assigned role calls for collecting a decision, use the synchronous tool named request_user_input and wait for its reply. ",
+    "When the lead collects decisions, workers only report options and consequences. ",
+    "Do not use request_user_input_async or another asynchronous message for a decision. ",
+    "If a question is skipped or unanswered, mark it unresolved. Never substitute an earlier answer or an assumption."
+);
 
 impl Protocol {
     pub(super) fn codex_intercept(
@@ -19,12 +36,31 @@ impl Protocol {
         if self.command_probe {
             return self.codex_skill_frame(v, stdin).map(Some);
         }
+        if v.get("method").is_none() && v["id"] == REVIEW_CONFIG_RPC {
+            if std::mem::take(&mut self.reading_review_config) {
+                // Never forward the configuration, credentials or diagnostic text.
+                // Codex merges nested settings. An empty map would leave user
+                // servers active, so disable each effective name individually.
+                let servers = v["result"]["config"]["mcp_servers"].as_object()
+                    .filter(|_| v["error"].is_null())
+                    .ok_or("Codex could not verify the tool settings for this team review. No assignment was sent.")?;
+                let overrides: serde_json::Map<_, _> = servers
+                    .keys()
+                    .map(|name| (name.clone(), json!({"enabled":false})))
+                    .collect();
+                self.codex_open_thread(Some(json!({"mcp_servers":overrides})), stdin)?;
+            }
+            return Ok(Some(Vec::new().into()));
+        }
         // Ignore duplicate replies. Provider-initiated requests can reuse IDs
         // from our requests and carry a method.
         if v.get("method").is_none()
             && v["id"].as_u64().is_some_and(|id| {
                 (id == 1 && self.initialized)
-                    || (id == CODEX_THREAD_RPC && (self.prompted || self.opening_prompt.is_some()))
+                    || (id == CODEX_THREAD_RPC
+                        && (self.reading_review_config
+                            || self.prompted
+                            || self.opening_prompt.is_some()))
             })
         {
             return Ok(Some(Vec::new().into()));
@@ -65,10 +101,38 @@ impl Protocol {
         Ok(None)
     }
 
-    fn codex_open_thread(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+    fn codex_open_thread(
+        &mut self,
+        config: Option<Value>,
+        stdin: &mut impl Write,
+    ) -> Result<(), String> {
         let (policy, sandbox, sandbox_policy, reviewer) = self.codex_access();
+        let instructions = if self.request.settings.team_review {
+            TEAM_REVIEW_INSTRUCTIONS
+        } else if self.request.settings.plan {
+            PLAN_INSTRUCTIONS
+        } else {
+            concat!(
+                "You are the coding agent in Vorkspace. Use the available tools to inspect and work in the supplied cwd. ",
+                "Inspect available files and command output yourself. Respect the selected access policy and request approval when required. ",
+                "The request_user_input_async form expires when you finish. Only use it for optional feedback."
+            )
+        };
         let mut params = json!({"cwd":self.request.cwd,"approvalPolicy":policy,"sandbox":sandbox,"sandboxPolicy":sandbox_policy,"approvalsReviewer":reviewer,
-                            "developerInstructions":format!("You are the coding agent in vorkspace. Use the available tools to inspect and work in the supplied cwd. Inspect available files and command output yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
+                            "developerInstructions":instructions});
+        if let Some(config) = config {
+            params["config"] = config;
+        }
+        if let Some(roots) = &self.request.settings.filesystem_roots {
+            params["runtimeWorkspaceRoots"] = json!(roots);
+            if sandbox == "workspace-write" {
+                // thread/start and thread/resume read this setting from
+                // config. Only turn/start consumes the full sandboxPolicy.
+                params["config"]["sandbox_workspace_write"] = json!({
+                    "exclude_slash_tmp":true, "writable_roots":roots
+                });
+            }
+        }
         if let Some(model) = &self.request.model {
             params["model"] = model.clone().into();
         }
@@ -108,10 +172,20 @@ impl Protocol {
         match v["id"].as_u64() {
             Some(1) if v.get("result").is_some() => {
                 if !self.initialized {
+                    self.codex_context = context::supported(&v["result"]["userAgent"]);
                     write_json(stdin, json!({"method":"initialized"}))?;
                     self.initialized = true;
                 }
-                self.codex_open_thread(stdin)?;
+                if self.request.settings.team_review {
+                    self.reading_review_config = true;
+                    write_json(
+                        stdin,
+                        json!({"id":REVIEW_CONFIG_RPC,"method":"config/read",
+                        "params":{"includeLayers":false,"excludeOrigins":true,"cwd":self.request.cwd}}),
+                    )?;
+                } else {
+                    self.codex_open_thread(None, stdin)?;
+                }
             }
             Some(CODEX_THREAD_RPC) if v.get("result").is_some() => {
                 return self.codex_start_turn(v, events, stdin);
@@ -158,7 +232,7 @@ impl Protocol {
                 || !settings.codex_skills.is_empty()
             {
                 return Err(
-                    "Start a review in a project chat without Plan, attachments or skills.".into(),
+                    "Start a review in a session without Plan, attachments or skills.".into(),
                 );
             }
             let instructions = crate::composer::consume_command(&self.request.prompt, "review")
@@ -185,6 +259,18 @@ impl Protocol {
         );
         let mut params = json!({"threadId":id,"input":input,
                             "approvalPolicy":policy,"sandboxPolicy":sandbox,"approvalsReviewer":reviewer});
+        if let Some(roots) = &self.request.settings.filesystem_roots {
+            params["runtimeWorkspaceRoots"] = json!(roots);
+        }
+        if self.codex_context {
+            let settings = &self.request.settings;
+            context::route(
+                &mut params,
+                settings,
+                settings.internal_message,
+                settings.codex_context_bytes,
+            );
+        }
         if let Some(effort) = &self.request.settings.effort {
             params["effort"] = effort.clone().into();
         }
@@ -200,7 +286,12 @@ impl Protocol {
         {
             params["serviceTier"] = tier.into();
         }
-        if self.request.settings.plan {
+        // In Codex, Plan collaboration marks native user questions as
+        // blocking. Override the mode on this turn only. The user’s Plan
+        // preference and ordinary Bot turns keep their existing behavior.
+        let review = self.request.settings.team_review;
+        let plan = self.request.settings.plan || review;
+        if plan {
             params["sandboxPolicy"] = json!({"type":"readOnly"});
             params["approvalPolicy"] = "never".into();
         }
@@ -208,9 +299,25 @@ impl Protocol {
             .request
             .model
             .as_deref()
-            .or_else(|| v["result"]["model"].as_str())
+            .filter(|model| !model.trim().is_empty())
+            .or_else(|| {
+                v["result"]["model"]
+                    .as_str()
+                    .filter(|model| !model.trim().is_empty())
+            })
         {
-            params["collaborationMode"] = json!({"mode": if self.request.settings.plan { "plan" } else { "default" }, "settings":{"model":model,"reasoning_effort":self.request.settings.effort,"developer_instructions":null}});
+            params["collaborationMode"] = json!({
+                "mode": if plan { "plan" } else { "default" },
+                "settings":{
+                    "model":model,
+                    "reasoning_effort":self.request.settings.effort,
+                    "developer_instructions":plan.then_some(if review { TEAM_REVIEW_INSTRUCTIONS } else { PLAN_INSTRUCTIONS })
+                }
+            });
+        } else if review {
+            return Err(
+                "Choose a model for this Codex Bot before starting the team review.".into(),
+            );
         }
         if let Some(model) = &self.request.model {
             params["model"] = model.clone().into();
@@ -251,6 +358,9 @@ impl Protocol {
                 // Earlier versions only send the completed review item.
                 let review = p["item"]["review"].as_str().unwrap_or("");
                 self.text("codex-review", review, true, &mut events);
+            }
+            "item/completed" if p["item"]["type"] == "plan" => {
+                self.codex_plan(&p["item"], &mut events);
             }
             "item/agentMessage/delta" => {
                 self.text(
@@ -312,11 +422,7 @@ impl Protocol {
                     && (method.ends_with("/requestApproval")
                         || matches!(method, "execCommandApproval" | "applyPatchApproval")) =>
             {
-                let detail = p["command"]
-                    .as_str()
-                    .or(p["reason"].as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_default();
+                let detail = p["command"].as_str().unwrap_or_default().to_owned();
                 self.approval(
                     v["id"].clone(),
                     p.clone(),
@@ -390,6 +496,19 @@ impl Protocol {
         }
     }
 
+    // In Plan mode the final answer can arrive as a plan, separate from
+    // both agent messages and the progress checklist. Codex can revise the
+    // text while streaming, so only the completed item is authoritative.
+    fn codex_plan(&mut self, item: &Value, events: &mut Vec<Event>) {
+        let Some(text) = item["text"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let id = item["id"].as_str().unwrap_or("codex-plan");
+        if !self.emitted.contains_key(id) {
+            self.text(id, text, true, events);
+        }
+    }
+
     fn codex_completed(
         &mut self,
         v: &Value,
@@ -408,7 +527,11 @@ impl Protocol {
                 // compaction item in the final snapshot.
                 continue;
             }
-            self.codex_tool(item, true, events);
+            if !interrupted && item["type"] == "plan" {
+                self.codex_plan(item, events);
+            } else {
+                self.codex_tool(item, true, events);
+            }
         }
         if interrupted {
             for (id, output) in self.tool_output.drain() {
@@ -424,6 +547,9 @@ impl Protocol {
                 tool.state = ToolState::Cancelled;
                 events.push(Event::Tool(Box::new(tool.clone())));
             }
+        }
+        if !interrupted {
+            self.retain_open_codex_questions(events);
         }
         events.push(Event::Done);
         self.done = true;
@@ -572,5 +698,80 @@ impl Protocol {
                     serde_json::to_string_pretty(&item["arguments"]).unwrap_or_default()
                 });
         }
+    }
+}
+
+/// Display the requested scope even when the provider also supplied a
+/// justification or a command. Leave the wire request unchanged for respond.
+pub(super) fn approval_scope(params: &Value, detail: &mut String) {
+    let mut add = |line: String| {
+        if !detail.is_empty() {
+            detail.push('\n');
+        }
+        detail.push_str(&line);
+    };
+    if let Some(reason) = params["reason"]
+        .as_str()
+        .filter(|s| !s.is_empty() && params["command"].as_str() != Some(*s))
+    {
+        add(reason.to_owned());
+    }
+    if let Some(path) = params["grantRoot"].as_str().filter(|path| !path.is_empty()) {
+        add(format!("Allow changes under {path}"));
+    }
+    for (key, label) in [
+        ("networkApprovalContext", "Network access"),
+        ("permissions", "Requested permissions"),
+        ("additionalPermissions", "Additional permissions"),
+    ] {
+        let value = &params[key];
+        if value.is_null() {
+            continue;
+        }
+        // Keep unfamiliar capabilities visible too. A partial description
+        // would hide what the provider receives.
+        let mut rest = value.clone();
+        if let Some(object) = rest.as_object_mut() {
+            if let Some(paths) = object.get_mut("fileSystem").and_then(Value::as_object_mut) {
+                for (field, label) in [("read", "Read"), ("write", "Write")] {
+                    if let Some(grants) = paths
+                        .get(field)
+                        .and_then(Value::as_array)
+                        .filter(|grants| grants.iter().all(Value::is_string))
+                    {
+                        for path in grants {
+                            add(format!("{label}   {path}"));
+                        }
+                        paths.remove(field);
+                    }
+                }
+                if paths.is_empty() {
+                    object.remove("fileSystem");
+                }
+            }
+            if let Some(network) = object
+                .get_mut("network")
+                .and_then(Value::as_object_mut)
+                .filter(|network| network.get("enabled").and_then(Value::as_bool) == Some(true))
+            {
+                add("Network access".to_owned());
+                network.remove("enabled");
+                if network.is_empty() {
+                    object.remove("network");
+                }
+            }
+            if key == "networkApprovalContext" && object.get("host").is_some_and(Value::is_string) {
+                let host = object.remove("host").unwrap();
+                let protocol = object.remove("protocol").filter(|v| !v.is_null());
+                add(match protocol {
+                    Some(protocol) => format!("Connect to {host} over {protocol}"),
+                    None => format!("Connect to {host}"),
+                });
+            }
+            if object.is_empty() {
+                continue;
+            }
+        }
+        add(format!("{label}   {rest}"));
     }
 }

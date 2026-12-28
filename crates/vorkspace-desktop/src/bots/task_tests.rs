@@ -176,13 +176,19 @@ fn a_bot_arranges_its_tasks_and_files_beside_its_chat() {
     // A full column refuses a fourth and leaves the layout alone.
     assert!(show("d", beside(tasks[3], "down", tasks[2]), cx).is_err());
     assert_eq!(leaves(cx), shown);
-    let missing = show("e", json!({"kind":"task","id":999_999}), cx);
-    assert!(missing.unwrap_err().contains("No such task"));
-    // Without a placement the task gets its own tab.
-    show("f", json!({"kind":"task","id":tasks[3]}), cx).unwrap();
+    for (request, kind) in [("e", "task"), ("missing-session", "session")] {
+        let missing = show(request, json!({"kind":kind,"id":999_999}), cx);
+        assert_eq!(
+            missing.unwrap_err(),
+            "No such session in this folder. Check the session ID and folder."
+        );
+        assert_eq!(leaves(cx), shown);
+    }
+    // Without a placement the session gets its own tab.
+    show("f", json!({"kind":"session","id":tasks[3]}), cx).unwrap();
     assert_eq!(leaves(cx), shown);
 
-    // A file needs no open task: the Bot's own chat is enough.
+    // The Bot's own chat gives a file somewhere to open.
     let focus = call(&s, "g", "workspace.focus", json!({"paneId":chat}), cx);
     focus.try_recv().unwrap().unwrap();
     std::fs::write(Path::new(&s.project).join("one.log"), "one").unwrap();

@@ -313,18 +313,17 @@ fn closing_all_tabs_from_the_menu_or_keyboard_keeps_the_selected_project() {
         window
             .update(cx, |shell, _, cx| {
                 assert_eq!(shell.workspace.project, "/work/another-project");
-                let active = shell.workspace.active.unwrap();
-                assert!(![a, b].contains(&active));
-                assert_eq!(shell.visible_tabs(cx), [active]);
-                assert!(!shell.sessions[&active].read(cx).summary.has_messages);
+                assert_eq!(shell.workspace.active, None);
+                assert!(shell.visible_tabs(cx).is_empty());
                 let db = locked(&shell.store).unwrap();
+                assert_eq!(db.sessions().unwrap().len(), 2);
                 assert!(db.session(a).unwrap().is_some());
                 assert!(db.session(b).unwrap().is_some());
                 let saved: Workspace =
                     serde_json::from_str(&db.ui_state().unwrap().unwrap()).unwrap();
                 assert_eq!(saved.project, "/work/another-project");
-                assert_eq!(saved.tabs, [active]);
-                assert_eq!(saved.active, Some(active));
+                assert!(saved.tabs.is_empty());
+                assert_eq!(saved.active, None);
             })
             .unwrap();
     }
@@ -425,6 +424,9 @@ fn tab_lifecycle_opening_a_conversation_replaces_the_blank_tab() {
             shell.sessions[&b].update(cx, |s, _| s.summary.has_messages = true);
             shell.close(a, w, cx);
             shell.close(b, w, cx);
+            assert!(shell.workspace.active.is_none());
+            // Only an explicit new task creates the replacement target.
+            shell.create(Kind::Codex, cx);
         })
         .unwrap();
     cx.run_until_parked();
@@ -1006,7 +1008,7 @@ fn project_rail_toggle_holds_still_and_history_follows_the_rail() {
     );
 }
 #[test]
-fn compact_rail_follows_the_full_rail_and_tasks_keeps_it_compact() {
+fn compact_rail_opens_the_global_session_browser_without_creating_a_blank_chat() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, active) = window(cx);
     vorkspace_ui::clock::use_test_clock(cx);
@@ -1037,16 +1039,13 @@ fn compact_rail_follows_the_full_rail_and_tasks_keeps_it_compact() {
     window
         .update(visual, |shell, _, _| {
             assert!(!shell.workspace.project_rail_open);
-            assert!(shell.task_panel_visible(), "Tasks shows the list");
             assert_eq!(shell.workspace.project, "/work/vorkspace");
-            assert_eq!(
-                shell.workspace.active,
-                Some(active),
-                "a blank task is reused"
-            );
+            assert!(shell.on_work_page(crate::workspace::AppPane::Sessions));
+            assert!(shell.workspace.tab_of(active).is_some());
+            assert_eq!(locked(&shell.store).unwrap().sessions().unwrap().len(), 2);
         })
         .unwrap();
-    assert!(visual.debug_bounds("rail-sessions").is_some());
+    assert!(visual.debug_bounds("all-sessions").is_some());
 }
 #[test]
 fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
@@ -1772,12 +1771,12 @@ fn many_blank_tabs_fit_without_creating_sidebar_conversations() {
             let id = shell.workspace.active.unwrap();
             let anchor = Anchor::Point(vorkui::point(px(400.), px(30.)));
             shell.open_menu(MenuTarget::Tab(id), anchor, w, cx);
-            // Closing every tab preserves one fresh blank tab, as in vorkspace.
+            // Even a final empty tab can close. No placeholder owns Home.
             for id in shell.workspace.tabs.clone() {
                 shell.close(id, w, cx);
             }
-            assert_eq!(shell.workspace.tabs.len(), 1);
-            assert!(!shell.tab_can_close(shell.workspace.tabs[0], cx));
+            assert!(shell.workspace.tabs.is_empty());
+            assert_eq!(shell.workspace.active, None);
         })
         .unwrap();
     cx.run_until_parked();

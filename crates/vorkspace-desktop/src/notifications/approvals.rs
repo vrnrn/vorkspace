@@ -60,6 +60,7 @@ impl SessionInputs {
 }
 
 pub(crate) enum Action {
+    OpenHome,
     OpenSession {
         session_id: String,
     },
@@ -104,27 +105,42 @@ impl InputAnnouncements {
 #[derive(Default)]
 pub(crate) struct ApprovalNotices {
     notices: Vec<(SessionInputs, PendingInput)>,
+    /// A single provider form may contain several questions. Summarize
+    /// by conversation, keeping approvals as individual action notices.
+    questions: Option<Vec<String>>,
 }
 impl EventEmitter<Action> for ApprovalNotices {}
 impl ApprovalNotices {
     pub(crate) fn sync(&mut self, sessions: &[SessionInputs], cx: &mut Context<Self>) {
-        let previous = self.notices.clone();
-        self.notices.clear();
-        for session in sessions {
-            if session.conversation_focused {
-                continue;
-            }
-            let Some(input) = session.notice() else {
-                continue;
-            };
-            self.notices.push((session.clone(), input.clone()));
-        }
-        if self.notices != previous {
+        let hidden = sessions.iter().filter(|s| !s.conversation_focused);
+        let sources: Vec<_> = hidden
+            .clone()
+            .filter(|s| s.pending.iter().any(|p| p.kind == InputKind::Question))
+            .map(|s| s.title.clone())
+            .collect();
+        let questions = (sources.len() > 1).then_some(sources);
+        let notices: Vec<_> = hidden
+            .filter_map(|session| {
+                let input = if questions.is_some() {
+                    session
+                        .pending
+                        .iter()
+                        .rev()
+                        .find(|item| item.kind == InputKind::Approval)
+                } else {
+                    session.notice()
+                }?;
+                Some((session.clone(), input.clone()))
+            })
+            .collect();
+        if self.notices != notices || self.questions != questions {
+            self.notices = notices;
+            self.questions = questions;
             cx.notify();
         }
     }
     pub(crate) fn is_empty(&self) -> bool {
-        self.notices.is_empty()
+        self.notices.is_empty() && self.questions.is_none()
     }
 }
 impl Render for ApprovalNotices {
@@ -268,6 +284,49 @@ impl Render for ApprovalNotices {
                             })
                     }),
             )
+            .when_some(self.questions.as_ref(), |d, group| {
+                let title = format!("{} chats need answers · Open Home", group.len());
+                let names = group.join(" · ");
+                d.child(
+                    super::surface::toast_frame()
+                        .id("questions-home")
+                        .debug_selector(|| "questions-home".into())
+                        .role(Role::Button)
+                        .aria_label(format!("{title}. {names}."))
+                        .map(vorkspace_ui::theme::tab_reachable)
+                        .cursor_pointer()
+                        .px(px(14.))
+                        .py_3()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::OpenHome)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(icon("message-square", 16.).text_color(warning()))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_weight(vorkui::FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .child(icon("chevron-right", 13.).text_color(content(0.7))),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(content(0.7))
+                                .child(names),
+                        ),
+                )
+            })
     }
 }
 
@@ -276,6 +335,46 @@ mod tests {
     use super::*;
 
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn questions_group_across_hidden_chats_while_approval_actions_stay_separate() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let notices = cx.new_entity(|_| ApprovalNotices::default());
+        let input = |kind| PendingInput {
+            request_id: "0".into(),
+            kind,
+            label: "Question".into(),
+            detail: String::new(),
+        };
+        let mut sessions = ["Tempo", "Kit", "Sable"].map(|title| SessionInputs {
+            session_id: title.into(),
+            title: title.into(),
+            provider: "codex".into(),
+            harness: "Codex".into(),
+            pending: vec![input(InputKind::Question)],
+            conversation_focused: false,
+        });
+        notices.update(cx, |view, cx| {
+            view.sync(&sessions, cx);
+            assert!(!view.is_empty());
+            assert!(view.notices.is_empty());
+            assert_eq!(view.questions.as_ref().unwrap().len(), 3);
+            sessions[0].pending.push(input(InputKind::Question));
+            sessions[0].pending.push(input(InputKind::Approval));
+            sessions[1].conversation_focused = true;
+            view.sync(&sessions, cx);
+            assert_eq!(view.questions.as_ref().unwrap(), &["Tempo", "Sable"]);
+            assert_eq!(view.notices.len(), 1);
+            assert_eq!(view.notices[0].1.kind, InputKind::Approval);
+            sessions[0].conversation_focused = true;
+            view.sync(&sessions, cx);
+            assert!(view.questions.is_none());
+            assert_eq!(view.notices.len(), 1);
+            assert_eq!(view.notices[0].0.title, "Sable");
+            view.sync(&[], cx);
+            assert!(view.is_empty());
+        });
+    }
 
     #[test]
     fn sync_notifies_only_when_visible_approval_notices_change() {

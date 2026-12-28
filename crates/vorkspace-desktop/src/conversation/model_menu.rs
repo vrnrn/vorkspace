@@ -149,6 +149,9 @@ impl Conversation {
         .detach();
     }
     pub(super) fn menu_choice(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.assignment.is_some() {
+            return;
+        }
         if let Some(choice) = id.strip_prefix("recent-model:") {
             if let Ok((provider, model)) = serde_json::from_str::<(String, Option<String>)>(choice)
                 && let Some(kind) = Kind::parse(&provider)
@@ -225,6 +228,9 @@ impl Conversation {
         picked: &ModelPicked,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if let Some(assignment) = self.assignment {
+            return Err(assignment.notice().into());
+        }
         // Until the runner accepts this handoff, the old thread is still restorable.
         if self.turn_in_flight()
             && self.settings.pending_provider_switch.is_some()

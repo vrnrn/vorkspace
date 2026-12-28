@@ -1,12 +1,37 @@
 use super::*;
-use crate::bots::host_api::{BotsHost, TaskRequest};
+use crate::bots::host_api::{BotsHost, PreparedSession};
 use serde_json::Value;
 use vorkspace_core::session_groups::Groups;
 impl Shell {
-    pub(super) fn include_bot_projects(&mut self, roster: &crate::bots::SharedRoster) -> bool {
+    pub(super) fn include_bot_projects(
+        &mut self,
+        roster: &crate::bots::SharedRoster,
+        cx: &App,
+    ) -> bool {
         let Some(roster) = roster.committed() else {
             return false;
         };
+        if roster.has_filesystem_settings() {
+            let changed = self.workspace.apply_filesystem(roster.filesystem_roots());
+            if changed {
+                self.files.mounted.retain(|id, pane| {
+                    self.workspace
+                        .file_panes
+                        .get(id)
+                        .is_some_and(|state| state.tabs == pane.read(cx).state.tabs)
+                });
+                if self
+                    .files
+                    .slide
+                    .as_ref()
+                    .is_some_and(|(id, _, _)| !self.files.mounted.contains_key(id))
+                {
+                    self.files.slide = None;
+                }
+                self.quick_open = None;
+            }
+            return changed;
+        }
         let before = self.workspace.projects.len();
         for bot in &roster.bots {
             for path in &bot.projects {
@@ -73,48 +98,6 @@ impl Shell {
 }
 
 impl Shell {
-    /// Create a delegated session without taking the user anywhere.
-    fn create_task(
-        &mut self,
-        request: TaskRequest,
-        cx: &mut Context<Self>,
-    ) -> async_channel::Receiver<Result<i64, String>> {
-        let (send, receive) = async_channel::bounded(1);
-        let store = self.store.clone();
-        let mut install = self.session_install(cx);
-        let work = cx.background_executor().spawn(async move {
-            let db = locked(&store)?;
-            let summary = db.create_configured(
-                request.provider.id(),
-                &request.project,
-                Some(&request.title),
-                &request.settings,
-            )?;
-            install.track(summary.id);
-            Ok::<_, String>((summary, request.settings, install))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = match work.await {
-                Ok((summary, settings, mut install)) => this
-                    .update(cx, |this, cx| {
-                        let id = summary.id;
-                        let view = this
-                            .install_prepared(summary, &install, cx)
-                            .ok_or("The task could not be opened in this window")?;
-                        view.update(cx, |view, cx| view.install_transfer(settings, cx));
-                        this.publish_prepared(&view, Some(&mut install), cx);
-                        this.directory.promote(id);
-                        Ok(id)
-                    })
-                    .unwrap_or_else(|error| Err(error.to_string())),
-                Err(error) => Err(error),
-            };
-            let _ = send.try_send(result);
-        })
-        .detach();
-        receive
-    }
-
     fn show_task(&mut self, id: i64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let _ = this.update_in(cx, |this, window, cx| {
@@ -149,22 +132,20 @@ impl Shell {
 
 /// The shell's half of the contract `Bots` depends on.
 impl BotsHost for vorkui::WeakEntity<Shell> {
-    fn projects(&self, cx: &App) -> Vec<String> {
-        self.upgrade()
-            .map(|shell| shell.read(cx).workspace.projects.clone())
-            .unwrap_or_default()
-    }
-    fn create_task(
-        &self,
-        request: TaskRequest,
-        cx: &mut App,
-    ) -> async_channel::Receiver<Result<i64, String>> {
-        self.update(cx, |shell, cx| shell.create_task(request, cx))
-            .unwrap_or_else(|error| {
-                let (send, receive) = async_channel::bounded(1);
-                let _ = send.try_send(Err(error.to_string()));
-                receive
-            })
+    fn install_work_session(&self, prepared: PreparedSession, cx: &mut App) {
+        let PreparedSession {
+            summary,
+            settings,
+            mut install,
+        } = prepared;
+        let _ = self.update(cx, |shell, cx| {
+            let id = summary.id;
+            if let Some(view) = shell.install_prepared(summary, &install, cx) {
+                view.update(cx, |view, cx| view.install_transfer(settings, cx));
+                shell.publish_prepared(&view, Some(&mut install), cx);
+                shell.directory.promote(id);
+            }
+        });
     }
     fn task_view(&self, id: i64, cx: &mut App) -> Option<Entity<Conversation>> {
         self.update(cx, |shell, cx| shell.ensure_session(id, cx))

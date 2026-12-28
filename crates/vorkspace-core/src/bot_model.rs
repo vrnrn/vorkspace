@@ -9,6 +9,27 @@ pub const COLORS_BOT: [u32; 9] = [
 pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
 pub use crate::session::new_id;
+
+/// An app-confirmed originating message. Absence means ownership is unknown;
+/// older work is never associated by its title or timestamp.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestOrigin {
+    pub session: i64,
+    pub message_id: String,
+}
+
+impl RequestOrigin {
+    pub fn valid(&self) -> bool {
+        crate::session::valid_id(self.session)
+            && !self.message_id.is_empty()
+            && self.message_id.len() <= 512
+            && self
+                .message_id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-:".contains(&c))
+    }
+}
 fn default_bot_shape() -> String {
     "squircle".into()
 }
@@ -22,6 +43,12 @@ pub struct Bot {
     pub id: String,
     pub session_id: Option<i64>,
     pub name: String,
+    /// A short, public description shown to other Bots. Private notes stay private.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub specialty: String,
+    /// Who created this Bot, for display only. Grants no access or authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
     /// Committed setup choices remain durable until the backing session owns
     /// them. Publishing its session ID clears this bootstrap configuration.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,7 +59,7 @@ pub struct Bot {
     )]
     pub shape: String,
     pub color: u32,
-    /// Ordered project roots. The first one is the default for project actions.
+    /// Projection of the shared filesystem roots. The first is the default working folder.
     pub projects: Vec<String>,
     pub habit_sessions: Vec<i64>,
     /// Work this Bot delegated, oldest first.
@@ -47,7 +74,14 @@ pub struct Bot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
     pub id: String,
+    /// Presentation and assignment wording only; grants no additional authority.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_assignment: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_origin: Option<RequestOrigin>,
     /// The Bot that asked.
     pub from: String,
     pub hop: u8,
@@ -68,6 +102,11 @@ pub struct PeerAsk {
     /// Written, but not yet received by the Bot that asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// The exact saved answer boundary, before a later continuation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_end_row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_history_revision: Option<i64>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,11 +117,19 @@ pub enum AskState {
     Delegated,
     Finished,
 }
-/// A Bot's claim on an ordinary session. The session owns the conversation.
+/// A Bot's working session. Legacy records can predate durable tickets.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// Present only until a slot becomes available. Taking this under the
+    /// database writer prevents a second window from starting the same work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_prompt: Option<String>,
     pub session: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_origin: Option<RequestOrigin>,
     pub title: String,
     pub started_at: u64,
     /// The latest instructions handed to this task. Used for crash recovery.
@@ -108,6 +155,10 @@ pub struct TaskResult {
     /// The end of this task turn, before a later continuation or user turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_row: Option<usize>,
+    /// The display's observed revision, used only when no durable result source
+    /// was captured by submission settlement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_revision: Option<i64>,
     /// Shared by exactly the results offered to the provider in one message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
@@ -130,6 +181,8 @@ impl Default for Bot {
             id: new_id(),
             session_id: None,
             name: String::new(),
+            specialty: String::new(),
+            created_by: None,
             initial_configuration: None,
             shape: "squircle".into(),
             color: COLORS_BOT[0],

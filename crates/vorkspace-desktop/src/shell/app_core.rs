@@ -119,7 +119,7 @@ impl Shell {
         if !self.project_is_deleting(path) {
             return true;
         }
-        self.error = Some("This project is being deleted.".into());
+        self.error = Some("The folder’s session history is being removed.".into());
         cx.notify();
         false
     }

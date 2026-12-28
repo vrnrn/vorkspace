@@ -82,7 +82,8 @@ impl Conversation {
     // A refused Send is still editable. Only offer to continue when there
     // is a native thread and no unsent prompt to confuse with a retry.
     fn can_continue_after_limit(&self, cx: &vorkui::App) -> bool {
-        self.settings.usage_limit.is_some()
+        self.assignment.is_none()
+            && self.settings.usage_limit.is_some()
             && self.summary.provider_id.is_some()
             && !self.turn_in_flight()
             && !self.attaching

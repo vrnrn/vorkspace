@@ -113,7 +113,9 @@ impl Shell {
                         .or(self.pages.parked_search.as_ref())
                         .is_some_and(|search| self.search_available(search, cwd, cx))
                 }
-                Some(AppPane::Bot(_) | AppPane::Files { .. }) => true,
+                Some(
+                    AppPane::Bot(_) | AppPane::Files { .. } | AppPane::Board | AppPane::Sessions,
+                ) => true,
                 None => {
                     if let Some(owner) = self.workspace.session_for_pane(leaf) {
                         self.ensure_session(owner, cx);
@@ -139,7 +141,10 @@ impl Shell {
                 .iter()
                 .any(|(id, pane)| shown.contains(id) && pane.same_resource(content))
         };
+        let board = visible(&AppPane::Board);
+        let sessions = visible(&AppPane::Sessions);
         self.sync_search_visibility(visible(&AppPane::Search), cx);
+        self.sync_board_visibility(board, sessions, cx);
         for (id, view) in &self.pages.bot_document_tabs {
             view.update(cx, |v, cx| {
                 v.set_active(self.window.visible && shown.contains(id), cx)
@@ -184,7 +189,8 @@ impl Shell {
     }
 
     pub(super) fn focused_folder<'a>(&'a self, cx: &'a App) -> &'a str {
-        self.workspace
+        let folder = self
+            .workspace
             .active
             .and_then(|id| {
                 self.workspace
@@ -202,7 +208,14 @@ impl Shell {
                     .or_else(|| self.pane_project(id, cx))
                     .or_else(|| self.app_layout_scope(id, cx))
             })
-            .unwrap_or(&self.workspace.project)
+            .unwrap_or(&self.workspace.project);
+        // A transcript stays readable after revocation. Its location must
+        // neither drive file search nor seed new work in a different folder.
+        if self.workspace.shared_folder(folder) {
+            folder
+        } else {
+            ""
+        }
     }
 
     pub(super) fn app_layout_scope<'a>(&'a self, pane: i64, cx: &'a App) -> Option<&'a str> {
@@ -263,6 +276,8 @@ impl Shell {
                 .map(|view| view.read(cx).title())
                 .unwrap_or_else(|| "Document".into()),
             AppPane::Search => "Search".into(),
+            AppPane::Board => "Tasks".into(),
+            AppPane::Sessions => "Sessions".into(),
             AppPane::Files { .. } => self
                 .workspace
                 .file_panes
@@ -277,6 +292,8 @@ impl Shell {
             Some(AppPane::Bot(_)) => "bot",
             Some(AppPane::BotDocument { .. } | AppPane::Files { .. }) => "file",
             Some(AppPane::Search) => "search",
+            Some(AppPane::Board) => "list-todo",
+            Some(AppPane::Sessions) => "message-multiple",
             None => "file",
         }
     }
@@ -341,6 +358,11 @@ impl Shell {
                 self.finish_navigation(window, cx);
             }
             AppPane::Search => self.restore_app_search(window, cx),
+            AppPane::Board | AppPane::Sessions => {
+                self.prepare_app_view(Some(id), window, cx);
+                self.select_pane(id);
+                self.finish_navigation(window, cx);
+            }
             AppPane::Files { .. } => self.open_standalone_files(id, window, cx),
         }
     }
@@ -376,6 +398,8 @@ impl Shell {
                 .into_any_element(),
 
             AppPane::Files { .. } => return None,
+            AppPane::Board => self.board_page(id, cx),
+            AppPane::Sessions => self.sessions_page(id, cx),
             AppPane::Search => self
                 .pages
                 .search

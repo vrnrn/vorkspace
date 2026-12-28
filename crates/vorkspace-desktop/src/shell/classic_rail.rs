@@ -85,7 +85,7 @@ impl Shell {
             .id("classic-project-rail")
             .debug_selector(|| "classic-project-rail".into())
             .role(Role::Navigation)
-            .aria_label("Projects")
+            .aria_label("Workspace")
             .relative()
             .w(px(width))
             .h_full()
@@ -135,7 +135,7 @@ impl Shell {
             .bots
             .clone()
             .map(|bots| bots.update(cx, |bots, cx| div().child(bots.rail(cx)).into_any_element()));
-        let tasks = self.rail_tasks_entry(cx);
+        let tasks = self.rail_sessions_entry(cx);
         rail = rail
             .child(
                 div()
@@ -144,9 +144,9 @@ impl Shell {
                     .flex_1()
                     .min_h(px(44.))
                     .overflow_y_scroll()
-                    .child(self.rail_search(cx))
-                    .children(bots)
-                    .child(tasks),
+                    .child(self.rail_navigation(cx))
+                    .child(tasks)
+                    .children(bots),
             )
             .when(
                 self.notification_state.installed.read(cx).is_visible(),
@@ -184,45 +184,71 @@ impl Shell {
         rail.into_any_element()
     }
 
-    fn rail_search(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn rail_navigation(&self, cx: &mut Context<Self>) -> AnyElement {
+        let waiting = self.pending_home_count();
+        let home = self.workspace.active.is_none();
+        let row = |id: &'static str, label: &'static str, glyph: &'static str, selected: bool| {
+            crate::controls::button(id, label, true)
+                .aria_selected(selected)
+                .group(id)
+                .w_full()
+                .h(px(32.))
+                .px_2()
+                .rounded(px(radius::CONTROL))
+                .relative()
+                .when(selected, |d| d.bg(content(0.1)))
+                .text_color(content(if selected { 1. } else { 0.5 }))
+                .font_weight(FontWeight::MEDIUM)
+                .hover(|s| {
+                    s.bg(vorkspace_ui::fluid::hover(0.08))
+                        .text_color(content(1.))
+                })
+                .focus(|s| s.bg(content(0.1)).text_color(content(1.)))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(14.))
+                .child(
+                    icon(glyph, 16.)
+                        .text_color(content(if selected { 0.85 } else { 0.45 }))
+                        .group_hover(id, |s| s.text_color(content(0.7))),
+                )
+                .child(div().flex_1().min_w_0().child(label))
+        };
         div()
             .w_full()
             .px_2()
             .pt_1()
-            .pb_3()
             .child(
-                div()
-                    .id("rail-search")
-                    .role(Role::Button)
-                    .aria_label("Search")
-                    .focusable()
-                    .tab_stop(true)
-                    .debug_selector(|| "sidebar-search-field".into())
-                    .group("rail-search")
-                    .w_full()
-                    .h(px(32.))
-                    .px_2()
-                    .rounded(px(radius::CONTROL))
-                    .relative()
-                    .when(self.pages.search.is_some(), |d| d.bg(content(0.1)))
-                    .text_color(content(if self.pages.search.is_some() { 1. } else { 0.5 }))
-                    .font_weight(FontWeight::MEDIUM)
-                    .hover(|s| {
-                        s.bg(vorkspace_ui::fluid::hover(0.08))
-                            .text_color(content(1.))
+                row("rail-home", "Home", "home", home)
+                    .debug_selector(|| "rail-home".into())
+                    .when(waiting > 0, |d| {
+                        d.aria_label(format!("Home, {waiting} waiting")).child(
+                            vorkspace_ui::fluid::badge(waiting.to_string(), warning())
+                                .debug_selector(move || format!("rail-home-pending-{waiting}")),
+                        )
                     })
-                    .focus(|s| s.bg(content(0.1)).text_color(content(1.)))
-                    .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx)))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(14.))
-                    .child(
-                        icon("search", 16.)
-                            .text_color(content(0.35))
-                            .group_hover("rail-search", |s| s.text_color(content(0.7))),
-                    )
-                    .child(div().flex_1().min_w_0().child("Search")),
+                    .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
+            )
+            .child(
+                row(
+                    "rail-board",
+                    "Tasks",
+                    "list-todo",
+                    self.on_work_page(crate::workspace::AppPane::Board),
+                )
+                .debug_selector(|| "rail-board".into())
+                .on_click(cx.listener(|this, _, window, cx| this.show_board(None, window, cx))),
+            )
+            .child(
+                row(
+                    "rail-search",
+                    "Search",
+                    "search",
+                    self.pages.search.is_some(),
+                )
+                .debug_selector(|| "sidebar-search-field".into())
+                .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
             )
             .into_any()
     }
@@ -300,7 +326,7 @@ impl Shell {
                 })
                 .unwrap_or_default()
         };
-        // The Tasks button marks finished replies or work in progress
+        // The Sessions button marks finished replies or work in progress
         // across all projects.
         let listed = self.sidebar_session_ids(cx);
         let unread = listed.iter().any(|id| self.unseen_finished.contains(id));
@@ -321,24 +347,48 @@ impl Shell {
                 .items_center()
                 .gap_1p5()
                 .child(
+                    compact_navigation_button("Home", "home", self.workspace.active.is_none())
+                        .when(self.pending_home_count() > 0, |d| {
+                            d.aria_label(format!("Home, {} waiting", self.pending_home_count()))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(3.))
+                                        .right(px(3.))
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(warning()),
+                                )
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
+                )
+                .child(
+                    compact_navigation_button(
+                        "Tasks",
+                        "list-todo",
+                        self.on_work_page(crate::workspace::AppPane::Board),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.show_board(None, window, cx))),
+                )
+                .child(
                     compact_navigation_button("Search", "search", self.pages.search.is_some())
                         .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
                 )
-                // Then Bots and Tasks, in the expanded rail's order.
+                // Then Bots and Sessions, in the expanded rail's order.
                 .when(!pinned_bots.is_empty(), |d| {
                     d.child(div().h_px().w(px(24.)).bg(content(0.08)))
                         .child(div().flex().flex_col().gap_1p5().children(pinned_bots))
                 })
                 .child(div().h_px().w(px(24.)).bg(content(0.08)))
                 .child(
-                    icon_button("classic-compact-tasks", "Tasks", "list-todo")
+                    icon_button("classic-compact-tasks", "Sessions", "message-multiple")
                         .debug_selector(|| "classic-compact-tasks".into())
                         .aria_label(if unread {
-                            "Tasks, new replies"
+                            "Sessions, new replies"
                         } else if working {
-                            "Tasks, working"
+                            "Sessions, working"
                         } else {
-                            "Tasks"
+                            "Sessions"
                         })
                         .focusable()
                         .tab_stop(true)
@@ -355,7 +405,9 @@ impl Shell {
                                     .bg(accent_color()),
                             )
                         })
-                        .on_click(cx.listener(|this, _, window, cx| this.open_tasks(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_sessions(window, cx)),
+                        ),
                 ),
         )
         .children(self.live_agents_preview(cx))

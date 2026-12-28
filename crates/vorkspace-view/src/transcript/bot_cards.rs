@@ -141,15 +141,15 @@ fn artifact(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) ->
         )
         .into_any_element()
 }
-/// A delegated task: its state now, opening the task itself.
+/// A working session opens its own conversation.
 fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> AnyElement {
     let session = value["session"].as_i64().unwrap_or_default();
     let look = labels.task.as_ref().and_then(|lookup| lookup(session, cx));
     let removed = look.is_none();
     let look = look.unwrap_or_else(|| TaskLook {
-        title: value["title"].as_str().unwrap_or("Task").to_owned(),
+        title: value["title"].as_str().unwrap_or("Session").to_owned(),
         state: TaskState::Stopped,
-        detail: "This task was removed".into(),
+        detail: "This session was removed".into(),
         steps: None,
         took_ms: None,
     });
@@ -167,7 +167,11 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
         .child(
             line_card(("bot-task", session as usize))
                 .debug_selector(move || format!("bot-task-card-{session}"))
-                .aria_label(format!("Open task {}, {}", look.title, look.state.label()))
+                .aria_label(format!(
+                    "Open session {}, {}",
+                    look.title,
+                    look.state.label()
+                ))
                 .w_full()
                 .max_w(px(576.))
                 .items_start()

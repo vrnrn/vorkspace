@@ -264,12 +264,8 @@ fn bot_tabs_share_drag_keyboard_and_close_commands_with_other_tabs() {
         .update(visual, |shell, _, cx| {
             assert!(!shell.workspace.tabs.contains(&bot));
             assert!(!shell.bot_active());
-            assert!(shell.workspace.active_tab().is_some());
-            assert_eq!(
-                shell.visible_tabs(cx).len(),
-                1,
-                "closing the last tab restores a session"
-            );
+            assert!(shell.workspace.active_tab().is_none());
+            assert!(shell.visible_tabs(cx).is_empty());
         })
         .unwrap();
 }

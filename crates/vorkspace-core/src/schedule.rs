@@ -170,7 +170,15 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
         deadline = now.saturating_add(RECONCILE_MS);
     } else {
         for id in due {
-            match habits::claim_due(root, &id, now) {
+            match habits::claim_due_with_projects(root, &id, now, || {
+                let db = locked(store)?;
+                let roster = crate::bot::Roster::load(&db)?;
+                Ok(roster
+                    .get(&id)
+                    .ok_or("Bot is no longer available")?
+                    .projects
+                    .clone())
+            }) {
                 Ok(Some(habit)) => {
                     claim = Some((id, habit));
                     break;
@@ -297,6 +305,87 @@ mod tests {
     use crate::bot::Roster;
     use crate::store::{Store, SubmissionInput};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn file_checks_use_current_folder_access_and_do_not_block_other_due_work() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let project_path = project
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let store = Arc::new(Mutex::new(Store::test(Path::new(":memory:")).unwrap()));
+        let bot = Bot {
+            projects: vec![project_path.clone()],
+            ..Default::default()
+        };
+        let mut roster = Roster::default();
+        roster.bots.push(bot.clone());
+        roster.save(&locked(&store).unwrap()).unwrap();
+        let now = 1_792_411_200_000;
+        std::fs::write(project.path().join("status.txt"), "A").unwrap();
+        let mut conditional = Habit::new(
+            "Build".into(),
+            "Review".into(),
+            habits::Schedule::default(),
+            now,
+        )
+        .unwrap();
+        conditional.only_when_changed =
+            Some(habits::FileChange::new(project_path, "status.txt".into()).unwrap());
+        conditional.next_run_at = now;
+        habits::add(root.path(), &bot.id, conditional.clone()).unwrap();
+        let mut ordinary = Habit::new(
+            "Digest".into(),
+            "Read".into(),
+            habits::Schedule::default(),
+            now,
+        )
+        .unwrap();
+        ordinary.next_run_at = now;
+        habits::add(root.path(), &bot.id, ordinary.clone()).unwrap();
+        let first = scan(&store, root.path(), vec![bot.id.clone()], now);
+        assert_eq!(
+            first.claim.unwrap().1.id,
+            ordinary.id,
+            "baseline-only checks do not delay another due Habit"
+        );
+        habits::update(root.path(), &bot.id, |all| {
+            all.iter_mut()
+                .find(|habit| habit.id == ordinary.id)
+                .unwrap()
+                .finish(Run::settled(now, now + 10, true, None, None));
+            all.iter_mut()
+                .find(|habit| habit.id == conditional.id)
+                .unwrap()
+                .next_run_at = now + 1000;
+            Ok(())
+        })
+        .unwrap();
+        roster.bots[0].projects.clear();
+        roster.save(&locked(&store).unwrap()).unwrap();
+        std::fs::write(project.path().join("status.txt"), "B").unwrap();
+        assert!(scan(&store, root.path(), vec![bot.id.clone()], now + 1000)
+            .claim
+            .is_none());
+        let saved = habits::load(root.path(), &bot.id).unwrap();
+        let condition = saved
+            .iter()
+            .find(|habit| habit.id == conditional.id)
+            .unwrap()
+            .only_when_changed
+            .as_ref()
+            .unwrap();
+        assert!(condition
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains("no longer shared"));
+        assert_eq!(condition.attempts, 0);
+        assert!(condition.baseline.is_some() && condition.pending.is_none());
+    }
 
     fn dispatched_habit(path: &std::path::Path) -> (Database, Habit, u64, i64, String) {
         let store = Arc::new(Mutex::new(Store::test(path).unwrap()));

@@ -68,7 +68,7 @@ pub struct Filters {
     pub hidden_providers: Vec<String>,
     pub time: TimeFilter,
     pub status: Status,
-    /// Path keys of projects whose sessions are hidden.
+    /// Path keys of folders whose sessions and descendants are hidden.
     pub hidden_projects: Vec<String>,
 }
 impl Filters {
@@ -82,7 +82,8 @@ impl Filters {
         !self.hidden_providers.contains(&session.provider)
             && !self
                 .hidden_projects
-                .contains(&crate::files::path_key(&session.cwd))
+                .iter()
+                .any(|root| crate::files::is_equal_or_inside(&session.cwd, root))
             && session.updated_at >= start
             && self.status.matches(state)
     }
@@ -183,6 +184,15 @@ mod tests {
         filters.toggle_provider("codex");
         assert!(!filters.matches(&session, working, 100));
         filters.toggle_provider("codex");
+        filters.toggle_project("/proj");
+        assert!(filters.matches(&session, working, 100));
+        filters.toggle_project("/project");
+        assert!(!filters.matches(&session, working, 100));
+        let nested = Session {
+            cwd: "/project/src".into(),
+            ..session
+        };
+        assert!(!filters.matches(&nested, working, 100));
         let restored: Filters =
             serde_json::from_str(&serde_json::to_string(&filters).unwrap()).unwrap();
         assert_eq!(restored, filters);

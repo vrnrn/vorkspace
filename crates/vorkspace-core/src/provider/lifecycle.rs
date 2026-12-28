@@ -18,7 +18,13 @@ impl Protocol {
                 json!({"id":wire,"result":{"action":"cancel","content":null,"_meta":null}}),
             );
         };
-        if !self.request.settings.plan && self.request.settings.access == AccessMode::FullAccess {
+        if self.request.settings.plan || self.request.settings.access == AccessMode::ReadOnly {
+            return write_json(
+                stdin,
+                json!({"id":wire,"result":{"action":"decline","content":null,"_meta":null}}),
+            );
+        }
+        if self.request.settings.access == AccessMode::FullAccess {
             return write_json(
                 stdin,
                 json!({"id":wire,"result":{"action":"accept","content":content,"_meta":null}}),
@@ -153,19 +159,42 @@ impl Protocol {
     }
 
     pub(super) fn codex_access(&self) -> (Value, &'static str, Value, &'static str) {
-        let (policy, sandbox, mut sandbox_policy, reviewer) = self.request.settings.access.codex();
+        let settings = &self.request.settings;
+        let managed = settings.filesystem_roots.is_some();
+        let access = if managed && (settings.plan || settings.team_review) {
+            AccessMode::ReadOnly
+        } else {
+            settings.access
+        };
+        let (mut policy, sandbox, mut sandbox_policy, reviewer) = access.codex();
+        if managed && access == AccessMode::Auto {
+            // The automatic reviewer still handles ordinary rules, skills
+            // and app prompts. It cannot grant itself broader filesystem
+            // access or run a command outside the shared-folder sandbox.
+            policy = json!({"granular":{
+                "sandbox_approval":false, "request_permissions":false,
+                "rules":true, "skill_approval":true, "mcp_elicitations":true
+            }});
+        }
         if sandbox_policy["type"] == "workspaceWrite" {
-            if let Some(bot) = &self.request.settings.bot {
-                // A Bot works from its own home, rather than the user's home.
-                // Assigned projects remain writable under the selected policy.
+            if let Some(folders) = settings
+                .filesystem_roots
+                .as_ref()
+                .or_else(|| settings.bot.as_ref().map(|bot| &bot.projects))
+            {
+                // The session may start in a Bot home or a nested working folder.
                 let mut roots = vec![self.request.cwd.clone()];
-                for project in &bot.projects {
+                for project in folders {
                     let project = std::path::PathBuf::from(project);
                     if project.is_absolute() && !roots.contains(&project) {
                         roots.push(project);
                     }
                 }
                 sandbox_policy["writableRoots"] = json!(roots);
+                if settings.filesystem_roots.is_some() {
+                    // Providers have their own temp folder instead of a grant to all of /tmp.
+                    sandbox_policy["excludeSlashTmp"] = true.into();
+                }
             }
         }
         (policy, sandbox, sandbox_policy, reviewer)

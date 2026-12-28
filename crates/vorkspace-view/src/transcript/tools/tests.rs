@@ -394,6 +394,9 @@ fn a_turn_that_only_thought_folds_too() {
 fn a_task_result_message_adds_nothing_beside_its_card() {
     let cx = &mut TestAppContext::new();
     let task = vorkspace_core::bot::BotTask {
+        ticket: None,
+        queued_prompt: None,
+        request_origin: None,
         session: 9,
         title: "Check".into(),
         message_id: None,
@@ -401,6 +404,7 @@ fn a_task_result_message_adds_nothing_beside_its_card() {
         peer_hop: 0,
         started_at: 0,
         result: Some(vorkspace_core::bot::TaskResult {
+            history_revision: None,
             outcome: vorkspace_core::bot::TaskOutcome::Done,
             finished_at: 5_000,
             summary: "Fine".into(),

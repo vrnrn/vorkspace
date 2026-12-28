@@ -118,7 +118,7 @@ impl Shell {
             && (!session_focused || (self.tab_file_focused(tab) && file_pane(&focus).is_some()));
         let title = |id: &i64| {
             let title = self.session_metadata(*id, cx).display_title();
-            if title == "New task" {
+            if title == "New session" {
                 String::new()
             } else {
                 title
@@ -126,7 +126,7 @@ impl Shell {
         };
         let conversation = sessions.first().map(title).unwrap_or_default();
         let file = files.first().cloned().unwrap_or_default();
-        let untitled = "New task".to_owned();
+        let untitled = "New session".to_owned();
         let headline = if app_focused {
             self.pane_title(focus, cx)
         } else if multi_pane && file_focused && !file.is_empty() {
@@ -300,37 +300,6 @@ impl Shell {
                 .child(div().min_w_0().truncate().child(title))
                 .into_any_element(),
         )
-    }
-    pub(super) fn tab_can_close(&self, id: i64, cx: &App) -> bool {
-        let Some(tab) = self.workspace.tab_of(id) else {
-            return false;
-        };
-        let layout = self.workspace.layout(tab);
-        if layout
-            .leaf_ids()
-            .iter()
-            .any(|id| self.workspace.app_panes.contains_key(id))
-        {
-            return true;
-        }
-        self.visible_tabs(cx).len() > 1
-            || layout.is_split()
-            || layout.leaf_ids().iter().any(|id| {
-                self.has_session(*id, cx) && {
-                    let s = self.session_metadata(*id, cx);
-                    s.summary.has_messages
-                        || s.busy
-                        || s.has_saved_draft()
-                        || self
-                            .sessions
-                            .get(id)
-                            .is_some_and(|v| !v.read(cx).input.read(cx).content.is_empty())
-                } || self
-                    .workspace
-                    .file_panes
-                    .get(id)
-                    .is_some_and(|r| !r.tabs.is_empty())
-            })
     }
     pub(super) fn start_tab_drag(
         &mut self,
@@ -670,8 +639,7 @@ impl Shell {
                         .is_some_and(|drag| drag.id == id && !drag.active);
                 // A collapsed tab drops its close button, so a click anywhere
                 // on it selects it; selected, it is wide enough to show it again.
-                let close = self.tab_can_close(id, cx)
-                    && (active || geometry.tab_width(&id) >= TAB_CLOSE_MIN_WIDTH);
+                let close = active || geometry.tab_width(&id) >= TAB_CLOSE_MIN_WIDTH;
                 let dragging = self
                     .tabs
                     .drag
@@ -774,7 +742,7 @@ impl Shell {
                                 .group("new-tab")
                                 .role(Role::Button)
                                 .map(vorkspace_ui::theme::tab_reachable)
-                                .aria_label("New task tab")
+                                .aria_label("New session tab")
                                 .cursor(CursorStyle::Arrow)
                                 .size(px(TAB_PLATE_HEIGHT))
                                 .flex_shrink_0()

@@ -55,6 +55,7 @@ impl RunningTurn {
                 self.pending_prompt = Some(settings);
                 return Err(error);
             }
+            self.update.opening_committed = true;
         }
         self.pending.flush(
             &self.store,
@@ -221,6 +222,7 @@ impl RunningTurn {
         let _ = self.retire_handoff();
         let update = Update {
             handoff_retired: self.handoff_retired,
+            opening_committed: recorded.is_ok(),
             transition: TurnTransition::MessageAccepted(std::mem::take(&mut self.input.message_id)),
             transcript: TranscriptPatch::tail(self.base, self.transcript.rows.clone()),
             binding: self.binding.clone(),
@@ -251,8 +253,25 @@ impl RunningTurn {
         kind: Kind,
         binary: PathBuf,
     ) -> Result<(Request, Option<Server>), String> {
+        let review_round = self.input.team_review();
         let settings = &mut self.input.settings;
+        settings.team_review = review_round;
+        if review_round {
+            if settings.bot.as_ref().is_none_or(|b| b.projects.len() != 1)
+                || !settings.attachments.is_empty()
+                || !settings.codex_skills.is_empty()
+                || settings.pending_provider_switch.is_some()
+                || settings.handoff.is_some()
+            {
+                return Err("Review the team goal again before sending.".into());
+            }
+            settings.access = vorkspace_core::agent::AccessMode::ReadOnly;
+            settings.disable_claude_hooks = true;
+            settings.environment.clear();
+        }
         let summary = &self.input.summary;
+        locked(&self.store)?.bind_filesystem(summary, settings)?;
+        self.bot.clone_from(&settings.bot);
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.
         let prompt = self.input.prompt.clone();
@@ -298,8 +317,17 @@ impl RunningTurn {
         } else {
             provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?
         };
+        if kind == Kind::Codex
+            && !raw_native_command
+            && (settings.bot.is_some() || settings.internal_message)
+        {
+            // The runner knows the exact original input. Unlike parsing
+            // delimiters, this cannot mistake pasted text for app context.
+            settings.codex_context_bytes =
+                prompt.strip_suffix(&self.input.prompt).map_or(0, str::len);
+        }
         // The bridge environment is transport-only and never serialized.
-        let visual_bridge = if !raw_native_command {
+        let visual_bridge = if !raw_native_command && !review_round {
             Some(Server::start(summary.id)?)
         } else {
             None
@@ -684,6 +712,63 @@ fn a_codex_review_does_not_mix_the_handoff_or_file_context_into_its_target() {
 }
 
 #[test]
+fn a_team_review_uses_restricted_context_even_if_the_bot_normally_has_full_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let summary = store
+        .create("claude", dir.path().to_str().unwrap())
+        .unwrap();
+    let bot = BotContext {
+        id: bot::new_id(),
+        name: "Review Bot".into(),
+        main_bot: true,
+        specialty: String::new(),
+        projects: vec!["/approved-project".into()],
+        initial_soul: Some("Keep the findings concise".into()),
+        root: dir.path().into(),
+        executable: dir.path().join("Example App"),
+    };
+    let settings = Settings {
+        access: vorkspace_core::agent::AccessMode::FullAccess,
+        environment: [("VORKSPACE_APP_TOKEN".into(), "ordinary".into())].into(),
+        bot: Some(bot.clone()),
+        ..Default::default()
+    };
+    let message_id = format!("goal-{}-worker-{}", bot::new_id(), bot.id);
+    let mut turn = RunningTurn::new(
+        TurnInput {
+            compact: false,
+            summary,
+            settings: settings.clone(),
+            prompt: "Find missing tests".into(),
+            message_id,
+        },
+        Arc::new(Mutex::new(store)),
+        Arc::new(AtomicBool::new(false)),
+        async_channel::unbounded().0,
+    );
+    let (request, visual) = turn.prepare_request(Kind::Claude, "unused".into()).unwrap();
+    assert!(visual.is_none());
+    assert!(request.settings.team_review && request.settings.disable_claude_hooks);
+    assert_eq!(
+        request.settings.access,
+        vorkspace_core::agent::AccessMode::ReadOnly
+    );
+    assert!(request.settings.environment.is_empty());
+    assert!(request.prompt.contains("Keep the findings concise"));
+    assert!(request.prompt.contains("/approved-project"));
+    assert!(request.prompt.contains("Find missing tests"));
+    assert!(
+        !request.prompt.contains("sessions.start") && !request.prompt.contains("artifacts.write")
+    );
+    assert!(!settings.team_review && !settings.disable_claude_hooks);
+    assert_eq!(
+        settings.access,
+        vorkspace_core::agent::AccessMode::FullAccess
+    );
+}
+
+#[test]
 fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
@@ -693,6 +778,8 @@ fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_
     let bot = BotContext {
         id: "fixture".into(),
         name: "Example".into(),
+        main_bot: false,
+        specialty: String::new(),
         projects: vec!["/project".into()],
         initial_soul: Some("User supplied soul".into()),
         root: dir.path().into(),
@@ -729,7 +816,7 @@ fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_
         .unwrap();
     assert_eq!(request.prompt, "/plugin:review @arg  --test");
     let instructions = request.settings.claude_command_context.as_deref().unwrap();
-    assert!(instructions.contains("/project") && instructions.contains("tasks.start"));
+    assert!(instructions.contains("/project") && instructions.contains("sessions.start"));
     assert!(!instructions.contains("User supplied"));
     assert!(
         command.bot_context.is_none() && request.settings.handoff.is_none() && visual.is_none()
@@ -825,12 +912,71 @@ fn delivered_input_stays_after_the_reply_it_interrupted_across_storage_rows() {
 }
 
 #[test]
+fn opening_commit_is_signalled_after_the_receipt_even_on_a_silent_retry() {
+    for quiet in [false, true] {
+        let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/demo").unwrap();
+        let id = summary.id;
+        let db = Arc::new(Mutex::new(store));
+        let (tx, rx) = async_channel::unbounded();
+        let mut turn = RunningTurn::new(
+            TurnInput {
+                compact: false,
+                summary,
+                settings: Settings::default(),
+                prompt: "Use stable for signed builds.".into(),
+                message_id: "answer".into(),
+            },
+            db.clone(),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+        );
+        let kind = turn.prepare_history().unwrap();
+        turn.submissions.claim().unwrap();
+        // Deterministically fail the first write, without a timed lock race.
+        let writer = turn.pending.writer.take();
+        turn.record_prompt(&Settings::default(), None).unwrap();
+        let accepted = rx.try_recv().unwrap();
+        assert!(matches!(
+            accepted.transition,
+            TurnTransition::MessageAccepted(_)
+        ));
+        assert!(!accepted.opening_committed);
+        let phase = || {
+            locked(&db)
+                .unwrap()
+                .local_submission_by_message(id, "answer")
+                .unwrap()
+                .unwrap()
+                .0
+                .phase
+        };
+        assert_eq!(phase(), "dispatching");
+
+        turn.pending = PendingSave::new(Instant::now() - Duration::from_secs(60));
+        turn.pending.writer = writer;
+        turn.pending.changed(0);
+        let events = if quiet {
+            Vec::new()
+        } else {
+            vec![Event::Ready]
+        };
+        turn.events(events, kind, None).unwrap();
+        assert!(rx.try_recv().unwrap().opening_committed);
+        assert_eq!(phase(), "accepted");
+        turn.events(Vec::new(), kind, None).unwrap();
+        assert!(rx.is_empty(), "no extra updates after the one commit");
+        turn.finish(Ok(()));
+    }
+}
+
+#[test]
 fn output_before_a_silent_command_is_saved_on_schedule() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let summary = store.create("codex", "/demo").unwrap();
     let id = summary.id;
     let db = Arc::new(Mutex::new(store));
-    let (tx, _rx) = async_channel::unbounded();
+    let (tx, rx) = async_channel::unbounded();
     let mut turn = RunningTurn::new(
         TurnInput {
             compact: false,
@@ -846,6 +992,7 @@ fn output_before_a_silent_command_is_saved_on_schedule() {
     let kind = turn.prepare_history().unwrap();
     turn.submissions.claim().unwrap();
     turn.record_prompt(&Settings::default(), None).unwrap();
+    assert!(rx.try_recv().unwrap().opening_committed);
     let saved = || locked(&db).unwrap().load(id).unwrap().rows[1].text.clone();
     turn.events(vec![Event::Text("Building now".into())], kind, None)
         .unwrap();

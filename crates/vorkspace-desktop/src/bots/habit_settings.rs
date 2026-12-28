@@ -1,9 +1,28 @@
 //! Habit list, editor, run history and manual controls in Bot settings.
 use super::panels::button;
 use super::*;
-use vorkspace_core::bot::habits::{Run, Schedule};
+use vorkspace_core::bot::habits::{FileChange, Run, Schedule};
 use vorkspace_core::time::now_ms;
 use vorkspace_ui::radius;
+
+pub(super) fn save_file_condition(
+    store: &Database,
+    root: &std::path::Path,
+    bot_id: &str,
+    habit_id: &str,
+    condition: Option<FileChange>,
+) -> Result<(), String> {
+    let projects = {
+        let db = locked(store)?;
+        let roster = bot::Roster::load(&db)?;
+        roster
+            .get(bot_id)
+            .ok_or("Bot is no longer available")?
+            .projects
+            .clone()
+    };
+    habits::configure_change(root, bot_id, habit_id, condition, &projects)
+}
 
 #[derive(Default)]
 pub(super) struct HabitUi {
@@ -12,6 +31,8 @@ pub(super) struct HabitUi {
     error: Option<String>,
     picker_field: Option<&'static str>,
     expanded: HashSet<(String, u64)>,
+    change_enabled: bool,
+    change_editing: bool,
 }
 
 fn duration(ms: u64) -> String {
@@ -56,11 +77,15 @@ fn grouped_habits(
     let mut done = Vec::new();
     let mut later = Vec::new();
     for (ix, h) in habits.iter().enumerate() {
+        let checking = h
+            .only_when_changed
+            .as_ref()
+            .is_none_or(|change| change.blocked.is_none());
         if let Some(since) = running(h) {
             upcoming.push((0, since, ix));
-        } else if h.run_requested || h.enabled && h.next_run_at <= now {
+        } else if h.run_requested || h.enabled && checking && h.next_run_at <= now {
             upcoming.push((1, now, ix));
-        } else if h.enabled && same_day(h.next_run_at, now) {
+        } else if h.enabled && checking && same_day(h.next_run_at, now) {
             upcoming.push((2, h.next_run_at, ix));
         } else if let Some(last) = h
             .runs
@@ -183,7 +208,12 @@ impl Bots {
     fn habit_busy(&self, habit: &Habit) -> bool {
         self.habit_running_since(habit).is_some()
             || habit.run_requested
-            || habit.enabled && habit.next_run_at <= now_ms()
+            || habit.enabled
+                && habit.next_run_at <= now_ms()
+                && habit
+                    .only_when_changed
+                    .as_ref()
+                    .is_none_or(|change| change.blocked.is_none())
     }
     pub(super) fn habits_settings(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         div()
@@ -232,6 +262,16 @@ impl Bots {
             format!("Running now · {}", duration(now_ms().saturating_sub(since)))
         } else if self.habit_busy(h) {
             "Starting…".into()
+        } else if let Some(change) = &h.only_when_changed {
+            if !h.enabled {
+                format!("Paused · {}", h.schedule.label())
+            } else if change.blocked.is_some() {
+                "Review the last change before retrying".into()
+            } else if change.last_error.is_some() {
+                format!("File check failed · {}", h.schedule.label())
+            } else {
+                format!("When changed · {}", h.schedule.label())
+            }
         } else if h.enabled {
             h.schedule.label()
         } else {
@@ -340,6 +380,8 @@ impl Bots {
                         "Already running"
                     } else if busy {
                         "Starting"
+                    } else if h.only_when_changed.is_some() {
+                        "Run now · ignores file condition"
                     } else {
                         "Run now"
                     },
@@ -390,6 +432,8 @@ impl Bots {
     pub(super) fn clear_habit_fields(&mut self) {
         self.fields.retain(|key, _| !key.starts_with("habit-"));
         self.habit_ui.error = None;
+        self.habit_ui.change_enabled = false;
+        self.habit_ui.change_editing = false;
         self.habit_ui.revision = self.habit_ui.revision.wrapping_add(1);
     }
     pub(super) fn habit_toggle(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -435,9 +479,9 @@ impl Bots {
             };
             return self.habit_detail(bot, h, cx);
         }
-        self.new_habit_page(window, cx)
+        self.new_habit_page(bot, window, cx)
     }
-    fn habit_detail(&self, bot: &Bot, h: Habit, cx: &mut Context<Self>) -> AnyElement {
+    fn habit_detail(&mut self, bot: &Bot, h: Habit, cx: &mut Context<Self>) -> AnyElement {
         let since = self.habit_running_since(&h);
         let mut info = div()
             .w_full()
@@ -449,7 +493,11 @@ impl Bots {
             .flex_col()
             .gap_0p5()
             .child(property(
-                "Runs",
+                if h.only_when_changed.is_some() {
+                    "Checks"
+                } else {
+                    "Runs"
+                },
                 if h.enabled {
                     h.schedule.label()
                 } else {
@@ -458,9 +506,21 @@ impl Bots {
             ));
         if since.is_none() && self.habit_busy(&h) {
             info = info.child(property("Next", "Starting…"));
-        } else if h.enabled {
-            info = info.child(property("Next", when(h.next_run_at, now_ms())));
+        } else if h.enabled
+            && h.only_when_changed
+                .as_ref()
+                .is_none_or(|change| change.blocked.is_none())
+        {
+            info = info.child(property(
+                if h.only_when_changed.is_some() {
+                    "Next check"
+                } else {
+                    "Next"
+                },
+                when(h.next_run_at, now_ms()),
+            ));
         }
+        let condition = self.habit_condition_section(bot, &h, cx);
         let mut history = section("Recent runs");
         if let Some(since) = since {
             history = history.child(
@@ -526,6 +586,7 @@ impl Bots {
                     .flex()
                     .flex_col()
                     .child(info)
+                    .child(condition)
                     .child(
                         section("What it does").child(
                             div()
@@ -675,7 +736,307 @@ impl Bots {
         }
         card.into_any_element()
     }
-    fn new_habit_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    #[cfg(test)]
+    pub(crate) fn show_habit_condition_for_capture(&mut self, cx: &mut Context<Self>) {
+        self.show_settings_section("habits", cx);
+        self.route = Some(Route::NewHabit);
+        self.habit_ui.change_enabled = true;
+        self.field("habit-name", "Name", "Build review".into(), false, cx);
+        self.field(
+            "habit-file",
+            "Relative file path",
+            "build/status.txt".into(),
+            false,
+            cx,
+        );
+        let instructions = cx.new_entity(Input::habit_instructions);
+        instructions.update(cx, |input, cx| {
+            input.set_text(
+                "Check the build status. Summarize any failing checks and link to their logs."
+                    .into(),
+                cx,
+            )
+        });
+        self.fields
+            .insert("habit-instructions".into(), instructions);
+        cx.notify();
+    }
+
+    fn habit_condition_value(&self, cx: &App) -> Result<Option<FileChange>, String> {
+        if !self.habit_ui.change_enabled {
+            return Ok(None);
+        }
+        FileChange::new(
+            self.value("habit-project", cx),
+            self.value("habit-file", cx),
+        )
+        .map(Some)
+    }
+
+    fn habit_condition_fields(&mut self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+        self.field(
+            "habit-project",
+            "Folder",
+            bot.projects.first().cloned().unwrap_or_default(),
+            false,
+            cx,
+        );
+        let file = self.field(
+            "habit-file",
+            "Relative file path, e.g. build/status.txt",
+            String::new(),
+            false,
+            cx,
+        );
+        let enabled = self.habit_ui.change_enabled;
+        let saving = self.habit_ui.saving;
+        let project = self.schedule_picker(
+            "habit-project",
+            "Folder",
+            self.value("habit-project", cx),
+            bot.projects
+                .iter()
+                .map(|path| (path.clone(), path.clone()))
+                .collect(),
+            cx,
+        );
+        section("Only when changed")
+            .id("bot-habit-condition-fields")
+            .debug_selector(|| "bot-habit-condition-fields".into())
+            .child(
+                button("bot-habit-condition-toggle", "Check a file before running")
+                    .debug_selector(|| "bot-habit-condition-toggle".into())
+                    .role(Role::CheckBox)
+                    .aria_toggled(if enabled { vorkui::Toggled::True } else { vorkui::Toggled::False })
+                    .tab_stop(!saving)
+                    .aria_disabled(saving)
+                    .child(icon(if enabled { "check-hi" } else { "circle" }, 14.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !saving {
+                            this.habit_ui.change_enabled = !enabled;
+                            this.habit_ui.error = None;
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(enabled, |d| d
+                .child(property("Folder", project))
+                .child(property("File", habit_field(file)))
+                .child(div().px_2().text_size(px(11.)).line_height(px(17.)).text_color(content(0.45))
+                    .child(if bot.projects.is_empty() {
+                        "Add a folder in Settings → Filesystem first."
+                    } else {
+                        "The first check remembers the file as it is. Later checks run the Habit only if its contents change. Choose a UTF-8 file up to 256 KiB. Hidden paths and symbolic links are excluded."
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn habit_condition_section(
+        &mut self,
+        bot: &Bot,
+        habit: &Habit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = habit.id.clone();
+        let busy = self.habit_busy(habit) || self.habit_ui.saving;
+        if self.habit_ui.change_editing {
+            if let Some(condition) = &habit.only_when_changed {
+                self.field(
+                    "habit-project",
+                    "Folder",
+                    condition.project.clone(),
+                    false,
+                    cx,
+                );
+                self.field(
+                    "habit-file",
+                    "Relative file path",
+                    condition.path.clone(),
+                    false,
+                    cx,
+                );
+            }
+            let fields = self.habit_condition_fields(bot, cx);
+            return div()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .child(fields)
+                .child(
+                    div()
+                        .px_4()
+                        .pb_3()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button("bot-habit-condition-save", "Save condition")
+                                .debug_selector(|| "bot-habit-condition-save".into())
+                                .tab_stop(!busy)
+                                .aria_disabled(busy)
+                                .when(busy, |d| d.opacity(0.4))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !busy {
+                                        match this.habit_condition_value(cx) {
+                                            Ok(condition) => {
+                                                this.persist_habit_condition(&id, condition, cx)
+                                            }
+                                            Err(error) => {
+                                                this.habit_ui.error = Some(error);
+                                                cx.notify();
+                                            }
+                                        }
+                                    }
+                                })),
+                        )
+                        .child(button("bot-habit-condition-cancel", "Cancel").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if !this.habit_ui.saving {
+                                    this.clear_habit_fields();
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                )
+                .when_some(self.habit_ui.error.clone(), |d, error| {
+                    d.child(
+                        div()
+                            .px_4()
+                            .pb_3()
+                            .text_size(px(12.))
+                            .text_color(vorkspace_ui::theme::danger())
+                            .child(error),
+                    )
+                })
+                .into_any_element();
+        }
+        let enabled = habit.only_when_changed.is_some();
+        let mut section = section("Only when changed")
+            .id("bot-habit-condition")
+            .debug_selector(|| "bot-habit-condition".into());
+        if let Some(condition) = &habit.only_when_changed {
+            section = section
+                .child(property("File", condition.path.clone()))
+                .child(property("Folder", condition.project.clone()))
+                .child(property("Status", condition.status()))
+                .child(property("Checked", condition.last_check_at.map(|at| when(at, now_ms())).unwrap_or_else(|| "Not yet".into())))
+                .child(property("Baseline", condition.baseline.as_ref().map(|snapshot| format!("{} · {} bytes · {}", when(snapshot.observed_at, now_ms()), snapshot.bytes, &snapshot.digest[..8])).unwrap_or_else(|| "First successful scheduled check".into())))
+                .child(property("Activity", format!("{} checks · {} skipped · {} attempts · {} handled", condition.checks, condition.skipped, condition.attempts, condition.handled)))
+                .when_some(condition.pending.as_ref(), |d, snapshot| d.child(property("Pending", format!("{} · {} bytes · {}", when(snapshot.observed_at, now_ms()), snapshot.bytes, &snapshot.digest[..8]))))
+                .when_some(condition.last_handled_at, |d, at| d.child(property("Handled", when(at, now_ms()))))
+                .child(div().px_2().text_size(px(11.)).line_height(px(17.)).text_color(content(0.45))
+                    .child("Checks compare the contents present at the scheduled time. Run now ignores this condition and leaves its baseline unchanged."));
+            if let Some(error) = condition.blocked.as_ref().or(condition.last_error.as_ref()) {
+                section = section.child(
+                    div()
+                        .px_2()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(vorkspace_ui::theme::danger())
+                        .child(error.clone()),
+                );
+            }
+            if condition.blocked.is_some() {
+                let retry = habit.id.clone();
+                let can_retry = !busy && habit.enabled;
+                section = section
+                    .child(div().px_2().text_size(px(11.)).line_height(px(17.)).text_color(content(0.45)).child("Review the latest run before retrying; its actions may already have happened. Retry checks the current file again."))
+                    .child(button("bot-habit-change-retry", if habit.enabled { "Retry change" } else { "Resume the Habit to retry" })
+                        .debug_selector(|| "bot-habit-change-retry".into())
+                        .tab_stop(can_retry).aria_disabled(!can_retry).when(!can_retry, |d| d.opacity(0.4))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_retry {
+                                let Some(bot) = this.active.clone() else { return; };
+                                let root = this.root.clone();
+                                let target = bot.clone();
+                                let retry = retry.clone();
+                                this.file_work(bot, move || habits::retry_change(&root, &target, &retry, now_ms()), cx);
+                            }
+                        })));
+            } else if condition.last_error.is_some() && habit.enabled {
+                section = section.child(property("Retry", when(habit.next_run_at, now_ms())));
+            }
+        } else {
+            section = section.child(div().px_2().text_size(px(12.)).line_height(px(18.)).text_color(content(0.5)).child("Runs at every scheduled time. Add a file condition to skip unchanged checks."));
+        }
+        section
+            .child(
+                button(
+                    "bot-habit-condition-edit",
+                    if enabled {
+                        "Change condition"
+                    } else {
+                        "Add file condition"
+                    },
+                )
+                .debug_selector(|| "bot-habit-condition-edit".into())
+                .tab_stop(!busy)
+                .aria_disabled(busy)
+                .when(busy, |d| d.opacity(0.4))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !busy {
+                        this.clear_habit_fields();
+                        this.habit_ui.change_enabled = enabled;
+                        this.habit_ui.change_editing = true;
+                        cx.notify();
+                    }
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn persist_habit_condition(
+        &mut self,
+        id: &str,
+        condition: Option<FileChange>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.habit_ui.saving {
+            return;
+        }
+        let Some(bot) = self.active.clone() else {
+            return;
+        };
+        let target = bot.clone();
+        let habit_id = id.to_string();
+        let root = self.root.clone();
+        let store = self.store.clone();
+        let revision = self.habit_ui.revision;
+        self.habit_ui.saving = true;
+        self.habit_ui.error = None;
+        let work = self.shared_roster.update(cx, |shared, cx| {
+            shared.write_file(cx, move || {
+                save_file_condition(&store, &root, &target, &habit_id, condition)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Habit condition save was interrupted".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.habit_ui.saving = false;
+                if this.active.as_deref() == Some(&bot) && this.habit_ui.revision == revision {
+                    match result {
+                        Ok(()) => this.clear_habit_fields(),
+                        Err(error) => this.habit_ui.error = Some(error),
+                    }
+                }
+                this.reload_files(&bot, cx);
+                this.recheck_habits(cx);
+                this.changed(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn new_habit_page(
+        &mut self,
+        bot: &Bot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let fresh = !self.fields.contains_key("habit-name");
         let name = self.field("habit-name", "Name", String::new(), false, cx);
         let instructions = if let Some(field) = self.fields.get("habit-instructions") {
@@ -730,7 +1091,9 @@ impl Bots {
         }
         let ready = !self.habit_ui.saving
             && !self.value("habit-name", cx).trim().is_empty()
-            && !self.value("habit-instructions", cx).trim().is_empty();
+            && !self.value("habit-instructions", cx).trim().is_empty()
+            && (!self.habit_ui.change_enabled || !self.value("habit-file", cx).trim().is_empty());
+        let condition = self.habit_condition_fields(bot, cx);
         let next = self
             .habit_schedule(cx)
             .next(now_ms())
@@ -804,9 +1167,24 @@ impl Bots {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(property("Runs", self.schedule_controls(cx)))
-                            .child(property("Next", next)),
+                            .child(property(
+                                if self.habit_ui.change_enabled {
+                                    "Checks"
+                                } else {
+                                    "Runs"
+                                },
+                                self.schedule_controls(cx),
+                            ))
+                            .child(property(
+                                if self.habit_ui.change_enabled {
+                                    "Next check"
+                                } else {
+                                    "Next"
+                                },
+                                next,
+                            )),
                     )
+                    .child(condition)
                     .child(
                         section("What it does")
                             .child(
@@ -1045,7 +1423,11 @@ impl Bots {
         };
         let name = self.value("habit-name", cx);
         let instructions = self.value("habit-instructions", cx);
-        let habit = match Habit::new(name, instructions, self.habit_schedule(cx), now_ms()) {
+        let habit = match Habit::new(name, instructions, self.habit_schedule(cx), now_ms())
+            .and_then(|mut habit| {
+                habit.only_when_changed = self.habit_condition_value(cx)?;
+                Ok(habit)
+            }) {
             Ok(h) => h,
             Err(error) => {
                 self.habit_ui.error = Some(error);
@@ -1058,9 +1440,20 @@ impl Bots {
         let root = self.root.clone();
         let target = bot.clone();
         let revision = self.habit_ui.revision;
-        let work = cx
-            .background_executor()
-            .spawn(async move { habits::add(&root, &target, habit) });
+        let store = self.store.clone();
+        let work = cx.background_executor().spawn(async move {
+            if let Some(condition) = &habit.only_when_changed {
+                let db = locked(&store)?;
+                let roster = bot::Roster::load(&db)?;
+                condition.assigned_project(
+                    &roster
+                        .get(&target)
+                        .ok_or("Bot is no longer available")?
+                        .projects,
+                )?;
+            }
+            habits::add(&root, &target, habit)
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {

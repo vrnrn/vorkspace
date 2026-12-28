@@ -3,6 +3,46 @@ use std::path::PathBuf;
 use vorkui::TestAppContext;
 
 #[test]
+fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exact() {
+    use vorkspace_core::bot::tasks::{AssignmentKind, assignment_presentation};
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.summary.title = "Check the closing order".into();
+            let (controls, received) = std::sync::mpsc::channel();
+            view.begin_turn(cx);
+            view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
+            let machine = "Work only in /private/project. Check the final handover.";
+            assert!(
+                view.send_task_prompt(machine.into(), "task-follow-up".into(), cx)
+                    .unwrap()
+            );
+            let Decision::Send(task) = received.try_recv().unwrap().decision else {
+                panic!("expected delegated task input")
+            };
+            assert!(task.internal);
+            assert_eq!(task.id, "task-follow-up");
+            let (presentation, exact) = assignment_presentation(&task.text).unwrap();
+            assert_eq!(presentation.kind, AssignmentKind::Task);
+            assert_eq!(presentation.body, "Check the closing order");
+            assert_eq!(exact, machine);
+            let literal = task.text;
+            view.input
+                .update(cx, |input, cx| input.set_text(literal.clone(), cx));
+            view.send(cx);
+            let Decision::Send(human) = received.try_recv().unwrap().decision else {
+                panic!("expected human input")
+            };
+            assert!(!human.internal);
+            assert_eq!(human.text, literal);
+            assert_ne!(human.id, "task-follow-up");
+        })
+        .unwrap();
+}
+
+#[test]
 fn changing_a_waiting_review_to_a_follow_up_restores_the_send_button() {
     let cx = &mut TestAppContext::new();
     let window = loaded_conversation(cx);

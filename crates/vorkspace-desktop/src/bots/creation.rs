@@ -92,6 +92,7 @@ impl Bots {
         self.picker = None;
         self.menu = None;
         self.fields.remove("bot-name");
+        self.fields.remove("bot-specialty");
         let provider = self
             .prefs
             .default_provider
@@ -170,6 +171,7 @@ impl Bots {
         self.creation = None;
         self.settings = None;
         self.fields.remove("bot-name");
+        self.fields.remove("bot-specialty");
         let soul = format!("{id}:SOUL.md");
         self.fields.remove(&format!("file:{soul}"));
         self.file_versions.remove(&soul);
@@ -186,6 +188,7 @@ impl Bots {
             self.picker = None;
             self.menu = None;
             self.fields.remove("bot-name");
+            self.fields.remove("bot-specialty");
             self.fields.retain(|key, _| !key.contains(&draft.bot.id));
             self.file_versions
                 .retain(|key, _| !key.starts_with(&draft.bot.id));

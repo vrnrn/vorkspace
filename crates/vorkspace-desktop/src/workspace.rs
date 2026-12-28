@@ -1,7 +1,7 @@
 //! Viewport state: closing a tab never deletes or stops a session.
 //! A title tab is keyed by one of its panes; a tab holding more than one
 //! pane keeps its split tree in `layouts` and its last focused pane in
-//! `focused`. `active` is always the focused pane.
+//! `focused`. `active` is the focused pane, or None on Home.
 mod panes;
 pub(crate) use panes::AppPane;
 use serde::{Deserialize, Serialize};
@@ -18,13 +18,19 @@ pub(crate) struct Workspace {
     pub app_panes: HashMap<i64, AppPane>,
     pub scope_focus: HashMap<String, TabId>,
     pub active: Option<i64>,
+    /// Display projection only. The saved roster is the authority for access.
     pub projects: Vec<String>,
+    #[serde(skip)]
+    pub filesystem_managed: bool,
     /// Projects hidden by versions that could archive them. Restoring lists them again.
     #[serde(rename = "project_archive", skip_serializing)]
     formerly_archived: HashMap<String, bool>,
     /// Explicit native removals suppress stale project lists.
     pub deleted_projects: HashSet<String>,
     pub project: String,
+    /// The main Bot coordinates ordinary requests and can lead optional team reviews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_bot: Option<String>,
     /// Last focused open session in each project, independent of tab order.
     pub project_focus: HashMap<String, i64>,
     pub recent_files: HashMap<String, Vec<String>>,
@@ -54,9 +60,11 @@ impl Default for Workspace {
             scope_focus: HashMap::new(),
             active: None,
             projects: Vec::new(),
+            filesystem_managed: false,
             formerly_archived: HashMap::new(),
             deleted_projects: HashSet::new(),
             project: String::new(),
+            main_bot: None,
             project_focus: HashMap::new(),
             recent_files: HashMap::new(),
             sidebar_visible: true,
@@ -176,7 +184,9 @@ impl Workspace {
             }
         }
         state.scope_focus.retain(|_, tab| state.tabs.contains(tab));
-        if state.active.is_none_or(|id| state.tab_of(id).is_none()) {
+        // A saved Home selection deliberately has no active pane, even
+        // when the tab strip still holds conversations.
+        if state.active.is_some_and(|id| state.tab_of(id).is_none()) {
             state.active = state
                 .project_focus
                 .get(&state.project)
@@ -299,6 +309,7 @@ impl Workspace {
     }
     /// Project deletion owns conversations, never their unrelated neighbours
     /// in a split. Apply the same change to the commit and the live layout.
+    #[cfg(test)]
     pub fn remove_project(&mut self, path: &str, ids: &[i64]) {
         use vorkspace_core::files::path_key;
         let key = path_key(path);
@@ -334,7 +345,84 @@ impl Workspace {
             .any(|p| vorkspace_core::files::path_key(p) == key)
     }
 
+    /// Never infer authority from an open session, a window layout, or a last
+    /// working directory. Selection and access are independent.
+    pub(crate) fn shared_folder(&self, path: &str) -> bool {
+        if !self.filesystem_managed {
+            return true;
+        }
+        Self::within_roots(&self.projects, path)
+    }
+
+    fn within_roots(roots: &[String], path: &str) -> bool {
+        let path = std::path::Path::new(path);
+        !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+            && roots.iter().any(|root| path.starts_with(root))
+    }
+
+    pub(crate) fn apply_filesystem(&mut self, roots: &[String]) -> bool {
+        if self.filesystem_managed && self.projects == roots {
+            return false;
+        }
+        self.filesystem_managed = true;
+        self.projects = roots.to_vec();
+        self.deleted_projects.retain(|key| {
+            !roots
+                .iter()
+                .any(|r| vorkspace_core::files::path_key(r) == *key)
+        });
+        if !self.shared_folder(&self.project) {
+            self.project = roots.first().cloned().unwrap_or_default();
+        }
+        // Leave conversation history intact. Withdraw only files from folders
+        // that have lost access, including files in a separate split pane.
+        let mut empty = Vec::new();
+        for (&id, pane) in &mut self.file_panes {
+            let mut index = 0;
+            let mut active = 0;
+            pane.tabs.retain(|tab| {
+                let keep = Self::within_roots(roots, &tab.file_path());
+                if keep && index < pane.active {
+                    active += 1;
+                }
+                index += 1;
+                keep
+            });
+            if pane.tabs.is_empty() {
+                empty.push(id);
+            } else {
+                pane.active = active.min(pane.tabs.len() - 1);
+                if let Some(AppPane::Files { project, .. }) = self.app_panes.get_mut(&id)
+                    && !Self::within_roots(roots, project)
+                {
+                    let path = pane.tabs[pane.active].file_path();
+                    if let Some(root) = roots
+                        .iter()
+                        .find(|root| std::path::Path::new(&path).starts_with(root))
+                    {
+                        project.clone_from(root);
+                    }
+                }
+            }
+        }
+        for id in empty {
+            self.file_panes.remove(&id);
+            if self.file_owners.remove(&id).is_some()
+                || matches!(self.app_panes.get(&id), Some(AppPane::Files { .. }))
+            {
+                self.take_out(id);
+                self.app_panes.remove(&id);
+            }
+        }
+        true
+    }
+
     pub fn add_project(&mut self, path: &str) {
+        if self.filesystem_managed {
+            return;
+        }
         let key = vorkspace_core::files::path_key(path);
         if path.is_empty() || self.deleted_projects.contains(&key) {
             return;

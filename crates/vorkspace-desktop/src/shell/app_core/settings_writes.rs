@@ -11,14 +11,14 @@ impl SettingsWrites {
         self.pending.lock().unwrap().is_some()
     }
 
-    pub(super) fn flush(&self, store: &Database) -> Result<(), String> {
+    pub(super) fn flush(&self, store: &Database) -> Result<bool, String> {
         // Read the pending value under the store lock, as project removal clears it.
         // Never clear a newer layout staged while the disk write was in flight.
         let store = locked(store)?;
         let Some(layout) = self.pending.lock().unwrap().clone() else {
-            return Ok(());
+            return Ok(false);
         };
-        store.save_ui_state(&layout)?;
+        let expired = store.save_ui_state_with_hires(&layout)?;
         let mut pending = self.pending.lock().unwrap();
         if pending
             .as_ref()
@@ -26,13 +26,14 @@ impl SettingsWrites {
         {
             *pending = None;
         }
-        Ok(())
+        Ok(expired)
     }
 }
 
 impl Shell {
     /// The deletion transaction writes its own layout. A flush which has already
     /// read the old value holds the store lock and must finish before that commit.
+    #[cfg(test)]
     pub(in crate::shell) fn hold_layout_for_removal(
         &mut self,
         key: String,
@@ -79,7 +80,7 @@ impl Shell {
 }
 
 impl AppCore {
-    pub(in crate::shell) fn flush_pending(&self, cx: &App) -> vorkui::Task<Result<(), String>> {
+    pub(in crate::shell) fn flush_pending(&self, cx: &App) -> vorkui::Task<Result<bool, String>> {
         let writes = self.writes.clone();
         let store = self.store.clone();
         cx.background_executor()
@@ -96,6 +97,10 @@ impl AppCore {
             let result = work.await;
             let _ = core.update(cx, |core, cx| {
                 core.settings_flush = None;
+                if result == Ok(true) {
+                    core.bot_roster
+                        .update(cx, |shared, cx| shared.refresh_team(cx));
+                }
                 if let Err(error) = result {
                     core.last_layout = None;
                     if let Some(window) = core.shell() {

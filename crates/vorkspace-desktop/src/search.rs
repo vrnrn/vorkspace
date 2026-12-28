@@ -852,7 +852,7 @@ fn empty_state() -> AnyElement {
     page::empty(
         icon("search", 24.),
         "Search your workspace",
-        "Find files, conversations, messages, and projects.",
+        "Find files, conversations, messages, and folders.",
     )
     .flex_1()
     .min_h_0()
@@ -948,7 +948,7 @@ impl Render for SearchView {
                 d.child(self.file_controls(cx))
             })
             .child(if content_only && !self.has_content_scope() {
-                page::empty(icon("search", 24.), "No project folder", "").into_any_element()
+                page::empty(icon("search", 24.), "No folder selected", "").into_any_element()
             } else if content_only && self.query.is_empty() {
                 page::empty(icon("search", 24.), "Search within files", "").into_any_element()
             } else if self.query.is_empty() && self.hits.is_empty() {

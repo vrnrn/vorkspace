@@ -39,7 +39,7 @@ impl Store {
 
     pub(super) fn check_provider_source(&self, source: &ProviderSource) -> Result<(), String> {
         if !self.provider_source_current(source)? {
-            return Err("The conversation’s provider, thread or project changed. Reopen the conversation before sending.".into());
+            return Err("The conversation’s provider, thread or working folder changed. Reopen the conversation before sending.".into());
         }
         Ok(())
     }
@@ -286,7 +286,7 @@ impl Store {
             Some(pending) if pending.from == provider.id() => {
                 if pending.cwd != current.project {
                     return Err(
-                        "The conversation’s project changed. Reopen the conversation to retry."
+                        "The conversation’s working folder changed. Reopen the conversation to retry."
                             .into(),
                     );
                 }

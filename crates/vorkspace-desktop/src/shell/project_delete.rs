@@ -1,14 +1,17 @@
 //! Conservative project removal: only exact local conversations are deleted.
 use super::*;
 
+#[cfg(test)]
 use vorkspace_core::{
     files::is_equal_or_inside as within,
     store::project::{check_bots, session_ids},
 };
+#[cfg(test)]
 struct ProjectDeleteLease {
     store: Database,
     path: String,
 }
+#[cfg(test)]
 impl Drop for ProjectDeleteLease {
     fn drop(&mut self) {
         if let Ok(mut store) = locked(&self.store) {
@@ -18,9 +21,6 @@ impl Drop for ProjectDeleteLease {
 }
 
 impl Shell {
-    fn project_session_scope(&self, path: &str) -> Result<Vec<i64>, String> {
-        session_ids(path, self.directory.summaries())
-    }
     pub(super) fn finish_project_creation(&mut self, key: &str) {
         if let Some(count) = self.pending_project_creations.get_mut(key) {
             *count -= 1;
@@ -29,7 +29,13 @@ impl Shell {
             }
         }
     }
+}
 
+#[cfg(test)]
+impl Shell {
+    fn project_session_scope(&self, path: &str) -> Result<Vec<i64>, String> {
+        session_ids(path, self.directory.summaries())
+    }
     fn project_delete_guard(
         &self,
         path: &str,

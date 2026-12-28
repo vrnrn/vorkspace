@@ -1,6 +1,6 @@
 use super::*;
-use crate::conversation::TurnState;
-use serde_json::{Value, json};
+use crate::conversation::{TurnState, turn_driver};
+use serde_json::json;
 use std::time::{Duration, Instant};
 use vorkspace_core::bot::{AskState, bridge::Call, peers};
 use vorkspace_runtime::runtime::TurnOutcome;
@@ -11,34 +11,276 @@ pub(super) type ChatReady = async_channel::Sender<ChatPreparation>;
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(10);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(35);
 
-/// A known failure before acceptance is retryable. Uncertain input must
-/// neither be counted as received nor sent to the provider again.
+fn sibling_status(
+    roster: &bot::Roster,
+    asker: &str,
+    request: &str,
+    stage: AskState,
+    origin: Option<&bot::RequestOrigin>,
+) -> String {
+    let Some(origin) = origin else {
+        return "The original request identity is unavailable. Other named work is unknown; do not infer completion.".into();
+    };
+    let mut count = 0_usize;
+    let mut pending = Vec::new();
+    for worker in &roster.bots {
+        for ask in &worker.asks {
+            if ask.from != asker
+                || ask.request_origin.as_ref() != Some(origin)
+                || (ask.id == request && stage == AskState::Finished)
+                || (ask.state == AskState::Finished && ask.pending_answer().is_none())
+            {
+                continue;
+            }
+            count += 1;
+            if pending.len() < 50 {
+                pending.push(json!({"bot": worker.label(), "request": ask.id,
+                "status": match ask.state {
+                    AskState::New => "awaiting report",
+                    AskState::Delegated => "delegated work still outstanding",
+                    AskState::Finished => "report ready, delivery pending",
+                }}));
+            }
+        }
+    }
+    if let Some(bot) = roster.get(asker) {
+        for task in &bot.tasks {
+            if task.request_origin.as_ref() != Some(origin)
+                || task.peer_request.is_some()
+                || task.result.as_ref().is_some_and(|r| r.delivered)
+            {
+                continue;
+            }
+            count += 1;
+            if pending.len() < 50 {
+                pending.push(json!({"session":task.session,"ticket":task.ticket,"title":task.title,
+                    "status":if task.result.is_some() {"report ready, delivery pending"} else if task.queued_prompt.is_some() {"queued"} else {"working"}}));
+            }
+        }
+    }
+    format!(
+        "{}\nThis snapshot includes teammates and working sessions for the same human request. Verify their results. Continue checking the original request. Await outstanding reports without polling or acknowledging each one.",
+        json!({"outstanding": count, "assignments": pending, "omitted": count.saturating_sub(pending.len())})
+    )
+}
+
+fn prepared_reply(
+    roster: &bot::Roster,
+    asker: &str,
+    sender: &str,
+    request: &str,
+    stage: AskState,
+) -> Result<Option<(String, u8)>, String> {
+    let Some(bot) = roster.get(sender) else {
+        return Ok(None);
+    };
+    let Some(ask) = bot
+        .asks
+        .iter()
+        .find(|ask| ask.id == request && ask.from == asker)
+    else {
+        return Ok(None);
+    };
+    let Some((next, text)) = ask.pending_answer().filter(|(next, _)| *next == stage) else {
+        return Ok(None);
+    };
+    let status = sibling_status(roster, asker, request, next, ask.request_origin.as_ref());
+    let (prompt, hop) = peers::reply_for_with_status(
+        bot,
+        text,
+        ask.hop,
+        Some(ask.id.clone()),
+        ask.request_origin.clone(),
+        &status,
+    )?;
+    Ok(Some((
+        if ask.main_assignment {
+            peers::mark_main_reply(prompt)
+        } else {
+            prompt
+        },
+        hop,
+    )))
+}
+
+fn recovered_peer_reply(
+    store: &vorkspace_core::store::Store,
+    session: i64,
+    request: &str,
+) -> Result<Option<(String, Option<usize>)>, String> {
+    let receipt = store.bot_peer_request_submission(session, request)?;
+    if receipt.as_ref().is_some_and(|receipt| {
+        matches!(
+            receipt.phase.as_str(),
+            "reserved" | "dispatching" | "accepted"
+        )
+    }) {
+        // A live runner can own this request without a window attached.
+        return Ok(None);
+    }
+    if let Some(evidence) = store.bot_peer_request_result(session, request, 12_000)? {
+        let mut text = evidence.text;
+        if evidence.truncated {
+            text.push_str("\n\n[Report truncated]");
+        }
+        if receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.outcome.as_deref() != Some("completed"))
+        {
+            text.insert_str(0, "(The worker ended without confirmed completion.)\n\n");
+        }
+        return Ok(Some((text, Some(evidence.end_row))));
+    }
+    Ok(Some((match receipt {
+        None => "(A prepared Bot assignment has no confirmed delivery or saved report. It was not resent.)",
+        Some(receipt) if receipt.outcome.as_deref() == Some("completed") =>
+            "(The worker finished, but its exact saved report is unavailable. Do not infer a successful result.)",
+        Some(_) => "(The Bot assignment ended without a confirmed report. Delivery may be uncertain; it was not resent.)",
+    }.into(), None)))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Delivery {
+    New,
+    Accepted,
+    Unconfirmed,
+    Refused { attempt: String, reason: String },
+}
+
+impl Delivery {
+    /// A new message is automatic. A failed one requires a click for the
+    /// same attempt, even when an older button still shows the same batch.
+    pub(super) fn authorized(self, retry: Option<&ReportRetry>) -> Self {
+        match (self, retry) {
+            (Self::Refused { attempt, .. }, Some(retry)) if retry.attempt == attempt => Self::New,
+            (Self::New, Some(_)) => Self::Unconfirmed,
+            (other, _) => other,
+        }
+    }
+}
+
+/// Only a definitive rejection of an internal send permits a retry. A
+/// timeout, disconnected runner or missing acknowledgement never does.
 pub(super) fn prior_delivery(
-    store: &Database,
+    store: &vorkspace_core::store::Store,
     session: i64,
     message: &str,
-) -> Result<Option<bool>, String> {
-    let Some((receipt, _)) = locked(store)?.local_submission_by_message(session, message)? else {
-        return Ok(Some(false));
+) -> Result<Delivery, String> {
+    let Some((receipt, _)) = store.local_submission_by_message(session, message)? else {
+        return Ok(Delivery::New);
     };
     Ok(match receipt.outcome.as_deref() {
-        Some("completed" | "interrupted") => Some(true),
-        Some("failed") => Some(false),
-        _ if receipt.phase == "accepted" => Some(true),
-        _ => None,
+        Some("completed" | "interrupted") => Delivery::Accepted,
+        _ if receipt.phase == "accepted" => Delivery::Accepted,
+        Some("failed")
+            if receipt.phase == "settled"
+                && receipt
+                    .user_turn
+                    .as_ref()
+                    .is_some_and(|turn| turn["internal"] == true) =>
+        {
+            let reason = if receipt
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("already has an active writer"))
+            {
+                "Codex has this chat open elsewhere. Close it there and retry."
+            } else {
+                "The provider didn’t accept this report. You can retry without rerunning the work."
+            };
+            Delivery::Refused {
+                attempt: receipt.attempt_id,
+                reason: reason.into(),
+            }
+        }
+        _ => Delivery::Unconfirmed,
     })
 }
 
+pub(super) fn prior_report_delivery(
+    store: &Database,
+    session: i64,
+    previous: Option<i64>,
+    message: &str,
+) -> Result<Delivery, String> {
+    let db = locked(store)?;
+    let current = prior_delivery(&db, session, message)?;
+    if current == Delivery::Accepted {
+        return Ok(current);
+    }
+    if let Some(previous) = previous.filter(|previous| *previous != session) {
+        match prior_delivery(&db, previous, message)? {
+            Delivery::New => {}
+            Delivery::Accepted => return Ok(Delivery::Accepted),
+            // A reset is never authorization to repeat an earlier attempt.
+            _ => return Ok(Delivery::Unconfirmed),
+        }
+    }
+    Ok(current)
+}
+
 impl Bots {
-    pub(crate) fn calling_view(&self, session: i64, cx: &App) -> Option<Entity<Conversation>> {
-        self.notification_entity(session, cx)
+    pub(super) fn retry_report(&mut self, retry: &ReportRetry, cx: &mut Context<Self>) {
+        if self.delivering_results.contains(&retry.bot)
+            || !self.shared_roster.read(cx).report_retries().contains(retry)
+            || self
+                .chats
+                .get(&retry.bot)
+                .map(|chat| chat.read(cx).summary.id)
+                != Some(retry.session)
+        {
+            return;
+        }
+        if !self.can_take_results(&retry.bot, cx) {
+            self.error = Some(
+                "Finish the current conversation or answer its question before retrying.".into(),
+            );
+            cx.notify();
+            return;
+        }
+        if retry.id.starts_with("peer-") {
+            self.deliver_peer_answers_for(&retry.bot, Some(retry.clone()), cx);
+        } else {
+            self.deliver_task_results_for(&retry.bot, Some(retry.clone()), cx);
+        }
     }
 
-    pub(super) fn list_peers(&self, caller: &str, cx: &App) -> Value {
-        json!({"bots": self.roster.bots.iter().filter(|bot| bot.id != caller).map(|bot| {
-            let status = self.activity(&bot.id, cx);
-            json!({"id":bot.id,"name":bot.label(),"status":status})
-        }).collect::<Vec<_>>()})
+    /// A closed channel alone cannot tell rejection from acceptance. Wait
+    /// for the durable receipt before exposing an action or draining the queue.
+    pub(super) fn check_failed_report(
+        &mut self,
+        bot: String,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let refreshed = self.shared_roster.update(cx, |shared, cx| {
+            shared.refresh_report_retries(bot.clone(), message, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = refreshed
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Could not check report delivery.".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.delivering_results.remove(&bot);
+                match result {
+                    Ok(true) => {
+                        this.deliver_task_results(&bot, cx);
+                        this.deliver_peer_answers(&bot, cx);
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        this.error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn calling_view(&self, session: i64, cx: &App) -> Option<Entity<Conversation>> {
+        self.notification_entity(session, cx)
     }
 
     pub(super) fn send_peer(&mut self, call: Call, sender: &Bot, cx: &mut Context<Self>) {
@@ -56,9 +298,17 @@ impl Bots {
                 call.input["message"].as_str().ok_or("Provide message")?,
                 call.peer_hop,
             )?;
-            Ok::<_, String>((target, owner, source.submission_generation))
+            let main = self.main_assignment(sender, &target, &call, cx)?;
+            if !main && (call.input.get("details").is_some() || call.input.get("ticket").is_some())
+            {
+                return Err(
+                    "Only the main Bot can hand off a ticket or send a separate technical brief"
+                        .into(),
+                );
+            }
+            Ok::<_, String>((target, owner, source.submission_generation, main))
         })();
-        let (target, owner, generation) = match prepared {
+        let (target, owner, generation, main) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => return self.finish_call(call, Err(error), cx),
         };
@@ -76,9 +326,13 @@ impl Bots {
                 );
             }
             let (ready, waiting) = async_channel::bounded(1);
-            self.load_bot_chat(&target.id, Some(ready), cx);
+            self.load_bot_chat(&target.id, Some(ready), false, cx);
             (None, Some(waiting))
         };
+        let followup = opened.as_ref().and_then(|view| {
+            let chat = view.read(cx);
+            (main && chat.turn_in_flight()).then_some(chat.submission_generation)
+        });
         let deadline = Instant::now() + PREPARATION_TIMEOUT;
         cx.spawn(async move |this, cx| {
             let result = async {
@@ -104,16 +358,19 @@ impl Bots {
 
                 let (loaded, watch) = this
                     .update(cx, |_, cx| {
-                        let status = view.read(cx).peer_configuration_status();
-                        let watch = (status.is_none() && opening).then(|| {
-                            let (ready, loaded) = async_channel::bounded(1);
-                            let watch = cx.observe(&view, move |_, view, cx| {
-                                if let Some(result) = view.read(cx).peer_configuration_status() {
-                                    let _ = ready.try_send(result);
-                                }
+                        let status = view.read(cx).peer_delivery_status(followup);
+                        let watch =
+                            (status.is_none() && (opening || followup.is_some())).then(|| {
+                                let (ready, loaded) = async_channel::bounded(1);
+                                let watch = cx.observe(&view, move |_, view, cx| {
+                                    if let Some(result) =
+                                        view.read(cx).peer_delivery_status(followup)
+                                    {
+                                        let _ = ready.try_send(result);
+                                    }
+                                });
+                                (loaded, watch)
                             });
-                            (loaded, watch)
-                        });
                         (status, watch)
                     })
                     .map_err(|error| error.to_string())?;
@@ -136,21 +393,12 @@ impl Bots {
                     return Err(format!("{label} is still opening its conversation"));
                 }
 
-                let from = this
-                    .read_with(cx, |this, cx| {
-                        this.operator_bot(call.session, cx)
-                            .map(|bot| bot.id.clone())
-                    })
-                    .map_err(|error| error.to_string())?
-                    .ok_or("Sender Bot is unavailable")?;
-                let (send_result, receive_result) = async_channel::bounded(1);
-                let request = this
+                // Publish the obligation before the provider can see the request.
+                // A fast completion and recovery both use this same saved ask.
+                let (request, prompt, hop, recipient_generation, was_running, saved) = this
                     .update(cx, |this, cx| {
-                        if cx.has_global::<crate::Exit>() {
-                            return Err("The app is quitting before delivery".into());
-                        }
-                        if Instant::now() >= deadline {
-                            return Err("Recipient preparation timed out before sending".into());
+                        if cx.has_global::<crate::Exit>() || Instant::now() >= deadline {
+                            return Err("Recipient preparation ended before sending".into());
                         }
                         let source = this.operator_view(&call, cx)?;
                         if source.entity_id() != owner
@@ -158,31 +406,162 @@ impl Bots {
                         {
                             return Err("The sending Bot's turn is no longer authorized".into());
                         }
-                        let source = source.read(cx);
                         let sender = this
                             .operator_bot(call.session, cx)
                             .ok_or("Sender Bot is unavailable")?;
-                        let request = view.read(cx).peer_request_id(&sender.id)?;
-                        let (prompt, hop) = peers::request(
-                            sender,
-                            call.input["message"].as_str().ok_or("Provide message")?,
-                            call.peer_hop,
-                            request.clone(),
-                        )?;
-                        let access = source.settings.access;
+                        let current_target = this
+                            .roster
+                            .get(&target.id)
+                            .ok_or("Recipient Bot is unavailable")?;
+                        if this.main_assignment(sender, current_target, &call, cx)? != main {
+                            return Err("The main Bot assignment changed before sending".into());
+                        }
                         if this.chats.get(&target.id) != Some(&view)
-                            || this.roster.get(&target.id).is_none()
                             || this.shared_roster.read(cx).removed.contains_key(&target.id)
                         {
                             return Err("Recipient conversation changed before sending".into());
                         }
-                        view.update(cx, |view, cx| {
-                            view.send_peer_prompt(prompt, hop, access, send_result, cx)
-                        })?;
-                        Ok::<_, String>(request)
+                        let recipient = view.read(cx);
+                        if let Some(generation) = followup
+                            && (recipient.submission_generation != generation
+                                || !recipient.turn_in_flight())
+                        {
+                            return Err(
+                                "The assignment changed before the follow-up could be sent".into(),
+                            );
+                        }
+                        let request =
+                            recipient.peer_request_id(&sender.id, call.request_origin.as_ref())?;
+                        let message = call.input["message"].as_str().ok_or("Provide message")?;
+                        let ticket=call.input["ticket"].as_str().map(str::to_owned);
+                        let (prompt, hop) = if main {
+                            let details=call.input["details"].as_str();
+                            let brief=ticket.as_ref().map(|id|format!("Your ticket is {id}. Use tasks_read for the requirements and log progress on this ticket.\n{}",details.unwrap_or_default()));
+                            peers::request_for_main(
+                                sender,
+                                message,
+                                brief.as_deref().or(details),
+                                call.peer_hop,
+                                request.clone(),
+                                call.request_origin.clone(),
+                            )
+                        } else {
+                            peers::request_for(
+                                sender,
+                                message,
+                                call.peer_hop,
+                                request.clone(),
+                                call.request_origin.clone(),
+                            )
+                        }?;
+                        let recipient_generation = recipient.submission_generation;
+                        let was_running = recipient.turn_in_flight();
+                        let session = recipient.summary.id;
+                        let from = sender.id.clone();
+                        let target_id = target.id.clone();
+                        let prepared_request = request.clone();
+                        let origin = call.request_origin.clone();
+                        let saved = this.shared_roster.update(cx, |shared, cx| {
+                            shared.update_roster_for_request(
+                                if main { origin.clone() } else { None },
+                                move |roster| {
+                                    if let Some(bot) = roster.get_mut(&target_id)
+                                        && bot.session_id == Some(session)
+                                    {
+                                        bot.owe_answer_for(
+                                            prepared_request.clone(),
+                                            &from,
+                                            hop,
+                                            origin,
+                                        );
+                                        if let Some(ask) = bot
+                                            .asks
+                                            .iter_mut()
+                                            .find(|ask| ask.id == prepared_request)
+                                        {
+                                            ask.main_assignment |= main;
+                                            if ticket.is_some() {ask.ticket=ticket;}
+                                        }
+                                    }
+                                },
+                                cx,
+                            )
+                        });
+                        Ok::<_, String>((
+                            request,
+                            prompt,
+                            hop,
+                            recipient_generation,
+                            was_running,
+                            saved,
+                        ))
                     })
                     .map_err(|error| error.to_string())??;
+                saved
+                    .recv()
+                    .await
+                    .map_err(|_| "The Bot request was not recorded".to_owned())??;
 
+                let (send_result, receive_result) = async_channel::bounded(1);
+                let sent = this
+                    .update(cx, |this, cx| {
+                        if cx.has_global::<crate::Exit>() || Instant::now() >= deadline {
+                            return Err("Recipient preparation ended before sending".into());
+                        }
+                        let source = this.operator_view(&call, cx)?;
+                        if source.entity_id() != owner
+                            || source.read(cx).submission_generation != generation
+                        {
+                            return Err("The sending Bot's turn is no longer authorized".into());
+                        }
+                        let sender = this
+                            .operator_bot(call.session, cx)
+                            .ok_or("Sender Bot is unavailable")?;
+                        let current_target = this
+                            .roster
+                            .get(&target.id)
+                            .ok_or("Recipient Bot is unavailable")?;
+                        if this.main_assignment(sender, current_target, &call, cx)? != main {
+                            return Err("The main Bot assignment changed before sending".into());
+                        }
+                        let shared = this.shared_roster.read(cx);
+                        let recorded = shared
+                            .committed()
+                            .and_then(|roster| roster.get(&target.id))
+                            .is_some_and(|bot| {
+                                bot.session_id == Some(view.read(cx).summary.id)
+                                    && bot.asks.iter().any(|ask| {
+                                        ask.id == request
+                                            && ask.from == sender.id
+                                            && ask.request_origin == call.request_origin
+                                    })
+                            });
+                        if !recorded
+                            || this.chats.get(&target.id) != Some(&view)
+                            || shared.removed.contains_key(&target.id)
+                            || view.read(cx).submission_generation != recipient_generation
+                            || view.read(cx).turn_in_flight() != was_running
+                        {
+                            return Err("Recipient conversation changed before sending".into());
+                        }
+                        let access = source.read(cx).settings.access;
+                        view.update(cx, |view, cx| {
+                            view.send_peer_prompt(prompt, hop, access, send_result, cx)
+                        })
+                    })
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
+                if let Err(error) = sent {
+                    // An existing live request may still have earlier work. Only
+                    // a newly prepared obligation can be ended by this refusal.
+                    if !was_running {
+                        let report = format!("(The assignment was not sent: {error})");
+                        let _ = this.update(cx, |this, cx| {
+                            this.record_peer_reply(&target.id, request.clone(), None, report, cx);
+                        });
+                    }
+                    return Err(error);
+                }
                 let timer = cx.background_executor().timer(DELIVERY_TIMEOUT);
                 let close = receive_result.clone();
                 let _timeout = cx.background_executor().spawn(async move {
@@ -192,22 +571,10 @@ impl Bots {
                 receive_result.recv().await.map_err(|_| {
                     format!("{label} did not confirm delivery. The message was not resent.")
                 })??;
-                this.update(cx, |this, cx| {
-                    let hop = call.peer_hop + 1;
-                    let request = request.clone();
-                    this.edit_peer(
-                        &target.id,
-                        move |bot| bot.owe_answer(request, &from, hop),
-                        // A short turn can end before this is saved.
-                        |this, bot, saved, cx| {
-                            if saved {
-                                this.answer_peers(bot, cx)
-                            }
-                        },
-                        cx,
-                    );
-                })
-                .map_err(|error| error.to_string())?;
+                // Settlement may already have happened before its receipt was
+                // observed. The saved obligation makes this check idempotent.
+                this.update(cx, |this, cx| this.answer_peers(&target.id, cx))
+                    .map_err(|error| error.to_string())?;
                 Ok(json!({"to":{"id":target.id,"name":label},"accepted":true,"request":request}))
             }
             .await;
@@ -325,6 +692,10 @@ impl Bots {
         let said = tasks::last_message(&rows[turn..]);
         let outcome = chat.external_outcome(cx).1;
         let status = outcome.lines().next().unwrap_or_default();
+        let completed = matches!(
+            chat.turn_state(),
+            TurnState::Settled(TurnOutcome::Completed)
+        ) && !said.trim().is_empty();
         let text = match chat.turn_state() {
             TurnState::Settled(TurnOutcome::Cancelled) => {
                 format!("(The user stopped this turn before it finished.)\n\n{said}")
@@ -336,7 +707,20 @@ impl Bots {
             }
             _ => format!("(The turn ended without a complete answer. {status})\n\n{said}"),
         };
-        self.record_peer_reply(id, request, report, text, cx);
+        let end_row = Some(chat.bot_row_count(cx));
+        let revision = chat.loaded_bot_history().map(|(_, revision)| revision);
+        self.record_peer_reply_at(
+            id,
+            request,
+            report,
+            text,
+            vorkspace_core::work::ReplySource {
+                end_row,
+                revision,
+                completed,
+            },
+            cx,
+        );
     }
 
     pub(super) fn record_peer_reply(
@@ -347,19 +731,39 @@ impl Bots {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        self.edit_peer(
-            id,
-            move |bot| bot.answer_ask(&request, report.as_deref(), text.trim()),
-            |this, bot, saved, cx| {
-                if !saved {
+        self.record_peer_reply_at(id, request, report, text, Default::default(), cx);
+    }
+
+    fn record_peer_reply_at(
+        &mut self,
+        id: &str,
+        request: String,
+        report: Option<String>,
+        text: String,
+        source: vorkspace_core::work::ReplySource,
+        cx: &mut Context<Self>,
+    ) {
+        let id = id.to_owned();
+        let saved = self.shared_roster.update(cx, |shared, cx| {
+            shared.record_reply(id.clone(), request, report, text, source, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = saved
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The Bot reply was not saved.".into()));
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.error = Some(format!("Bot message · {error}"));
+                    cx.notify();
                     return;
                 }
-                for asker in this.owed_answers(Some(bot), cx) {
+                for asker in this.owed_answers(Some(&id), cx) {
                     this.deliver_peer_answers(&asker, cx);
                 }
-            },
-            cx,
-        );
+            });
+        })
+        .detach();
     }
 
     /// Who is waiting for an answer that is already written, by any Bot or one.
@@ -379,26 +783,51 @@ impl Bots {
     /// Give an idle Bot the next answer it is owed. A busy or loading chat
     /// calls again when it settles, and so does the turn each answer starts.
     pub(super) fn deliver_peer_answers(&mut self, asker: &str, cx: &mut Context<Self>) {
+        self.deliver_peer_answers_for(asker, None, cx);
+    }
+
+    fn deliver_peer_answers_for(
+        &mut self,
+        asker: &str,
+        retry: Option<ReportRetry>,
+        cx: &mut Context<Self>,
+    ) {
         if self.delivering_results.contains(asker) || cx.has_global::<crate::Exit>() {
             return;
         }
         let shared = self.shared_roster.read(cx);
-        let Some((sender, request, stage, prepared)) = shared.committed().and_then(|roster| {
-            roster.bots.iter().find_map(|bot| {
-                let ask = bot.asks.iter().find(|ask| {
-                    ask.from == asker
-                        && ask.pending_answer().is_some()
-                        && !self.unconfirmed_deliveries.contains(&ask.id)
-                })?;
-                let (stage, text) = ask.pending_answer()?;
-                Some((
-                    bot.id.clone(),
-                    ask.id.clone(),
-                    stage,
-                    peers::reply(bot, text, ask.hop, Some(ask.id.clone())),
-                ))
+        let Some((sender, request, stage, origin, message)) =
+            shared.committed().and_then(|roster| {
+                roster.bots.iter().find_map(|bot| {
+                    bot.asks
+                        .iter()
+                        .filter(|ask| ask.from == asker)
+                        .find_map(|ask| {
+                            let (stage, _) = ask.pending_answer()?;
+                            let message = ReportRetry::peer_id(&ask.id, stage);
+                            let eligible = match &retry {
+                                Some(r) => r.id == message,
+                                None => {
+                                    !self.unconfirmed_deliveries.contains(&message)
+                                        && !shared
+                                            .report_retries()
+                                            .iter()
+                                            .any(|r| r.bot == asker && r.id == message)
+                                }
+                            };
+                            eligible.then(|| {
+                                (
+                                    bot.id.clone(),
+                                    ask.id.clone(),
+                                    stage,
+                                    ask.request_origin.clone(),
+                                    message,
+                                )
+                            })
+                        })
+                })
             })
-        }) else {
+        else {
             return;
         };
         self.ensure_chat(asker, cx);
@@ -408,40 +837,50 @@ impl Bots {
         let Some(chat) = self.chats.get(asker).cloned() else {
             return;
         };
-        let (prompt, hop) = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.error = Some(format!("Bot message · {error}"));
-                return cx.notify();
-            }
-        };
         // Reuse the normal local submission ID across a crash between
         // provider acceptance and saving the updated Bot roster.
-        let phase = if stage == AskState::Delegated {
-            "started"
-        } else {
-            "answer"
-        };
-        let message = format!("peer-{request}-{phase}");
         let store = self.store.clone();
         let session = chat.read(cx).summary.id;
         let lookup = message.clone();
+        let lookup_request = request.clone();
+        let lookup_sender = sender.clone();
+        let lookup_asker = asker.to_owned();
         let received = cx
             .background_executor()
-            .spawn(async move { prior_delivery(&store, session, &lookup) });
+            .spawn(async move {
+                let previous = if let Some(origin) = origin {
+                    locked(&store)?
+                        .bot_work_record(&origin, &format!("peer-{lookup_request}"))?
+                        .filter(|record| {
+                            record.bot_id == lookup_sender
+                                && matches!(&record.kind, vorkspace_core::store::BotWorkKind::Peer { request_id, from, .. }
+                                    if request_id == &lookup_request && from == &lookup_asker)
+                        })
+                        .and_then(|record| record.delivery_session)
+                } else {
+                    None
+                };
+                prior_report_delivery(&store, session, previous, &lookup)
+            });
         self.delivering_results.insert(asker.to_owned());
         let asker = asker.to_owned();
         cx.spawn(async move |this, cx| {
-            let accepted = match received.await {
-                Ok(Some(true)) => true,
-                Ok(None) => {
+            let accepted = match received.await.map(|delivery| delivery.authorized(retry.as_ref())) {
+                Ok(Delivery::Accepted) => true,
+                Ok(Delivery::Unconfirmed) if retry.is_none() => {
                     let _ = this.update(cx, |this, cx| {
                         this.delivering_results.remove(&asker);
-                        this.unconfirmed_deliveries.insert(request.clone());
+                        this.unconfirmed_deliveries.insert(message);
                         this.error = Some("Delivery of a previous Bot reply is unclear. Check the chat before sending again.".into());
+                        this.deliver_task_results(&asker, cx);
                         this.deliver_peer_answers(&asker, cx);
                         cx.notify();
                     });
+                    return;
+                }
+                Ok(Delivery::Unconfirmed | Delivery::Refused { .. }) => {
+                    // A stale click may see a newer receipt from another window.
+                    let _ = this.update(cx, |this, cx| this.check_failed_report(asker, message, cx));
                     return;
                 }
                 Err(error) => {
@@ -452,29 +891,39 @@ impl Bots {
                     });
                     return;
                 }
-                Ok(Some(false)) => {
+                Ok(Delivery::New) => {
                     let (receipt, accepted) = async_channel::bounded(1);
                     let sent = this.update(cx, |this, cx| {
-                        let current = this
-                            .shared_roster
-                            .read(cx)
-                            .committed()
-                            .and_then(|roster| roster.get(&sender));
-                        let owed = current.is_some_and(|bot| {
-                            bot.asks.iter().any(|ask| {
-                                ask.id == request
-                                    && ask.from == asker
-                                    && ask.pending_answer().is_some_and(|(next, _)| next == stage)
-                            })
-                        });
-                        owed && this.chats.get(&asker) == Some(&chat)
+                        let shared = this.shared_roster.read(cx);
+                        let prepared = shared.committed()
+                            .filter(|roster| roster.get(&asker).and_then(|b| b.session_id) == Some(session))
+                            .map(|roster| prepared_reply(roster, &asker, &sender, &request, stage));
+                        let (prompt, hop) = match prepared {
+                            Some(Ok(Some(prepared))) => prepared,
+                            Some(Err(error)) => {
+                                this.error = Some(format!("Bot reply · {error}"));
+                                cx.notify();
+                                return false;
+                            }
+                            _ => return false,
+                        };
+                        retry.as_ref().is_none_or(|r| shared.report_retries().contains(r))
+                            && this.chats.get(&asker) == Some(&chat)
                             && !cx.has_global::<crate::Exit>()
                             && this.can_take_results(&asker, cx)
                             && chat.update(cx, |chat, cx| {
-                                chat.launch_report(prompt, hop, message, receipt, cx)
+                                chat.launch_report(prompt, hop, message.clone(), receipt, cx)
                             })
                     });
-                    matches!(sent, Ok(true)) && matches!(accepted.recv().await, Ok(Ok(())))
+                    if matches!(sent, Ok(true)) {
+                        if !matches!(accepted.recv().await, Ok(Ok(()))) {
+                            let _ = this.update(cx, |this, cx| this.check_failed_report(asker, message, cx));
+                            return;
+                        }
+                        true
+                    } else {
+                        false
+                    }
                 }
             };
             let _ = this.update(cx, |this, cx| {
@@ -502,6 +951,23 @@ impl Bots {
     /// Turns can end while the app is closed. Opening the chat answers for them.
     pub(super) fn recover_peer_answers(&mut self, cx: &mut Context<Self>) {
         let shared = self.shared_roster.read(cx);
+        let active: HashSet<_> = turn_driver::active(cx)
+            .into_iter()
+            .map(|run| run.session)
+            .collect();
+        let prepared: Vec<_> = shared
+            .committed()
+            .into_iter()
+            .flat_map(|roster| &roster.bots)
+            .filter_map(|bot| bot.session_id.map(|session| (bot, session)))
+            .filter(|(_, session)| !active.contains(session))
+            .flat_map(|(bot, session)| {
+                bot.asks
+                    .iter()
+                    .filter(|ask| ask.state == AskState::New && ask.asked_at.is_none())
+                    .map(move |ask| (bot.id.clone(), session, ask.id.clone()))
+            })
+            .collect();
         let owing: Vec<_> = shared
             .committed()
             .into_iter()
@@ -516,6 +982,66 @@ impl Bots {
                 )
             })
             .collect();
+        if !prepared.is_empty() {
+            let store = self.store.clone();
+            let read = cx.background_executor().spawn(async move {
+                prepared
+                    .into_iter()
+                    .map(|(bot, session, request)| {
+                        let result = locked(&store)
+                            .and_then(|store| recovered_peer_reply(&store, session, &request));
+                        (bot, session, request, result)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            cx.spawn(async move |this, cx| {
+                let recovered = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    let active: HashSet<_> = turn_driver::active(cx)
+                        .into_iter()
+                        .map(|run| run.session)
+                        .collect();
+                    for (bot, session, request, result) in recovered {
+                        if active.contains(&session) {
+                            continue;
+                        }
+                        let current =
+                            this.shared_roster
+                                .read(cx)
+                                .committed()
+                                .and_then(|roster| roster.get(&bot))
+                                .is_some_and(|bot| {
+                                    bot.session_id == Some(session)
+                                        && bot.asks.iter().any(|ask| {
+                                            ask.id == request && ask.state == AskState::New
+                                        })
+                                });
+                        if !current {
+                            continue;
+                        }
+                        match result {
+                            Ok(Some((text, end))) => this.record_peer_reply_at(
+                                &bot,
+                                request,
+                                None,
+                                text,
+                                vorkspace_core::work::ReplySource {
+                                    end_row: end,
+                                    ..Default::default()
+                                },
+                                cx,
+                            ),
+                            Ok(None) => {}
+                            Err(error) => {
+                                this.error = Some(format!("Bot reply recovery · {error}"));
+                                cx.notify();
+                            }
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
         for (bot, legacy) in owing {
             if legacy {
                 self.edit_peer(
@@ -540,5 +1066,323 @@ impl Bots {
         for asker in self.owed_answers(None, cx) {
             self.deliver_peer_answers(&asker, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use std::{
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+    use vorkspace_core::store::{Store, SubmissionInput};
+
+    fn fixture() -> (Database, i64, i64) {
+        let store = Store::test(Path::new(":memory:")).unwrap();
+        let previous = store.create("codex", "/project").unwrap().id;
+        let current = store.create("codex", "/project").unwrap().id;
+        (Arc::new(Mutex::new(store)), previous, current)
+    }
+
+    fn origin(message: &str) -> bot::RequestOrigin {
+        bot::RequestOrigin {
+            session: 7,
+            message_id: message.into(),
+        }
+    }
+
+    #[test]
+    fn reply_status_includes_only_outstanding_named_work_for_the_same_human_request() {
+        let mut first = Bot {
+            id: bot::new_id(),
+            name: "First".into(),
+            ..Bot::default()
+        };
+        let mut second = Bot {
+            id: bot::new_id(),
+            name: "Second".into(),
+            ..Bot::default()
+        };
+        first.owe_answer_for("done".into(), "chief", 1, Some(origin("one")));
+        first.answer_ask("done", None, "Verified report");
+        first.asks[0].main_assignment = true;
+        second.owe_answer_for("pending".into(), "chief", 1, Some(origin("one")));
+        second.owe_answer_for("private".into(), "chief", 1, Some(origin("two")));
+        second.owe_answer_for("other-caller".into(), "another", 1, Some(origin("one")));
+        let first_id = first.id.clone();
+        let mut roster = bot::Roster::default();
+        roster.bots = vec![first, second];
+        let (prompt, _) = prepared_reply(&roster, "chief", &first_id, "done", AskState::Finished)
+            .unwrap()
+            .unwrap();
+        assert!(peers::for_main(&prompt));
+        assert_eq!(peers::presentation(&prompt).unwrap().1, "Verified report");
+        assert!(prompt.contains("Second") && prompt.contains("awaiting report"));
+        assert!(!prompt.contains("private") && !prompt.contains("other-caller"));
+        assert!(prompt.contains("\"outstanding\":1"));
+        roster.bots[1].asks.clear();
+        let (updated, _) = prepared_reply(&roster, "chief", &first_id, "done", AskState::Finished)
+            .unwrap()
+            .unwrap();
+        assert!(updated.contains("\"outstanding\":0"));
+        assert!(
+            !sibling_status(&roster, "chief", "done", AskState::Finished, None)
+                .contains("\"outstanding\":0")
+        );
+    }
+
+    fn complete_peer_report(store: &Store, session: i64, request: &str, message: &str) {
+        use vorkspace_core::{
+            agent::{Settings, TurnInfo},
+            transcript::Row,
+        };
+        let prompt = peers::request_for(
+            &Bot::default(),
+            "Assigned work",
+            0,
+            request.into(),
+            Some(origin("one")),
+        )
+        .unwrap()
+        .0;
+        let attempt = format!("attempt-{message}");
+        store
+            .reserve_local_submission(
+                session,
+                SubmissionInput {
+                    attempt_id: attempt.clone(),
+                    user_turn_id: message.into(),
+                    payload_json: "{}".into(),
+                    user_turn: Some(
+                        json!({"id":message,"role":"user","text":prompt,"internal":true}),
+                    ),
+                },
+            )
+            .unwrap();
+        let source = store.test_source(session).unwrap();
+        store.dispatch_submission(&source, &attempt).unwrap();
+        let mut writer = store.start_turn_history(session).unwrap();
+        let settings = Settings {
+            internal_message: true,
+            ..Default::default()
+        };
+        store
+            .write_turn_rows(
+                session,
+                0,
+                &[
+                    Row {
+                        role: "bot-system".into(),
+                        text: prompt,
+                        first: true,
+                        sent_at: None,
+                    },
+                    Row {
+                        role: "assistant".into(),
+                        text: "Exact peer report".into(),
+                        first: true,
+                        sent_at: None,
+                    },
+                ],
+                Some(vorkspace_core::store::Prompt::Initial {
+                    source: &source,
+                    attempt: &attempt,
+                    title: None,
+                    settings: &settings,
+                    receipt: &TurnInfo::default(),
+                }),
+                &mut writer,
+            )
+            .unwrap();
+        store
+            .settle_local_submission(&attempt, "completed", None)
+            .unwrap();
+    }
+
+    #[test]
+    fn recovery_uses_the_indexed_live_input_and_pinned_report_after_a_later_turn() {
+        let (store, session, _) = fixture();
+        let db = locked(&store).unwrap();
+        complete_peer_report(&db, session, "peer-request", "different-live-input-id");
+        let receipt = db
+            .bot_peer_request_submission(session, "peer-request")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.user_turn_id, "different-live-input-id");
+        assert_eq!(
+            recovered_peer_reply(&db, session, "peer-request")
+                .unwrap()
+                .unwrap()
+                .0,
+            "Exact peer report"
+        );
+        db.deliver_test_prompt(session, 2, "later", "Private unrelated conversation")
+            .unwrap();
+        let recovered = recovered_peer_reply(&db, session, "peer-request")
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!(recovered, "Exact peer report");
+        assert!(!recovered.contains("Private"));
+    }
+
+    #[test]
+    fn indexed_recovery_does_not_finish_an_enclosing_turn_from_a_live_input_receipt() {
+        let (store, session, _) = fixture();
+        let db = locked(&store).unwrap();
+        complete_peer_report(&db, session, "peer-request", "live-input-id");
+        db.reserve_local_submission(
+            session,
+            SubmissionInput {
+                attempt_id: "active-turn".into(),
+                user_turn_id: "enclosing-turn".into(),
+                payload_json: "{}".into(),
+                user_turn: Some(
+                    json!({"id":"enclosing-turn","role":"user","text":"Still running"}),
+                ),
+            },
+        )
+        .unwrap();
+        assert!(
+            recovered_peer_reply(&db, session, "peer-request")
+                .unwrap()
+                .is_none()
+        );
+        db.settle_local_submission("active-turn", "failed", Some("Before sending".into()))
+            .unwrap();
+        assert_eq!(
+            recovered_peer_reply(&db, session, "peer-request")
+                .unwrap()
+                .unwrap()
+                .0,
+            "Exact peer report"
+        );
+    }
+
+    #[test]
+    fn a_persisted_prepared_ask_survives_reopen_and_reports_missing_delivery_without_replay() {
+        let (store, session, _) = fixture();
+        let db = locked(&store).unwrap();
+        let sender_session = db.create("codex", "/project").unwrap().id;
+        let sender = Bot {
+            id: bot::new_id(),
+            session_id: Some(sender_session),
+            ..Bot::default()
+        };
+        let mut worker = Bot {
+            id: bot::new_id(),
+            session_id: Some(session),
+            ..Bot::default()
+        };
+        worker.owe_answer_for(
+            "prepared".into(),
+            &sender.id,
+            1,
+            Some(bot::RequestOrigin {
+                session: sender_session,
+                message_id: "human".into(),
+            }),
+        );
+        let worker_id = worker.id.clone();
+        let mut roster = bot::Roster::default();
+        roster.bots = vec![sender, worker];
+        roster.save(&db).unwrap();
+        let reopened = Store::test(db.database_path()).unwrap();
+        let saved = bot::Roster::load(&reopened).unwrap();
+        assert_eq!(saved.get(&worker_id).unwrap().asks[0].state, AskState::New);
+        let (report, end) = recovered_peer_reply(&reopened, session, "prepared")
+            .unwrap()
+            .unwrap();
+        assert!(report.contains("no confirmed delivery") && report.contains("not resent"));
+        assert!(end.is_none());
+        assert!(reopened.local_submissions(session).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recipient_reset_does_not_repeat_an_accepted_peer_reply_or_acknowledgement() {
+        for message in ["peer-request-answer", "peer-request-started"] {
+            let (store, previous, current) = fixture();
+            locked(&store)
+                .unwrap()
+                .deliver_test_prompt(previous, 0, message, "Reply")
+                .unwrap();
+            assert_eq!(
+                prior_report_delivery(&store, current, Some(previous), message).unwrap(),
+                Delivery::Accepted
+            );
+            assert!(
+                locked(&store)
+                    .unwrap()
+                    .local_submission_by_message(current, message)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn recipient_reset_does_not_retry_an_uncertain_peer_effect() {
+        let (store, previous, current) = fixture();
+        let db = locked(&store).unwrap();
+        db.reserve_local_submission(
+            previous,
+            SubmissionInput {
+                attempt_id: "uncertain-peer-attempt".into(),
+                user_turn_id: "peer-request-answer".into(),
+                payload_json: "{}".into(),
+                user_turn: Some(json!({"id":"peer-request-answer","role":"user","text":"Reply"})),
+            },
+        )
+        .unwrap();
+        db.dispatch_local_submission("uncertain-peer-attempt")
+            .unwrap();
+        drop(db);
+        assert_eq!(
+            prior_report_delivery(&store, current, Some(previous), "peer-request-answer").unwrap(),
+            Delivery::Unconfirmed
+        );
+        assert!(
+            locked(&store)
+                .unwrap()
+                .local_submission_by_message(current, "peer-request-answer")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_failed_peer_send_cannot_move_to_a_replacement_chat_or_override_its_receipt() {
+        let (store, previous, current) = fixture();
+        let db = locked(&store).unwrap();
+        db.reserve_local_submission(
+            previous,
+            SubmissionInput {
+                attempt_id: "failed-peer-attempt".into(),
+                user_turn_id: "peer-request-answer".into(),
+                payload_json: "{}".into(),
+                user_turn: Some(json!({"id":"peer-request-answer","role":"user","text":"Reply","internal":true})),
+            },
+        )
+        .unwrap();
+        db.settle_local_submission(
+            "failed-peer-attempt",
+            "failed",
+            Some("Before sending".into()),
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            prior_report_delivery(&store, current, Some(previous), "peer-request-answer").unwrap(),
+            Delivery::Unconfirmed
+        );
+        let db = locked(&store).unwrap();
+        db.deliver_test_prompt(current, 0, "peer-request-answer", "Reply")
+            .unwrap();
+        drop(db);
+        assert_eq!(
+            prior_report_delivery(&store, current, Some(previous), "peer-request-answer").unwrap(),
+            Delivery::Accepted
+        );
     }
 }

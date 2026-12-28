@@ -66,7 +66,7 @@ impl Store {
         }
         let session = self.session(target)?.ok_or("Session is unavailable")?;
         if crate::files::path_key(&session.cwd) != crate::files::path_key(project) {
-            return Err("Session is outside the assigned project".into());
+            return Err("Session is outside the selected folder".into());
         }
         let roster = crate::bot::Roster::load(self)?;
         if roster.internal_session_ids().any(|id| id == target) {
@@ -74,7 +74,9 @@ impl Store {
         }
         if let Some(bot) = roster.of_session(caller) {
             if !bot.works_on(project) {
-                return Err("Project is outside the calling Bot's assignments".into());
+                return Err(
+                    "This folder is outside the shared folders in Settings → Filesystem".into(),
+                );
             }
         }
         Ok(())

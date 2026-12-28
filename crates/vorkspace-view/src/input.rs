@@ -157,7 +157,7 @@ impl Input {
     pub fn search(cx: &mut Context<Self>) -> Self {
         Self::field("Search", "Search", content(0.4), cx)
     }
-    pub(crate) fn multiline_field(label: &str, hint: &str, cx: &mut Context<Self>) -> Self {
+    pub fn multiline_field(label: &str, hint: &str, cx: &mut Context<Self>) -> Self {
         Self {
             label: label.into(),
             placeholder: hint.into(),

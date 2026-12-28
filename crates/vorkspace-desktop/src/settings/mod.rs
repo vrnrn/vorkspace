@@ -27,11 +27,21 @@ use vorkui::{
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SettingsContext {
-    /// The selected project, or empty outside one.
+    /// The current working directory, or empty when none is available.
     pub cwd: String,
+    pub folders: Vec<String>,
+    pub limits: vorkspace_core::work::ExecutionLimits,
 }
 
 pub(crate) enum SettingsEvent {
+    Filesystem {
+        add: Vec<std::path::PathBuf>,
+        remove: Option<String>,
+    },
+    ExecutionLimit {
+        per_bot: bool,
+        value: usize,
+    },
     WhatsNew,
     CheckHarnessUpdates,
     NotificationPermission(crate::notifications::delivery::Permission),
@@ -91,6 +101,7 @@ pub(crate) struct SettingsView {
     prefs: Preferences,
     notification_state: notification_preferences::State,
     ctx: SettingsContext,
+    pub(crate) save_error: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     /// The row or group search just landed on, flashing for 1.8s.
@@ -226,6 +237,7 @@ impl SettingsView {
             prefs,
             notification_state: notification_preferences::State::default(),
             ctx,
+            save_error: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             revealed: None,
@@ -361,6 +373,7 @@ impl SettingsView {
             self.management = None;
             self.management_generation += 1;
             self.section = section;
+            self.save_error = None;
             if (section == Section::Providers) != was_providers {
                 self.refresh(cx);
             }

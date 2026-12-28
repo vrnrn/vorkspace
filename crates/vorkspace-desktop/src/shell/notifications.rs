@@ -23,9 +23,10 @@ pub(super) struct State {
     #[cfg(test)]
     spoken: Vec<String>,
     responding: HashSet<i64>,
-    pending_input_sessions: BTreeSet<i64>,
+    pub(super) pending_input_sessions: BTreeSet<i64>,
     sequence: u64,
     badge: usize,
+    pub(super) waiting: usize,
     sounds_enabled: bool,
     sounds_enabled_at: u64,
 }
@@ -47,6 +48,7 @@ impl State {
             pending_input_sessions: BTreeSet::new(),
             sequence: 0,
             badge: 0,
+            waiting: 0,
             sounds_enabled: workspace.preferences.sounds,
             sounds_enabled_at: 0,
         }
@@ -106,6 +108,10 @@ impl Shell {
             return;
         }
         self.process_notification_inputs(cx);
+        self.project_rail_frame.update(cx, |_, cx| cx.notify());
+        if self.workspace.active.is_none() {
+            cx.notify();
+        }
     }
 
     pub(super) fn bind_notices(&mut self, cx: &mut Context<Self>) {
@@ -128,6 +134,16 @@ impl Shell {
         self.observations.push(cx.subscribe(
             &self.notification_state.approvals,
             |this, _, event, cx| match event {
+                approvals::Action::OpenHome => {
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update_in(cx, |shell, window, cx| {
+                            if shell.pending_home_count() > 0 {
+                                shell.show_home(window, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
                 approvals::Action::OpenSession { session_id } => {
                     if let Ok(id) = session_id.parse() {
                         this.open_notice_target(Target(id), cx);
@@ -182,6 +198,7 @@ impl Shell {
             self.observations.push(cx.subscribe(
                 &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
+                    this.goal_chat_finished(event.summary.id, cx);
                     if !event.was_cancelled && !event.habit {
                         this.deliver_session_notice(
                             &event.summary,
@@ -238,7 +255,7 @@ impl Shell {
         views
     }
 
-    fn notification_chat(&self, id: i64, cx: &App) -> Option<Entity<Conversation>> {
+    pub(super) fn notification_chat(&self, id: i64, cx: &App) -> Option<Entity<Conversation>> {
         self.sessions
             .get(&id)
             .cloned()
@@ -290,6 +307,7 @@ impl Shell {
     }
 
     fn publish_pending_inputs(&mut self, snapshots: &[SessionInputs], cx: &mut Context<Self>) {
+        self.notification_state.waiting = snapshots.iter().map(|s| s.pending.len()).sum();
         let badge = delivery::dock_badge_count(
             snapshots
                 .iter()
@@ -391,9 +409,12 @@ impl Shell {
             }
         }
         self.publish_pending_inputs(&snapshots, cx);
-        self.notification_state
-            .approvals
-            .update(cx, |notices, cx| notices.sync(&snapshots, cx));
+        self.notification_state.approvals.update(cx, |notices, cx| {
+            // Home already lists each waiting conversation. Keep native
+            // announcements and Dock badge independent of this overlay.
+            let inbox = self.workspace.active.is_none() && self.pages.settings.is_none();
+            notices.sync(if inbox { &[] } else { &snapshots }, cx);
+        });
     }
 
     pub(super) fn deliver_session_notice(
@@ -464,7 +485,7 @@ impl Shell {
         .detach();
     }
 
-    fn show_notice_target(
+    pub(super) fn show_notice_target(
         &mut self,
         target: Target,
         window: &mut Window,
@@ -515,6 +536,13 @@ impl Shell {
         self.open(id, window, cx);
         if self.navigation_revision == revision || self.workspace.active != Some(id) {
             return false;
+        }
+        // An attached file can be the sole visible pane of a conversation.
+        // A message target needs its chat even when the last visit hid it.
+        if self.files.focused {
+            self.chat_hidden_off(id, cx);
+            self.files.focused = false;
+            self.focus_active(window, cx);
         }
         window.activate_window();
         true

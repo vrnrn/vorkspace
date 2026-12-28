@@ -44,6 +44,8 @@ fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session() {
         "settings-nav-keybindings",
         "settings-nav-chat",
         "settings-nav-providers",
+        "settings-nav-filesystem",
+        "settings-nav-execution",
     ];
     assert_eq!(selectors.len(), Section::ALL.len());
     for (section, selector) in Section::ALL.into_iter().zip(selectors) {
@@ -146,4 +148,114 @@ fn picker_edits_survive_a_layout_save_and_merge_with_settings_in_the_same_update
             assert_eq!(cx.global::<Preferences>(), &saved.preferences);
         })
         .unwrap();
+}
+
+#[test]
+fn filesystem_and_execution_offer_independent_persistent_global_controls() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (win, _, _) = window(cx);
+    let folder = tempfile::tempdir().unwrap();
+    win.update(cx, |shell, w, cx| {
+        w.resize(vorkui::size(px(1280.), px(1080.)));
+        shell.open_settings(Section::Filesystem, w, cx);
+        shell.change_folders(vec![folder.path().into()], None, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let visual = &mut vorkui::VisualTestContext::from_window(win.into(), cx);
+    let click = |visual: &mut vorkui::VisualTestContext, id: &'static str| {
+        let rect = visual.debug_bounds(id).unwrap_or_else(|| panic!("No {id}"));
+        visual.simulate_click(rect.center(), Default::default());
+        visual.run_until_parked();
+    };
+    assert!(visual.debug_bounds("settings-add-folders").is_some());
+    click(visual, "settings-remove-folder-0");
+    win.update(visual, |shell, _, cx| {
+        assert!(
+            locked(&shell.store)
+                .unwrap()
+                .filesystem_roots()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(shell.workspace.projects.is_empty());
+        shell.select_settings(Section::Execution, cx);
+    })
+    .unwrap();
+    visual.run_until_parked();
+    click(visual, "settings-select-session-limit");
+    // The menu initially scrolls to the selected row.
+    visual.simulate_keystrokes("up up enter");
+    visual.run_until_parked();
+    click(visual, "settings-select-bot-session-limit");
+    click(visual, "settings-option-bot-session-limit-3");
+    win.update(visual, |shell, w, cx| {
+        let limits = locked(&shell.store).unwrap().execution_limits().unwrap();
+        assert_eq!((limits.global, limits.per_bot), (4, 4));
+        shell.close_settings(w, cx);
+        shell.open_settings(Section::Execution, w, cx);
+        assert_eq!(shell.settings_context(cx).limits, limits);
+    })
+    .unwrap();
+}
+
+#[test]
+fn withdrawn_history_stays_readable_without_seeding_splits_or_search() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let path = root.to_str().unwrap();
+    let (win, history, _) = crate::shell::tests::fixture_window(cx, 100, path);
+    win.update(cx, |shell, _, cx| {
+        shell.change_folders(vec![root.clone()], None, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let original_search = win
+        .update(cx, |shell, window, cx| {
+            shell.open(history, window, cx);
+            assert_eq!(shell.focused_folder(cx), path);
+            shell.open_project_file_search(None, window, cx);
+            let search = shell.pages.search.as_ref().unwrap().view.clone();
+            shell.open_settings(Section::Filesystem, window, cx);
+            shell.change_folders(vec![], Some(path.into()), cx);
+            search
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let count = win
+        .update(cx, |shell, window, cx| {
+            shell.close_settings(window, cx);
+            assert!(!original_search.read(cx).is_visible());
+            let current = shell.pages.search.as_ref().unwrap();
+            assert_ne!(current.view, original_search);
+            assert!(shell.search_available(current, "", cx));
+            shell.open(history, window, cx);
+            assert_eq!(shell.workspace.active, Some(history));
+            assert_eq!(shell.session_summary(history, cx).unwrap().cwd, path);
+            assert_eq!(shell.focused_folder(cx), "");
+            shell.open_project_file_search(Some(path), window, cx);
+            assert_eq!(
+                shell.pages.settings.as_ref().unwrap().read(cx).section,
+                Section::Filesystem
+            );
+            shell.close_settings(window, cx);
+            let count = locked(&shell.store).unwrap().sessions().unwrap().len();
+            shell.split_session(SplitDir::Right, cx);
+            count
+        })
+        .unwrap();
+    cx.run_until_parked();
+    win.update(cx, |shell, _, cx| {
+        assert_eq!(
+            shell.pages.settings.as_ref().unwrap().read(cx).section,
+            Section::Filesystem
+        );
+        assert_eq!(
+            locked(&shell.store).unwrap().sessions().unwrap().len(),
+            count
+        );
+        assert!(shell.workspace.projects.is_empty());
+    })
+    .unwrap();
 }

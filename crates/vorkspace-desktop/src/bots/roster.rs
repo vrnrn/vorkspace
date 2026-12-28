@@ -1,4 +1,5 @@
 //! Committed Bot state and ordered writes.
+mod board;
 use super::DocumentSaved;
 use std::{
     collections::{HashMap, HashSet},
@@ -9,14 +10,120 @@ use vorkspace_core::{
     agent::{AccessMode, Settings},
     bot::{Document, Roster, bridge::Call, home},
     provider::Kind,
-    store::{Session, Store},
+    store::{HireDecision, Session, Store, Team, TeamSize},
+    work::ExecutionLimits,
 };
 use vorkspace_ui::preferences::Preferences;
 use vorkui::{App, AppContext as _, Context, Entity, Task};
 
+pub(super) fn initial_access(prefs: &Preferences, provider: Kind) -> AccessMode {
+    match prefs.default_access.as_deref().map(AccessMode::from_id) {
+        Some(AccessMode::FullAccess) | None => AccessMode::Auto,
+        Some(mode) => mode,
+    }
+    .for_provider(provider)
+}
+
+type SessionReceipt = (super::host_api::PreparedSession, serde_json::Value);
 pub(super) type PreparedChat = (Session, Option<Settings>, Option<String>);
 
 type Documents = HashMap<String, Vec<Document>>;
+
+/// A report refused before the provider accepted its input. A click belongs
+/// to this exact failed attempt, even when the same batch fails again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReportRetry {
+    pub(crate) bot: String,
+    pub(crate) session: i64,
+    pub(crate) id: String,
+    pub(crate) attempt: String,
+    pub(crate) title: String,
+    pub(crate) reason: String,
+}
+
+impl ReportRetry {
+    pub(super) fn peer_id(request: &str, stage: vorkspace_core::bot::AskState) -> String {
+        let phase = if stage == vorkspace_core::bot::AskState::Delegated {
+            "started"
+        } else {
+            "answer"
+        };
+        format!("peer-{request}-{phase}")
+    }
+
+    fn pending(&self, roster: &Roster) -> bool {
+        let Some(owner) = roster
+            .get(&self.bot)
+            .filter(|b| b.session_id == Some(self.session))
+        else {
+            return false;
+        };
+        owner.tasks.iter().any(|task| {
+            task.result
+                .as_ref()
+                .is_some_and(|result| !result.delivered && result.batch.as_ref() == Some(&self.id))
+        }) || roster.bots.iter().flat_map(|b| &b.asks).any(|ask| {
+            ask.from == self.bot
+                && ask
+                    .pending_answer()
+                    .is_some_and(|(stage, _)| Self::peer_id(&ask.id, stage) == self.id)
+        })
+    }
+
+    /// Receipts are the durable authority. The catalog stores only the
+    /// small projection needed by the conversation and Home.
+    fn read(store: &Store, roster: &Roster) -> Result<Vec<Self>, String> {
+        let mut retries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut check = |bot: &str, id: &str, title: String| -> Result<(), String> {
+            let Some(session) = roster.get(bot).and_then(|owner| owner.session_id) else {
+                return Ok(());
+            };
+            if !seen.insert((session, id.to_owned())) {
+                return Ok(());
+            }
+            if let super::peers::Delivery::Refused { attempt, reason } =
+                super::peers::prior_delivery(store, session, id)?
+            {
+                retries.push(Self {
+                    bot: bot.to_owned(),
+                    session,
+                    id: id.to_owned(),
+                    attempt,
+                    title: vorkspace_core::response::limit(&title, 120),
+                    reason,
+                });
+            }
+            Ok(())
+        };
+        for owner in &roster.bots {
+            for task in &owner.tasks {
+                if let Some(id) = task
+                    .result
+                    .as_ref()
+                    .filter(|r| !r.delivered)
+                    .and_then(|r| r.batch.as_deref())
+                {
+                    let title = match &task.ticket {
+                        Some(ticket) => format!("{ticket} · {}", task.title),
+                        None => task.title.clone(),
+                    };
+                    check(&owner.id, id, title)?;
+                }
+            }
+            for ask in &owner.asks {
+                if let Some((stage, _)) = ask.pending_answer() {
+                    check(
+                        &ask.from,
+                        &Self::peer_id(&ask.id, stage),
+                        format!("Report from {}", owner.label()),
+                    )?;
+                }
+            }
+        }
+        Ok(retries)
+    }
+}
 
 struct Publication {
     roster: Roster,
@@ -24,32 +131,51 @@ struct Publication {
 }
 enum Change {
     Roster,
+    Execution(ExecutionLimits),
+    Question {
+        session: i64,
+        question: Option<String>,
+    },
     Output {
         owner: String,
         session: i64,
         document: Option<Document>,
     },
-    Reload(Catalog),
+    Team(Team),
+    Reports(Vec<ReportRetry>),
+    Reload(Box<Catalog>),
 }
 
 #[derive(Default)]
 pub(super) struct Catalog {
+    limits: ExecutionLimits,
     pub(super) documents: Documents,
     pub(super) pending_cards: HashSet<i64>,
+    questions: HashMap<i64, String>,
+    retries: Vec<ReportRetry>,
+    team: Team,
     data_version: i64,
 }
 
 impl Catalog {
     fn read(store: &Store, roster: &Roster, data_version: i64) -> Result<Self, String> {
         let mut pending = HashSet::new();
+        let mut questions = HashMap::new();
         for session in roster.bots.iter().filter_map(|bot| bot.session_id) {
+            if let Some(question) = store.bot_question(session)? {
+                questions.insert(session, question);
+            }
             if store.has_pending_cards(session)? {
                 pending.insert(session);
             }
         }
         Ok(Self {
+            limits: store.execution_limits().unwrap_or_default(),
             documents: store.bot_documents()?,
             pending_cards: pending,
+            questions,
+            retries: ReportRetry::read(store, roster)?,
+            team: store.team()?,
             data_version,
         })
     }
@@ -204,7 +330,7 @@ impl SharedRoster {
             Ok((
                 Some(Publication {
                     roster,
-                    change: Change::Reload(catalog),
+                    change: Change::Reload(Box::new(catalog)),
                 }),
                 stale,
             ))
@@ -223,21 +349,94 @@ impl SharedRoster {
         })
     }
 
-    pub(super) fn delete_bot(
+    pub(super) fn archive_bot(
         &mut self,
         id: String,
+        name: String,
+        session: Option<i64>,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<(), String>> {
         self.write(cx, move |db| {
-            let mut roster = Roster::load(db)?;
-            if roster.get(&id).is_none() {
-                return Ok((None, ()));
+            let roster = db.archive_teammate(&id, &name, session)?;
+            let change = Change::Team(db.team()?);
+            Ok((Some(Publication { roster, change }), ()))
+        })
+    }
+
+    pub(crate) fn team(&self) -> &Team {
+        &self.catalog.team
+    }
+
+    pub(crate) fn report_retries(&self) -> &[ReportRetry] {
+        &self.catalog.retries
+    }
+
+    pub(super) fn refresh_report_retries(
+        &mut self,
+        bot: String,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<bool, String>> {
+        self.write(cx, move |db| {
+            let roster = Roster::load(db)?;
+            let retries = ReportRetry::read(db, &roster)?;
+            // Only re-enter delivery when the last attempt has a receipt.
+            // Otherwise a preflight failure could spin without a durable send.
+            let recorded = if retries.iter().any(|r| r.bot == bot && r.id == message) {
+                true
+            } else if let Some(session) = roster.get(&bot).and_then(|b| b.session_id) {
+                db.local_submission_by_message(session, &message)?.is_some()
+            } else {
+                false
+            };
+            let change = Change::Reports(retries);
+            Ok((Some(Publication { roster, change }), recorded))
+        })
+    }
+
+    pub(crate) fn refresh_team(&mut self, cx: &mut Context<Self>) {
+        let saved = self.write(cx, |db| {
+            let roster = Roster::load(db)?;
+            let change = Change::Team(db.team()?);
+            Ok((Some(Publication { roster, change }), ()))
+        });
+        cx.spawn(async move |_, _| {
+            if let Ok(Err(error)) = saved.recv().await {
+                eprintln!("Could not refresh team recommendations. {error}");
             }
-            roster.bots.retain(|bot| bot.id != id);
-            for bot in &mut roster.bots {
-                bot.asks.retain(|ask| ask.from != id);
-            }
-            Ok((Some(roster.save_snapshot(db)?.into()), ()))
+        })
+        .detach();
+    }
+
+    pub(crate) fn pending_decisions(&self) -> usize {
+        self.questions().len() + self.team().proposals.len() + self.report_retries().len()
+    }
+
+    pub(crate) fn review_hire(
+        &mut self,
+        id: String,
+        decision: HireDecision,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster = db.review_hire(&id, decision)?;
+            let change = Change::Team(db.team()?);
+            Ok((Some(Publication { roster, change }), ()))
+        })
+    }
+
+    pub(crate) fn restore_teammate(
+        &mut self,
+        id: String,
+        at: u64,
+        size: TeamSize,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster = db.restore_teammate(&id, at, size)?;
+            let catalog = Catalog::read(db, &roster, db.data_version()?)?;
+            let change = Change::Reload(Box::new(catalog));
+            Ok((Some(Publication { roster, change }), ()))
         })
     }
 
@@ -246,7 +445,24 @@ impl SharedRoster {
         edit: impl FnOnce(&mut Roster) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<(), String>> {
+        self.update_roster_for_request(None, edit, cx)
+    }
+
+    pub(super) fn update_roster_for_request(
+        &mut self,
+        origin: Option<vorkspace_core::bot::RequestOrigin>,
+        edit: impl FnOnce(&mut Roster) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
         self.write(cx, move |db| {
+            if let Some(request) = origin {
+                db.check_main_request(&request)?;
+                if db.bot_question(request.session)?.is_some() {
+                    return Err(
+                        "Wait for the answer in your chat before assigning more work.".into(),
+                    );
+                }
+            }
             let mut roster = Roster::load(db)?;
             edit(&mut roster);
             Ok((Some(roster.save_snapshot(db)?.into()), ()))
@@ -260,6 +476,100 @@ impl SharedRoster {
     ) -> async_channel::Receiver<Result<(), String>> {
         self.write(cx, move |db| {
             Ok((Some(roster.save_snapshot(db)?.into()), ()))
+        })
+    }
+
+    pub(crate) fn execution_limits(&self) -> ExecutionLimits {
+        self.catalog.limits
+    }
+
+    pub(crate) fn set_execution_limit(
+        &mut self,
+        per_bot: bool,
+        value: usize,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster = Roster::load(db)?;
+            let mut limits = db.execution_limits()?;
+            if per_bot {
+                limits.per_bot = value;
+            } else {
+                limits.global = value;
+            }
+            db.set_execution_limits(limits)?;
+            Ok((
+                Some(Publication {
+                    roster,
+                    change: Change::Execution(limits),
+                }),
+                (),
+            ))
+        })
+    }
+
+    pub(crate) fn update_filesystem(
+        &mut self,
+        add: Vec<PathBuf>,
+        remove: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            Ok((Some(db.update_filesystem(add, remove)?.into()), ()))
+        })
+    }
+
+    pub(crate) fn questions(&self) -> &HashMap<i64, String> {
+        &self.catalog.questions
+    }
+
+    pub(super) fn publish_main_action(
+        &mut self,
+        owner: String,
+        call: Call,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
+        self.write(cx, move |db| match db.publish_main_action(&owner, &call) {
+            Ok((roster, result)) => {
+                let change = if call.action == "user.ask" {
+                    Change::Question {
+                        session: call.session,
+                        question: db.bot_question(call.session)?,
+                    }
+                } else {
+                    Change::Team(db.team()?)
+                };
+                Ok((Some(Publication { roster, change }), result))
+            }
+            Err(error) => {
+                db.finish_app_command(
+                    call.session,
+                    &call.request_id,
+                    &call.action,
+                    &call.input,
+                    &Err(error.clone()),
+                )?;
+                Err(error)
+            }
+        })
+    }
+
+    pub(super) fn refresh_question(
+        &mut self,
+        session: i64,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<bool, String>> {
+        let known = self.catalog.questions.get(&session).cloned();
+        let pending = self.has_pending_writes();
+        self.write(cx, move |db| {
+            let question = db.bot_question(session)?;
+            if !pending && question == known {
+                return Ok((None, false));
+            }
+            let answered = question.is_none();
+            let roster = Roster::load(db)?;
+            let change = Change::Question { session, question };
+            Ok((Some(Publication { roster, change }), answered))
         })
     }
 
@@ -308,41 +618,119 @@ impl SharedRoster {
         })
     }
 
-    /// Own a new task, then settle the call that started it with its card.
+    /// Keep the committed provider row private until the view is installed.
     pub(super) fn record_task(
         &mut self,
         bot: String,
-        task: vorkspace_core::bot::BotTask,
-        call: std::rc::Rc<Call>,
+        call: Call,
+        provider: Kind,
+        settings: Settings,
+        mut install: crate::session_install::Install,
         cx: &mut Context<Self>,
-    ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
-        let (session, request, action, input) = (
-            call.session,
-            call.request_id.clone(),
-            call.action.clone(),
-            call.input.clone(),
-        );
+    ) -> async_channel::Receiver<Result<SessionReceipt, String>> {
         self.write(cx, move |db| {
-            let mut roster = Roster::load(db)?;
-            roster
-                .get_mut(&bot)
-                .ok_or("Bot is unavailable")?
-                .tasks
-                .push(task);
-            roster.save_snapshot(db)?;
-            let (roster, _, result) =
-                db.publish_bot_output(&bot, session, &request, &action, &input)?;
+            let (roster, summary, result) =
+                match db.start_work_session(&bot, &call, provider.id(), &settings) {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        db.finish_app_command(
+                            call.session,
+                            &call.request_id,
+                            &call.action,
+                            &call.input,
+                            &Err(error.clone()),
+                        )?;
+                        return Err(error);
+                    }
+                };
+            install.track(summary.id);
+            let prepared = super::host_api::PreparedSession {
+                summary,
+                settings,
+                install,
+            };
             Ok((
                 Some(Publication {
                     roster,
                     change: Change::Output {
                         owner: bot,
-                        session,
+                        session: call.session,
                         document: None,
                     },
                 }),
-                result,
+                (prepared, result),
             ))
+        })
+    }
+
+    pub(super) fn record_reply(
+        &mut self,
+        owner: String,
+        request: String,
+        batch: Option<String>,
+        text: String,
+        source: vorkspace_core::work::ReplySource,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster =
+                db.record_teammate_reply(&owner, &request, batch.as_deref(), &text, source)?;
+            Ok((Some(roster.into()), ()))
+        })
+    }
+
+    pub(super) fn take_waiting_sessions(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<Vec<vorkspace_core::work::ReadySession>, String>> {
+        self.write(cx, move |db| {
+            let (roster, ready) = db.take_waiting_sessions()?;
+            Ok(((!ready.is_empty()).then(|| roster.into()), ready))
+        })
+    }
+
+    pub(super) fn revise_task(
+        &mut self,
+        owner: String,
+        expected: vorkspace_core::bot::BotTask,
+        call: Call,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
+        self.write(cx, move |db| {
+            match db.revise_work_session(&owner, &expected, &call) {
+                Ok((roster, value)) => Ok((Some(roster.into()), value)),
+                Err(error) => {
+                    db.finish_app_command(
+                        call.session,
+                        &call.request_id,
+                        &call.action,
+                        &call.input,
+                        &Err(error.clone()),
+                    )?;
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    pub(super) fn edit_ticket(
+        &mut self,
+        owner: String,
+        call: Call,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
+        self.write(cx, move |db| match db.run_work_command(&owner, &call) {
+            Ok(value) => Ok((None, value)),
+            Err(error) => {
+                db.finish_app_command(
+                    call.session,
+                    &call.request_id,
+                    &call.action,
+                    &call.input,
+                    &Err(error.clone()),
+                )?;
+                Err(error)
+            }
         })
     }
 
@@ -380,8 +768,9 @@ impl SharedRoster {
                 .as_ref()
                 .map(|config| config.settings.clone())
                 .unwrap_or_else(|| Settings {
-                    access: AccessMode::Auto,
+                    access: initial_access(&prefs, provider),
                     model: prefs.default_models.get(provider.id()).cloned(),
+                    effort: prefs.provider_efforts.get(provider.id()).cloned(),
                     ..Default::default()
                 });
             let summary = db.create_configured(
@@ -435,8 +824,38 @@ impl SharedRoster {
     }
 
     fn apply_change(&mut self, change: Change, roster: &Roster, cx: &mut Context<Self>) {
+        self.catalog.retries.retain(|retry| retry.pending(roster));
+        self.catalog
+            .questions
+            .retain(|session, _| roster.of_session(*session).is_some());
         match change {
-            Change::Roster => {}
+            Change::Roster => {
+                // The roster writer retires a recommendation with its chat.
+                let count = self.catalog.team.proposals.len();
+                self.catalog.team.proposals.retain(|proposal| {
+                    proposal
+                        .candidate
+                        .created_by
+                        .as_deref()
+                        .and_then(|id| roster.get(id))
+                        .and_then(|bot| bot.session_id)
+                        == Some(proposal.source.session)
+                });
+                if self.catalog.team.proposals.len() != count {
+                    self.refresh_team(cx);
+                }
+            }
+            Change::Team(team) => self.catalog.team = team,
+            Change::Reports(retries) => self.catalog.retries = retries,
+            Change::Execution(limits) => self.catalog.limits = limits,
+            Change::Question { session, question } => {
+                cx.emit(super::WorkChanged);
+                if let Some(question) = question.filter(|_| roster.of_session(session).is_some()) {
+                    self.catalog.questions.insert(session, question);
+                } else {
+                    self.catalog.questions.remove(&session);
+                }
+            }
             Change::Output {
                 owner,
                 session,
@@ -475,7 +894,7 @@ impl SharedRoster {
                         }
                     }
                 }
-                self.catalog = catalog;
+                self.catalog = *catalog;
             }
         }
     }
@@ -514,8 +933,12 @@ impl SharedRoster {
                             }
                             shared.removed.retain(|id, _| snapshot.get(id).is_none());
                         }
+                        let board_changed = board::changed(shared.committed(), &snapshot, &change);
                         shared.apply_change(change, &snapshot, cx);
                         shared.snapshot = Ok(snapshot);
+                        if board_changed {
+                            cx.emit(super::BoardChanged);
+                        }
                         cx.notify();
                     });
                     Ok(result)

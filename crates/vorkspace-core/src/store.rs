@@ -8,6 +8,21 @@ mod app_commands;
 pub use app_commands::AppCommandAdmission;
 mod attachments;
 mod bot_documents;
+mod bot_evidence;
+mod bot_main;
+pub use bot_evidence::{BotEvidenceSource, BotWorkEvidence};
+pub use bot_main::team::{HireDecision, HireProposal, Team, TeamSize};
+mod bot_goals;
+pub use bot_goals::{
+    is_bot_goal_message, BotGoal, BotGoalApprovedExcerpt, BotGoalDispatch, BotGoalDraft,
+    BotGoalMember, BotGoalMemberStatus, BotGoalReadPage, BotGoalState, BotGoalView,
+};
+mod bot_work;
+mod work;
+pub use bot_work::{
+    BotRequestCursor, BotRequestPage, BotRequestProgress, BotRequestSummary, BotWorkDelivery,
+    BotWorkKind, BotWorkPage, BotWorkRecord,
+};
 pub(crate) mod bot_state;
 
 pub use bot_state::root as bot_root;
@@ -100,7 +115,7 @@ impl Store {
     pub fn begin_project_deletion(&mut self, path: &str) -> Result<(), String> {
         let key = crate::files::path_key(path);
         if !self.project_deletions.insert(key) {
-            return Err("Project deletion is already in progress.".into());
+            return Err("Folder removal is already in progress.".into());
         }
         Ok(())
     }
@@ -116,7 +131,7 @@ impl Store {
                     _ => false,
                 }
         }) {
-            return Err("This project is being deleted; try again afterward.".into());
+            return Err("This folder is being removed. Try again afterward.".into());
         }
         Ok(())
     }
@@ -142,7 +157,7 @@ impl Store {
         )
     }
     pub fn save_ui_state(&self, state: &str) -> Result<(), String> {
-        self.save_setting("workspace", state)
+        self.save_ui_state_with_hires(state).map(drop)
     }
     pub fn sessions(&self) -> Result<Vec<Session>, String> {
         let mut sessions = self.read_sessions()?;

@@ -168,7 +168,15 @@ impl Bots {
                     // The schedule already reads every Bot’s Habits. Reuse that
                     // read for cards shown in unfocused splits.
                     for (id, ids) in started_cards {
-                        if this.sync_habit_labels(&id, ids, cx) && this.files.is_some() {
+                        let condition_visible = this.settings == Some(SettingsSection::Habits)
+                            && this.active.as_deref() == Some(&id)
+                            && this
+                                .habits
+                                .iter()
+                                .any(|habit| habit.only_when_changed.is_some());
+                        if (this.sync_habit_labels(&id, ids, cx) || condition_visible)
+                            && this.files.is_some()
+                        {
                             // The open Bot's detail view must agree with its cards.
                             this.reload_files(&id, cx);
                         }
@@ -453,6 +461,15 @@ impl Bots {
         bot: Bot,
         cx: &mut Context<Self>,
     ) {
+        if let Some(condition) = habit
+            .only_when_changed
+            .as_ref()
+            .filter(|condition| condition.in_flight.is_some())
+            && let Err(error) = condition.assigned_project(&bot.projects)
+        {
+            self.habit_start_failed(bot.id, habit, error, cx);
+            return;
+        }
         let session = summary.id;
         let target = bot.id.clone();
         let view = cx.new_entity(|cx| Conversation::new(summary, self.store.clone(), cx));
@@ -468,6 +485,20 @@ impl Bots {
             "[Scheduled habit: {}]\n{}\n\nDo this scheduled work independently. Return a concise report. If nothing requires attention, reply exactly NOTHING_TO_REPORT. Change the habit only when asked.",
             habit.name, habit.instructions
         );
+        let prompt = if let Some(condition) = &habit.only_when_changed {
+            format!(
+                "{prompt}\n\nFile condition: {} in folder {}. {}",
+                condition.path,
+                condition.project,
+                if condition.in_flight.is_some() {
+                    "Its contents changed since the last successfully handled snapshot. The file may have changed again since this run was admitted; read its current contents as needed."
+                } else {
+                    "This was an explicit manual run; the file condition was bypassed and its baseline will be left unchanged."
+                }
+            )
+        } else {
+            prompt
+        };
         let run_id = habit.submission_id(session, launched);
         if !view.update(cx, |view, cx| view.launch_habit_prompt(prompt, run_id, cx)) {
             if let Some(run) = self.scheduler.running.get_mut(&session) {

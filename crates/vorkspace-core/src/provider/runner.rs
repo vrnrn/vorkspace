@@ -2,6 +2,13 @@
 use super::*;
 use std::collections::HashSet;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "reuse_experiment.rs"]
+mod reuse_experiment;
+
+#[path = "filesystem.rs"]
+mod filesystem;
+
 const BATCH_BYTES: usize = 64 * 1024;
 
 /// A tool's output changes in place between publications. Record its first
@@ -172,6 +179,11 @@ pub(super) fn drive(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
+    if request.kind == Kind::Codex {
+        if let Some(bot) = &request.settings.bot {
+            request.cwd = crate::bot::home::codex_cwd(&bot.root, &bot.id, &request.cwd)?;
+        }
+    }
     if compact {
         for key in crate::shell_env::OPERATOR_ENV {
             request.settings.environment.remove(key);
@@ -185,11 +197,19 @@ pub(super) fn drive(
     let claude_new_session =
         (request.kind == Kind::Claude && !command_probe && claude_resume_id.is_none())
             .then(lifecycle::claude_session_id);
+    let scratch = request
+        .settings
+        .filesystem_roots
+        .as_ref()
+        .map(|_| tempfile::Builder::new().prefix("vorkspace-cli-").tempdir())
+        .transpose()
+        .map_err(|e| format!("Cannot create temporary files for this session: {e}"))?;
     let mut command = provider_command(
         &request,
         claude_new_session.as_deref(),
         probe,
         command_probe,
+        scratch.as_ref().map(|dir| dir.path()),
     )?;
     // Keep the private file alive through startup, including a delayed resume.
     // Bot instructions never enter argv, the slash arguments or saved settings.
@@ -247,6 +267,7 @@ fn provider_command(
     session: Option<&str>,
     probe: bool,
     command_probe: bool,
+    scratch: Option<&std::path::Path>,
 ) -> Result<Command, String> {
     if std::env::var_os("VORKSPACE_NATIVE_TRACE").is_some() {
         unsafe {
@@ -259,7 +280,7 @@ fn provider_command(
         }
     }
 
-    let mut command = Command::new(&request.binary);
+    let mut command = filesystem::command(request, scratch)?;
     if request.kind == Kind::Claude {
         crate::shell_env::apply_claude_env(&mut command);
     }
@@ -267,7 +288,14 @@ fn provider_command(
     match request.kind {
         Kind::Codex => {
             command.arg("app-server");
-            crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
+            if request.settings.team_review {
+                // A read-only filesystem alone does not turn off integrations.
+                for feature in ["hooks", "apps", "plugins", "multi_agent", "multi_agent_v2"] {
+                    command.args(["--disable", feature]);
+                }
+            } else {
+                crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
+            }
         }
         Kind::Claude => {
             claude_arguments(&mut command, request);
@@ -307,15 +335,28 @@ fn claude_arguments(command: &mut Command, request: &Request) {
         "stdio",
     ]);
     // Claude Code offers its to-do list to other apps only on request.
-    command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
     let settings = &request.settings;
+    if !settings.team_review {
+        command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
+    }
     let mode = if settings.plan {
         "plan"
     } else {
         settings.access.claude()
     };
     command.args(["--permission-mode", mode]);
-    if settings.access == AccessMode::ReadOnly {
+    if settings.team_review {
+        command.args([
+            "--restricted",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--no-chrome",
+            "--tools",
+            "Read,Glob,Grep",
+            "--allowedTools",
+            "Read,Glob,Grep",
+        ]);
+    } else if settings.access == AccessMode::ReadOnly {
         command.args([
             "--tools",
             "Read,Glob,Grep,Bash",
@@ -323,14 +364,10 @@ fn claude_arguments(command: &mut Command, request: &Request) {
             "Read,Glob,Grep,Bash(pwd),Bash(ls *),Bash(rg *)",
         ]);
     }
-    if let Some(bot) = &settings.bot {
-        for project in &bot.projects {
-            if std::path::Path::new(project).is_absolute() {
-                command.args(["--add-dir", project]);
-            }
-        }
-    }
-    if let Some(server) = crate::visual_bridge::mcp_server(&settings.environment) {
+    request.add_shared_directories(command);
+    if let Some(server) =
+        crate::visual_bridge::mcp_server(&settings.environment).filter(|_| !settings.team_review)
+    {
         command.args([
             "--mcp-config",
             &json!({"mcpServers":{"vorkspace_visual":server}}).to_string(),
@@ -346,6 +383,9 @@ fn claude_settings(command: &mut Command, request: &Request, session: Option<&st
     let mut config = json!({});
     if settings.disable_claude_hooks {
         config["disableAllHooks"] = true.into();
+    }
+    if settings.team_review {
+        config["enableArtifact"] = false.into();
     }
     if settings.fast {
         config["fastMode"] = true.into();
@@ -381,7 +421,9 @@ fn claude_settings(command: &mut Command, request: &Request, session: Option<&st
         command.args(["--effort", effort]);
     }
     command.args(["--settings", &config.to_string()]);
-    command.arg("--setting-sources=user,project,local");
+    if !settings.team_review {
+        command.arg("--setting-sources=user,project,local");
+    }
     if let Some(id) = &request.provider_id {
         command.args(["--resume", id]);
     } else if let Some(id) = session {
@@ -946,6 +988,97 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_and_omp_use_shared_folders_in_ordinary_sessions_and_keep_read_only_tools() {
+        let request = Request {
+            kind: Kind::Claude,
+            cwd: "/shared/one".into(),
+            binary: "unused".into(),
+            prompt: "Check".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                access: AccessMode::ReadOnly,
+                filesystem_roots: Some(vec!["/shared/one".into(), "/shared/two".into()]),
+                ..Default::default()
+            },
+        };
+        let mut command = Command::new(&request.binary);
+        claude_arguments(&mut command, &request);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        assert!(args.windows(2).any(|v| v == ["--add-dir", "/shared/two"]));
+        assert!(!args.iter().any(|arg| arg == "/shared/one"));
+        let mut omp = Command::new(&request.binary);
+        omp::configure(&mut omp, &request, true);
+        let omp_args: Vec<_> = omp.get_args().map(|arg| arg.to_string_lossy()).collect();
+        assert!(omp_args
+            .windows(2)
+            .any(|v| v == ["--add-dir", "/shared/two"]));
+        assert!(!omp_args.iter().any(|arg| arg == "/shared/one"));
+        assert!(omp_args.iter().any(|arg| arg == "--no-tools"));
+        assert!(args.windows(2).any(|v| v == ["--permission-mode", "plan"]));
+        assert!(args
+            .windows(2)
+            .any(|v| v == ["--tools", "Read,Glob,Grep,Bash"]));
+    }
+
+    #[test]
+    fn claude_team_reviews_exclude_shell_tools_and_user_integrations_for_this_turn_only() {
+        let mut request = Request {
+            kind: Kind::Claude,
+            cwd: "/tmp".into(),
+            binary: "unused".into(),
+            prompt: "Review".into(),
+            provider_id: Some("saved".into()),
+            model: None,
+            settings: Settings {
+                access: AccessMode::ReadOnly,
+                disable_claude_hooks: true,
+                team_review: true,
+                ..Default::default()
+            },
+        };
+        let args = |r: &Request| {
+            provider_command(r, None, false, false, None)
+                .unwrap()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let review = args(&request);
+        for flag in [
+            "--strict-mcp-config",
+            "--restricted",
+            "--disable-slash-commands",
+            "--no-chrome",
+        ] {
+            assert!(review.iter().any(|v| v == flag));
+        }
+        assert!(review
+            .windows(2)
+            .any(|v| v == ["--tools", "Read,Glob,Grep"]));
+        assert!(review
+            .windows(2)
+            .any(|v| v == ["--permission-mode", "plan"]));
+        assert!(review.windows(2).any(|v| v == ["--resume", "saved"]));
+        let settings = review.windows(2).find(|v| v[0] == "--settings").unwrap();
+        let config: Value = serde_json::from_str(&settings[1]).unwrap();
+        assert_eq!(config["disableAllHooks"], true);
+        assert_eq!(config["enableArtifact"], false);
+        assert!(!review
+            .iter()
+            .any(|v| v.contains("Bash") || v.starts_with("--setting-sources")));
+        request.settings = Settings::default();
+        let ordinary = args(&request);
+        assert!(ordinary.iter().any(|v| v.starts_with("--setting-sources")));
+        assert!(!ordinary.iter().any(|v| v == "--restricted"
+            || v.contains("disableAllHooks")
+            || v == "--strict-mcp-config"));
+    }
 
     fn claude_missing_result(id: &str) -> Value {
         json!({

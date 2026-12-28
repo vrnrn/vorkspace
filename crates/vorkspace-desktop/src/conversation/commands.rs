@@ -4,6 +4,9 @@ use vorkspace_core::provider;
 
 impl Conversation {
     pub(super) fn command_picked(&mut self, command: Picked, cx: &mut Context<Self>) {
+        if self.assignment.is_some() {
+            return;
+        }
         self.requested_menu = match command {
             Picked::Plan => return self.enable_plan(cx),
             Picked::Model => Some(ComposerMenu::Model),
@@ -54,7 +57,8 @@ impl Conversation {
     }
 
     pub(super) fn compact_context(&mut self, cx: &mut Context<Self>) {
-        if self.is_stopping()
+        if self.assignment.is_some()
+            || self.is_stopping()
             || self.attaching
             || self.input.read(cx).is_composing()
             || self.turn.connected()

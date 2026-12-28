@@ -184,3 +184,60 @@ fn restore_prunes_stale_tabs_and_preserves_an_intentionally_empty_workspace() {
     let s = Workspace::restore(Some("{}"), &[(1, "/work/a".into())], "/work/a");
     assert!(s.tabs.is_empty());
 }
+
+#[test]
+fn withdrawing_a_folder_keeps_session_history_and_only_closes_its_own_files() {
+    use crate::file_tools::file_pane::{FilePaneState, FileTab};
+    let mut workspace = Workspace::default();
+    workspace.apply_filesystem(&["/first".into(), "/second".into()]);
+    workspace.open(10);
+    let standalone = workspace
+        .app_pane(AppPane::Files {
+            project: "/first".into(),
+            bot: None,
+        })
+        .unwrap();
+    workspace.split(standalone, SplitDir::Right);
+    let file = |cwd: &str, path: &str| FileTab {
+        cwd: cwd.into(),
+        path: path.into(),
+    };
+    workspace.file_panes.insert(
+        standalone,
+        FilePaneState {
+            tabs: vec![
+                file("/first", "a"),
+                file("/second", "b"),
+                file("/second", "c"),
+            ],
+            active: 2,
+            ..Default::default()
+        },
+    );
+    workspace.file_panes.insert(
+        10,
+        FilePaneState {
+            tabs: vec![file("/first", "private")],
+            ..Default::default()
+        },
+    );
+    assert!(workspace.apply_filesystem(&["/second".into()]));
+    assert_eq!(workspace.project, "/second");
+    assert!(!workspace.shared_folder("/second-old"));
+    assert!(!workspace.shared_folder("/second/../first"));
+    assert!(!workspace.file_panes.contains_key(&10));
+    let kept = &workspace.file_panes[&standalone];
+    assert_eq!(kept.tabs, [file("/second", "b"), file("/second", "c")]);
+    assert_eq!(kept.active, 1);
+    assert_eq!(
+        workspace.app_panes[&standalone].layout_project(),
+        Some("/second")
+    );
+    assert_eq!(workspace.layout(10).leaf_ids(), [10, standalone]);
+    assert!(workspace.apply_filesystem(&[]));
+    assert!(workspace.file_panes.is_empty());
+    assert!(!workspace.app_panes.contains_key(&standalone));
+    assert_eq!(workspace.tabs, [10]);
+    workspace.add_project("/first");
+    assert!(!workspace.shared_folder("/first"));
+}

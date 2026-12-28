@@ -12,7 +12,9 @@ impl Shell {
         if let Some(pane) = self.workspace.app_panes.get(&id) {
             let selected = path_key(&self.workspace.project) == path_key(project);
             return match pane {
-                AppPane::Search => selected && self.pane_in_scope(id, cx),
+                AppPane::Search | AppPane::Board | AppPane::Sessions => {
+                    selected && self.pane_in_scope(id, cx)
+                }
                 AppPane::BotDocument { bot, document } => {
                     selected
                         && self.bots.as_ref().is_some_and(|manager| {
@@ -66,6 +68,8 @@ impl Shell {
                 json!({"kind":"botDocument","bot":bot,"document":document,"title":self.pane_title(id,cx)})
             }
             AppPane::Search => json!({"kind":"search","title":self.pane_title(id,cx)}),
+            AppPane::Board => json!({"kind":"tasks","title":self.pane_title(id,cx)}),
+            AppPane::Sessions => json!({"kind":"sessions","title":self.pane_title(id,cx)}),
             AppPane::Files { .. } => json!({"kind":"file","title":self.pane_title(id,cx)}),
         }
     }
@@ -80,7 +84,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
         if !self.app_caller_allowed(caller, project, cx) {
-            return Err("The caller no longer owns this project's app capability".into());
+            return Err("The caller can no longer control Vorkspace from this folder".into());
         }
         if action == "workspace.list" {
             let tabs = self.workspace.tabs.iter().filter_map(|&tab| {
@@ -128,7 +132,7 @@ impl Shell {
             );
         }
 
-        // Mutations may target an assigned project other than the one the user
+        // Mutations may target a shared folder other than the one the user
         // is viewing. Switch through the normal navigation owner first.
         if path_key(&self.workspace.project) != path_key(project) {
             if !self
@@ -137,7 +141,7 @@ impl Shell {
                 .iter()
                 .any(|path| path_key(path) == path_key(project))
             {
-                return Err("Project is not open in this workspace".into());
+                return Err("Choose a folder added in Settings → Filesystem".into());
             }
             self.select_project(project.to_owned(), window, cx);
         }
@@ -167,14 +171,6 @@ impl Shell {
             "workspace.close" => {
                 let id = workspace_id(input, "paneId")?;
                 self.check_workspace_pane(id, project, cx)?;
-                if !self.tab_can_close(id, cx)
-                    && !self
-                        .workspace
-                        .layout(self.workspace.tab_of(id).unwrap())
-                        .is_split()
-                {
-                    return Err("The last workspace tab cannot be closed".into());
-                }
                 self.close_pane(id, window, cx);
                 Ok(json!({"paneId":id,"closed":self.workspace.tab_of(id).is_none()}))
             }
@@ -247,7 +243,7 @@ impl Shell {
                 let visible = self.project_tabs(project, cx);
                 let entry = tab;
                 if !visible.contains(&entry) {
-                    return Err("Tab is not visible in the selected project".into());
+                    return Err("Tab is not visible in the selected folder".into());
                 }
                 let index = input["index"]
                     .as_u64()
@@ -327,7 +323,7 @@ impl Shell {
             }
             Ok(())
         } else {
-            Err("Pane is unavailable in the selected project and working copy".into())
+            Err("Pane is unavailable in the selected folder and working copy".into())
         }
     }
 
@@ -384,8 +380,9 @@ impl Shell {
             _ => return Err("placement must be tab, right or down".into()),
         };
 
-        if kind == "task" {
-            return self.app_open_task(project, input, target, window, cx);
+        // Older providers called a single conversation a task.
+        if matches!(kind, "session" | "task") {
+            return self.app_open_session(project, input, target, window, cx);
         }
         let content = self.app_workspace_content(kind, project, input, cx)?;
 
@@ -434,7 +431,7 @@ impl Shell {
                     .components()
                     .any(|part| !matches!(part, std::path::Component::Normal(_)))
             {
-                return Err("File path must stay within the project folder".into());
+                return Err("File path must stay within the selected folder".into());
             }
             // The file joins the conversation it opens beside. Beside a Bot, or
             // in an empty window, it gets a pane of its own.
@@ -442,7 +439,7 @@ impl Shell {
             let owner = beside.and_then(|pane| self.workspace.session_for_pane(pane));
             if let Some(owner) = owner {
                 if !self.app_pane_in_project(owner, project, cx) {
-                    return Err("The file would open beside another project's task".into());
+                    return Err("The file would open beside a session in a different folder".into());
                 }
                 self.check_live_app_target(owner, cx)?;
             }
@@ -450,12 +447,19 @@ impl Shell {
             let root = std::path::Path::new(&cwd)
                 .canonicalize()
                 .map_err(|error| error.to_string())?;
+            if self.workspace.filesystem_managed
+                && (root != std::path::Path::new(&cwd) || !self.workspace.shared_folder(&cwd))
+            {
+                return Err(
+                    "This folder changed. Check Settings → Filesystem before opening files.".into(),
+                );
+            }
             let absolute = root
                 .join(relative)
                 .canonicalize()
                 .map_err(|error| error.to_string())?;
             if !absolute.starts_with(&root) || !absolute.is_file() {
-                return Err("File path must name a file within the project folder".into());
+                return Err("File path must name a file within the selected folder".into());
             }
             if vorkspace_core::files::document::opens_externally(relative)
                 || vorkspace_core::files::document::opens_externally(&absolute)
@@ -499,7 +503,10 @@ impl Shell {
 
         if let Some(content) = content.as_ref() {
             match content {
-                AppPane::Bot(_) | AppPane::BotDocument { .. } => {
+                AppPane::Bot(_)
+                | AppPane::BotDocument { .. }
+                | AppPane::Board
+                | AppPane::Sessions => {
                     let id = self
                         .workspace
                         .app_pane(content.clone())
@@ -527,7 +534,7 @@ impl Shell {
             || !self.app_pane_in_project(id, project, cx)
         {
             return Err(
-                "The requested pane moved outside the selected project while opening".into(),
+                "The requested pane moved outside the selected folder while opening".into(),
             );
         }
         // Files opened beside one Bot share a pane, which can be the target itself.
@@ -545,7 +552,7 @@ impl Shell {
     }
 
     /// Show a conversation in its own tab or beside another pane.
-    fn app_open_task(
+    fn app_open_session(
         &mut self,
         project: &str,
         input: &Value,
@@ -558,7 +565,7 @@ impl Shell {
         if !self.has_session(id, cx)
             || path_key(&self.session_metadata(id, cx).summary.cwd) != path_key(project)
         {
-            return Err("No such task in this project. Pass the project it runs in".into());
+            return Err("No such session in this folder. Check the session ID and folder.".into());
         }
         if let Some((target, edge)) = target {
             self.check_workspace_pane(target, project, cx)?;
@@ -566,7 +573,7 @@ impl Shell {
                 return Err(PANE_LIMIT_MESSAGE.into());
             }
             self.ensure_session(id, cx)
-                .ok_or("The task could not be opened")?;
+                .ok_or("The session could not be opened")?;
             let before = self
                 .workspace
                 .layout(self.workspace.tab_of(target).unwrap())
@@ -577,9 +584,11 @@ impl Shell {
             self.open(id, window, cx);
         }
         if self.workspace.active != Some(id) {
-            return Err("The task could not be opened".into());
+            return Err("The session could not be opened".into());
         }
-        Ok(json!({"paneId":id,"tabId":self.workspace.tab_of(id),"kind":"task","opened":true}))
+        Ok(
+            json!({"paneId":id,"tabId":self.workspace.tab_of(id),"kind":input["kind"],"opened":true}),
+        )
     }
 
     fn app_workspace_content(
@@ -600,7 +609,7 @@ impl Shell {
                     .get(&bot)
                     .is_some_and(|entry| entry.works_on(project))
                 {
-                    return Err("Bot is unavailable in the selected project".into());
+                    return Err("Bot is unavailable in the selected folder".into());
                 }
                 if kind == "bot" {
                     Some(AppPane::Bot(bot))
@@ -617,6 +626,8 @@ impl Shell {
                 }
             }
             "search" => Some(AppPane::Search),
+            "tasks" => Some(AppPane::Board),
+            "sessions" => Some(AppPane::Sessions),
             _ => return Err("Unknown workspace pane kind".into()),
         })
     }
@@ -651,6 +662,45 @@ fn workspace_text(input: &Value, key: &str, max: usize) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_sessions_and_a_single_session_are_distinct_panes() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let (window, _, session) = super::super::tests::same_project_window(cx);
+        window
+            .update(cx, |shell, window, cx| {
+                let agent = i64::MAX - 1;
+                let folder = shell.session_metadata(session, cx).summary.cwd.clone();
+                shell.bind_bot_project(agent, folder.clone(), cx);
+                shell.open(session, window, cx);
+                for kind in ["tasks", "sessions", "session", "task"] {
+                    let mut input = json!({"kind":kind});
+                    if matches!(kind, "session" | "task") {
+                        input["id"] = json!(session);
+                    }
+                    let opened = shell
+                        .app_workspace_action(agent, &folder, "workspace.open", &input, window, cx)
+                        .unwrap();
+                    let id = opened["paneId"].as_i64().unwrap();
+                    assert_eq!(opened["kind"], kind);
+                    assert_eq!(shell.workspace.active, Some(id));
+                    match kind {
+                        "tasks" => assert!(shell.on_work_page(AppPane::Board)),
+                        "sessions" => assert!(shell.on_work_page(AppPane::Sessions)),
+                        _ => assert_eq!(session, id),
+                    }
+                }
+                assert!(
+                    locked(&shell.store)
+                        .unwrap()
+                        .work_board()
+                        .unwrap()
+                        .tickets
+                        .is_empty()
+                );
+            })
+            .unwrap();
+    }
 
     #[test]
     fn operator_reorders_tabs_and_moves_a_mixed_layout_with_ui_admission() {
@@ -874,7 +924,7 @@ mod tests {
                 );
                 assert_eq!(shell.app_workspace_action(agent, &project, "workspace.open", &json!({
                 "kind":"file","path":"../escape","placement":"down","targetPaneId":caller
-            }), window, cx).unwrap_err(), "File path must stay within the project folder");
+            }), window, cx).unwrap_err(), "File path must stay within the selected folder");
                 assert_eq!(shell.workspace.layout(tab), before);
                 shell.open_app_search(window, cx);
                 shell.open_file(

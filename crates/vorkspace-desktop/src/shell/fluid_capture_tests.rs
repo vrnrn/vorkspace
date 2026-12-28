@@ -8,6 +8,29 @@ use vorkspace_core::store::Store;
 /// Settings → Appearance), and a hover point in logical points for 1400×900.
 const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("rest", Some(0), (1390., 890.)),
+    ("home", Some(0), (1390., 890.)),
+    ("home-work", Some(0), (1390., 890.)),
+    ("home-work-narrow", Some(0), (850., 610.)),
+    ("home-compact", Some(0), (1390., 890.)),
+    ("home-compact-narrow", Some(0), (850., 610.)),
+    ("home-skill", Some(0), (1390., 890.)),
+    ("home-skill-narrow", Some(0), (850., 610.)),
+    ("first-run-narrow", None, (850., 610.)),
+    ("home-team", Some(0), (1390., 890.)),
+    ("home-team-narrow", Some(0), (850., 610.)),
+    ("home-team-new", Some(0), (1390., 890.)),
+    ("home-team-new-narrow", Some(0), (850., 610.)),
+    ("home-team-review", Some(0), (1390., 890.)),
+    ("home-team-review-narrow", Some(0), (850., 610.)),
+    ("home-evidence", Some(0), (1390., 890.)),
+    ("home-evidence-narrow", Some(0), (850., 610.)),
+    ("home-review", Some(0), (1390., 890.)),
+    ("home-review-narrow", Some(0), (850., 610.)),
+    ("home-answer", Some(0), (1390., 890.)),
+    ("home-clear", Some(0), (1390., 890.)),
+    ("home-clear-narrow", Some(0), (850., 610.)),
+    ("home-narrow", Some(0), (850., 610.)),
+    ("home-answer-narrow", Some(0), (850., 610.)),
     ("hover-session", Some(0), (420., 165.)),
     ("hover-nav", Some(0), (90., 192.)),
     ("hover-tab", Some(0), (720., 20.)),
@@ -63,6 +86,8 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("bot-soul", Some(0), (1390., 890.)),
     ("bot-memory", Some(0), (1390., 890.)),
     ("bot-habits", Some(0), (1390., 890.)),
+    ("bot-habit-condition", Some(0), (1390., 890.)),
+    ("bot-habit-condition-narrow", Some(0), (850., 610.)),
     ("bot-narrow", Some(0), (850., 610.)),
     ("bot-soul-narrow", Some(0), (850., 610.)),
 ];
@@ -104,7 +129,7 @@ fn fluid_capture() {
     let output = std::path::PathBuf::from(std::env::var_os("VORKSPACE_FLUID_CAPTURE_DIR").unwrap());
     assert!(output.is_absolute() && output.is_dir());
     let scratch = tempfile::tempdir().unwrap();
-    let project_path = scratch.path().join("glide");
+    let project_path = scratch.path().canonicalize().unwrap().join("glide");
     seed_project(&project_path);
     let project = project_path.to_str().unwrap();
     let fixture_db = scratch.path().join("fixtures.sqlite");
@@ -247,6 +272,9 @@ fn fluid_capture() {
         }
         // A first launch: no project, no session, nothing open.
         let first_run = name.starts_with("first-run");
+        if *name == "home-compact" {
+            state.project_rail_open = false;
+        }
         if !first_run {
             state.add_project(project);
             state.project = project.into();
@@ -260,6 +288,9 @@ fn fluid_capture() {
             std::fs::copy(&fixture_db, &scene_db).unwrap();
         }
         let store = Arc::new(Mutex::new(Store::test(&scene_db).unwrap()));
+        if name.starts_with("home") && *name != "home-clear" {
+            home::fixtures::seed_capture(&mut locked(&store).unwrap(), project);
+        }
         let summaries = if first_run {
             Vec::new()
         } else {
@@ -299,6 +330,86 @@ fn fluid_capture() {
                 })
                 .unwrap();
         }
+        let _home = if name.starts_with("home") {
+            let fixture = window
+                .update(&mut cx, |shell, window, cx| {
+                    let id = sessions[0].id;
+                    let answers = (!matches!(*name, "home-clear" | "home-skill")
+                        && !name.starts_with("home-team"))
+                    .then(|| shell.sessions[&id].update(cx, |v, cx| v.inbox_fixture(cx)));
+                    shell.close_title_tabs(&shell.visible_tabs(cx), None, window, cx);
+                    answers
+                })
+                .unwrap();
+            cx.run_until_parked();
+            if matches!(*name, "home-work" | "home-evidence" | "home-skill") {
+                super::home::tests::click(
+                    &mut vorkui::VisualTestContext::from_window(window.into(), &mut cx),
+                    "home-activity",
+                );
+                window
+                    .update(&mut cx, |shell, _, cx| {
+                        shell.inspect_home_work_fixture(false, cx)
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                if matches!(*name, "home-evidence" | "home-skill") {
+                    window
+                        .update(&mut cx, |shell, _, cx| {
+                            shell.inspect_home_work_fixture(true, cx)
+                        })
+                        .unwrap();
+                    cx.run_until_parked();
+                }
+            }
+            if *name == "home-skill" {
+                window
+                    .update(&mut cx, |shell, w, cx| {
+                        shell.inspect_skill_fixture(false, w, cx)
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                window
+                    .update(&mut cx, |shell, w, cx| {
+                        shell.inspect_skill_fixture(true, w, cx)
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            if name.starts_with("home-team") {
+                window
+                    .update(&mut cx, |shell, w, cx| {
+                        shell.inspect_goal_fixture(name, w, cx)
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                if *name != "home-team-new" {
+                    window
+                        .update(&mut cx, |shell, window, cx| {
+                            shell.inspect_goal_report(*name == "home-team-review", window, cx)
+                        })
+                        .unwrap();
+                    cx.run_until_parked();
+                }
+            }
+            if matches!(*name, "home-answer" | "home-review") {
+                window
+                    .update(&mut cx, |shell, window, cx| {
+                        let id = sessions[0].id;
+                        let row = shell.attention(id, cx).unwrap();
+                        shell.open_attention(&row, window, cx);
+                        if *name == "home-review" {
+                            shell.sessions[&id]
+                                .update(cx, |chat, cx| chat.focus_pending_approval(window, cx));
+                        }
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            fixture
+        } else {
+            None
+        };
         if *name == "live" {
             let id = sessions[2].id;
             window
@@ -485,6 +596,9 @@ fn fluid_capture() {
                                     manager.dismiss_settings(w, cx);
                                 }
                                 Some("look") => manager.open_look_for_capture(w, cx),
+                                Some("habit-condition") => {
+                                    manager.show_habit_condition_for_capture(cx)
+                                }
                                 Some(section) => manager.show_settings_section(section, cx),
                             }
                         }

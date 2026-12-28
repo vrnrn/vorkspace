@@ -384,6 +384,8 @@ impl Bots {
             f.set_placeholder(label, cx);
             if key == "bot-name" {
                 f.set_max_chars(40);
+            } else if key == "bot-specialty" {
+                f.set_max_chars(bot::chief::SPECIALTY_CHARS);
             }
             f.set_text(text, cx);
             f
@@ -398,15 +400,25 @@ impl Bots {
                 {
                     return;
                 }
-                if key_owned == "bot-name" {
-                    let name = input.read(cx).content.trim().chars().take(40).collect();
+                if matches!(key_owned.as_str(), "bot-name" | "bot-specialty") {
+                    let text = input.read(cx).content.clone();
                     if let Some(id) = this
                         .creation
                         .as_ref()
                         .map(|draft| draft.bot.id.clone())
                         .or(this.active.clone())
                     {
-                        this.edit_settings_bot(&id, |bot| bot.name = name, cx);
+                        this.edit_settings_bot(
+                            &id,
+                            |bot| {
+                                if key_owned == "bot-name" {
+                                    bot.name = text.trim().chars().take(40).collect();
+                                } else {
+                                    bot.specialty = bot::chief::specialty(&text);
+                                }
+                            },
+                            cx,
+                        );
                     }
                 }
                 cx.notify();

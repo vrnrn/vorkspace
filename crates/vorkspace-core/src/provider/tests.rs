@@ -386,6 +386,86 @@ fn approvals_wait_for_a_decision_and_keep_the_requested_input() {
     assert_eq!(response["response"]["response"]["updatedInput"], input);
 }
 #[test]
+fn codex_launches_and_resumes_from_the_owned_folder_with_the_same_project_grant() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("bots");
+    let project = tmp.path().join("Work with spaces");
+    std::fs::create_dir(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let bot = crate::bot::Bot {
+        name: "Chief".into(),
+        ..crate::bot::Roster::default().draft(vec![project.to_str().unwrap().to_owned()])
+    };
+    let alias = crate::bot::home::ensure(&root, &bot).unwrap();
+    let owner = root.join(&bot.id).canonicalize().unwrap();
+    let binary = tmp.path().join("codex-fixture");
+    std::fs::write(&binary, r#"#!/usr/bin/env python3
+import json, os, signal, sys
+signal.alarm(8)
+def send(msg):
+    print(json.dumps(msg), flush=True)
+for raw in sys.stdin:
+    rpc = json.loads(raw)
+    method, args = rpc.get('method'), rpc.get('params', {})
+    if method == 'initialize':
+        send({'id':rpc['id'], 'result':{}})
+    elif method in ('thread/start','thread/resume','turn/start'):
+        with open('launches.jsonl', 'a') as f:
+            print(json.dumps([method, os.getcwd(), args.get('cwd'), args.get('sandboxPolicy'), args.get('threadId')]), file=f)
+        if method == 'turn/start':
+            send({'id':rpc['id'], 'result':{'turn':{'id':'turn'}}})
+            send({'method':'turn/completed', 'params':{'turn':{'id':'turn','status':'completed'}}})
+        else:
+            send({'id':rpc['id'], 'result':{'thread':{'id':'thread'}}})
+"#).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for provider_id in [None, Some("thread".to_owned())] {
+        run(
+            Request {
+                kind: Kind::Codex,
+                binary: binary.clone(),
+                cwd: alias.clone(),
+                provider_id,
+                prompt: "Check the build".into(),
+                model: None,
+                settings: Settings {
+                    access: AccessMode::Auto,
+                    bot: Some(bot.launch_context(root.clone(), binary.clone())),
+                    ..Default::default()
+                },
+            },
+            Arc::new(AtomicBool::new(false)),
+            |_| Ok(()),
+        )
+        .unwrap();
+    }
+    let lines = std::fs::read_to_string(owner.join("launches.jsonl")).unwrap();
+    let frames = lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(frames.len(), 4);
+    for (frame, method) in
+        frames
+            .iter()
+            .zip(["thread/start", "turn/start", "thread/resume", "turn/start"])
+    {
+        assert_eq!(frame[0], method);
+        assert_eq!(frame[1], json!(owner));
+        if method != "turn/start" {
+            assert_eq!(frame[2], json!(owner));
+        }
+        assert_eq!(frame[3]["type"], "workspaceWrite");
+        assert_eq!(frame[3]["writableRoots"], json!([owner, project]));
+        if method != "thread/start" {
+            assert_eq!(frame[4], "thread");
+        }
+    }
+    assert!(alias.is_symlink());
+}
+
+#[test]
 fn bot_home_keeps_assigned_projects_inside_the_selected_codex_policy() {
     for access in [
         AccessMode::Auto,
@@ -530,4 +610,506 @@ fn claude_partial_tool_input_waits_until_it_parses() {
         panic!()
     };
     assert_eq!(call.input, r#"{"command": "git status --short"}"#);
+}
+
+#[test]
+fn review_disables_each_configured_server_before_start_or_resume_without_echoing_settings() {
+    for resume in [false, true] {
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.team_review = true;
+        p.request.settings.access = AccessMode::ReadOnly;
+        p.request.provider_id = resume.then(|| "saved".into());
+        let mut out = Vec::new();
+        p.frame(json!({"id":1,"result":{}}), &mut out).unwrap();
+        let frames = serde_json::Deserializer::from_slice(&out)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1]["method"], "config/read");
+        assert_eq!(frames[1]["params"]["cwd"], "/tmp");
+        let config = json!({"id":frames[1]["id"],"result":{"config":{
+            "mcp_servers":{"custom":{"enabled":true,"env":{"ACCESS":"secret-value"}},"other":{"url":"private"}},
+            "private":"unrelated"
+        }}});
+        out.clear();
+        assert!(p.frame(config.clone(), &mut out).unwrap().is_empty());
+        let open: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            open["method"],
+            if resume {
+                "thread/resume"
+            } else {
+                "thread/start"
+            }
+        );
+        assert_eq!(
+            open["params"]["config"],
+            json!({"mcp_servers":{
+                "custom":{"enabled":false},"other":{"enabled":false}
+            }})
+        );
+        assert_eq!(open["params"]["approvalPolicy"], "never");
+        assert_eq!(open["params"]["sandbox"], "read-only");
+        assert!(!open.to_string().contains("secret-value"));
+        out.clear();
+        assert!(p.frame(config, &mut out).unwrap().is_empty());
+        assert!(
+            out.is_empty(),
+            "duplicate configuration must not open a second thread"
+        );
+    }
+}
+
+#[test]
+fn codex_plan_and_review_turns_request_blocking_decisions_without_changing_the_bot_setting() {
+    for (review, plan, expected) in [
+        (true, false, "plan"),
+        (false, false, "default"),
+        (false, true, "plan"),
+    ] {
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.team_review = review;
+        p.request.settings.plan = plan;
+        p.request.settings.access = AccessMode::ReadOnly;
+        p.request.provider_id = Some("saved".into());
+        let mut out = Vec::new();
+        p.frame(
+            json!({"id":2,"result":{"thread":{"id":"saved"},"model":"review-model"}}),
+            &mut out,
+        )
+        .unwrap();
+        let request: Value = serde_json::from_slice(&out).unwrap();
+        let params = &request["params"];
+        assert_eq!(request["method"], "turn/start");
+        assert_eq!(params["collaborationMode"]["mode"], expected);
+        let settings = &params["collaborationMode"]["settings"];
+        assert_eq!(settings["model"], "review-model");
+        assert_eq!(p.request.settings.plan, plan);
+        if review || plan {
+            assert_eq!(
+                settings["developer_instructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains("team review"),
+                review
+            );
+            assert!(settings["developer_instructions"]
+                .as_str()
+                .unwrap()
+                .contains("synchronous tool named request_user_input"));
+            assert_eq!(params["sandboxPolicy"]["type"], "readOnly");
+            assert_eq!(params["approvalPolicy"], "never");
+            let events = p.frame(json!({"id":7,"method":"item/tool/requestUserInput","params":{
+                "threadId":"saved", "isBlocking":true,"autoResolutionMs":null,
+                "questions":[{"id":"closing","question":"Keep the full set?", "options":[{"label":"Yes"},{"label":"No"}]}]
+            }}),&mut out).unwrap();
+            assert!(matches!(&events[..],[Event::Question(q)] if q.auto_resolve_at.is_none()));
+        } else {
+            assert!(settings["developer_instructions"].is_null());
+        }
+    }
+}
+
+#[test]
+fn codex_emits_a_completed_plan_once_even_when_the_preview_differs() {
+    let item = json!({"id":"answer","type":"plan","text":"Keep relative times."});
+    for (completed, interrupted) in [(true, false), (false, false), (false, true)] {
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.plan = true;
+        let mut out = Vec::new();
+        let mut events = p
+            .frame(
+                json!({"method":"item/plan/delta","params":{
+                    "itemId":"answer","delta":"Keep exact dates."
+                }}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(events.is_empty());
+        if completed {
+            events.extend(
+                p.frame(
+                    json!({"method":"item/completed","params":{"item":item}}),
+                    &mut out,
+                )
+                .unwrap(),
+            );
+        }
+        let status = if interrupted {
+            "interrupted"
+        } else {
+            "completed"
+        };
+        events.extend(
+            p.frame(
+                json!({"method":"turn/completed","params":{
+                    "turn":{"status":status,"items":[item]}
+                }}),
+                &mut out,
+            )
+            .unwrap(),
+        );
+        if interrupted {
+            assert_eq!(events, vec![Event::Done]);
+        } else {
+            assert_eq!(
+                events,
+                vec![
+                    Event::BeginAssistant,
+                    Event::Text("Keep relative times.".into()),
+                    Event::Done
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn codex_team_review_needs_a_model_to_set_the_question_mode() {
+    let mut p = protocol(Kind::Codex);
+    p.request.settings.team_review = true;
+    let mut out = Vec::new();
+    let err = p
+        .frame(json!({"id":2,"result":{"thread":{"id":"t"}}}), &mut out)
+        .unwrap_err();
+    assert!(err.contains("model"));
+    assert!(out.is_empty() && !p.prompted && p.opening_prompt.is_none());
+}
+
+#[test]
+fn unavailable_review_settings_do_not_open_a_codex_thread_or_publish_private_errors() {
+    for failure in [
+        json!({"error":{"message":"secret-value"}}),
+        json!({"result":{"config":{}}}),
+    ] {
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.team_review = true;
+        let mut out = Vec::new();
+        p.frame(json!({"id":1,"result":{}}), &mut out).unwrap();
+        out.clear();
+        let mut frame = failure;
+        frame["id"] = "native-review-settings".into();
+        let error = p.frame(frame, &mut out).unwrap_err();
+        assert!(!error.contains("secret-value"));
+        assert!(out.is_empty() && !p.prompted && p.opening_prompt.is_none());
+    }
+}
+
+#[test]
+fn read_only_and_plan_turns_decline_mcp_confirmations_while_supervised_turns_still_ask() {
+    let form = json!({"id":101,"method":"mcpServer/elicitation/request","params":{
+        "mode":"form","message":"Confirm this action?","requestedSchema":{
+            "type":"object","properties":{"yes":{"type":"boolean"}},"required":["yes"]
+        }
+    }});
+    for (mode, plan) in [
+        (AccessMode::ReadOnly, false),
+        (AccessMode::FullAccess, true),
+    ] {
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.access = mode;
+        p.request.settings.plan = plan;
+        let mut out = Vec::new();
+        assert!(p.frame(form.clone(), &mut out).unwrap().is_empty());
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["result"]["action"], "decline");
+        assert!(reply["result"]["content"].is_null());
+        assert!(p.approvals.is_empty());
+        out.clear();
+        assert!(p
+            .respond(
+                Control {
+                    id: "101".into(),
+                    decision: Decision::Allow
+                },
+                &mut out
+            )
+            .unwrap()
+            .is_none());
+        assert!(out.is_empty());
+    }
+    let mut p = protocol(Kind::Codex);
+    let mut out = Vec::new();
+    assert!(matches!(
+        p.frame(form, &mut out).unwrap().as_slice(),
+        [Event::Approval(_)]
+    ));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn managed_codex_start_and_resume_rebuild_shared_roots_for_every_turn() {
+    for resume in [false, true] {
+        for (access, plan, expected) in [
+            (AccessMode::Auto, false, "workspaceWrite"),
+            (AccessMode::AutoAcceptEdits, false, "workspaceWrite"),
+            (AccessMode::Supervised, false, "readOnly"),
+            (AccessMode::ReadOnly, false, "readOnly"),
+            (AccessMode::FullAccess, true, "readOnly"),
+        ] {
+            let mut p = protocol(Kind::Codex);
+            p.request.provider_id = resume.then(|| "thread".into());
+            p.request.cwd = "/first/subfolder".into();
+            p.request.settings.access = access;
+            p.request.settings.plan = plan;
+            p.request.settings.filesystem_roots = Some(vec!["/first".into(), "/second".into()]);
+            let mut out = Vec::new();
+            p.frame(json!({"id":1,"result":{}}), &mut out).unwrap();
+            p.frame(
+                json!({"id":2,"result":{"thread":{"id":"thread"}}}),
+                &mut out,
+            )
+            .unwrap();
+            let frames = String::from_utf8_lossy(&out)
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .filter(|f| f["method"] != "initialized")
+                .collect::<Vec<_>>();
+            assert_eq!(frames.len(), 2);
+            assert_eq!(
+                frames[0]["method"],
+                if resume {
+                    "thread/resume"
+                } else {
+                    "thread/start"
+                }
+            );
+            assert_eq!(frames[1]["method"], "turn/start");
+            for frame in &frames {
+                let params = &frame["params"];
+                assert_eq!(
+                    params["runtimeWorkspaceRoots"],
+                    json!(["/first", "/second"])
+                );
+                assert_eq!(params["sandboxPolicy"]["type"], expected);
+                if expected == "workspaceWrite" {
+                    assert_eq!(
+                        params["sandboxPolicy"]["writableRoots"],
+                        json!(["/first/subfolder", "/first", "/second"])
+                    );
+                    assert_eq!(params["sandboxPolicy"]["excludeSlashTmp"], true);
+                    if frame["method"] != "turn/start" {
+                        assert_eq!(
+                            params["config"]["sandbox_workspace_write"]["exclude_slash_tmp"],
+                            true
+                        );
+                    }
+                } else {
+                    assert!(params["sandboxPolicy"].get("writableRoots").is_none());
+                }
+                if access == AccessMode::Auto {
+                    assert_eq!(params["approvalsReviewer"], "auto_review");
+                    assert_eq!(
+                        params["approvalPolicy"]["granular"]["sandbox_approval"],
+                        false
+                    );
+                    assert_eq!(
+                        params["approvalPolicy"]["granular"]["request_permissions"],
+                        false
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn claude_remember_only_returns_matching_rules_for_this_chat() {
+    let suggestion = |destination: &str, tool: &str| {
+        json!({
+            "destination":destination, "type":"addRules","behavior":"allow",
+            "rules":[{"toolName":tool,"ruleContent":"cargo test:*"}]
+        })
+    };
+    let session = suggestion("session", "Bash");
+    let durable = suggestion("localSettings", "Bash");
+    let other = suggestion("session", "Write");
+    let mode = json!({"type":"setMode","mode":"acceptEdits","destination":"session"});
+    for (suggestions, suppressed, decision, visible, remember) in [
+        (json!([]), false, Decision::Session, false, false),
+        (
+            json!([durable, other, mode]),
+            false,
+            Decision::Session,
+            false,
+            false,
+        ),
+        (json!([session]), true, Decision::Session, false, false),
+        (json!([session]), false, Decision::Allow, true, false),
+        (json!([session]), false, Decision::Deny, true, false),
+        (
+            json!([session, durable, other, mode]),
+            false,
+            Decision::Session,
+            true,
+            true,
+        ),
+    ] {
+        let mut claude = protocol(Kind::Claude);
+        let mut out = Vec::new();
+        let events = claude.frame(json!({
+            "type":"control_request","request_id":"q1","request":{
+                "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo test"},
+                "permission_suggestions":suggestions,"suppress_always_allow_rule":suppressed
+            }
+        }), &mut out).unwrap();
+        let [Event::Approval(approval)] = events.as_slice() else {
+            panic!("Expected one approval")
+        };
+        assert!(out.is_empty());
+        assert_eq!(approval.can_remember, visible);
+        assert_eq!(approval.detail.contains("cargo test:*"), visible);
+        let deny = matches!(decision, Decision::Deny);
+        claude
+            .respond(
+                Control {
+                    id: approval.id.clone(),
+                    decision,
+                },
+                &mut out,
+            )
+            .unwrap();
+        let response: Value = serde_json::from_slice(&out).unwrap();
+        let answer = &response["response"]["response"];
+        assert_eq!(answer["behavior"], if deny { "deny" } else { "allow" });
+        assert_eq!(
+            answer["updatedPermissions"],
+            if remember {
+                json!([session])
+            } else {
+                Value::Null
+            }
+        );
+    }
+}
+
+#[test]
+fn codex_approvals_show_every_scope_alongside_the_reason_and_resolve_once() {
+    let scopes = json!({
+        "fileSystem":{"read":["/build/data","/build/schema"],"write":["/build/out"]},
+        "network":{"enabled":true},
+        "other":{"allow":"additional scope"}
+    });
+    for decision in [Decision::Allow, Decision::Deny] {
+        let approved = matches!(decision, Decision::Allow);
+        let mut codex = protocol(Kind::Codex);
+        codex.request.settings.filesystem_roots = Some(vec!["/work".into()]);
+        let mut out = Vec::new();
+        let events = codex
+            .frame(
+                json!({
+                    "id":42,"method":"item/permissions/requestApproval",
+                    "params":{"reason":"Run release checks","permissions":scopes}
+                }),
+                &mut out,
+            )
+            .unwrap();
+        let [Event::Approval(request)] = events.as_slice() else {
+            panic!("Expected one approval")
+        };
+        assert!(out.is_empty());
+        assert!(!request.can_remember);
+        for text in [
+            "Run release checks",
+            "Read",
+            "/build/data",
+            "/build/schema",
+            "Write",
+            "/build/out",
+            "Network access",
+            "additional scope",
+        ] {
+            assert!(
+                request.detail.contains(text),
+                "Missing {text} in {}",
+                request.detail
+            );
+        }
+        let control = || Control {
+            id: request.id.clone(),
+            decision: decision.clone(),
+        };
+        assert_eq!(
+            codex.respond(control(), &mut out).unwrap(),
+            Some(Event::ApprovalResolved(request.id.clone()))
+        );
+        let response: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(response["id"], 42);
+        assert_eq!(response["result"]["scope"], "turn");
+        assert_eq!(
+            response["result"]["permissions"],
+            if approved { scopes.clone() } else { json!({}) }
+        );
+        out.clear();
+        assert_eq!(codex.respond(control(), &mut out).unwrap(), None);
+        assert!(out.is_empty());
+    }
+}
+
+#[test]
+fn codex_file_and_network_prompts_show_the_target_before_deciding() {
+    let mut codex = protocol(Kind::Codex);
+    codex.request.settings.filesystem_roots = Some(vec!["/work".into()]);
+    for (id, method, params, expected) in [
+        (
+            1,
+            "item/fileChange/requestApproval",
+            json!({"reason":"Update docs","grantRoot":"/docs/guide"}),
+            vec!["Update docs", "/docs/guide"],
+        ),
+        (
+            2,
+            "item/commandExecution/requestApproval",
+            json!({
+                "reason":"Run tests","command":"cargo test","networkApprovalContext":{"host":"index.crates.io","protocol":"https"},
+                "additionalPermissions":{"fileSystem":{"read":["/fixtures"]}}
+            }),
+            vec![
+                "Run tests",
+                "cargo test",
+                "index.crates.io",
+                "https",
+                "/fixtures",
+            ],
+        ),
+    ] {
+        let mut out = Vec::new();
+        let events = codex
+            .frame(json!({"id":id,"method":method,"params":params}), &mut out)
+            .unwrap();
+        let [Event::Approval(request)] = events.as_slice() else {
+            panic!("Expected one approval")
+        };
+        assert!(out.is_empty());
+        for text in expected {
+            assert!(
+                request.detail.contains(text),
+                "Missing {text} in {}",
+                request.detail
+            );
+        }
+        assert!(!request.can_remember);
+    }
+}
+
+#[test]
+fn managed_codex_never_auto_approves_an_edit_or_extra_folder_outside_the_grant() {
+    for access in [AccessMode::Auto, AccessMode::AutoAcceptEdits] {
+        for method in [
+            "item/fileChange/requestApproval",
+            "item/permissions/requestApproval",
+        ] {
+            let mut p = protocol(Kind::Codex);
+            p.request.settings.access = access;
+            p.request.settings.filesystem_roots = Some(vec!["/allowed".into()]);
+            let mut out = Vec::new();
+            let events = p.frame(json!({
+                "id":"request","method":method,
+                "params":{"itemId":"change","permissions":{"fileSystem":{"write":["/private"]}}}
+            }), &mut out).unwrap();
+            assert!(out.is_empty());
+            assert!(matches!(events.as_slice(), [Event::Approval(_)]));
+        }
+    }
 }

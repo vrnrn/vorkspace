@@ -10,6 +10,7 @@ use std::{
 use vorkspace_core::{bot::TaskOutcome, transcript::Row};
 use vorkspace_runtime::runtime::runner::{Endpoint, serve_database};
 
+const WORK_FLOW: &str = "tickets_route_work_to_separate_sessions_and_log_both_reports";
 const TESTS: &str = "bots::tests::delegation_tests::";
 const DELEGATES: &str = "a_bot_delegates_and_receives_each_result_once";
 const ASKS: &str = "a_bot_hears_back_from_the_bot_it_asked";
@@ -20,6 +21,15 @@ const BUSY: &str = "a_busy_asker_receives_the_acknowledgement_before_the_report"
 const DIRECT: &str = "user_tasks_and_peer_tasks_are_summarized_separately";
 const CONTINUE: &str = "continued_work_and_another_request_from_the_same_bot_stay_separate";
 const REOPEN: &str = "reopening_delivers_only_the_missing_peer_reply";
+const FAST_PEER: &str = "an_immediate_named_peer_report_is_durable_before_the_reply";
+const MAIN_REPLY: &str = "a_confirmed_human_reply_refreshes_the_main_question_before_its_turn_ends";
+const LIVE_MAIN: &str = "main_live_followups_share_one_assignment_and_cannot_steer_another_request";
+#[path = "decision_tests.rs"]
+mod decision_tests;
+#[path = "goal_tests.rs"]
+mod goal_tests;
+#[path = "report_tests.rs"]
+mod report_tests;
 const ROLE: &str = "VORKSPACE_DELEGATION_ROLE";
 const DIRECTORY: &str = "VORKSPACE_DELEGATION_DIR";
 
@@ -42,25 +52,243 @@ def say(text):
     note("item/agentMessage/delta", itemId="text", delta=text)
 def plan(*steps):
     note("turn/plan/updated", turnId="turn", plan=[{"step": s, "status": t} for s, t in steps])
+def review_choices(text, thread):
+    # Every process deliberately uses the same wire ID. A stale or misrouted
+    # reply will fail its own provider, even if Home happens to look correct.
+    name = re.search(r"You are (\w+)\. This is a single read-only team review", text)[1]
+    expected = {"Tempo":"Harbor", "Sable":"Relay", "Kit":"Glass"}
+    together = "GROUP-CHOICES" in text
+    lead = name == "Chief"
+    if lead:
+        for worker, choice in expected.items():
+            assert f"{worker} options" in text if together else f"{worker} received {choice}" in text
+        if not together:
+            say("VERIFIED-INDIVIDUAL")
+            return
+        assert "one structured question form" in text
+    elif together:
+        assert "The lead collects decisions" in text
+        say(name + " options")
+        return
+    items = list(expected) if lead else [name]
+    questions = [{"id":who, "question":f"Choice for {who}?",
+                  "options":[{"label":label} for label in expected.values()]} for who in items]
+    send({"id":0, "method":"item/tool/requestUserInput", "params":{
+        "threadId":thread, "turnId":"turn", "isBlocking":True, "questions":questions}})
+    reply = json.loads(sys.stdin.readline())
+    assert reply["id"] == 0, reply
+    assert reply["result"]["answers"] == {who:{"answers":[expected[who]]} for who in items}, reply
+    say("VERIFIED-TOGETHER" if lead else f"{name} received {expected[name]}")
 def wait_for(name):
     gate = os.path.join(os.environ["HOME"], "release-" + name)
     deadline = time.monotonic() + 25
     while not os.path.exists(gate):
         assert time.monotonic() < deadline, f"No release for {name}"
         time.sleep(0.01)
+def propose_and_wait_for_human(request, name, specialty):
+    proposed = call(request, "bots.create", {"name": name, "specialty": specialty, "reason": "Ongoing release work"})
+    assert proposed["ok"] and proposed["result"]["pending"] and "id" not in proposed["result"], proposed
+    wait_for("hire-" + name)
+    team = call("team-after-" + name, "bots.list", {})
+    assert team["ok"] and team["result"]["team"]["budget"] == 5, team
+    return next(bot["id"] for bot in team["result"]["bots"] if bot["name"] == name)
 for line in sys.stdin:
     request = json.loads(line)
     method, params = request.get("method"), request.get("params", {})
     if method == "initialize":
         send({"id": request["id"], "result": {}})
+    elif method == "config/read":
+        assert params.get("excludeOrigins") and not params.get("includeLayers")
+        send({"id": request["id"], "result": {"config": {"mcp_servers": {
+            "local-provider": {"command": "unused", "env": {"secret": "private-setting"}}
+        }}}})
     elif method in ("thread/start", "thread/resume"):
+        review = params.get("config", {}).get("mcp_servers")
         thread = params.get("threadId") or f"thread-{os.getpid()}"
-        send({"id": request["id"], "result": {"thread": {"id": thread}}})
+        held = os.path.join(os.environ["HOME"], "held-" + thread)
+        if method == "thread/resume" and os.path.exists(held) and not os.path.exists(os.path.join(os.environ["HOME"], "release-report")):
+            send({"id": request["id"], "error": {"code": -32000, "message": f"thread {thread} already has an active writer"}})
+            break
+        send({"id": request["id"], "result": {"thread": {"id": thread}, "model": params.get("model") or "fixture-model"}})
     elif method == "turn/start":
+        if os.path.exists(held) and os.path.exists(os.path.join(os.environ["HOME"], "release-lose-ack")):
+            # The provider consumed the opener, then disappeared without
+            # acknowledging it. The runner cannot infer the external effect.
+            break
         send({"id": request["id"], "result": {"turn": {"id": "turn"}}})
         text = "\n".join(item.get("text", "") for item in params["input"])
-        if "<bot_peer_message>" in text and '"answer":true' in text:
+        if "DESKTOP-TEAM-CHECK" in text:
+            assert review == {"local-provider": {"enabled": False}}
+            assert "private-setting" not in text
+            for feature in ["hooks", "apps", "plugins", "multi_agent", "multi_agent_v2"]:
+                assert sys.argv[sys.argv.index(feature) - 1] == "--disable"
+            assert "VORKSPACE_APP_ENDPOINT" not in os.environ
+            assert "VORKSPACE_APP_TOKEN" not in os.environ
+            assert "VORKSPACE_VISUAL_ENDPOINT" not in os.environ
+            assert params["sandboxPolicy"]["type"] == "readOnly", params
+            assert params["approvalPolicy"] == "never", params
+            mode = params["collaborationMode"]
+            assert mode["mode"] == "plan" and mode["settings"]["model"], mode
+            assert "synchronous tool named request_user_input" in mode["settings"]["developer_instructions"]
+            assert all(item["type"]=="text" for item in params["input"]), params
+            home = os.environ["HOME"]
+            if "CONCURRENT-CHOICES" in text or "GROUP-CHOICES" in text:
+                review_choices(text, thread)
+            elif "Use only the worker excerpts the user selected below." in text:
+                assert "WORKER-EVIDENCE-1" in text, text
+                assert "WORKER-EVIDENCE-2" not in text and "BEYOND-EXCERPT" not in text, text
+                with open(os.path.join(home, "goal-lead"), "x") as f: f.write("one")
+                say("FINAL-EVIDENCE-VERIFIED")
+            elif "WAIT-FOR-STOP" in text:
+                with open(os.path.join(home, "goal-started"), "x") as f: f.write("one")
+                say("review started")
+                wait_for("stop")
+            else:
+                count = 2 if os.path.exists(os.path.join(home, "goal-1")) else 1
+                with open(os.path.join(home, "goal-" + str(count)), "x") as f: f.write("one")
+                say(f"WORKER-EVIDENCE-{count}\n" + ("check " * 105) + "BEYOND-EXCERPT")
+        elif "hold-report-thread" in text:
+            with open(os.path.join(os.environ["HOME"], "held-" + thread), "x"):
+                pass
+            if "with-hire" in text:
+                proposal = call("hire", "bots.create", {"name": "Cedar",
+                    "specialty": "Release engineering", "reason": "We sign every weekly release."})
+                assert proposal["ok"] and proposal["result"]["pending"], proposal
+            if "peer-report" in text:
+                reply = call("peer-report", "bots.send", {"to":"Beta", "message":"instant-peer-report"})
+            else:
+                ticket = call("test-recovery", "tasks.create", {"title":"Verify startup recovery"})
+                assert ticket["ok"], ticket
+                reply = call("launch", "sessions.start", {"ticket":ticket["result"]["id"],
+                    "title":"Test startup", "instructions":"fixture-job-launch"})
+            assert reply["ok"], reply
+            say("REPORT-REQUESTED")
+        elif "ticketed-build" in text:
+            assert params["collaborationMode"]["mode"] == "default"
+            def ok(key, action, payload):
+                reply=call(key,action,payload)
+                assert reply["ok"], reply
+                return reply["result"]
+            team=ok("list-people","bots.list",{})
+            river=next(person["id"] for person in team["bots"] if person["name"]=="River")
+            epic=ok("release","epics.create",{"title":"Restart recovery"})["id"]
+            owner=ok("undo","tasks.create",{"title":"Recover pending changes","owner":river,"epic":epic,"criteria":["Replay once"]})["id"]
+            mine=ok("tests","tasks.create",{"title":"Test startup","epic":epic})["id"]
+            ok("my-session","sessions.start",{"ticket":mine,"title":"Crash test","instructions":"fixture-job-launch"})
+            ok("delegate","bots.send",{"to":river,"message":"Could you handle recovery?","details":"recover-once","ticket":owner})
+            say("BOTH-ASSIGNED")
+        elif "recover-once" in text:
+            assert "Your ticket is T-1" in text
+            reply=call("read-ticket","tasks.read",{"id":"T-1"})
+            assert reply["ok"] and reply["result"]["criteria"]==["Replay once"], reply
+            for name in ("restore","replay"):
+                result=call("ticket-"+name,"sessions.start",{"ticket":"T-1","title":name,"instructions":"fixture-job-"+name})
+                assert result["ok"], result
+            say("WORK-SESSIONS-READY")
+        elif "fixture-job-" in text:
+            assert "VORKSPACE_APP_ENDPOINT" not in os.environ
+            name=text.split("fixture-job-")[-1].split()[0]
+            if name in ("restore","replay"):
+                assert '"id":"T-1"' in text and '"criteria":["Replay once"]' in text, text
+            wait_for(name)
+            say("verified-"+name)
+        elif "are-you-free" in text:
+            say("AVAILABLE-WHILE-QUEUED")
+        elif "Vorkspace sends this, not the user" in text and "verified-" in text:
+            ticket=re.search(r'Session [0-9]+ on (T-[0-9]+)',text)[1]
+            result=call("read-finished-"+str(os.getpid()),"tasks.read",{"id":ticket})
+            assert result["ok"],result
+            active=[s for s in result["result"]["sessions"] if s["state"] in ("Queued","Running")]
+            if not active:
+                finished=call("finish-"+ticket,"tasks.update",{"id":ticket,"note":"Verified the restore path","status":"done"})
+                assert finished["ok"],finished
+                say("OWNER-VERIFIED-"+ticket)
+            else:
+                say("MORE-PENDING")
+        elif "<bot_peer_message>" in text and '"answer":true' in text:
             say("HEARD " + text.split("</bot_peer_message>")[1].strip())
+        elif "chief-live-start" in text:
+            worker = propose_and_wait_for_human("live-create", "Live", "Implementation")
+            assigned = call("live-start", "bots.send", {"to": worker, "message": "live-followup-worker"})
+            assert assigned["ok"], assigned
+            assignment = assigned["result"]["request"]
+            for index in range(1, 4):
+                refined = call("live-refine-" + str(index), "bots.send", {"to": worker, "message": "live-change-" + str(index)})
+                assert refined["ok"] and refined["result"]["request"] == assignment, refined
+            say("LIVE-FOLLOWUPS-ACCEPTED")
+        elif "chief-live-unrelated" in text:
+            unrelated = call("live-unrelated", "bots.send", {"to": "Live", "message": "unrelated-takeover"})
+            assert not unrelated["ok"], unrelated
+            say("UNRELATED-REFUSED")
+        elif "live-followup-worker" in text:
+            initial = json.loads(text.split("<bot_peer_message>\nFrom: ", 1)[1].split("\n", 1)[0])
+            for index in range(1, 4):
+                steer = json.loads(sys.stdin.readline())
+                assert steer["method"] == "turn/steer", steer
+                incoming = "\n".join(item.get("text", "") for item in steer["params"]["input"])
+                refined = json.loads(incoming.split("<bot_peer_message>\nFrom: ", 1)[1].split("\n", 1)[0])
+                assert refined["id"] == initial["id"] and refined["request"] == initial["request"], refined
+                assert refined["request_origin"] == initial["request_origin"], refined
+                assert incoming.endswith("live-change-" + str(index)), incoming
+                send({"id": steer["id"], "result": {"turnId": "turn"}})
+            wait_for("live-worker-finish")
+            say("LIVE-REPORT")
+        elif "check-signing-channel" in text:
+            job = call("signing-task", "tasks.create", {"title": "Publish signed builds"})
+            assert job["ok"] and job["result"]["id"] == "T-1", job
+            proposal = call("signing-hire", "bots.create", {
+                "name": "Cedar", "specialty": "Release engineering",
+                "reason": "We sign every weekly release.",
+                "evidence": "The last three builds were delayed by signing checks."})
+            assert proposal["ok"] and proposal["result"]["pending"] and "id" not in proposal["result"], proposal
+            roster = call("team-before-hire", "bots.list", {})
+            assert roster["ok"] and roster["result"]["team"]["pending"] == ["Cedar"], roster
+            assert not any(bot["name"] == "Cedar" for bot in roster["result"]["bots"]), roster
+            blocked = call("assign-before-hire", "bots.send", {"to":"Cedar","message":"Check the release notes."})
+            assert not blocked["ok"], blocked
+            asked = call("signing-question", "user.ask", {
+                "ticket": "T-1", "question": "Which channel should receive signed releases?"})
+            assert asked["ok"] and asked["result"]["waiting"], asked
+            say("SIGNING-DECISION-REQUESTED")
+        elif "Use stable for signed builds." in text:
+            job = call("signed-build", "tasks.read", {"id": "T-1"})
+            assert job["ok"] and job["result"]["status"] == "in-progress", job
+            team = call("release-team", "bots.list", {})
+            assert team["ok"] and not team["result"]["team"]["pending"], team
+            assert not any(bot["name"] == "Cedar" for bot in team["result"]["bots"]), team
+            say("STABLE-CONFIRMED")
+        elif "chief-refresh-start" in text:
+            assert params["collaborationMode"]["mode"] == "default", params
+            for name, specialty in (("Forge", "Implementation checks"), ("Audit", "Verification checks")):
+                worker = propose_and_wait_for_human("refresh-create-" + name, name, specialty)
+                assigned = call("refresh-assign-" + name, "bots.send", {"to": worker, "message": "refresh-worker-" + name})
+                assert assigned["ok"], assigned
+            asked = call("refresh-question", "user.ask", {"question": "Which label should the final build use?"})
+            assert asked["ok"] and asked["result"]["waiting"], asked
+            say("Which label should the final build use?")
+        elif "chief-refresh-answer" in text:
+            assert params["collaborationMode"]["mode"] == "default", params
+            # Do not wait for the desktop's cached question refresh. The
+            # confirmed input's durable state must authorize the next call.
+            say("HUMAN-REPLY-ACTIVE")
+            assigned = call("refresh-after-answer", "bots.send", {"to": "Forge", "message": "refresh-worker-after-answer"})
+            assert assigned["ok"], assigned
+            say("\nPOST-ANSWER-CALL-OK")
+            wait_for("refresh-tools")
+            wait_for("refresh-finish")
+            say("\nREPLY-PROCESSED")
+        elif "refresh-worker-after-answer" in text:
+            say("AFTER-ANSWER-REPORT")
+        elif "refresh-worker-" in text:
+            name = text.split("refresh-worker-")[-1].split()[0]
+            wait_for("refresh-workers")
+            say("PAUSED-REPORT-" + name)
+        elif "ask instant peer" in text:
+            reply = call("instant-peer", "bots.send", {"to": "Beta", "message": "instant-peer-report"})
+            assert reply["ok"], reply
+            say("ASKED-INSTANT")
+        elif "instant-peer-report" in text:
+            say("IMMEDIATE-PEER-REPORT")
         elif "ask for check " in text:
             name = text.split("ask for check ")[-1].split()[0]
             reply = call(f"ask-{name}", "bots.send", {"to": "Beta", "message": f"start check {name}"})
@@ -83,7 +311,7 @@ for line in sys.stdin:
         elif "Vorkspace sends this, not the user" in text:
             plan(("Check", "completed"), ("Report", "completed"))
             if "answer-again" in text:
-                session = int(re.search(r'Task (\d+) "Check again"', text)[1])
+                session = int(re.search(r'Session (\d+) on T-\d+ "Check again"', text)[1])
                 reply = call("continue-again", "tasks.send", {"id": session, "message": "work-followup"})
                 assert reply["ok"], reply
             say("REPORT " + " ".join(sorted(w for w in text.split() if w.startswith("answer-"))))
@@ -222,6 +450,7 @@ struct Fixture<'a> {
     cx: vorkui::HeadlessAppContext,
     _runner: Runner,
     manager: Entity<Bots>,
+    window: WindowHandle<Shell>,
 }
 
 fn fixture<'a, const N: usize>(
@@ -240,9 +469,10 @@ fn fixture<'a, const N: usize>(
     cx.update(|cx| {
         crate::conversation::turn_driver::install(Ok(endpoint.clone()), Vec::new(), cx);
     });
+    let saved = locked(&store).unwrap().ui_state().unwrap();
     let window = cx
         .open_window(vorkui::size(px(1440.), px(900.)), |_, cx| {
-            cx.new_entity(|cx| Shell::new(store.clone(), Vec::new(), project.clone(), None, cx))
+            cx.new_entity(|cx| Shell::new(store.clone(), Vec::new(), project.clone(), saved, cx))
         })
         .unwrap();
     cx.run_until_parked();
@@ -278,12 +508,131 @@ fn fixture<'a, const N: usize>(
             cx,
             _runner: runner,
             manager,
+            window,
         },
         ids,
     )
 }
 
+enum ReviewFrom {
+    Home,
+    Chat,
+}
+
 impl Fixture<'_> {
+    fn select_chief(&mut self, id: &str) {
+        self.window
+            .update(&mut self.cx, |shell, window, cx| {
+                window.set_ui_scale(0.8, cx);
+                shell.workspace.main_bot = Some(id.into());
+                let workspace = serde_json::to_string(&shell.workspace).unwrap();
+                self.manager.update(cx, |m, cx| {
+                    m.dismiss_settings(window, cx);
+                    locked(&m.store).unwrap().save_ui_state(&workspace).unwrap();
+                    m.set_main_bot(Some(id.into()), cx);
+                });
+                cx.notify();
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    fn assert_visible(&mut self, selector: &str, expected: bool) {
+        let visual = vorkui::VisualTestContext::from_window(self.window.into(), &mut self.cx);
+        assert_eq!(
+            visual.debug_bounds(selector).is_some(),
+            expected,
+            "{selector}"
+        );
+    }
+
+    fn assert_pending_badge(&mut self, count: usize) {
+        // These flows exercise up to two independent decisions in one chat.
+        self.assert_visible("rail-home", true);
+        for n in 1..=2 {
+            self.assert_visible(&format!("rail-home-pending-{n}"), count == n);
+        }
+    }
+
+    fn open_attention(&mut self, session: i64) {
+        self.home_click("rail-home");
+        let row = format!("home-attention-{session}");
+        self.assert_visible(&row, true);
+        for selector in [
+            "bot-hire-request",
+            "hire-approve",
+            "hire-decline",
+            "bot-question-request",
+            "bot-question-reply",
+            "bot-report-request",
+            "bot-report-retry",
+        ] {
+            self.assert_visible(selector, false);
+        }
+        self.home_click(&row);
+        self.wait("the original conversation to open", |m, cx| {
+            m.chat().is_some_and(|view| {
+                let chat = view.read(cx);
+                chat.summary.id == session && !chat.bot_history_loading()
+            })
+        });
+    }
+
+    fn approve_teammate(&mut self, name: &str, route: ReviewFrom) {
+        self.wait("Chief's non-blocking hiring proposal", |m, cx| {
+            m.shared_roster
+                .read(cx)
+                .team()
+                .proposals
+                .iter()
+                .any(|p| p.candidate.name == name)
+        });
+        let (session, candidate) = self.manager.read_with(&self.cx, |m, cx| {
+            let shared = m.shared_roster.read(cx);
+            let roster = shared.committed().unwrap();
+            assert!(!roster.bots.iter().any(|bot| bot.name == name));
+            assert!(shared.questions().is_empty());
+            assert_eq!(shared.pending_decisions(), 1);
+            let proposal = &shared.team().proposals[0];
+            (proposal.source.session, proposal.candidate.id.clone())
+        });
+        self.assert_pending_badge(1);
+        if matches!(route, ReviewFrom::Home) {
+            self.open_attention(session);
+        }
+        self.assert_visible("bot-hire-request", true);
+        self.manager.read_with(&self.cx, |m, cx| {
+            assert_eq!(m.chat().unwrap().read(cx).summary.id, session);
+            let db = locked(&m.store).unwrap();
+            assert!(Roster::load(&db).unwrap().get(&candidate).is_none());
+            assert_eq!(db.team().unwrap().proposals.len(), 1);
+            assert_eq!(db.local_submissions(session).unwrap().len(), 1);
+        });
+        self.home_click("hire-approve");
+        self.wait("human-approved teammate", |m, cx| {
+            let shared = m.shared_roster.read(cx);
+            shared.pending_decisions() == 0
+                && shared
+                    .committed()
+                    .unwrap()
+                    .get(&candidate)
+                    .is_some_and(|b| b.name == name && b.session_id.is_none())
+        });
+        self.assert_visible("bot-hire-request", false);
+        self.assert_pending_badge(0);
+        self.release(&format!("hire-{name}"));
+    }
+
+    fn home_click(&mut self, selector: &str) {
+        let visual = &mut vorkui::VisualTestContext::from_window(self.window.into(), &mut self.cx);
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        let point = visual.update(|w, _| w.logical_to_platform_bounds(bounds).center());
+        visual.simulate_click(point, Default::default());
+        self.cx.run_until_parked();
+    }
+
     fn send(&mut self, id: &str, message: &str) {
         self.manager.update(&mut self.cx, |m, cx| {
             m.chats[id].clone().update(cx, |chat, cx| {
@@ -436,6 +785,327 @@ fn asks(root: &Path) {
     for answer in ["answer-one", "answer-two"] {
         assert_eq!(last.matches(answer).count(), 1, "{heard}");
     }
+    app.manager.read_with(&app.cx, |manager, _| {
+        let store = locked(&manager.store).unwrap();
+        let history = store.bot_request_history(None, 50).unwrap();
+        assert_eq!(history.requests.len(), 1);
+        let request = &history.requests[0];
+        assert_eq!(request.bot_id, alpha);
+        assert_eq!(request.title, "please ask");
+        let progress = request.progress.unwrap();
+        assert_eq!(
+            (
+                progress.task_count,
+                progress.finished_tasks,
+                progress.delivered_tasks
+            ),
+            (2, 2, 2)
+        );
+        assert_eq!((progress.peer_count, progress.delivered_peers), (1, 1));
+        assert_eq!(
+            store
+                .bot_request_prompt(&request.origin, 100)
+                .unwrap()
+                .unwrap()
+                .text,
+            "please ask"
+        );
+        let work = store.bot_request_work(&request.origin, None, 50).unwrap();
+        assert_eq!(work.work.len(), 3);
+        for record in &work.work {
+            assert!(
+                store.bot_work_result(record, 1000).unwrap().is_some(),
+                "missing exact evidence for {record:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn an_immediate_named_peer_report_is_durable_before_the_reply() {
+    run(FAST_PEER, |root| {
+        let (mut app, [beta, alpha]) = fixture(root, FAST_PEER, ["Beta", "Alpha"]);
+        app.send(&alpha, "ask instant peer");
+        app.wait_for(&alpha, "HEARD IMMEDIATE-PEER-REPORT");
+        app.wait_for_answers();
+        let rows = app.stored(&alpha);
+        assert_eq!(prose(&rows), "ASKED-INSTANT\n\nHEARD IMMEDIATE-PEER-REPORT");
+        assert_eq!(
+            rows.iter().filter(|row| row.role == "bot-system").count(),
+            1
+        );
+        app.manager.read_with(&app.cx, |manager, _| {
+            let store = locked(&manager.store).unwrap();
+            let history = store.bot_request_history(None, 50).unwrap();
+            assert_eq!(history.requests.len(), 1);
+            let progress = history.requests[0].progress.unwrap();
+            assert_eq!(
+                (
+                    progress.peer_count,
+                    progress.answered_peers,
+                    progress.delivered_peers
+                ),
+                (1, 1, 1)
+            );
+            let work = store
+                .bot_request_work(&history.requests[0].origin, None, 50)
+                .unwrap();
+            assert_eq!(work.work.len(), 1);
+            assert_eq!(work.work[0].bot_id, beta);
+        });
+    });
+}
+
+#[test]
+fn a_confirmed_human_reply_refreshes_the_main_question_before_its_turn_ends() {
+    run(MAIN_REPLY, |root| {
+        let (mut app, [chief]) = fixture(root, MAIN_REPLY, ["Chief"]);
+        app.select_chief(&chief);
+        app.send(&chief, "chief-refresh-start");
+        app.approve_teammate("Forge", ReviewFrom::Home);
+        app.approve_teammate("Audit", ReviewFrom::Chat);
+        app.wait_for(&chief, "Which label should the final build use?");
+        app.assert_pending_badge(1);
+        app.assert_visible("bot-question-request", true);
+        let (chief_session, original, workers) = app.manager.read_with(&app.cx, |m, cx| {
+            assert!(m.waiting_for_user(&chief, cx));
+            let shared = m.shared_roster.read(cx);
+            let roster = shared.committed().unwrap();
+            let workers: Vec<_> = roster
+                .bots
+                .iter()
+                .filter(|bot| bot.created_by.as_deref() == Some(chief.as_str()))
+                .map(|bot| (bot.id.clone(), bot.name.clone()))
+                .collect();
+            assert_eq!(workers.len(), 2);
+            assert!(workers.iter().any(|(_, name)| name == "Forge"));
+            assert!(workers.iter().any(|(_, name)| name == "Audit"));
+            let session = m.chats[&chief].read(cx).summary.id;
+            let db = locked(&m.store).unwrap();
+            let receipts = db.local_submissions(session).unwrap();
+            assert_eq!(receipts.len(), 1);
+            let original = receipts[0].user_turn_id.clone();
+            assert_eq!(
+                db.bot_question(session).unwrap().as_deref(),
+                Some("Which label should the final build use?")
+            );
+            for (name, specialty) in [
+                ("Forge", "Implementation checks"),
+                ("Audit", "Verification checks"),
+            ] {
+                assert!(
+                    db.app_command_known(session, &format!("refresh-create-{name}"))
+                        .unwrap()
+                );
+                let admission = db
+                    .admit_app_command(
+                        session,
+                        &format!("refresh-create-{name}"),
+                        "bots.create",
+                        &json!({"name":name,"specialty":specialty,"reason":"Ongoing release work"}),
+                    )
+                    .unwrap();
+                assert!(matches!(
+                    admission,
+                    vorkspace_core::store::AppCommandAdmission::Completed(Ok(_))
+                ));
+            }
+            assert!(db.app_command_known(session, "refresh-question").unwrap());
+            assert!(matches!(
+                db.admit_app_command(
+                    session,
+                    "refresh-question",
+                    "user.ask",
+                    &json!({"question":"Which label should the final build use?"})
+                )
+                .unwrap(),
+                vorkspace_core::store::AppCommandAdmission::Completed(Ok(_))
+            ));
+            (session, original, workers)
+        });
+        app.release("refresh-workers");
+        app.wait(
+            "both named reports saved while the human question pauses return delivery",
+            |m, cx| {
+                let shared = m.shared_roster.read(cx);
+                let roster = shared.committed().unwrap();
+                m.waiting_for_user(&chief, cx)
+                    && workers.iter().all(|(id, _)| {
+                        roster
+                            .get(id)
+                            .unwrap()
+                            .asks
+                            .iter()
+                            .any(|ask| ask.state == bot::AskState::Finished && ask.answer.is_some())
+                    })
+            },
+        );
+        app.manager.update(&mut app.cx, |m, cx| {
+            // Repeat the ordinary callbacks while paused: neither report may
+            // be consumed or start a new provider turn yet.
+            m.deliver_peer_answers(&chief, cx);
+            m.deliver_peer_answers(&chief, cx);
+            let db = locked(&m.store).unwrap();
+            assert_eq!(db.local_submissions(chief_session).unwrap().len(), 1);
+            let origin = bot::RequestOrigin {
+                session: chief_session,
+                message_id: original.clone(),
+            };
+            let work = db.bot_request_work(&origin, None, 50).unwrap();
+            assert_eq!(work.work.len(), 2);
+            assert!(
+                work.work.iter().all(
+                    |record| record.delivery == vorkspace_core::store::BotWorkDelivery::Pending
+                )
+            );
+        });
+        app.send(&chief, "chief-refresh-answer: use the Cedar label");
+        app.wait(
+            "an immediate named assignment succeeds before the human reply turn is released",
+            |m, cx| {
+                let chat = m.chats[&chief].read(cx);
+                chat.turn_in_flight() && prose(chat.bot_rows(cx)).contains("POST-ANSWER-CALL-OK")
+            },
+        );
+        app.wait(
+            "accepted reply clears both durable and cached questions before settlement",
+            |m, cx| {
+                let chat = m.chats[&chief].read(cx);
+                chat.turn_in_flight()
+                    && prose(chat.bot_rows(cx)).contains("HUMAN-REPLY-ACTIVE")
+                    && !m.waiting_for_user(&chief, cx)
+                    && locked(&m.store)
+                        .unwrap()
+                        .bot_question(chief_session)
+                        .unwrap()
+                        .is_none()
+            },
+        );
+        app.manager.read_with(&app.cx, |m, cx| {
+            assert!(m.chats[&chief].read(cx).turn_in_flight());
+            let db = locked(&m.store).unwrap();
+            let receipts = db.local_submissions(chief_session).unwrap();
+            assert_eq!(
+                receipts.len(),
+                2,
+                "paused reports stay queued while the human reply runs"
+            );
+            assert_eq!(receipts[1].phase, "accepted");
+            assert!(receipts[1].user_turn.as_ref().unwrap()["internal"] != true);
+        });
+        app.assert_visible("bot-question-request", false);
+        app.assert_pending_badge(0);
+        app.release("refresh-tools");
+        app.manager.read_with(&app.cx, |m, _| {
+            assert!(
+                locked(&m.store)
+                    .unwrap()
+                    .app_command_known(chief_session, "refresh-after-answer")
+                    .unwrap()
+            );
+        });
+        app.release("refresh-finish");
+        app.wait_for_answers();
+        let rows = app.stored(&chief);
+        let reports: Vec<_> = rows
+            .iter()
+            .filter(|row| row.role == "bot-system")
+            .map(|row| {
+                assert!(bot::peers::for_main(&row.text));
+                bot::peers::presentation(&row.text).unwrap()
+            })
+            .collect();
+        assert_eq!(reports.len(), 3);
+        let distinct: std::collections::HashSet<_> = reports
+            .iter()
+            .map(|(origin, _)| origin.reply_to.as_deref().unwrap())
+            .collect();
+        assert_eq!(distinct.len(), 3, "each assignment returns once");
+        for expected in [
+            "PAUSED-REPORT-Forge",
+            "PAUSED-REPORT-Audit",
+            "AFTER-ANSWER-REPORT",
+        ] {
+            assert_eq!(
+                reports.iter().filter(|(_, body)| *body == expected).count(),
+                1
+            );
+            assert_eq!(
+                prose(&rows).matches(&format!("HEARD {expected}")).count(),
+                1
+            );
+        }
+        app.manager.read_with(&app.cx, |m, cx| {
+            assert!(!m.waiting_for_user(&chief, cx));
+            let db = locked(&m.store).unwrap();
+            assert!(db.bot_question(chief_session).unwrap().is_none());
+            assert_eq!(db.local_submissions(chief_session).unwrap().len(), 5);
+        });
+    });
+}
+
+#[test]
+fn main_live_followups_share_one_assignment_and_cannot_steer_another_request() {
+    run(LIVE_MAIN, |root| {
+        let (mut app, [chief]) = fixture(root, LIVE_MAIN, ["Chief"]);
+        app.select_chief(&chief);
+        app.send(&chief, "chief-live-start");
+        app.approve_teammate("Live", ReviewFrom::Chat);
+        app.wait_for(&chief, "LIVE-FOLLOWUPS-ACCEPTED");
+        let (worker, request) = app.manager.read_with(&app.cx, |m, cx| {
+            let shared = m.shared_roster.read(cx);
+            let roster = shared.committed().unwrap();
+            let worker = roster.bots.iter().find(|bot| bot.name == "Live").unwrap();
+            assert_eq!(worker.created_by.as_deref(), Some(chief.as_str()));
+            assert_eq!(
+                worker.asks.len(),
+                1,
+                "three refinements reuse the original reply obligation"
+            );
+            let ask = &worker.asks[0];
+            assert!(ask.main_assignment);
+            assert_eq!(ask.state, bot::AskState::New);
+            assert_eq!(ask.from, chief);
+            assert!(m.chats[&worker.id].read(cx).turn_in_flight());
+            let origin = ask.request_origin.as_ref().unwrap();
+            let db = locked(&m.store).unwrap();
+            let work = db.bot_request_work(origin, None, 50).unwrap();
+            assert_eq!(
+                work.work.len(),
+                1,
+                "refinements do not create extra named assignments"
+            );
+            let session = m.chats[&chief].read(cx).summary.id;
+            for index in 1..=3 {
+                assert!(
+                    db.app_command_known(session, &format!("live-refine-{index}"))
+                        .unwrap()
+                );
+            }
+            (worker.id.clone(), ask.id.clone())
+        });
+        app.send(&chief, "chief-live-unrelated");
+        app.wait_for(&chief, "UNRELATED-REFUSED");
+        app.manager.read_with(&app.cx, |m, cx| {
+            let shared = m.shared_roster.read(cx);
+            let asks = &shared.committed().unwrap().get(&worker).unwrap().asks;
+            assert_eq!(asks.len(), 1);
+            assert_eq!(asks[0].id, request);
+            assert!(m.chats[&worker].read(cx).turn_in_flight());
+        });
+        app.release("live-worker-finish");
+        app.wait_for_answers();
+        let rows = app.stored(&chief);
+        let replies: Vec<_> = rows
+            .iter()
+            .filter(|row| row.role == "bot-system")
+            .map(|row| bot::peers::presentation(&row.text).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].0.reply_to.as_deref(), Some(request.as_str()));
+        assert_eq!(replies[0].1, "LIVE-REPORT");
+        assert_eq!(prose(&rows).matches("HEARD LIVE-REPORT").count(), 1);
+    });
 }
 
 fn independent_requests(root: &Path, test: &str, order: Option<[&str; 2]>) {
@@ -556,6 +1226,49 @@ fn continued_work_and_another_request_from_the_same_bot_stay_separate() {
             heard.ends_with("HEARD REPORT answer-again\n\nREPORT answer-followup"),
             "{heard}"
         );
+        app.manager.read_with(&app.cx, |manager, _| {
+            let store = locked(&manager.store).unwrap();
+            let history = store.bot_request_history(None, 50).unwrap();
+            assert_eq!(history.requests.len(), 2);
+            let first = history
+                .requests
+                .iter()
+                .find(|request| request.title.ends_with("again"))
+                .unwrap();
+            let second = history
+                .requests
+                .iter()
+                .find(|request| request.title.ends_with("second"))
+                .unwrap();
+            assert_eq!(
+                (
+                    first.progress.unwrap().task_count,
+                    second.progress.unwrap().task_count
+                ),
+                (2, 1)
+            );
+            let work = store.bot_request_work(&first.origin, None, 50).unwrap();
+            let answers: Vec<_> = work
+                .work
+                .iter()
+                .filter(|record| {
+                    matches!(record.kind, vorkspace_core::store::BotWorkKind::Task { .. })
+                })
+                .map(|record| store.bot_work_result(record, 1000).unwrap().unwrap().text)
+                .collect();
+            assert_eq!(answers.len(), 2);
+            assert!(answers.iter().any(|answer| answer.contains("answer-again")));
+            assert!(
+                answers
+                    .iter()
+                    .any(|answer| answer.contains("answer-followup"))
+            );
+            assert!(
+                answers
+                    .iter()
+                    .all(|answer| !answer.contains("answer-second"))
+            );
+        });
     });
 }
 
@@ -606,5 +1319,123 @@ fn reopening_delivers_only_the_missing_peer_reply() {
         });
         app.cx.run_until_parked();
         app.check_answers(&beta, &[(&alpha, "alpha")]);
+    });
+}
+
+#[test]
+fn tickets_route_work_to_separate_sessions_and_log_both_reports() {
+    run(WORK_FLOW, |root| {
+        let (mut app, [chief, river]) = fixture(root, WORK_FLOW, ["Chief", "River"]);
+        let manager = app.manager.clone();
+        app.window
+            .update(&mut app.cx, |shell, _, cx| {
+                shell.workspace.main_bot = Some(chief.clone());
+                let state = serde_json::to_string(&shell.workspace).unwrap();
+                manager.update(cx, |m, cx| {
+                    let db = locked(&m.store).unwrap();
+                    db.save_setting("workspace", &state).unwrap();
+                    db.set_execution_limits(vorkspace_core::work::ExecutionLimits {
+                        global: 2,
+                        per_bot: 1,
+                    })
+                    .unwrap();
+                    drop(db);
+                    m.set_main_bot(Some(chief.clone()), cx);
+                });
+            })
+            .unwrap();
+        app.cx.run_until_parked();
+        app.send(&chief, "ticketed-build");
+        app.wait_for(&chief, "BOTH-ASSIGNED");
+        app.wait_for(&river, "WORK-SESSIONS-READY");
+        let store = app.manager.read_with(&app.cx, |m, _| m.store.clone());
+        let board = locked(&store).unwrap().work_board().unwrap();
+        assert_eq!(board.epics.len(), 1);
+        assert_eq!(board.tickets.len(), 2);
+        let worker = board.tickets.iter().find(|t| t.owner == river).unwrap();
+        assert_eq!(worker.sessions.len(), 2);
+        assert_eq!(
+            worker
+                .sessions
+                .iter()
+                .filter(|s| s.state == "Queued")
+                .count(),
+            1
+        );
+        assert_eq!(
+            worker
+                .sessions
+                .iter()
+                .filter(|s| s.state == "Running")
+                .count(),
+            1
+        );
+        assert!(
+            board
+                .tickets
+                .iter()
+                .all(|t| t.origin.is_some() && t.origin == worker.origin)
+        );
+        assert!(
+            worker
+                .log
+                .iter()
+                .any(|e| e.actor == river && e.text == "WORK-SESSIONS-READY")
+        );
+        assert!(!prose(&app.stored(&chief)).contains("HEARD WORK-SESSIONS-READY"));
+        app.send(&chief, "are-you-free");
+        app.wait_for(&chief, "AVAILABLE-WHILE-QUEUED");
+        app.release("restore");
+        app.wait("the queued session to launch", |_, _| {
+            locked(&store)
+                .unwrap()
+                .ticket("T-1")
+                .unwrap()
+                .sessions
+                .iter()
+                .any(|s| s.title == "replay" && s.state == "Running")
+        });
+        app.release("replay");
+        app.wait_for(&river, "OWNER-VERIFIED-T-1");
+        app.release("launch");
+        app.wait_for(&chief, "OWNER-VERIFIED-T-2");
+        app.wait_for_answers();
+        let rows = app.stored(&river);
+        assert!(
+            rows.iter()
+                .any(|row| row.role == "bot-system" && bot::tasks::for_main(&row.text))
+        );
+        assert_eq!(
+            rail::unread_replies(&rows, 0),
+            0,
+            "worker reports belong in Chief’s inbox"
+        );
+        assert!(
+            rail::unread_replies(&app.stored(&chief), 0) > 0,
+            "Chief still has a reply for the user"
+        );
+        let db = locked(&store).unwrap();
+        let board = db.work_board().unwrap();
+        assert_eq!(board.tickets.len(), 2);
+        assert!(
+            board
+                .tickets
+                .iter()
+                .all(|t| t.status == vorkspace_core::work::Status::Done)
+        );
+        assert_eq!(board.tickets.iter().flat_map(|t| &t.sessions).count(), 3);
+        for ticket in &board.tickets {
+            assert_eq!(ticket.epic.as_ref(), Some(&board.epics[0].id));
+            assert!(
+                ticket.log.iter().any(
+                    |e| e.actor == ticket.owner && e.text.contains("Verified the restore path")
+                )
+            );
+            for session in &ticket.sessions {
+                assert_eq!(session.state, "Completed");
+                assert_eq!(session.bot, ticket.owner);
+                assert_ne!(session.id, ticket.origin.as_ref().unwrap().session);
+            }
+        }
     });
 }

@@ -289,7 +289,7 @@ impl Store {
         for &id in ids {
             if self.local_turn_active(id)? {
                 return Err(
-                    "Stop the active turn before removing its conversation or project.".into(),
+                    "Stop the active turn before removing its conversation or folder.".into(),
                 );
             }
             if let Some(project) = sql(tx

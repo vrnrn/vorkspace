@@ -94,6 +94,39 @@ impl ScrollHandle {
         s.offset = clamp(s.offset, s.limit);
         s.offset
     }
+    pub(crate) fn reveal_bounds(&self, child: Bounds<Pixels>) -> bool {
+        let mut s = self.0.borrow_mut();
+        let bounds = s.bounds;
+        // Painted bounds already include the current offset. If the control
+        // exceeds the viewport, expose its leading edge.
+        let dx = visible(
+            px(0.),
+            bounds.left(),
+            bounds.right(),
+            child.left(),
+            child.right().min(child.left() + bounds.size.width),
+        );
+        // Leave a little room around the focused control when it fits,
+        // including its focus indicator at the bottom of the window.
+        let inset = if child.size.height + px(16.) <= bounds.size.height {
+            px(8.)
+        } else {
+            px(0.)
+        };
+        let dy = visible(
+            px(0.),
+            bounds.top() + inset,
+            bounds.bottom() - inset,
+            child.top(),
+            child.bottom().min(child.top() + bounds.size.height),
+        );
+        let next = clamp(s.offset + point(dx, dy), s.limit);
+        if next == s.offset {
+            return false;
+        }
+        s.offset = next;
+        true
+    }
     pub(crate) fn wheel(&self, event: &ScrollWheelEvent, line: Pixels) -> bool {
         let mut s = self.0.borrow_mut();
         let mut delta = event.delta.pixel_delta(line);

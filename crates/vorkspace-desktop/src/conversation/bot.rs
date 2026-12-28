@@ -9,6 +9,7 @@ mod tests;
 #[derive(Default)]
 pub(super) struct ChatState {
     look: Option<BotLookConfig>,
+    requests: Option<vorkui::AnyView>,
     pub(super) show_header: bool,
     pub(super) header_action: Option<crate::bot_header::Activate>,
     pub(super) peer_delivery: Option<PeerDelivery>,
@@ -20,6 +21,11 @@ pub(super) struct PeerDelivery {
 }
 
 impl Conversation {
+    pub(crate) fn set_bot_requests(&mut self, requests: vorkui::AnyView, cx: &mut Context<Self>) {
+        self.bot_ui.requests = Some(requests);
+        cx.notify();
+    }
+
     pub(crate) fn show_bot_header(
         &mut self,
         action: Option<crate::bot_header::Activate>,
@@ -44,14 +50,14 @@ impl Conversation {
         window.focus(&self.input.focus_handle(cx), cx);
     }
     pub(crate) fn bot_attention(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .child(self.approval_shelf(window, cx))
-            .when_some(
-                self.questions.front().filter(|_| self.can_answer()),
-                |d, (card, _)| d.child(card.clone()),
-            )
-            .into_any_element()
+        self.inline_provider_requests(window, cx)
     }
+    pub(crate) fn set_main_bot(&mut self, selected: Option<&str>) {
+        if let Some(launch) = &mut self.settings.bot {
+            launch.main_bot = selected == Some(launch.id.as_str());
+        }
+    }
+
     pub(crate) fn configure_bot(&mut self, bot: &Bot, root: PathBuf, cx: &mut Context<Self>) {
         let launch = bot.launch_context(root, std::env::current_exe().unwrap_or_default());
         self.input
@@ -102,6 +108,20 @@ impl Conversation {
         } else {
             None
         }
+    }
+
+    /// A provider may accept the assignment just before it signals that
+    /// live input is ready. Wait on that signal only for this exact turn.
+    pub(crate) fn peer_delivery_status(&self, followup: Option<u64>) -> Option<Result<(), String>> {
+        let Some(generation) = followup else {
+            return self.peer_configuration_status();
+        };
+        if self.submission_generation != generation || self.turn.state != TurnState::Running {
+            return Some(Err(
+                "The assignment ended before the follow-up could be sent".into(),
+            ));
+        }
+        self.turn.ready().then_some(Ok(()))
     }
 
     pub(super) fn apply_peer_receipt(
@@ -402,10 +422,21 @@ impl Conversation {
                         .into_owned()
                 })
                 .unwrap_or_default();
-            let line = match bot.projects.len() {
-                0 => "Add a folder in my Bot settings, or just ask me something.".to_owned(),
-                1 => format!("I can work in {project}. What would you like to do?"),
-                count => format!(
+            let line = match (bot.main_bot, bot.projects.len()) {
+                (true, 0) => {
+                    "What would you like to do? To work on files, add a folder in Settings → Filesystem.".to_owned()
+                }
+                (true, 1) => format!(
+                    "What should we build in {project}? I’ll bring in help when we need it."
+                ),
+                (true, count) => format!(
+                    "I can work across {count} folders. I’ll start in {project} and bring in help as needed."
+                ),
+                (false, 0) => {
+                    "Ask me anything, or share a folder in Settings → Filesystem.".to_owned()
+                }
+                (false, 1) => format!("I can work in {project}. What would you like to do?"),
+                (false, count) => format!(
                     "I can work across {count} folders. I’ll start in {project} unless you choose another."
                 ),
             };
@@ -444,7 +475,9 @@ impl Conversation {
                         .text_color(content(0.5))
                         .child(line),
                 )
-                .child(self.starters("bot-starter", starters, cx).mt_5());
+                .when(!bot.main_bot, |d| {
+                    d.child(self.starters("bot-starter", starters, cx).mt_5())
+                });
             div()
                 .flex_1()
                 .min_h_0()
@@ -496,14 +529,15 @@ impl Conversation {
             })
             .child(
                 composer_column(cx)
-                    .when_some(
-                        self.questions.front().filter(|_| self.can_answer()),
-                        |d, (card, _)| d.child(card.clone()),
+                    .when(
+                        self.needs_approval() || self.bot_ui.requests.is_some(),
+                        request_scroll,
                     )
                     .children(self.usage_notice(true, cx))
                     .children(self.auth_notice(cx))
                     .children(self.handoff_notice(cx))
-                    .child(self.approval_shelf(window, cx))
+                    .children(self.bot_ui.requests.clone())
+                    .child(self.inline_provider_requests(window, cx))
                     .children(self.todo_card(cx))
                     .child(self.composer_box(window, cx))
                     .child(self.composer_tools(cx)),

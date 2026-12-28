@@ -204,8 +204,6 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    // Every project lands on a blank session, as in
-                    // vorkspace; this is empty only while one is created.
                     .child(self.workspace_body(window, cx)),
             ),
         )

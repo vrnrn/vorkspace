@@ -2,6 +2,7 @@
 use vorkspace_ui::radius;
 mod accessibility;
 mod search;
+mod table;
 use crate::file_link::Origin;
 use crate::syntax::HighlightedDocument;
 pub(crate) use search::{mark_row, mark_styles, row_text};
@@ -344,7 +345,7 @@ fn flatten(block: &Block, indent: usize, quote: usize, out: &mut Vec<MarkdownRow
             align,
         } => {
             let all = std::iter::once(header).chain(rows);
-            let columns = table_column_widths(all.clone());
+            let columns = table::column_widths(all.clone());
             let count = rows.len() + 1;
             let mut cells = all.cloned();
             for at in (0..count).step_by(PART_LINES) {
@@ -363,27 +364,6 @@ fn flatten(block: &Block, indent: usize, quote: usize, out: &mut Vec<MarkdownRow
         Block::Rule => add(Part::Rule, 24.),
         Block::Math { tex } => add(Part::Math(tex.clone()), 16.),
     }
-}
-
-fn table_column_widths<'a>(
-    rows: impl Iterator<Item = &'a Vec<Vec<InlineRun>>> + Clone,
-) -> Arc<[f32]> {
-    let count = rows.clone().map(Vec::len).max().unwrap_or(1).max(1);
-    let mut widths = vec![160_f32; count];
-    // These are preferred flex widths, not fixed cell widths. Sample the whole
-    // table once so virtualized chunks use the same columns. Short labels keep
-    // the stylesheet's 160px minimum; prose receives more of the available room.
-    for row in rows {
-        for (col, cell) in row.iter().enumerate() {
-            let chars = runs_text(cell)
-                .lines()
-                .map(|line| line.chars().count())
-                .max()
-                .unwrap_or(0);
-            widths[col] = widths[col].max((chars as f32 * 6. + 20.).clamp(160., 480.));
-        }
-    }
-    widths.into()
 }
 
 /// Split text while keeping every byte and its inline style; storage boundaries
@@ -913,82 +893,7 @@ pub fn body_selected(
                 .child(child)
                 .into_any_element()
         }
-        Part::Table {
-            cells,
-            columns,
-            align,
-            header,
-            last,
-        } => body
-            .id(id.clone())
-            .overflow_x_scroll()
-            .rounded_t(px(if *header { radius::CONTAINER } else { 0. }))
-            .rounded_b(px(if *last { radius::CONTAINER } else { 0. }))
-            .border_1()
-            .border_color(content(0.1))
-            .bg(content(0.06))
-            .child(
-                div()
-                    .w_full()
-                    .min_w(px(columns.len() as f32 * 160.))
-                    .flex()
-                    .flex_col()
-                    .children(cells.iter().enumerate().map(|(ix, cells)| {
-                        div()
-                            .w_full()
-                            .flex()
-                            .when(ix > 0 || !*header, |d| {
-                                d.border_t_1().border_color(content(0.05))
-                            })
-                            .children(columns.iter().enumerate().map(|(col, width)| {
-                                let cell = cells.get(col).map(Vec::as_slice).unwrap_or_default();
-                                div()
-                                    .w(px(*width))
-                                    .min_w(px(160.))
-                                    .flex_grow(*width)
-                                    .flex_shrink_1()
-                                    .px(px(10.))
-                                    .py_2()
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
-                                    .when(*header && ix == 0, |d| {
-                                        d.font_weight(FontWeight::SEMIBOLD)
-                                    })
-                                    // Numbers line up in Obel Mono's tabular digits.
-                                    .when(
-                                        !(*header && ix == 0)
-                                            && vorkspace_ui::fluid::is_numeric(
-                                                &cell
-                                                    .iter()
-                                                    .map(|r| r.text.as_str())
-                                                    .collect::<String>(),
-                                            ),
-                                        |d| {
-                                            d.font_family(vorkspace_ui::fonts::MONO)
-                                                .font_features(crate::panel_kit::tabular())
-                                        },
-                                    )
-                                    .when(align.get(col) == Some(&TableAlign::Center), |d| {
-                                        d.text_center()
-                                    })
-                                    .when(align.get(col) == Some(&TableAlign::Right), |d| {
-                                        d.text_right()
-                                    })
-                                    .child(inline_selected(
-                                        cell,
-                                        format!("{id}-{ix}-{col}").into(),
-                                        tone,
-                                        12.,
-                                        selection.as_ref().map(|selection| {
-                                            selection.offset(table_offset(&row.part, ix, col))
-                                        }),
-                                        row.infer_file_links,
-                                        origin,
-                                    ))
-                            }))
-                    })),
-            )
-            .into_any_element(),
+        Part::Table { .. } => table::render(row, id, tone, selection, origin).into_any_element(),
         Part::Code { .. } => body.into_any_element(),
     }
 }

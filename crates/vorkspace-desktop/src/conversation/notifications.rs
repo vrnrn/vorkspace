@@ -37,6 +37,73 @@ impl Conversation {
             .collect()
     }
 
+    /// A chat can contain many older requests. Only the turn that is still
+    /// processing this record can be the source of its Needs you hint.
+    pub(crate) fn waiting_on_work(&self, kind: &vorkspace_core::store::BotWorkKind) -> bool {
+        use vorkspace_core::store::BotWorkKind;
+        if self.decision_turn().is_none() {
+            return false;
+        }
+        match kind {
+            BotWorkKind::Task { task } => {
+                task.result.is_none()
+                    && task
+                        .message_id
+                        .as_deref()
+                        .is_some_and(|id| self.turn_message_id() == Some(id))
+            }
+            BotWorkKind::Peer {
+                request_id, state, ..
+            } => {
+                *state == vorkspace_core::bot::AskState::New
+                    && self.turn.peer.as_ref().is_some_and(|origin| {
+                        !origin.answer && origin.request.as_ref() == Some(request_id)
+                    })
+            }
+        }
+    }
+
+    /// Home needs only stable identities and counts, even for a large command.
+    pub(crate) fn pending_control_ids(&self) -> (Vec<vorkui::EntityId>, Vec<String>) {
+        (
+            self.questions
+                .iter()
+                .map(|(card, _)| card.entity_id())
+                .collect(),
+            self.approvals
+                .iter()
+                .map(|approval| approval.id.clone())
+                .collect(),
+        )
+    }
+
+    /// Preserve the current form, draft and queue order. Focus the approval
+    /// group itself so opening a conversation cannot authorize a command.
+    pub(crate) fn reveal_decision(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.decision_turn().is_none() {
+            return;
+        }
+        if let Some((card, _)) = self.questions.front()
+            && !self.showing_provider_approval()
+        {
+            self.prefer_provider_input(InputKind::Question);
+            card.update(cx, |card, cx| card.reveal_question(window, cx));
+            cx.notify();
+        } else {
+            self.focus_pending_approval(window, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visible_question(
+        &self,
+        id: &str,
+        cx: &vorkui::App,
+    ) -> Option<Entity<crate::composer::questions::QuestionCard>> {
+        let (card, _) = self.questions.front()?;
+        (self.decision_turn().is_some() && card.read(cx).id() == id).then(|| card.clone())
+    }
+
     /// The host also checks the active tab and pane before suppressing a notice.
     pub(crate) fn notification_reply_body(&self, cx: &vorkui::App) -> String {
         self.transcript.read(cx).notification_reply_body()

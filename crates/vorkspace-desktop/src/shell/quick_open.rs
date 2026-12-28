@@ -52,11 +52,17 @@ impl Shell {
                     }
                     Picked::Command(command) => match command {
                         Command::New => window.dispatch_action(Box::new(NewCodex), cx),
+                        Command::Home => this.show_home(window, cx),
+                        Command::Tasks => this.show_board(None, window, cx),
+                        Command::Sessions => this.show_sessions(window, cx),
                         Command::Project => window.dispatch_action(Box::new(OpenProject), cx),
                         Command::Model => window.dispatch_action(Box::new(SwitchModel), cx),
                         Command::Settings => window.dispatch_action(Box::new(OpenSettings), cx),
                         Command::Sidebar => window.dispatch_action(Box::new(ToggleSidebar), cx),
                         Command::Panel => window.dispatch_action(Box::new(ToggleRightPanel), cx),
+                        Command::SessionsPanel => {
+                            window.dispatch_action(Box::new(ToggleTaskPanel), cx)
+                        }
                         Command::Restart => window.dispatch_action(Box::new(crate::Restart), cx),
                         Command::Plan => {
                             if let Some(view) =

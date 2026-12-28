@@ -47,6 +47,7 @@ impl Shell {
 
     fn search_scope_available(&self, cwd: &str, bot: Option<&str>, cx: &App) -> bool {
         !self.project_is_deleting(cwd)
+            && (cwd.is_empty() || self.workspace.shared_folder(cwd))
             && bot.is_none_or(|id| {
                 self.app_core
                     .read(cx)
@@ -119,6 +120,12 @@ impl Shell {
             (None, _) => (self.focused_folder(cx).to_owned(), None),
         };
         if !self.allow_project_entry(&cwd, cx) {
+            return;
+        }
+        if self.workspace.filesystem_managed
+            && (cwd.is_empty() || !self.workspace.shared_folder(&cwd))
+        {
+            self.open_settings(crate::settings::Section::Filesystem, window, cx);
             return;
         }
         self.open_search(SearchRequest::Files { cwd, bot }, window, cx);
@@ -298,6 +305,8 @@ impl Shell {
         else {
             return;
         };
+        let visible =
+            visible && self.search_scope_available(&search.cwd, search.bot.as_deref(), cx);
         if search.view.read(cx).is_visible() == visible {
             return;
         }
@@ -320,7 +329,7 @@ impl Shell {
         }
     }
 
-    fn open_search_session(
+    pub(super) fn open_search_session(
         &mut self,
         id: i64,
         jump: Option<(usize, String)>,
@@ -337,11 +346,10 @@ impl Shell {
             return;
         }
         if let Some(bots) = &self.bots
-            && let Some(view) = bots.update(cx, |m, cx| m.open_search_session(id, window, cx))
+            && bots.update(cx, |m, cx| {
+                m.open_search_session(id, jump.clone(), window, cx)
+            })
         {
-            if let Some((row, query)) = jump {
-                view.update(cx, |v, cx| v.reveal_search(row, query, cx));
-            }
             return;
         }
         let store = self.store.clone();

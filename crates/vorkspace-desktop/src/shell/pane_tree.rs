@@ -251,7 +251,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(id) = self.workspace.active else {
-            return div().size_full().into_any_element();
+            return self.home_page(window, cx);
         };
         let tab = self.workspace.tab_of(id).unwrap_or(id);
         let layout = self.workspace.layout(tab);

@@ -59,7 +59,10 @@ fn discovery_is_scoped_to_the_visible_settings_page() {
         SettingsView::new(
             Section::General,
             Preferences::default(),
-            SettingsContext { cwd: cwd.clone() },
+            SettingsContext {
+                cwd: cwd.clone(),
+                ..Default::default()
+            },
             cx,
         )
     });

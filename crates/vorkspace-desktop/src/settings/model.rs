@@ -11,6 +11,8 @@ pub(crate) enum Section {
     Keybindings,
     Chat,
     Providers,
+    Filesystem,
+    Execution,
 }
 
 pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
@@ -18,16 +20,26 @@ pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
         "App",
         &[Section::General, Section::Appearance, Section::Keybindings],
     ),
-    ("Agents", &[Section::Chat, Section::Providers]),
+    (
+        "Agents",
+        &[
+            Section::Chat,
+            Section::Providers,
+            Section::Filesystem,
+            Section::Execution,
+        ],
+    ),
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 5] = [
+    pub(crate) const ALL: [Section; 7] = [
         Section::General,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
         Section::Providers,
+        Section::Filesystem,
+        Section::Execution,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -37,6 +49,8 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
             Section::Providers => "providers",
+            Section::Filesystem => "filesystem",
+            Section::Execution => "execution",
         }
     }
     pub(crate) fn label(self) -> &'static str {
@@ -47,6 +61,8 @@ impl Section {
             Section::Keybindings => "Shortcuts",
             Section::Chat => "Chat",
             Section::Providers => "Providers",
+            Section::Filesystem => "Filesystem",
+            Section::Execution => "Execution",
         }
     }
     pub(crate) fn description(self) -> &'static str {
@@ -57,8 +73,12 @@ impl Section {
                 "Find the built-in keyboard shortcuts for each part of Vorkspace."
             }
             Section::Chat => "Chat width and finished work.",
+            Section::Filesystem => "Choose the folders shared by all Bots and sessions.",
+            Section::Execution => {
+                "Control how many working sessions run at once. Direct conversations always stay available."
+            }
             Section::Providers => {
-                "Agent CLIs Vorkspace can drive, and the model new tasks start with."
+                "Agent CLIs Vorkspace can drive, and the model new sessions start with."
             }
         }
     }
@@ -70,6 +90,8 @@ impl Section {
             Section::Keybindings => "shortcut hotkey keyboard binding",
             Section::Chat => "transcript thinking prompt message layout",
             Section::Providers => "sign in login model harness claude codex omp cli default hooks",
+            Section::Filesystem => "directories folders add remove access files shared permissions",
+            Section::Execution => "parallel concurrent session budget limit queue count",
         }
     }
     /// The page's icon in the Settings rail.
@@ -81,12 +103,32 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
             Section::Providers => "bot",
+            Section::Filesystem => "folder",
+            Section::Execution => "gauge",
         }
     }
 }
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
+    (
+        "shared-folders",
+        Section::Filesystem,
+        "Shared folders",
+        "add directory remove access filesystem permission",
+    ),
+    (
+        "session-limit",
+        Section::Execution,
+        "All working sessions",
+        "global maximum concurrent parallel limit queue",
+    ),
+    (
+        "bot-session-limit",
+        Section::Execution,
+        "Working sessions per Bot",
+        "maximum concurrent parallel limit queue",
+    ),
     (
         "update",
         Section::General,
@@ -138,7 +180,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "collapsed-project-rail",
         Section::Appearance,
-        "Collapsed project rail",
+        "Collapsed sidebar",
         "sidebar compact icons hidden navigation layout",
     ),
     (

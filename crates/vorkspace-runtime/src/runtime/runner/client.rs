@@ -311,12 +311,14 @@ fn receive(
                 input,
                 peer_hop,
                 peer_request,
+                request_origin,
             } => {
                 let (reply, rx) = mpsc::channel();
                 let call = bridge::Call {
                     run_id: Some(id.into()),
                     peer_hop,
                     peer_request,
+                    request_origin,
                     session,
                     request_id: request_id.clone(),
                     action,

@@ -4,12 +4,12 @@ use serde_json::Value;
 use vorkspace_core::session_groups::Groups;
 use vorkui::{App, Entity, Window};
 
-/// A new session for work a Bot delegates.
-pub(crate) struct TaskRequest {
-    pub(crate) project: String,
-    pub(crate) provider: vorkspace_core::provider::Kind,
+/// The database owns the session. Only its preparing window has this ticket
+/// to install the first view without changing the selected conversation.
+pub(crate) struct PreparedSession {
+    pub(crate) summary: vorkspace_core::store::Session,
     pub(crate) settings: vorkspace_core::agent::Settings,
-    pub(crate) title: String,
+    pub(crate) install: crate::session_install::Install,
 }
 
 pub(crate) trait BotsHost {
@@ -25,12 +25,7 @@ pub(crate) trait BotsHost {
         window: &mut Window,
         cx: &mut App,
     ) -> vorkui::Result<Result<Value, String>>;
-    fn projects(&self, cx: &App) -> Vec<String>;
-    fn create_task(
-        &self,
-        request: TaskRequest,
-        cx: &mut App,
-    ) -> async_channel::Receiver<Result<i64, String>>;
+    fn install_work_session(&self, prepared: PreparedSession, cx: &mut App);
     /// Open a task's conversation in the background.
     fn task_view(&self, id: i64, cx: &mut App)
     -> Option<Entity<crate::conversation::Conversation>>;

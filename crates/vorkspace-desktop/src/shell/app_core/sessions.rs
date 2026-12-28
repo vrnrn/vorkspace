@@ -49,7 +49,7 @@ impl Shell {
                 self.sidebar.groups.insert(project, folders);
             }
             Err(error) => {
-                self.error = Some(format!("Could not refresh the project folders: {error}"))
+                self.error = Some(format!("Could not refresh conversation folders. {error}"))
             }
         }
         let owner = cx.weak_entity();

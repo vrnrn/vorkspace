@@ -15,21 +15,29 @@ use vorkui::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
     New,
+    Home,
+    Tasks,
+    Sessions,
     Project,
     Model,
     Settings,
     Sidebar,
     Panel,
+    SessionsPanel,
     Restart,
     Plan,
 }
 const COMMANDS: &[(Command, &str, &str)] = &[
-    (Command::New, "New conversation", "⌘N"),
-    (Command::Project, "Open project", "⌘O"),
+    (Command::New, "New session", "⌘N"),
+    (Command::Home, "Home · Needs you", "⇧⌘H"),
+    (Command::Tasks, "Tasks and epics", ""),
+    (Command::Sessions, "All sessions", ""),
+    (Command::Project, "Manage folders", "⌘O"),
     (Command::Model, "Switch model", "⌘."),
     (Command::Settings, "Open settings", "⌘,"),
     (Command::Sidebar, "Toggle sidebar", "⌘B"),
     (Command::Panel, "Toggle workspace sidebar", "⌘⇧B"),
+    (Command::SessionsPanel, "Toggle sessions panel", "⌥⌘B"),
     (Command::Restart, "Restart vorkspace", "⌥⌘R"),
     (Command::Plan, "Toggle Plan mode", ""),
 ];
@@ -463,9 +471,9 @@ impl Render for QuickOpen {
                                 .text_size(px(13.))
                                 .text_color(content(0.45))
                                 .child(if self.loading {
-                                    "Loading project files…".to_owned()
+                                    "Loading files…".to_owned()
                                 } else if self.ranking.is_some() && !query.starts_with('>') {
-                                    "Searching project files…".to_owned()
+                                    "Searching files…".to_owned()
                                 } else {
                                     self.error.clone().unwrap_or_else(|| "No results".into())
                                 }),

@@ -90,7 +90,7 @@ impl Shell {
                     .id("classic-workspace-project")
                     .debug_selector(|| "sidebar-project-button".into())
                     .role(Role::Button)
-                    .aria_label("Switch project")
+                    .aria_label("Switch folder")
                     .map(vorkspace_ui::theme::tab_reachable)
                     .min_w_0()
                     .flex_1()
@@ -111,7 +111,7 @@ impl Shell {
                                 d.text_color(content(0.5)).font_weight(FontWeight::NORMAL)
                             })
                             .child(if self.workspace.project.is_empty() {
-                                "No project".into()
+                                "No folder".into()
                             } else {
                                 self.project_label(&self.workspace.project)
                             }),
@@ -131,7 +131,7 @@ impl Shell {
                 d.child(
                     icon_button(
                         "sidebar-project-actions",
-                        "Project actions",
+                        "Folder actions",
                         "more-horizontal",
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -159,19 +159,19 @@ impl Shell {
             body = body.child(
                 crate::controls::page::empty(
                     icon("folder-open", 20.),
-                    "No project open",
-                    "Open a project to browse its files.",
+                    "No shared folders",
+                    "Add a folder in Settings to browse files.",
                 )
                 .child(
                     crate::controls::page::secondary(
                         "sidebar-open-project",
-                        "Open project",
+                        "Manage folders",
                         false,
                         false,
                     )
                     .debug_selector(|| "sidebar-open-project".into())
                     .mt(px(12.))
-                    .child("Open project…")
+                    .child("Manage folders…")
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.workspace.projects.is_empty() {
                             this.open_project(cx);

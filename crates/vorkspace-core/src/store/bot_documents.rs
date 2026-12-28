@@ -18,9 +18,14 @@ fn metadata(row: &rusqlite::Row<'_>) -> rusqlite::Result<Document> {
 
 impl Store {
     pub fn bot_documents(&self) -> Result<HashMap<String, Vec<Document>>, String> {
-        let mut query = self.conn.prepare(
-            "SELECT id,kind,title,summary,created_at,updated_at,bot_id FROM bot_documents ORDER BY rowid"
-        ).map_err(|e| e.to_string())?;
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT id,kind,title,summary,created_at,updated_at,bot_id FROM bot_documents
+             WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key='team-archive/'||bot_id)
+             ORDER BY rowid",
+            )
+            .map_err(|e| e.to_string())?;
         let entries = query
             .query_map([], |row| Ok((row.get::<_, String>(6)?, metadata(row)?)))
             .map_err(|e| e.to_string())?;
@@ -136,13 +141,6 @@ impl Store {
                 let mut card = bot::cards::parse(input)?;
                 card["id"] = json!(bot::new_id());
                 (None, card.clone(), card)
-            }
-            "tasks.start" => {
-                let task = bot.tasks.last().ok_or("The task was not recorded")?;
-                let card = json!({"id":bot::new_id(),"type":"task","session":task.session,"title":task.title});
-                let result = json!({"id":task.session,"title":task.title,"status":"working",
-                    "note":"Its result arrives as a new message. Do not wait or poll for it."});
-                (None, card, result)
             }
             _ => return Err("Unknown Bot output".into()),
         };

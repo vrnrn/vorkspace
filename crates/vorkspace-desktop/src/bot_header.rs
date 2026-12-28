@@ -102,7 +102,7 @@ fn heading(
                         .when_some(activate, |d, activate| {
                             d.debug_selector(|| "bot-face-open-island".into())
                                 .role(vorkui::Role::Button)
-                                .aria_label("Show or hide tasks and documents")
+                                .aria_label("Show or hide sessions and documents")
                                 .map(vorkspace_ui::theme::tab_reachable)
                                 .cursor_pointer()
                                 .on_click(move |_, window, cx| activate(window, cx))

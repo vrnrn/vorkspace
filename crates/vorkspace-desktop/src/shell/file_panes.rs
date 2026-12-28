@@ -250,6 +250,15 @@ impl Shell {
         let origin = self.workspace.active;
         let owner = origin.and_then(|id| self.workspace.session_for_pane(id));
         let FileTab { cwd, path } = &tab;
+        if !self.workspace.shared_folder(&tab.file_path()) {
+            self.notification_state.file_error.update(cx, |notice, cx| {
+                notice.set_message(
+                    Some("To open this file, add its folder in Settings → Filesystem.".into()),
+                    cx,
+                );
+            });
+            return None;
+        }
         if owner.is_some_and(|id| self.deleting.contains(&id))
             || self.project_is_deleting(cwd)
             || self.project_is_deleting(&self.workspace.project)
