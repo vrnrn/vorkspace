@@ -95,11 +95,23 @@ impl SharedRoster {
     }
 
     pub(crate) fn task_owner(&self, session: i64) -> Option<&str> {
-        self.task(session).map(|(bot, _)| bot.id.as_str())
+        self.committed()?
+            .of_task(session)
+            .map(|bot| bot.id.as_str())
     }
 
     pub(crate) fn task_look(&self, session: i64) -> Option<TaskLook> {
-        let (_, task) = self.task(session)?;
+        let Some((_, task)) = self.task(session) else {
+            let past = self.committed()?.of_task(session)?;
+            let past = past.past_tasks.iter().find(|t| t.session == session)?;
+            return Some(TaskLook {
+                title: past.title.clone(),
+                state: state(past.outcome),
+                detail: String::new(),
+                steps: None,
+                took_ms: None,
+            });
+        };
         let live = self.live_tasks.get(&session);
         Some(match &task.result {
             Some(result) => TaskLook {
@@ -1061,6 +1073,12 @@ impl Bots {
             });
             let (delivery, prompt, finished, revisions, retry) = read.await;
             if let Some(prompt) = prompt {
+                // A deletion or edit after the first read must not dispatch
+                // the prompt assembled from its earlier source.
+                let Ok(store) = this.read_with(cx, |this, _| this.store.clone()) else { return };
+                let unchanged = cx.background_executor().spawn(async move {
+                    locked(&store).and_then(|db| reports_unchanged(&db, &revisions))
+                }).await;
                 let (receipt, accepted) = async_channel::bounded(1);
                 let sent = this.update(cx, |this, cx| {
                     let shared = this.shared_roster.read(cx);
@@ -1073,9 +1091,7 @@ impl Bots {
                         this.deliver_task_results(&bot, cx);
                         return false;
                     }
-                    // A deletion or edit after the background read must not
-                    // dispatch the prompt assembled from its earlier source.
-                    match locked(&this.store).and_then(|db| reports_unchanged(&db, &revisions)) {
+                    match unchanged {
                         Ok(true) => {}
                         Ok(false) => {
                             this.delivering_results.remove(&bot);
@@ -1262,6 +1278,9 @@ impl Bots {
         let shared = self.shared_roster.read(cx);
         let mut owners = std::collections::HashMap::<String, HashSet<String>>::new();
         for session in sessions {
+            if let Some(bot) = shared.task_owner(*session) {
+                owners.entry(bot.to_owned()).or_default();
+            }
             if let Some((bot, task)) = shared.task(*session) {
                 let pending = owners.entry(bot.id.clone()).or_default();
                 if let Some(request) = &task.peer_request
@@ -1273,6 +1292,26 @@ impl Bots {
         }
         for (bot, interrupted) in owners {
             let sessions = sessions.to_vec();
+            let past = sessions.clone();
+            let name = bot.clone();
+            let retired = self
+                .shared_roster
+                .read(cx)
+                .committed()
+                .and_then(|roster| roster.get(&bot))
+                .is_some_and(|b| b.past_tasks.iter().any(|t| past.contains(&t.session)));
+            if retired {
+                drop(self.shared_roster.update(cx, |shared, cx| {
+                    shared.update_roster(
+                        move |roster| {
+                            if let Some(bot) = roster.get_mut(&name) {
+                                bot.past_tasks.retain(|task| !past.contains(&task.session));
+                            }
+                        },
+                        cx,
+                    )
+                }));
+            }
             self.edit_tasks(
                 &bot,
                 move |tasks| tasks.retain(|task| !sessions.contains(&task.session)),

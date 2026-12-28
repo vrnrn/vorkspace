@@ -1141,3 +1141,119 @@ fn chief_can_review_and_rework_as_many_rounds_as_a_request_needs() {
         .count();
     assert_eq!(passed, usize::from(peers::MAX_HOPS));
 }
+
+#[test]
+fn only_the_user_or_the_main_bot_accepts_finished_work() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Fix undo", &f.river);
+    let set = |owner: &str, status: &str| {
+        let mut call = working_call(&f, owner, &id);
+        call.action = "tasks.update".into();
+        call.input = json!({"id":id,"status":status});
+        call.request_id = crate::bot::new_id();
+        db.admit_app_command(call.session, &call.request_id, &call.action, &call.input)
+            .unwrap();
+        db.run_work_command(owner, &call)
+    };
+    assert!(set(&f.river, "done").unwrap_err().contains("in-review"));
+    set(&f.river, "in-review").unwrap();
+    assert_eq!(db.ticket(&id).unwrap().status, Status::InReview);
+    set(&f.chief, "done").unwrap();
+    assert_eq!(db.ticket(&id).unwrap().status, Status::Done);
+    db.edit_work("tasks.update", &json!({"id":id,"status":"in-review"}))
+        .unwrap();
+    db.edit_work("tasks.update", &json!({"id":id,"status":"done"}))
+        .unwrap();
+    assert_eq!(db.ticket(&id).unwrap().status, Status::Done);
+}
+
+#[test]
+fn history_grows_beside_the_ticket_and_reads_back_in_order() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Long task", &f.chief);
+    let size = || {
+        let raw = db.setting(&format!("{TICKET}{id}")).unwrap().unwrap();
+        raw.len()
+    };
+    let before = size();
+    for n in 0..150 {
+        db.edit_work(
+            "tasks.log",
+            &json!({"id":id,"note":format!("Note {n} {}", "x".repeat(500))}),
+        )
+        .unwrap();
+    }
+    assert!(
+        size() <= before + 4,
+        "a note leaves the ticket itself alone"
+    );
+    let ticket = db.ticket(&id).unwrap();
+    assert_eq!((ticket.log.len(), ticket.entries), (151, 151));
+    assert!(ticket.log.windows(2).all(|pair| pair[0].at <= pair[1].at));
+    let page = db.ticket_log(&id, 149, 151).unwrap();
+    assert_eq!(page, ticket.log[149..]);
+    assert!(page[1].text.starts_with("Note 149"));
+    assert!(db.work_board().unwrap().tickets[0].log.is_empty());
+}
+
+#[test]
+fn old_finished_sessions_leave_the_roster_but_keep_their_owner_and_ticket() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Many sessions", &f.chief);
+    let mut sessions = Vec::new();
+    for _ in 0..60 {
+        let session = queue(&f, &f.chief, &id, "codex").unwrap();
+        db.take_waiting_sessions().unwrap();
+        finish(db, &f.chief, session, TaskOutcome::Done);
+        sessions.push(session);
+    }
+    let load = || Roster::load(db).unwrap();
+    assert_eq!(
+        load().get(&f.chief).unwrap().tasks.len(),
+        60,
+        "nothing leaves before its report is delivered"
+    );
+    let mut roster = load();
+    for task in &mut roster.get_mut(&f.chief).unwrap().tasks {
+        task.result.as_mut().unwrap().delivered = true;
+    }
+    roster.save(db).unwrap();
+    let roster = load();
+    let chief = roster.get(&f.chief).unwrap();
+    assert_eq!((chief.tasks.len(), chief.past_tasks.len()), (50, 10));
+    assert_eq!(chief.past_tasks[0].session, sessions[0]);
+    assert_eq!(chief.past_tasks[0].outcome, TaskOutcome::Done);
+    assert_eq!(roster.of_task(sessions[0]).unwrap().id, f.chief);
+    let ticket = db.ticket(&id).unwrap();
+    assert!(ticket.sessions.iter().all(|s| s.state == "Completed"));
+    assert!(!ticket
+        .log
+        .iter()
+        .any(|entry| entry.text.starts_with("Removed")));
+}
+
+#[test]
+fn an_unedited_window_adopts_a_publication_and_an_edited_one_still_merges() {
+    let f = setup();
+    let db = &f.db;
+    let mut idle = Roster::load(db).unwrap().fork();
+    let mut editing = Roster::load(db).unwrap().fork();
+    editing.get_mut(&f.chief).unwrap().specialty = "Local edit".into();
+    let mut remote = Roster::load(db).unwrap();
+    remote.get_mut(&f.river).unwrap().name = "Brook".into();
+    let committed = remote.save_snapshot(db).unwrap();
+    for (window, specialty) in [(&mut idle, ""), (&mut editing, "Local edit")] {
+        assert!(window.rebase_onto(&committed).unwrap());
+        assert_eq!(window.get(&f.river).unwrap().name, "Brook");
+        assert_eq!(window.get(&f.chief).unwrap().specialty, specialty);
+        assert!(!window.rebase_onto(&committed).unwrap());
+    }
+    // The adopted copy is a correct starting point for the next edit.
+    idle.get_mut(&f.chief).unwrap().color = 0x123456;
+    let saved = idle.save_snapshot(db).unwrap();
+    assert_eq!(saved.get(&f.river).unwrap().name, "Brook");
+    assert_eq!(saved.get(&f.chief).unwrap().color, 0x123456);
+}

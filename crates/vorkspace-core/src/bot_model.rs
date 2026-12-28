@@ -64,6 +64,10 @@ pub struct Bot {
     #[serde(skip)]
     pub projects: Vec<String>,
     pub habit_sessions: Vec<i64>,
+    /// Finished sessions beyond the recent ones. Their conversations and
+    /// tickets hold the details. This keeps who ran them and how they ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past_tasks: Vec<PastTask>,
     /// Work this Bot delegated, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<BotTask>,
@@ -115,6 +119,13 @@ pub enum AskState {
     /// That turn ended, but tasks started for it are still running.
     Delegated,
     Finished,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastTask {
+    pub session: i64,
+    pub title: String,
+    pub outcome: TaskOutcome,
 }
 /// A Bot's working session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +198,7 @@ impl Default for Bot {
             color: COLORS_BOT[0],
             projects: Vec::new(),
             habit_sessions: Vec::new(),
+            past_tasks: Vec::new(),
             tasks: Vec::new(),
             asks: Vec::new(),
             seen_rows: 0,

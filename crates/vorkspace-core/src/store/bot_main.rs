@@ -44,7 +44,7 @@ impl Store {
         let Some(id) = self.setting(&key)? else {
             return Ok(());
         };
-        let mut t = self.ticket(&id)?;
+        let mut t = self.ticket_header(&id)?;
         // A concurrent manual status edit is authoritative. Never copy the
         // user's potentially sensitive answer out of the original chat.
         if t.status == crate::work::Status::NeedsInput {
@@ -196,7 +196,7 @@ impl Store {
                     return Err("Use a plain text question".into());
                 }
                 let shown = if let Some(id) = call.input["ticket"].as_str() {
-                    let mut t = self.ticket(id)?;
+                    let mut t = self.ticket_header(id)?;
                     if t.status.closed() {
                         return Err("Reopen the task before asking for input.".into());
                     }

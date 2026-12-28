@@ -72,6 +72,7 @@ impl Shell {
                 .session_id
                 .into_iter()
                 .chain(bot.tasks.iter().map(|t| t.session))
+                .chain(bot.past_tasks.iter().map(|t| t.session))
             {
                 owners.insert(id, bot.id.as_str());
             }

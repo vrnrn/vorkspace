@@ -15,7 +15,9 @@ impl Store {
     ) -> Result<Roster, String> {
         self.sync_work_sessions(before, next)?;
         self.index_bot_work(before, next)?;
-        self.save_setting("bot-roster", &encode(next)?)?;
+        let mut next = next.clone();
+        next.retire_finished();
+        self.save_setting("bot-roster", &encode(&next)?)?;
         Roster::load(self)
     }
 
@@ -52,7 +54,7 @@ impl Store {
                 && ask.state == AskState::Delegated
             {
                 if let Some(id) = &ask.ticket {
-                    let mut ticket = self.ticket(id)?;
+                    let mut ticket = self.ticket_header(id)?;
                     if matches!(ticket.status, Status::InProgress | Status::Todo)
                         && ticket.owner == owner
                         && worker.tasks.iter().any(|s| {
@@ -154,7 +156,7 @@ impl Store {
             .as_str()
             .map(str::to_owned)
             .ok_or("Select a task for this session.")?;
-        let ticket = self.ticket(&id)?;
+        let ticket = self.ticket_header(&id)?;
         self.validate_session_owner(&ticket, owner)?;
         let session = self.create_configured(provider, &cwd, Some(&title), settings)?;
         let result = json!({"id":session.id,"ticket":id,"title":title,
@@ -216,7 +218,11 @@ impl Store {
             .ok_or("The working session was removed.")?;
         self.check_worker_access(bot, &settings)?;
         self.working_directory(Some(&binding.project))?;
-        let ticket = task.ticket.as_ref().map(|id| self.ticket(id)).transpose()?;
+        let ticket = task
+            .ticket
+            .as_ref()
+            .map(|id| self.ticket_header(id))
+            .transpose()?;
         if let Some(t) = &ticket {
             self.validate_session_owner(t, owner)?;
         }
@@ -287,7 +293,7 @@ impl Store {
                         let eligible = match priorities.entry(id) {
                             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
                             std::collections::hash_map::Entry::Vacant(entry) => {
-                                let t = self.ticket(id)?;
+                                let t = self.ticket_header(id)?;
                                 let ready =
                                     !matches!(t.status, Status::Blocked | Status::NeedsInput)
                                         && self.dependencies_ready(&t).is_ok();
@@ -342,7 +348,7 @@ impl Store {
         let Some(id) = task.ticket.as_deref() else {
             return Ok(());
         };
-        let mut ticket = self.ticket(id)?;
+        let mut ticket = self.ticket_header(id)?;
         let state = if removed {
             "Removed"
         } else if let Some(result) = &task.result {
@@ -448,14 +454,18 @@ impl Store {
                             .ok_or("This session was removed.")?;
                         self.check_worker_access(bot, &settings)?;
                         self.validate_session_owner(
-                            &self.ticket(task.ticket.as_deref().unwrap())?,
+                            &self.ticket_header(task.ticket.as_deref().unwrap())?,
                             &bot.id,
                         )?;
                     }
                 }
                 self.sync_session(&bot.id, task, false)?;
             }
-            for task in known.values() {
+            for task in known.values().filter(|task| {
+                !bot.past_tasks
+                    .iter()
+                    .any(|past| past.session == task.session)
+            }) {
                 self.sync_session(&bot.id, task, true)?;
             }
             for ask in &bot.asks {
@@ -466,7 +476,7 @@ impl Store {
                 if previous.is_some_and(|a| a.ticket == ask.ticket && a.answer == ask.answer) {
                     continue;
                 }
-                let mut ticket = self.ticket(id)?;
+                let mut ticket = self.ticket_header(id)?;
                 if previous.and_then(|a| a.ticket.as_ref()).is_none() {
                     if ticket.owner != bot.id || ticket.status.closed() {
                         return Err(

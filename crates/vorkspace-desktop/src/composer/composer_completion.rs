@@ -409,12 +409,14 @@ impl Completion {
             access: AccessMode::ReadOnly,
             ..Default::default()
         };
+        let folders = locked(&source.0)?.shared_folders()?;
+        let folders = folders.available();
         let db = locked(&source.0)?;
         let session = db
             .session(source.1)?
             .filter(|session| session.cwd == cwd)
             .ok_or("This session’s folder changed. Reopen the session.")?;
-        db.bind_filesystem(&session, &mut settings)?;
+        db.bind_filesystem(&session, &mut settings, folders)?;
         Ok(settings)
     }
 

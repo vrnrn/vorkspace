@@ -496,7 +496,9 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn delete_bot_work_session(&self, session: i64) -> Result<(), String> {
+    /// Returns whether anything was linked. The caller prunes once afterwards,
+    /// because that looks at the whole index.
+    pub(super) fn delete_bot_work_session(&self, session: i64) -> Result<bool, String> {
         self.conn
             .execute(
                 "DELETE FROM settings WHERE key=?1",
@@ -510,11 +512,11 @@ impl Store {
                     OR json_extract(value,'$.deliverySession')=?5)",
                 params![ROOT, "bot-request0", WORK, "bot-work0", session],
             )
-            .map_err(|e| e.to_string())?;
-        self.prune_empty_bot_requests()
+            .map(|removed| removed > 0)
+            .map_err(|e| e.to_string())
     }
 
-    fn prune_empty_bot_requests(&self) -> Result<(), String> {
+    pub(super) fn prune_empty_bot_requests(&self) -> Result<(), String> {
         self.conn
             .execute(
                 "DELETE FROM settings AS w WHERE w.key>=?1 AND w.key<?2 AND NOT EXISTS(

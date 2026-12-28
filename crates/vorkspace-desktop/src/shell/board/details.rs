@@ -77,17 +77,43 @@ impl Shell {
                     .child(quiet(id.clone()))
                     .child(div().flex_1())
                     .when(detail.is_some(), |d| {
-                        d.child(self.work_edit_button(
-                            match selected {
-                                Detail::Ticket(id) => Edit::Task(id.clone()),
-                                Detail::Epic(id) => Edit::Epic(id.clone()),
-                            },
-                            "Edit",
-                            cx,
-                        ))
+                        d.children(self.work_done_button(data, selected, cx)).child(
+                            self.work_edit_button(
+                                match selected {
+                                    Detail::Ticket(id) => Edit::Task(id.clone()),
+                                    Detail::Epic(id) => Edit::Epic(id.clone()),
+                                },
+                                "Edit",
+                                cx,
+                            ),
+                        )
                     }),
             )
             .child(detail.unwrap_or_else(|| quiet("This item is no longer available.")))
+    }
+
+    /// Teammates stop at In review. The user and the main Bot accept the work.
+    fn work_done_button(&self, data: &Board, selected: &Detail, cx: &Context<Self>) -> Option<Div> {
+        let Detail::Ticket(id) = selected else {
+            return None;
+        };
+        let ticket = data.tickets.iter().find(|t| t.id == *id)?;
+        if ticket.status.closed() || ticket.status == Status::NeedsInput {
+            return None;
+        }
+        let work = &self.pages.board;
+        let busy = work.saving || work.read_error.is_some() || work.edit.is_some();
+        let input = json!({"id": id, "revision": ticket.revision, "status": Status::Done});
+        Some(
+            secondary_button("work-done", "Mark this task done", false, busy)
+                .debug_selector(|| "work-done".into())
+                .child("Mark done")
+                .when(!busy, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.save_work("tasks.update", input.clone(), cx)
+                    }))
+                }),
+        )
     }
 
     fn ticket_detail(&self, data: &Board, ticket: &Ticket, cx: &Context<Self>) -> Div {
@@ -298,8 +324,16 @@ impl Shell {
 
     fn work_timeline(&self, ticket: &Ticket, cx: &Context<Self>) -> Div {
         let count = self.pages.board.log_count.max(PAGE);
-        let mut entries = visible_log(&ticket.log).take(count + 1).collect::<Vec<_>>();
-        let has_more = entries.len() > count;
+        let loaded = self
+            .pages
+            .board
+            .log
+            .as_ref()
+            .filter(|loaded| loaded.ticket == ticket.id);
+        let (first, log) =
+            loaded.map_or((0, &[][..]), |loaded| (loaded.from as usize, &loaded.log));
+        let mut entries = visible_log(log).take(count + 1).collect::<Vec<_>>();
+        let has_more = entries.len() > count || first > 0;
         entries.truncate(count);
         column(14.)
             .border_t_1()
@@ -310,11 +344,15 @@ impl Shell {
                     .child(heading("Work log").flex_1())
                     .child(self.work_edit_button(Edit::Note(ticket.id.clone()), "Add note", cx)),
             )
-            .when(ticket.log.is_empty(), |d| {
-                d.child(quiet("No activity yet."))
+            .when(log.is_empty(), |d| {
+                d.child(quiet(if ticket.entries == 0 {
+                    "No activity yet."
+                } else {
+                    "Loading…"
+                }))
             })
             .children(entries.into_iter().map(|(i, entry)| {
-                let event = activity::session_event(entry, ticket.log.get(i + 1));
+                let event = activity::session_event(entry, log.get(i + 1));
                 let label = chrono::DateTime::from_timestamp_millis(entry.at as i64)
                     .map(|date| {
                         date.with_timezone(&chrono::Local)
@@ -346,13 +384,17 @@ impl Shell {
                             |e| format!("Open session {id}, {} · {}", e.title, e.state),
                         );
                         d.child(
-                            chip(format!("work-log-session-{i}"), title.to_owned(), false)
-                                .aria_label(action)
-                                .text_color(content(0.9))
-                                .child(icon("chevron-right", 10.))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.work_session(id, window, cx)
-                                })),
+                            chip(
+                                format!("work-log-session-{}", first + i),
+                                title.to_owned(),
+                                false,
+                            )
+                            .aria_label(action)
+                            .text_color(content(0.9))
+                            .child(icon("chevron-right", 10.))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.work_session(id, window, cx),
+                            )),
                         )
                     })
                     .child(quiet(label));

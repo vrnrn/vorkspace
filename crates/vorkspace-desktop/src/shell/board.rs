@@ -63,8 +63,18 @@ pub(super) struct WorkPages {
     page: usize,
     expanded: [usize; 4],
     log_count: usize,
+    log: Option<LoadedLog>,
+    log_read: Option<((String, u64, u64), vorkui::Task<()>)>,
     edit: Option<editor::Draft>,
     sessions: sessions::Browser,
+}
+
+/// The latest part of one ticket's history. The board itself has none.
+struct LoadedLog {
+    ticket: String,
+    entries: u64,
+    from: u64,
+    log: Vec<vorkspace_core::work::Entry>,
 }
 
 impl WorkPages {
@@ -145,7 +155,69 @@ impl Shell {
             // Keep the user's draft and navigation while away. The projection
             // is cheap to re-read and can include substantial activity history.
             work.data = None;
+            work.log = None;
+            work.log_read = None;
         }
+    }
+
+    /// Read the open ticket's history when it is first shown, grows, or is
+    /// scrolled further back.
+    fn ensure_ticket_log(&mut self, cx: &mut Context<Self>) {
+        let work = &mut self.pages.board;
+        let Some(Detail::Ticket(id)) = work.path().next_back() else {
+            return;
+        };
+        let Some(ticket) = work
+            .data
+            .as_ref()
+            .and_then(|data| data.tickets.iter().find(|t| t.id == *id))
+        else {
+            return;
+        };
+        // A queued and a running entry can fold into one row. Read enough to
+        // fill the page and to know whether there is more.
+        let wanted = 2 * (work.log_count.max(PAGE) as u64 + 1);
+        let entries = ticket.entries;
+        let from = entries.saturating_sub(wanted);
+        let id = ticket.id.clone();
+        if work
+            .log
+            .as_ref()
+            .is_some_and(|log| log.ticket == id && log.entries == entries && log.from <= from)
+        {
+            return;
+        }
+        let key = (id.clone(), entries, from);
+        if work.log_read.as_ref().is_some_and(|(read, _)| *read == key) {
+            return;
+        }
+        let db = self.store.clone();
+        let ticket = id.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { locked(&db)?.ticket_log(&ticket, from, entries) });
+        let task = cx.spawn(async move |shell, cx| {
+            let result = read.await;
+            let _ = shell.update(cx, |shell, cx| {
+                let work = &mut shell.pages.board;
+                match result {
+                    Ok(log) => {
+                        work.log = Some(LoadedLog {
+                            ticket: id,
+                            entries,
+                            from,
+                            log,
+                        });
+                        work.log_read = None;
+                    }
+                    // Keep the key so that a failing read is not repeated
+                    // on every frame. The next change tries again.
+                    Err(error) => work.error = Some(error),
+                }
+                cx.notify();
+            });
+        });
+        work.log_read = Some((key, task));
     }
 
     /// Coalesce a burst of Bot reports into at most one in-flight SQLite read
@@ -380,6 +452,7 @@ impl Shell {
 
     pub(super) fn board_page(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
         self.ensure_work_search(false, cx);
+        self.ensure_ticket_log(cx);
         let width = self.work_width(id);
         let work = &self.pages.board;
         let mut page = column(18.);

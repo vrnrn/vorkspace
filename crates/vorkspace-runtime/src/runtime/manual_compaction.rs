@@ -126,7 +126,9 @@ pub(super) fn run_using(
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
-        locked(&store)?.bind_filesystem(&summary, &mut settings)?;
+        let folders = locked(&store)?.shared_folders()?;
+        let folders = folders.available();
+        locked(&store)?.bind_filesystem(&summary, &mut settings, folders)?;
         let request = Request {
             kind,
             binary,

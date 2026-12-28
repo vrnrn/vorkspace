@@ -244,15 +244,7 @@ impl TranscriptView {
                         })),
                 )
                 .when(self.hovered_action == Some((start, "sent-at")), |d| {
-                    d.child(
-                        popover(
-                            ("message-time-tooltip", start),
-                            Anchor::Slot(stamp_anchor.clone()),
-                        )
-                        .side(Side::Top)
-                        .padding(8.)
-                        .child(div().text_size(px(12.)).child(label)),
-                    )
+                    d.children(self.response_tooltip(start, "sent-at", label, None))
                 })
             })
             .into_any_element()

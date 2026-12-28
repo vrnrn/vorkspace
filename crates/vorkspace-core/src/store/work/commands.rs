@@ -22,14 +22,13 @@ impl Store {
             .ok_or("Only the Bot's own conversation can change or inspect tickets.")?;
         let result = match action {
             "tasks.read" => {
-                let mut ticket = self.ticket(&field(input, "id", 50, false)?)?;
-                let limit = input["logLimit"].as_u64().unwrap_or(50).min(100) as usize;
+                let ticket = self.ticket_header(&field(input, "id", 50, false)?)?;
+                let limit = input["logLimit"].as_u64().unwrap_or(50).min(100);
                 let offset = input["logOffset"].as_u64().unwrap_or(0);
-                let total = ticket.log.len();
-                let end = total.saturating_sub(offset.try_into().unwrap_or(usize::MAX));
-                ticket.log.truncate(end);
-                ticket.log.drain(..end.saturating_sub(limit));
+                let total = ticket.entries;
+                let end = total.saturating_sub(offset);
                 let mut page = json!(ticket);
+                page["log"] = json!(self.ticket_log(&ticket.id, end.saturating_sub(limit), end)?);
                 page["logTotal"] = total.into();
                 page["logOffset"] = offset.into();
                 page
@@ -57,7 +56,7 @@ impl Store {
                 let result = if action.starts_with("epics.") {
                     json!({"id":id})
                 } else {
-                    let t = self.ticket(&id)?;
+                    let t = self.ticket_header(&id)?;
                     json!({"id":t.id,"owner":t.owner,"title":t.title,"status":t.status,"revision":t.revision})
                 };
                 self.finish_app_command(

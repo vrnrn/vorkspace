@@ -1,11 +1,11 @@
-//! One settings row per ticket or epic, alongside the existing request index.
+//! One settings row per ticket, epic and log entry, alongside the request index.
 //! All edits read the current row under the database writer transaction. A
 //! transcript may be pruned independently of these human-readable records.
 use super::Store;
 use crate::{
     bot::{bridge::Call, RequestOrigin, Roster},
     time::now_ms,
-    work::{Board, Epic, ExecutionLimits, Priority, Status, Ticket},
+    work::{Board, Entry, Epic, ExecutionLimits, Priority, Status, Ticket},
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
@@ -20,9 +20,14 @@ mod tests;
 const LIMITS: &str = "execution-limits";
 const TICKET: &str = "work/ticket/";
 const EPIC: &str = "work/epic/";
+const LOG: &str = "work-log/";
 
 fn decode<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
     serde_json::from_str(raw).map_err(|e| format!("Cannot read saved work: {e}"))
+}
+/// Zero-padded so that key order is history order.
+fn log_key(ticket: &str, number: u64) -> String {
+    format!("{LOG}{ticket}/{number:012}")
 }
 fn encode(value: &impl Serialize) -> Result<String, String> {
     serde_json::to_string(value).map_err(|e| e.to_string())
@@ -135,16 +140,43 @@ impl Store {
         let tx = self.write_transaction()?;
         let roster = Roster::load(self)?;
         let id = self.change_work(&roster, None, None, action, input)?;
-        let board = self.work_board()?;
         tx.commit().map_err(|e| e.to_string())?;
-        Ok((board, id))
+        Ok((self.work_board()?, id))
     }
 
+    /// A ticket with its complete history.
     pub fn ticket(&self, id: &str) -> Result<Ticket, String> {
+        let mut ticket = self.ticket_header(id)?;
+        ticket.log = self.ticket_log(id, 0, ticket.entries)?;
+        Ok(ticket)
+    }
+
+    /// Everything about a ticket except its history.
+    pub(super) fn ticket_header(&self, id: &str) -> Result<Ticket, String> {
         self.read_work(TICKET, id)
     }
 
+    /// Entries numbered `from` up to but not including `to`, oldest first.
+    pub fn ticket_log(&self, id: &str, from: u64, to: u64) -> Result<Vec<Entry>, String> {
+        let mut query = self
+            .conn
+            .prepare("SELECT value FROM settings WHERE key>=?1 AND key<?2 ORDER BY key")
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([log_key(id, from), log_key(id, to)], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        rows.map(|raw| decode(&raw.map_err(|e| e.to_string())?))
+            .collect()
+    }
+
     pub(super) fn put_ticket(&self, ticket: &Ticket) -> Result<(), String> {
+        let added = &ticket.log[ticket.log.len() - ticket.unsaved..];
+        let first = ticket.entries - added.len() as u64;
+        for (number, entry) in (first..).zip(added) {
+            self.save_setting(&log_key(&ticket.id, number), &encode(entry)?)?;
+        }
         self.save_setting(&format!("{TICKET}{}", ticket.id), &encode(ticket)?)
     }
 
@@ -220,7 +252,7 @@ impl Store {
 
     pub(super) fn dependencies_ready(&self, ticket: &Ticket) -> Result<(), String> {
         for id in &ticket.dependencies {
-            if self.ticket(id)?.status != Status::Done {
+            if self.ticket_header(id)?.status != Status::Done {
                 return Err(format!(
                     "Finish {id} before starting or closing {}",
                     ticket.id
@@ -238,7 +270,7 @@ impl Store {
                 return Err("A task cannot depend on itself, even indirectly.".into());
             }
             if checked.insert(id.clone()) {
-                pending.extend(self.ticket(&id)?.dependencies);
+                pending.extend(self.ticket_header(&id)?.dependencies);
             }
         }
         Ok(())
@@ -277,6 +309,8 @@ impl Store {
                     dependencies: vec![],
                     artifacts: vec![],
                     log: vec![],
+                    entries: 0,
+                    unsaved: 0,
                     sessions: vec![],
                     created_at: now_ms(),
                     updated_at: 0,
@@ -285,7 +319,7 @@ impl Store {
                     asked_from: None,
                 }
             }
-            "tasks.log" | "tasks.update" => self.ticket(&field(input, "id", 50, false)?)?,
+            "tasks.log" | "tasks.update" => self.ticket_header(&field(input, "id", 50, false)?)?,
             _ => return Err("Unknown work action".into()),
         };
         if action != "tasks.log" {
@@ -398,6 +432,12 @@ impl Store {
                 serde_json::from_value(status.clone()).map_err(|_| "Invalid task status")?;
             if next.closed() && ticket.sessions.iter().any(|s| s.state == "Running") {
                 return Err("Finish or stop all sessions before closing this task.".into());
+            }
+            if next == Status::Done && next != ticket.status && !manager {
+                return Err(
+                    "Only the user or the main Bot marks a task done. Set it to in-review and report what you checked."
+                        .into(),
+                );
             }
             if next == Status::NeedsInput && next != ticket.status {
                 return Err(

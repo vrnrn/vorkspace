@@ -16,7 +16,7 @@ Bots have built-in tools for looking up work and making changes. A Bot that can 
 
 A **task** describes a result you want. For example, Chief might create a task to add offline search, assign it to a teammate and record what needs to pass before it is done. An **epic** groups related tasks, such as offline search, syncing and conflict handling.
 
-A **session** is a conversation with a coding tool. The owner might use one session to build the search index and another to test it. Both belong to the same task. Their results return automatically. The owner checks the work and records the outcome on the task. You can open the task later to see who did what and which checks passed. If the Bot goes back to the same session for another check, you still have one conversation and you can see both runs. A long work log opens with the most recent entries.
+A **session** is a conversation with a coding tool. The owner might use one session to build the search index and another to test it. Both belong to the same task. Their results return automatically. The owner checks the work and records the outcome on the task. A teammate then puts the task up for review, and you or Chief mark it done. You can open the task later to see who did what and which checks passed. If the Bot goes back to the same session for another check, you still have one conversation and you can see both runs. A long work log opens with the most recent entries.
 
 **Settings → Execution** lets you choose how many working sessions can run at once. The starting limits are six for the team and three for each Bot. Extra work waits for a free place. Urgent tasks go first. Changing the limit leaves current work running. You can always talk to Chief directly.
 

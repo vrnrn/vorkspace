@@ -19,9 +19,9 @@ Tell Chief the outcome you want. Chief can keep the task or give it to a teammat
 | **Tasks → Epics** | Related tasks and overall progress. Cancelled tasks are counted separately. Open an epic to see its tasks or add one. |
 | **Sessions** | Provider conversations across folders. Filter by Bot or provider, search for a session or task ID, and use the task ID beside a session to return to the task. |
 
-A task records an outcome and has one owner. Open it to see its description, acceptance criteria, dependencies, linked sessions, artifacts and work log. **Edit** changes the task. **Add note** records a comment and can include an artifact reference. You can add one at any time, even while a Bot is working. **New task** creates a record without starting a provider. Ask Chief to begin the work when you want it carried out.
+A task records an outcome and has one owner. Open it to see its description, acceptance criteria, dependencies, linked sessions, artifacts and work log. **Mark done** closes it. **Edit** changes the task. **Add note** records a comment and can include an artifact reference. You can add one at any time, even while a Bot is working. **New task** creates a record without starting a provider. Ask Chief to begin the work when you want it carried out.
 
-A session is a provider conversation, such as a Codex or Claude Code session. You can open an independent conversation with **New session** or **⌘N**. A session ending leaves the task open for its owner to verify and close. Removing a conversation keeps its task and log.
+A session is a provider conversation, such as a Codex or Claude Code session. You can open an independent conversation with **New session** or **⌘N**. A session ending leaves the task open for its owner to verify. A teammate then moves it to **In review**. You or Chief mark it done. Removing a conversation keeps its task and log.
 
 ## Follow a Bot’s work
 

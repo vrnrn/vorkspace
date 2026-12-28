@@ -167,7 +167,11 @@ fn create_an_epic_assign_a_task_and_log_progress_without_starting_a_session() {
         let board = db.work_board().unwrap();
         assert_eq!(board.epics[0].title, "Improve offline editing");
         assert_eq!(board.tickets.len(), 1);
-        let ticket = &board.tickets[0];
+        assert!(
+            board.tickets[0].log.is_empty(),
+            "a list never reads history"
+        );
+        let ticket = &db.ticket("T-1").unwrap();
         assert_eq!(ticket.owner, owner);
         assert_eq!(ticket.epic.as_deref(), Some("E-1"));
         assert_eq!(ticket.status, Status::Todo);
@@ -618,4 +622,60 @@ fn board_capture() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn marking_a_task_done_saves_it_and_removes_the_button() {
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = populated(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1320.), px(1140.)));
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-4");
+    click(visual, "work-done");
+    win.update(visual, |shell, _, _| {
+        let ticket = locked(&shell.store).unwrap().ticket("T-4").unwrap();
+        assert_eq!(ticket.status, Status::Done);
+    })
+    .unwrap();
+    assert!(visual.debug_bounds("work-done").is_none());
+}
+
+#[test]
+fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = populated(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1320.), px(1140.)));
+    win.update(visual, |shell, _, _| {
+        let db = locked(&shell.store).unwrap();
+        for n in 0..300 {
+            db.edit_work(
+                "tasks.log",
+                &json!({"id": "T-4", "note": format!("Note {n}")}),
+            )
+            .unwrap();
+        }
+    })
+    .unwrap();
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-4");
+    let loaded = |visual: &mut VisualTestContext| {
+        win.update(visual, |shell, _, _| {
+            let log = shell.pages.board.log.as_ref().unwrap();
+            assert_eq!(log.from + log.log.len() as u64, log.entries);
+            assert_eq!(log.log.last().unwrap().text, "Note 299");
+            log.log.len()
+        })
+        .unwrap()
+    };
+    let first = loaded(visual);
+    assert!(first < 300, "only the recent part is read, got {first}");
+    win.update(visual, |shell, _, cx| {
+        shell.pages.board.log_count += PAGE;
+        cx.notify();
+    })
+    .unwrap();
+    visual.run_until_parked();
+    assert!(loaded(visual) > first);
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 #[path = "filesystem.rs"]
-mod filesystem;
+pub(crate) mod filesystem;
 
 impl Store {
     fn has_bot_roster(&self) -> Result<bool, String> {
@@ -98,12 +98,15 @@ impl Roster {
             } else {
                 self.merge(baseline.as_deref().map(String::as_str), &previous)?
             };
-            let (snapshot, encoded) = if let Some(merged) = merged {
+            let (mut snapshot, mut encoded) = if let Some(merged) = merged {
                 let encoded = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
                 (merged, Arc::new(encoded))
             } else {
                 (self, Arc::clone(&value))
             };
+            if snapshot.retire_finished() {
+                encoded = Arc::new(serde_json::to_string(&snapshot).map_err(|e| e.to_string())?);
+            }
             let previous = if current.as_ref() == Some(encoded.as_ref()) {
                 None
             } else {
@@ -221,6 +224,17 @@ impl Roster {
             let base = self.storage_baseline.lock().map_err(|e| e.to_string())?;
             if *base == remote {
                 return Ok(false);
+            }
+            // Most publications come from Bots working, while nobody is
+            // editing here. Without local edits there is nothing to merge.
+            let encoded = serde_json::to_string(self).map_err(|e| e.to_string())?;
+            if base.as_deref().is_some_and(|base| *base == encoded) {
+                drop(base);
+                self.bots.clone_from(&committed.bots);
+                self.hidden_sessions.clone_from(&committed.hidden_sessions);
+                self.filesystem.clone_from(&committed.filesystem);
+                *self.storage_baseline.lock().map_err(|e| e.to_string())? = remote;
+                return Ok(true);
             }
             self.merge(base.as_deref().map(String::as_str), committed)?
         };

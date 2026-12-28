@@ -22,12 +22,19 @@ fn canonical(path: &Path) -> Result<String, String> {
         .map_err(|_| "This folder name cannot be represented as text.".into())
 }
 
-impl Store {
+/// The saved folder list, detached from the store. Looking at folders can
+/// hang on a disconnected volume, so do it without holding the database.
+pub struct SharedFolders {
+    saved: Vec<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    fixtures: Vec<String>,
+}
+
+impl SharedFolders {
     fn resolve(&self, path: &Path) -> Result<String, String> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(path) = path.to_str().filter(|path| {
-            self.fixture_folders
-                .borrow()
+            self.fixtures
                 .iter()
                 .any(|root| Path::new(path).starts_with(root))
         }) {
@@ -43,7 +50,37 @@ impl Store {
             .is_ok_and(|actual| actual == root)
     }
 
-    /// Share fixture folders without requiring them to exist.
+    /// A missing folder stays visible in Settings but is never forwarded to
+    /// a provider.
+    pub fn available(mut self) -> AvailableFolders {
+        let roots = std::mem::take(&mut self.saved);
+        let available = roots
+            .iter()
+            .filter(|root| self.still_granted(root))
+            .cloned()
+            .collect();
+        self.saved = roots;
+        AvailableFolders {
+            available,
+            shared: self,
+        }
+    }
+}
+
+pub struct AvailableFolders {
+    available: Vec<String>,
+    shared: SharedFolders,
+}
+
+impl Store {
+    pub fn shared_folders(&self) -> Result<SharedFolders, String> {
+        Ok(SharedFolders {
+            saved: self.filesystem_roots()?,
+            #[cfg(any(test, feature = "test-support"))]
+            fixtures: self.fixture_folders.borrow().clone(),
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn share_for_test(&self, roots: &[impl AsRef<str>]) -> Result<(), String> {
         let roots: Vec<_> = roots.iter().map(|r| r.as_ref().to_owned()).collect();
@@ -72,12 +109,19 @@ impl Store {
         .map(Option::unwrap_or_default)
     }
 
-    /// Used off the UI thread at point of use. A missing folder stays visible
-    /// in Settings but is never forwarded to a provider.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn available_filesystem(&self) -> Result<Vec<String>, String> {
-        let mut roots = self.filesystem_roots()?;
-        roots.retain(|root| self.still_granted(root));
-        Ok(roots)
+        Ok(self.shared_folders()?.available().available)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bind_filesystem_for_test(
+        &self,
+        session: &crate::session::Session,
+        settings: &mut crate::agent::Settings,
+    ) -> Result<(), String> {
+        let folders = self.shared_folders()?.available();
+        self.bind_filesystem(session, settings, folders)
     }
 
     /// Apply an edit to the latest saved list. A stale window adding a new
@@ -133,9 +177,13 @@ impl Store {
         &self,
         session: &crate::session::Session,
         settings: &mut crate::agent::Settings,
+        folders: AvailableFolders,
     ) -> Result<(), String> {
         settings.filesystem_roots = None;
-        let roots = self.available_filesystem()?;
+        if self.filesystem_roots()? != folders.shared.saved {
+            return Err("The shared folders just changed. Try again.".into());
+        }
+        let roots = folders.available;
         let cwd = Path::new(&session.cwd);
         let mut own_home = false;
         if let Some(bot) = &mut settings.bot {
@@ -163,7 +211,7 @@ impl Store {
             bot.projects.clone_from(&roots);
         }
         if !own_home {
-            let path = self.resolve(cwd)?;
+            let path = folders.shared.resolve(cwd)?;
             if !roots.iter().any(|root| Path::new(&path).starts_with(root)) {
                 return Err(
                     "To continue this session, add its folder in Settings → Filesystem.".into(),
@@ -194,29 +242,43 @@ impl Store {
     /// Choose the first available directory when omitted. A supplied folder
     /// may be an unambiguous top-level name or a directory nested in a grant.
     pub fn working_directory(&self, requested: Option<&str>) -> Result<String, String> {
-        let roots = self.available_filesystem()?;
-        let default = roots
-            .first()
-            .ok_or("Add an available folder in Settings → Filesystem.")?;
-        let requested = requested.unwrap_or(default);
+        let folders = self.shared_folders()?;
+        let first = || {
+            folders
+                .saved
+                .iter()
+                .find(|root| folders.still_granted(root))
+                .cloned()
+                .ok_or("Add an available folder in Settings → Filesystem.")
+        };
+        let Some(requested) = requested else {
+            return Ok(first()?);
+        };
         let path = Path::new(requested);
         if !path.is_absolute() {
-            let mut matches = roots.iter().filter(|root| {
+            let mut matches = folders.saved.iter().filter(|root| {
                 Path::new(root)
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(requested))
+                    && folders.still_granted(root)
             });
             return match (matches.next(), matches.next()) {
                 (Some(root), None) => Ok(root.clone()),
                 _ => Err("Choose a shared folder by its absolute path.".into()),
             };
         }
-        let resolved = self.resolve(path)?;
-        if roots
+        // Look only at the folder this is in. Another one being offline has
+        // nothing to do with it.
+        let resolved = folders.resolve(path)?;
+        if folders
+            .saved
             .iter()
-            .any(|root| Path::new(&resolved).starts_with(root))
+            .any(|root| Path::new(&resolved).starts_with(root) && folders.still_granted(root))
         {
             return Ok(resolved);
+        }
+        if folders.saved.is_empty() {
+            first()?;
         }
         Err("This directory is outside the folders in Settings → Filesystem.".into())
     }
@@ -369,7 +431,8 @@ mod tests {
             },
         )
         .unwrap();
-        db.bind_filesystem(&session, &mut settings).unwrap();
+        db.bind_filesystem_for_test(&session, &mut settings)
+            .unwrap();
         assert_eq!(
             settings.filesystem_roots.as_ref().unwrap(),
             &db.filesystem_roots().unwrap()
@@ -385,7 +448,9 @@ mod tests {
         db.settle_local_submission("live", "failed", None).unwrap();
         db.update_filesystem(vec![], Some(a.to_str().unwrap().into()))
             .unwrap();
-        assert!(db.bind_filesystem(&session, &mut settings).is_err());
+        assert!(db
+            .bind_filesystem_for_test(&session, &mut settings)
+            .is_err());
         assert!(settings.filesystem_roots.is_none());
         assert!(db.load(session.id).is_ok());
         let stale_json = serde_json::json!({"filesystem_roots":["/untrusted"]});
@@ -413,7 +478,8 @@ mod tests {
             ..Default::default()
         };
         roster.save(&db).unwrap();
-        db.bind_filesystem(&session, &mut settings).unwrap();
+        db.bind_filesystem_for_test(&session, &mut settings)
+            .unwrap();
         assert_eq!(settings.filesystem_roots, Some(vec![]));
         let a = base.join("a");
         let b = base.join("b");
@@ -421,13 +487,15 @@ mod tests {
         fs::create_dir(&b).unwrap();
         db.update_filesystem(vec![a.clone(), b.clone()], None)
             .unwrap();
-        db.bind_filesystem(&session, &mut settings).unwrap();
+        db.bind_filesystem_for_test(&session, &mut settings)
+            .unwrap();
         assert_eq!(settings.bot.as_ref().unwrap().projects.len(), 2);
         let other = db.create("claude", alias.to_str().unwrap()).unwrap();
-        assert!(db.bind_filesystem(&other, &mut settings).is_err());
+        assert!(db.bind_filesystem_for_test(&other, &mut settings).is_err());
         db.update_filesystem(vec![], Some(a.to_str().unwrap().into()))
             .unwrap();
-        db.bind_filesystem(&session, &mut settings).unwrap();
+        db.bind_filesystem_for_test(&session, &mut settings)
+            .unwrap();
         assert_eq!(settings.bot.unwrap().projects, [b.to_str().unwrap()]);
     }
 }

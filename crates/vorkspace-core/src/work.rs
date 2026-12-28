@@ -112,7 +112,15 @@ pub struct Ticket {
     pub criteria: Vec<String>,
     pub dependencies: Vec<String>,
     pub artifacts: Vec<String>,
+    /// Saved as separate rows, so a note never rewrites the history and a
+    /// list never reads it. Filled in only where the history is needed.
+    #[serde(skip)]
     pub log: Vec<Entry>,
+    /// How many log entries exist, including those not loaded here.
+    #[serde(default)]
+    pub entries: u64,
+    #[serde(skip)]
+    pub(crate) unsaved: usize,
     pub sessions: Vec<WorkSession>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -175,5 +183,7 @@ impl Ticket {
             text,
             session,
         });
+        self.entries += 1;
+        self.unsaved += 1;
     }
 }

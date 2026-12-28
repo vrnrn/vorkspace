@@ -143,7 +143,12 @@ for line in sys.stdin:
             assert result["ok"],result
             active=[s for s in result["result"]["sessions"] if s["state"] in ("Queued","Running")]
             if not active:
-                finished=call("finish-"+ticket,"tasks.update",{"id":ticket,"note":"Verified the restore path","status":"done"})
+                change={"id":ticket,"note":"Verified the restore path","status":"done"}
+                finished=call("finish-"+ticket,"tasks.update",change)
+                if not finished["ok"]:
+                    # A teammate offers its work for review. It cannot accept it.
+                    assert "in-review" in finished["error"],finished
+                    finished=call("review-"+ticket,"tasks.update",{**change,"status":"in-review"})
                 assert finished["ok"],finished
                 say("OWNER-VERIFIED-"+ticket)
             else:
@@ -1343,7 +1348,10 @@ fn tickets_route_work_to_separate_sessions_and_log_both_reports() {
                 .all(|t| t.origin.is_some() && t.origin == worker.origin)
         );
         assert!(
-            worker
+            locked(&store)
+                .unwrap()
+                .ticket(&worker.id)
+                .unwrap()
                 .log
                 .iter()
                 .any(|e| e.actor == river && e.text == "WORK-SESSIONS-READY")
@@ -1383,17 +1391,18 @@ fn tickets_route_work_to_separate_sessions_and_log_both_reports() {
         let db = locked(&store).unwrap();
         let board = db.work_board().unwrap();
         assert_eq!(board.tickets.len(), 2);
-        assert!(
-            board
-                .tickets
-                .iter()
-                .all(|t| t.status == vorkspace_core::work::Status::Done)
+        use vorkspace_core::work::Status;
+        // Chief accepted its own task. River's waits for Chief or the user.
+        let status = |id: &str| db.ticket(id).unwrap().status;
+        assert_eq!(
+            (status("T-1"), status("T-2")),
+            (Status::InReview, Status::Done)
         );
         assert_eq!(board.tickets.iter().flat_map(|t| &t.sessions).count(), 3);
         for ticket in &board.tickets {
             assert_eq!(ticket.epic.as_ref(), Some(&board.epics[0].id));
             assert!(
-                ticket.log.iter().any(
+                db.ticket(&ticket.id).unwrap().log.iter().any(
                     |e| e.actor == ticket.owner && e.text.contains("Verified the restore path")
                 )
             );

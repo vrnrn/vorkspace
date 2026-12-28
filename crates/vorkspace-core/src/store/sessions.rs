@@ -288,6 +288,7 @@ impl Store {
         ids: &[i64],
     ) -> Result<(), String> {
         let mut projects = HashMap::<String, Vec<i64>>::new();
+        let mut linked = false;
         for &id in ids {
             if self.local_turn_active(id)? {
                 return Err(
@@ -303,8 +304,11 @@ impl Store {
                 projects.entry(project).or_default().push(id);
             }
             self.delete_local_submissions(id)?;
-            self.delete_session_settings(id)?;
+            linked |= self.delete_session_settings(id)?;
             sql(tx.execute("DELETE FROM sessions WHERE id=?1", [id]))?;
+        }
+        if linked {
+            self.prune_empty_bot_requests()?;
         }
         for (project, ids) in projects {
             self.remove_folder_members(&project, &ids)?;

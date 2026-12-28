@@ -22,6 +22,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Finished sessions each Bot keeps in full.
+const RECENT_TASKS: usize = 50;
+
 impl Bot {
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() {
@@ -328,9 +331,42 @@ impl Roster {
     }
     /// The Bot that delegated this session, if any did.
     pub fn of_task(&self, session: i64) -> Option<&Bot> {
-        self.bots
-            .iter()
-            .find(|bot| bot.tasks.iter().any(|task| task.session == session))
+        self.bots.iter().find(|bot| {
+            bot.tasks.iter().any(|task| task.session == session)
+                || bot.past_tasks.iter().any(|task| task.session == session)
+        })
+    }
+
+    /// The roster is read and rewritten on every step of every session. Keep
+    /// it to recent work, which is also all that `sessions.list` offers.
+    pub(crate) fn retire_finished(&mut self) -> bool {
+        let mut retired = false;
+        for bot in &mut self.bots {
+            let mut finished: Vec<_> = bot
+                .tasks
+                .iter()
+                .filter_map(|task| {
+                    let result = task.result.as_ref().filter(|result| result.delivered)?;
+                    Some((result.finished_at, task.session))
+                })
+                .collect();
+            let Some(excess) = finished.len().checked_sub(RECENT_TASKS).filter(|n| *n > 0) else {
+                continue;
+            };
+            finished.sort_unstable();
+            let old: HashSet<_> = finished[..excess].iter().map(|(_, id)| *id).collect();
+            for task in bot.tasks.extract_if(.., |task| old.contains(&task.session)) {
+                if let Some(result) = task.result {
+                    bot.past_tasks.push(PastTask {
+                        session: task.session,
+                        title: task.title,
+                        outcome: result.outcome,
+                    });
+                }
+            }
+            retired = true;
+        }
+        retired
     }
     pub fn move_onto(&mut self, id: &str, target: &str) -> bool {
         if id == target {

@@ -428,6 +428,7 @@ impl Store {
             .iter()
             .copied()
             .chain(bot.tasks.iter().map(|t| t.session))
+            .chain(bot.past_tasks.iter().map(|t| t.session))
             .collect();
         let busy: bool = self
             .conn

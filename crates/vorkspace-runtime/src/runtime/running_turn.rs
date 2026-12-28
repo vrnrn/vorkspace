@@ -255,7 +255,9 @@ impl RunningTurn {
     ) -> Result<(Request, Option<Server>), String> {
         let settings = &mut self.input.settings;
         let summary = &self.input.summary;
-        locked(&self.store)?.bind_filesystem(summary, settings)?;
+        let folders = locked(&self.store)?.shared_folders()?;
+        let folders = folders.available();
+        locked(&self.store)?.bind_filesystem(summary, settings, folders)?;
         self.bot.clone_from(&settings.bot);
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.

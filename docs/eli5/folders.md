@@ -12,7 +12,7 @@ Open **Tasks** on the left. A task is something you want done, like saving edits
 - **Board** groups tasks by what’s happening. Open a waiting task to read what’s blocking it.
 - **Epics** group tasks that belong together. An offline editing epic could include saving drafts, merging edits and testing reconnects.
 
-Open **Sessions** to see the actual conversations with Codex, Claude Code and other providers. One task might need a session to change the app and another to test it. Click the task number beside a session to return to the work log. A finished session means the Bot has a result to check.
+Open **Sessions** to see the actual conversations with Codex, Claude Code and other providers. One task might need a session to change the app and another to test it. Click the task number beside a session to return to the work log. A finished session means the Bot has a result to check. When a teammate thinks a task is finished, it asks for a review. Only you or Chief can mark it done, and **Mark done** on the task does that.
 
 You can read a queued or running session. A queued one says what it is waiting for, and you can cancel it from its task. Talk to Chief if you want to change direction while the Bot is working. Use **Settings → Execution** to adjust how many sessions can run at once.
 
