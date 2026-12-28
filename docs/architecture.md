@@ -4,7 +4,13 @@
 
 `vorkspace-desktop` owns startup, navigation and product interactions. It restores the selected store and layout before opening the main window. `AppCore` maintains app-level services such as the shared store, Bot roster and settings writer across individual views.
 
-`Workspace` stores one tab order and a split tree for each split tab. It remembers the focused pane when a tab is selected again. Project chats, Bot chats, Bot documents, file views and Search have stable identities. Selecting a project changes the Explorer root and the working folder for new chats. Existing chats keep their own folder. Each Bot keeps one chat across its assigned folders and uses its primary folder for project actions by default. [Projects and Bots](projects.md)
+`Workspace` stores a single tab order and a split tree for each split tab. It remembers the focused pane when a tab is selected again. Standalone chats, Bot chats, Bot documents, file views, Tasks, Sessions and Search have stable identities. The folder picker changes the Explorer root and default working directory for new conversations. Existing sessions keep their locations. Each Bot has one primary chat across the [shared folders](folders.md). The saved filesystem list is independent of Explorer selection and restored tabs.
+
+## Work ownership
+
+A task is the durable record of an outcome. An epic groups related tasks. A task can exist before its first working session and survives closing or removing that session. The primary Bot conversation owns coordination, ticket edits and communication with teammates. A working session is a separate provider conversation with its own history. It has no Bot control connection. The app instructs Bots to use working sessions for hands-on changes. Whether a model follows those instructions is distinct from the app’s permission checks.
+
+The store checks the current owner, originating request, permissions and dependencies before recording work. Session allocation, ticket activity, queue entry, chat card and command receipt commit together. A serialized writer admits queued work by priority and age under the limits in **Settings → Execution**. The app checks the session’s message identity, working directory and owner’s permissions before dispatch. The provider result updates the log. Only an explicit ticket edit closes the work. See [Bot actions](agent-access.md) and [storage](data-storage.md).
 
 Moving a pane or closing its tab changes the layout. Stop requests cancellation of the active turn. Closing the main window hides it, and the Dock icon brings it back. Quit ends the interface. The local runner can finish accepted work and save it after Quit.
 
@@ -20,7 +26,7 @@ Operator checks the calling Bot, active turn and current access before performin
 
 ## History and files
 
-SQLite stores ordered transcript blocks and uses revisions to protect committed history. A conversation loads its ten most recent turns and reads earlier ones from storage when scrolling or following a search result, including while a turn is running. A long chat therefore does not stay in memory in full. Hidden, settled chats beyond a small cache release their rows and load them again when shown. A handoff reads the earlier turns it needs in the background. Find (⌘F) searches the whole conversation, newest message first, and loads earlier turns when a match needs them. It covers project chats. Incoming changes can be combined within a frame. Status-only updates can leave transcript layout alone.
+SQLite stores ordered transcript blocks and uses revisions to protect committed history. A conversation loads its ten most recent turns and reads earlier ones from storage when scrolling or following a search result, including while a turn is running. A long chat therefore does not stay in memory in full. Hidden, settled chats beyond a small cache release their rows and load them again when shown. A handoff reads the earlier turns it needs in the background. Find (⌘F) searches the whole conversation, newest message first, and loads earlier turns when a match needs them. It covers standalone chats. Incoming changes can be combined within a frame. Status-only updates can leave transcript layout alone.
 
 Explorer watches its visible, expanded directories. Quick Open and Search use bounded, cancellable walks. Explorer opens the shared Search pane for file contents. Search builds only the visible result rows and nearby scroll margin. File panes support source and rendered previews. Local HTML runs in an isolated WebKit view with a limited resource policy. [File viewer](file-viewer.md)
 

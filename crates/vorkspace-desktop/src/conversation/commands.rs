@@ -1,11 +1,54 @@
 use super::*;
+use crate::composer::composer_completion::Picked;
 use vorkspace_core::provider;
 
 impl Conversation {
+    pub(super) fn command_picked(&mut self, command: Picked, cx: &mut Context<Self>) {
+        if self.assignment.is_some() {
+            return;
+        }
+        self.requested_menu = match command {
+            Picked::Plan => return self.enable_plan(cx),
+            Picked::Model => Some(ComposerMenu::Model),
+            Picked::Permissions => Some(ComposerMenu::Access),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn project_review(&self, text: &str) -> bool {
+        self.summary.provider == "codex"
+            && self.settings.bot.is_none()
+            && vorkspace_core::composer::consume_command(text, "review").is_some()
+    }
+
     /// Returns true when this input belongs to a local command, including failures.
     /// A rejected command keeps its draft and attachments intact.
     pub(super) fn handle_local_command(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.input.read(cx).content.trim();
+        // The Send button and a dismissed picker still honor exact local commands.
+        if let Some((replacement, action)) = self.completion.read(cx).shortcut(text) {
+            self.input
+                .update(cx, |input, cx| input.set_text(replacement.into(), cx));
+            if let Some(action) = action {
+                self.command_picked(action, cx);
+            }
+            return true;
+        }
+        if self.project_review(text) {
+            let reason = if self.settings.plan {
+                Some("Leave Plan mode before starting a review.")
+            } else if !self.attachments.is_empty() || self.completion.read(cx).has_selected_skills()
+            {
+                Some("Remove attachments and selected skills before starting a review.")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.composer_draft.refusal = Some(reason.into());
+                cx.notify();
+                return true;
+            }
+        }
         if !text.eq_ignore_ascii_case("/compact") {
             return false;
         }
@@ -14,7 +57,8 @@ impl Conversation {
     }
 
     pub(super) fn compact_context(&mut self, cx: &mut Context<Self>) {
-        if self.is_stopping()
+        if self.assignment.is_some()
+            || self.is_stopping()
             || self.attaching
             || self.input.read(cx).is_composing()
             || self.turn.connected()
@@ -76,9 +120,8 @@ impl Conversation {
         };
         self.begin_turn(cx);
         self.status = "Compacting context…".into();
-        if let Some(completion) = &self.completion {
-            completion.update(cx, |completion, cx| completion.dismiss(cx));
-        }
+        self.completion
+            .update(cx, |completion, cx| completion.dismiss(cx));
         let projection = turn_projection::TurnProjection::new(
             self.submission_generation,
             self.summary.provider.clone(),

@@ -213,11 +213,15 @@ impl TranscriptView {
         let first_prose = row.key.1 == 16;
         let attachments = message.attachments.clone();
         let peer = message.peer.clone();
+        let assignment = message.assignment.clone();
+        let main_report = message.main_report;
+        let main_request = message.main_request;
         let attachment_body = (user && first && !attachments.is_empty())
             .then(|| self.attachment_row(&attachments, &format!("sent-{message_start}"), cx));
         let is_tool = matches!(row.body, Body::Tool(_));
         let look = row_bodies::MessageLook {
             user,
+            collapsible_prompt: user || main_request,
             stacked,
             error,
             reasoning,
@@ -256,7 +260,18 @@ impl TranscriptView {
             }
         };
         let body = if let Some(peer) = peer {
-            self.peer_message_body(message_start, &peer, first, last, body)
+            if main_report {
+                self.main_report_body(message_start, &peer, first, body, cx)
+            } else {
+                let body = self.peer_message_body(message_start, &peer, first, last, body);
+                if main_request && last {
+                    self.with_request_details(message_start, body, window, cx)
+                } else {
+                    body
+                }
+            }
+        } else if assignment.is_some() {
+            self.assignment_message_body(message_start, first, body, cx)
         } else {
             body
         };

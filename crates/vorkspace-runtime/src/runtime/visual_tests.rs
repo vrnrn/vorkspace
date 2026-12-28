@@ -53,6 +53,7 @@ for line in sys.stdin:
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let store = Store::open_vorkspace(&root.join("sessions.db")).unwrap();
     let summary = store.create("codex", root.to_str().unwrap()).unwrap();
+    store.share_for_test(&[root.to_str().unwrap()]).unwrap();
     let session = summary.id;
     let store = Arc::new(Mutex::new(store));
     let worker_store = store.clone();

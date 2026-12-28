@@ -1,6 +1,8 @@
 use super::*;
 use std::collections::HashSet;
 
+mod commands;
+
 pub(super) fn missing_resume(result: &Value, resumed_id: &str) -> bool {
     result["type"] == "result"
         && result["is_error"] == true
@@ -37,12 +39,13 @@ fn claude_changes(result: &Value) -> Option<Value> {
 impl attachments::Content<'_> {
     pub(super) fn claude_input(&self, id: &str) -> Result<Value, String> {
         let enhanced;
-        let prompt = if self.effort == Some("ultrathink") {
-            enhanced = format!("Ultrathink:\n{}", self.prompt.trim_end());
-            enhanced.as_str()
-        } else {
-            self.prompt
-        };
+        let prompt =
+            if self.effort == Some("ultrathink") && !is_native_command(Kind::Claude, self.prompt) {
+                enhanced = format!("Ultrathink:\n{}", self.prompt.trim_end());
+                enhanced.as_str()
+            } else {
+                self.prompt
+            };
         Ok(
             json!({"type":"user","uuid":id,"session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":self.claude_content(prompt)?}}),
@@ -151,12 +154,11 @@ impl Protocol {
                     crate::limit::Limit::from_claude_info(&v["rate_limit_info"]);
             }
             "control_response" if v["response"]["request_id"] == "native-init" => {
-                if v["response"]["subtype"] == "error" || !v["response"]["error"].is_null() {
-                    return Err(v["response"]["error"]
-                        .as_str()
-                        .unwrap_or("Claude refused initialization.")
-                        .to_owned());
-                }
+                self.claude_commands = commands::initialize(&v)?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|command| (command.name.clone(), command))
+                    .collect();
                 self.claude_prompt()?;
             }
             "system" => self.claude_background_lifecycle(&v, &mut events),

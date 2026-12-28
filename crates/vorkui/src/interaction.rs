@@ -66,6 +66,7 @@ pub(crate) struct Rules {
     #[cfg(feature = "test-support")]
     pub debug: Option<SharedString>,
     pub scroll: Option<ScrollHandle>,
+    pub reveal_focus: bool,
     pub tooltip: Option<Tooltip>,
     start: Option<BeginDrag>,
     moves: Vec<DragMove>,
@@ -207,6 +208,16 @@ impl Window {
             .rev()
             .find(|r| r.rules.debug.as_deref() == Some(selector))
             .map(|r| r.bounds)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn debug_focused(&self, selector: &str) -> bool {
+        self.frame
+            .regions
+            .iter()
+            .rev()
+            .find(|r| r.rules.debug.as_deref() == Some(selector))
+            .and_then(|r| r.rules.focus.as_ref())
+            .is_some_and(|focus| focus.is_focused(self))
     }
     pub fn is_action_available_in(&self, action: &dyn Action, handle: &FocusHandle) -> bool {
         self.route_to(Some(handle)).iter().any(|&i| {

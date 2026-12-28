@@ -105,6 +105,7 @@ impl Conversation {
         if self.settings.bot.is_some() && self.bot_row_count(cx) > 0 {
             self.summary.has_messages = true;
         }
+        self.arm_limit_reset(cx);
         cx.emit(SessionChanged::Loaded);
         cx.notify();
     }

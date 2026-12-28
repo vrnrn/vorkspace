@@ -47,6 +47,32 @@ fn matching_ids_share_one_reservation_and_only_one_dispatch_claim() {
 }
 
 #[test]
+fn same_millisecond_retries_read_the_newest_attempt_and_never_replay_it() {
+    let store = db();
+    let report = |attempt: &str| SubmissionInput {
+        attempt_id: attempt.into(),
+        user_turn: Some(json!({"id":"batch","role":"user","text":"Result","internal":true})),
+        ..input("batch")
+    };
+    reserve(&store.conn, report("refused")).unwrap();
+    settle(&store.conn, "refused", "failed", Some("Rejected".into())).unwrap();
+    reserve(&store.conn, report("retry")).unwrap();
+    dispatch(&store.conn, "retry").unwrap();
+    settle(&store.conn, "retry", "interrupted", Some("Stopped".into())).unwrap();
+    store
+        .conn
+        .execute("UPDATE local_submissions SET created_at=1", [])
+        .unwrap();
+    let (receipt, _) = store
+        .local_submission_by_message(1, "batch")
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.attempt_id, "retry");
+    assert_eq!(receipt.outcome.as_deref(), Some("interrupted"));
+    assert!(reserve(&store.conn, report("stale-button")).is_err());
+}
+
+#[test]
 fn changed_payload_attachments_or_scope_never_reuses_an_id() {
     let conn = db();
     reserve(&conn.conn, input("same")).unwrap();
@@ -372,4 +398,34 @@ fn conversation_recovery_only_settles_its_own_released_attempt() {
             .unwrap()
             .claimed
     );
+}
+
+#[test]
+fn an_accepted_follow_up_never_stands_in_for_the_turn_it_joined() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let session = store.create("codex", "/project").unwrap().id;
+    let source = store.test_source(session).unwrap();
+    store.accept_test_request(session, "opening").unwrap();
+    let steer = store.test_live_input(session, "follow-up");
+    let tx = store.write_transaction().unwrap();
+    store
+        .settle_live_input(&tx, &steer, "completed", None)
+        .unwrap();
+    tx.commit().unwrap();
+    let run = |message| store.run_receipt(session, message).unwrap().unwrap();
+    assert_eq!(run("follow-up").phase, "accepted", "still running");
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    store
+        .settle_local_submission("opening", "interrupted", Some("Crashed".into()))
+        .unwrap();
+    for message in ["opening", "follow-up"] {
+        assert_eq!(run(message).user_turn_id, "opening");
+        assert_eq!(run(message).outcome.as_deref(), Some("interrupted"));
+    }
+    // The next turn answers for itself.
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    store.accept_test_request(session, "next").unwrap();
+    assert_eq!(run("next").user_turn_id, "next");
+    assert_eq!(source.session, session);
+    assert!(store.run_receipt(session, "unknown").unwrap().is_none());
 }

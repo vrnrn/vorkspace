@@ -264,7 +264,7 @@ impl Bots {
         let prompt = window.prompt(
             vorkui::PromptLevel::Warning,
             "Reset conversation?",
-            Some("The chat will be cleared. Its soul, memory and habits stay."),
+            Some("The chat will be cleared. Its soul, memory and habits stay. A Bot waiting for its reply is told about the reset."),
             &["Cancel", "Reset"],
             cx,
         );
@@ -288,7 +288,10 @@ impl Bots {
                 this.stop_chat(&id, cx);
                 let bot = this.roster.get_mut(&id).expect("validated reset target");
                 bot.session_id = None;
-                bot.asks.clear();
+                // Whoever is waiting hears that the work was dropped.
+                for ask in &mut bot.asks {
+                    ask.abandon("(The user reset this Bot’s chat before it replied.)");
+                }
                 bot.seen_rows = 0;
                 this.save(cx);
                 this.ensure_chat(&id, cx);
@@ -322,12 +325,21 @@ impl Bots {
         }
     }
 
-    pub(super) fn delete_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn archive_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bot) = self.roster.get(id) else {
+            return;
+        };
+        let name = bot.name.clone();
+        let session = bot.session_id;
+        let detail = format!(
+            "{}’s open tasks return to your main Bot. Scheduled habits stop. Restore the saved chat, memory and documents in Home → Activity → Team.",
+            bot.label()
+        );
         let prompt = window.prompt(
             vorkui::PromptLevel::Warning,
-            "Delete bot?",
-            Some("Its scheduled habits stop. Its conversations stay saved."),
-            &["Cancel", "Delete"],
+            "Archive this Bot?",
+            Some(&detail),
+            &["Cancel", "Archive"],
             cx,
         );
         let id = id.to_string();
@@ -337,17 +349,17 @@ impl Bots {
             }
             let Ok(saved) = this.update(cx, |this, cx| {
                 this.shared_roster
-                    .update(cx, |shared, cx| shared.delete_bot(id, cx))
+                    .update(cx, |shared, cx| shared.archive_bot(id, name, session, cx))
             }) else {
                 return;
             };
             let result = saved
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Bot deletion was interrupted".into()));
+                .unwrap_or_else(|_| Err("Archiving was interrupted".into()));
             if let Err(error) = result {
                 let _ = this.update(cx, |this, cx| {
-                    this.error = Some(format!("Could not delete the Bot: {error}"));
+                    this.error = Some(format!("Could not archive this Bot. {error}"));
                     this.changed(cx);
                 });
             }

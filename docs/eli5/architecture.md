@@ -2,7 +2,9 @@
 
 ## Your workspace
 
-The main window holds your projects, Bots and chats. Tabs can contain several panes, and you can move a pane while keeping its conversation or file. The project picker changes the folder shown in Explorer and where new chats start. Existing chats keep their folder. A Bot keeps one chat even when you give it several folders. Closing the window hides it. Click the Dock icon to bring it back.
+The main window holds shared folders, Bots and chats. Tabs can contain several panes, and you can move a pane while keeping its conversation or file. The folder picker changes the folder shown in Explorer and where new chats start. Existing chats keep their folder. Every Bot can work in the folders you share under **Settings → Filesystem**. Each has one chat where you can reach it. A task keeps track of an outcome. Chief or a teammate can start new sessions to build and check it. You can still chat with Chief while they run. The owner checks the results and closes the task. Open **Tasks** for the work log or **Sessions** to read the conversations behind it.
+
+Closing the window hides it. Click the Dock icon to bring it back.
 
 ## Sending and saving
 
@@ -14,7 +16,7 @@ Vorkspace saves the conversations you have in the app. Your provider keeps the s
 
 ## Reading and navigating
 
-Chats load recent messages first and fetch older ones as you scroll or open a search result. Press ⌘F in a project chat to find text in it, even in messages that are not loaded yet. Return goes back to older matches and Esc closes the bar. Explorer follows changes in expanded folders while you are using it. Files open for reading and previewing.
+Chats load recent messages first and fetch older ones as you scroll or open a search result. Press ⌘F in a standalone chat to find text in it, even in messages that are not loaded yet. Return goes back to older matches and Esc closes the bar. Explorer follows changes in expanded folders while you are using it. Files open for reading and previewing.
 
 Find built-in keyboard shortcuts in **Settings → Shortcuts**. Use Tab to reach common controls such as tabs and Send. VoiceOver can read the conversation and activate links. It can also announce when a turn finishes or needs your input. Vorkspace follows the Mac’s Reduce Motion setting.
 

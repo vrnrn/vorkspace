@@ -24,6 +24,11 @@ impl Protocol {
         }
     }
 
+    pub(super) fn live_input_ready(&self) -> bool {
+        // A review has a turn ID and can be stopped, but Codex rejects turn/steer.
+        self.ready() && !self.request.settings.codex_review
+    }
+
     pub(super) fn send_input(
         &mut self,
         message: LiveInput,
@@ -33,7 +38,7 @@ impl Protocol {
     ) -> Result<(), String> {
         let kind = self.request.kind;
         if !kind.supports_live_input()
-            || !self.ready()
+            || !self.live_input_ready()
             || self.done
             || self.pending_input.is_some()
             || self.interrupt_id.is_some()
@@ -57,7 +62,7 @@ impl Protocol {
         } else {
             format!("live-input-{}", crate::session::new_id())
         };
-        let frame = match kind {
+        let mut frame = match kind {
             Kind::Codex => json!({"id": wire,"method":"turn/steer","params":{
                 "threadId":self.request.provider_id,"expectedTurnId":self.active_turn,
                 "clientUserMessageId":message.id,"input":content.codex_input()
@@ -75,6 +80,15 @@ impl Protocol {
             }
             _ => unreachable!(),
         };
+        if kind == Kind::Codex && self.codex_context {
+            let prefix = prompt.strip_suffix(&message.text).map_or(0, str::len);
+            super::codex::context::route(
+                &mut frame["params"],
+                &self.request.settings,
+                message.internal,
+                prefix,
+            );
+        }
         // Preparation and the local commit can both outlive a Stop.
         if cancel.load(Ordering::Acquire) {
             return Err("Stopped before sending.".into());

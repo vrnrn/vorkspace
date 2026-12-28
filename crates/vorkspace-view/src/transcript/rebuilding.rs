@@ -32,6 +32,9 @@ struct RebuildMessage {
     is_prompt: bool,
     text: String,
     peer_origin: Option<vorkspace_core::bot::peers::Origin>,
+    assignment: Option<vorkspace_core::bot::tasks::AssignmentPresentation>,
+    main_report: bool,
+    main_request: bool,
     display_text: Option<String>,
     attachments: Arc<[attachments::Attachment]>,
     parser: MarkdownParser,
@@ -683,8 +686,32 @@ impl TranscriptView {
             .then(|| vorkspace_core::bot::peers::presentation(&text))
             .flatten();
         let peer_origin = peer.as_ref().map(|(origin, _)| origin.clone());
+        let request_parts = (role == "bot-system")
+            .then(|| main_request_parts(&text))
+            .flatten();
+        let main_request = request_parts.is_some();
+        let main_report = role == "bot-system"
+            && vorkspace_core::bot::peers::for_main(&text)
+            && peer.as_ref().is_some_and(|(_, body)| {
+                !body.trim().is_empty() && (body.lines().count() > 4 || body.len() > 300)
+            });
+        let assignment = (role == "bot-system")
+            .then(|| vorkspace_core::bot::tasks::assignment_presentation(&text))
+            .flatten()
+            .map(|(presentation, _)| presentation);
         let (display_text, attachments) = if let Some((_, body)) = peer {
-            (Some(body.to_owned()), Arc::default())
+            (
+                Some(if main_report && !self.expanded_prompts.contains(&at) {
+                    main_report_summary(body)
+                } else if let Some((_, details)) = request_parts {
+                    main_request_text(body, details, self.expanded_prompts.contains(&at))
+                } else {
+                    body.to_owned()
+                }),
+                Arc::default(),
+            )
+        } else if let Some(presentation) = &assignment {
+            (Some(presentation.body.clone()), Arc::default())
         } else if role == "user" {
             (None, attachments::message(&self.source, end))
         } else {
@@ -717,6 +744,9 @@ impl TranscriptView {
             is_prompt,
             text,
             peer_origin,
+            assignment,
+            main_report,
+            main_request,
             display_text,
             attachments,
             parser,
@@ -832,7 +862,7 @@ impl TranscriptView {
                 .collect()
         };
         // `line-clamp-4`: a collapsed message shows its first lines only.
-        let clamped = draft.role == "user"
+        let clamped = (draft.role == "user" || draft.main_request)
             && !self.expanded_prompts.contains(&draft.at)
             && text_rows.len() > 1;
         if clamped {
@@ -954,6 +984,9 @@ impl TranscriptView {
             reaction,
             attachments,
             peer_origin,
+            assignment,
+            main_report,
+            main_request,
             ..
         } = message;
         self.messages.push(Message {
@@ -971,6 +1004,9 @@ impl TranscriptView {
             },
             attachments,
             peer: peer_origin,
+            assignment,
+            main_report,
+            main_request,
         });
         self.rows.extend(building.cards.rows(at, message));
         if !self.document
@@ -1162,12 +1198,28 @@ impl TranscriptView {
         let mut merged = Vec::new();
         let mut cursor = 0;
         let source = &self.source;
+        let disclosed_peers: HashSet<_> = self
+            .messages
+            .iter()
+            .filter(|message| message.main_report || message.main_request)
+            .map(|message| message.start)
+            .collect();
         let keep_old = |row: &UiRow, motions: &mut HashMap<_, Motion>| -> bool {
             // "Show less" hides the rest of a message at once.
             if matches!(row.body, Body::Plain(_))
                 && wanted.contains(&(row.key.0, 16))
                 && source.get(row.key.0).is_some_and(|r| r.role == "user")
             {
+                return false;
+            }
+            // Peer disclosures use the same immediate replacement as user
+            // Show less. Removed reports or technical details must not remain
+            // visible while an exit animation runs.
+            if matches!(row.body, Body::Plain(_))
+                && wanted.contains(&(row.key.0, 16))
+                && disclosed_peers.contains(&row.key.0)
+            {
+                motions.remove(&row.key);
                 return false;
             }
             if matches!(row.body, Body::Actions { .. }) {

@@ -33,15 +33,21 @@ fn check_bot_file_link(cx: &mut TestAppContext, width: f32, tiled: bool) {
     visual.simulate_resize(vorkui::size(px(width), px(800.)));
     window
         .update(visual, |shell, w, cx| {
-            shell.bot_manager().update(cx, |m, cx| {
-                let mut roots = vec![primary.clone(), secondary.clone()];
-                // A relative link uses the first folder. An absolute link
-                // to the second one must still open the named file.
-                if !tiled {
-                    roots.reverse();
-                }
-                m.create_named(roots, w, cx);
-            });
+            for folder in ["/work/another-project", "/work/vorkspace"] {
+                shell.change_folders(vec![], Some(folder.into()), cx);
+            }
+            // A relative link uses the first folder. An absolute link
+            // to the second one must still open the named file.
+            let mut roots = [&primary, &secondary];
+            if !tiled {
+                roots.reverse();
+            }
+            for root in roots {
+                shell.share(root, cx);
+            }
+            shell
+                .bot_manager()
+                .update(cx, |m, cx| m.create_named(w, cx));
         })
         .unwrap();
     visual.run_until_parked();

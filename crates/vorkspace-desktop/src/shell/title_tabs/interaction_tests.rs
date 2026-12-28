@@ -43,9 +43,9 @@ fn sidebar_highlights_only_the_visible_bot_or_session() {
                     view.summary.has_messages = true;
                 });
             }
-            shell.bot_manager().update(cx, |m, cx| {
-                m.create_named(vec!["/work/vorkspace".into()], w, cx)
-            });
+            shell
+                .bot_manager()
+                .update(cx, |m, cx| m.create_named(w, cx));
         })
         .unwrap();
     cx.run_until_parked();
@@ -183,7 +183,7 @@ fn bot_tabs_share_drag_keyboard_and_close_commands_with_other_tabs() {
         .update(cx, |shell, w, cx| {
             let manager = shell.bot_manager();
             manager.update(cx, |m, cx| {
-                m.create_named(vec!["/work/vorkspace".into()], w, cx);
+                m.create_named(w, cx);
                 m.dismiss_settings(w, cx);
             });
             manager
@@ -264,12 +264,8 @@ fn bot_tabs_share_drag_keyboard_and_close_commands_with_other_tabs() {
         .update(visual, |shell, _, cx| {
             assert!(!shell.workspace.tabs.contains(&bot));
             assert!(!shell.bot_active());
-            assert!(shell.workspace.active_tab().is_some());
-            assert_eq!(
-                shell.visible_tabs(cx).len(),
-                1,
-                "closing the last tab restores a session"
-            );
+            assert!(shell.workspace.active_tab().is_none());
+            assert!(shell.visible_tabs(cx).is_empty());
         })
         .unwrap();
 }

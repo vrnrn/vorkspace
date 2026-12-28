@@ -216,7 +216,7 @@ impl Store {
         Ok(())
     }
 
-    fn history_end(&self, id: i64) -> Result<(usize, usize), String> {
+    pub(in crate::store) fn history_end(&self, id: i64) -> Result<(usize, usize), String> {
         Ok(sql(self
             .conn
             .query_row(
@@ -543,7 +543,7 @@ impl Store {
                 .rev()
                 .find(|b| b["role"] == "user")
                 .ok_or("Delivery requires a saved user message")?;
-            let receipt = match prompt {
+            let (receipt, message_id) = match prompt {
                 Prompt::Initial {
                     source,
                     attempt,
@@ -560,16 +560,18 @@ impl Store {
                         let label = crate::kind::Kind::display_label(&source.provider);
                         self.replace_title(id, &format!("New {label} session"), title)?;
                     }
-                    Some(receipt)
+                    let message_id: String = sql(tx.query_row("SELECT user_turn_id FROM local_submissions WHERE session_id=?1 AND attempt_id=?2",params![id,attempt],|row|row.get(0)))?;
+                    (Some(receipt), message_id)
                 }
                 Prompt::LiveInput { input, receipt } => {
                     if input.session_id != id {
                         return Err("The message belongs to another conversation".into());
                     }
                     self.settle_live_input(&tx, input, "completed", None)?;
-                    receipt
+                    (receipt, input.user_turn_id.clone())
                 }
             };
+            self.index_accepted_prompt(id, &message_id, block)?;
             if let Some(receipt) = receipt {
                 block["turn"] = serde_json::to_value(receipt).map_err(|e| e.to_string())?;
             }

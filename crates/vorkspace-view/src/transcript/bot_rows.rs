@@ -244,15 +244,7 @@ impl TranscriptView {
                         })),
                 )
                 .when(self.hovered_action == Some((start, "sent-at")), |d| {
-                    d.child(
-                        popover(
-                            ("message-time-tooltip", start),
-                            Anchor::Slot(stamp_anchor.clone()),
-                        )
-                        .side(Side::Top)
-                        .padding(8.)
-                        .child(div().text_size(px(12.)).child(label)),
-                    )
+                    d.children(self.response_tooltip(start, "sent-at", label, None))
                 })
             })
             .into_any_element()
@@ -315,6 +307,20 @@ impl TranscriptView {
 }
 
 impl TranscriptView {
+    pub(super) fn assignment_at(
+        &self,
+        start: usize,
+    ) -> Option<&vorkspace_core::bot::tasks::AssignmentPresentation> {
+        let message = self.messages.get(
+            self.messages
+                .partition_point(|message| message.start < start),
+        )?;
+        message
+            .assignment
+            .as_ref()
+            .filter(|_| message.start == start)
+    }
+
     /// isCompactFollowUp: the next message is the user's too, directly or
     /// past a reply that was only a reaction, so it stacks onto this one.
     pub(super) fn stacks_on_next(&self, start: usize) -> bool {
@@ -324,7 +330,9 @@ impl TranscriptView {
         }
         while let Some(row) = self.source.get(at) {
             if row.is_prompt() {
-                return self.peer_at(at).is_none() && !self.bot_opens_stretch(at);
+                return self.peer_at(at).is_none()
+                    && self.assignment_at(at).is_none()
+                    && !self.bot_opens_stretch(at);
             }
             let end = (at + 1..self.source.len())
                 .find(|&i| self.source[i].first)

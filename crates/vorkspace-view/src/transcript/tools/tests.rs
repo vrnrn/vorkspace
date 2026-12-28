@@ -248,6 +248,42 @@ fn a_finished_list_leaves_the_pin_and_stays_in_the_chat() {
 }
 
 #[test]
+fn a_list_with_only_cancelled_or_finished_steps_leaves_the_pin() {
+    let cx = &mut TestAppContext::new();
+    let list = |status: &str| {
+        call(
+            "TodoWrite",
+            json!({"todos":[
+                {"content":"Ship","status":status},
+                {"content":"Announce","status":"cancelled"}
+            ]}),
+            "",
+            ToolState::Completed,
+        )
+    };
+    for (status, settled) in [("cancelled", 0), ("completed", 1)] {
+        let window = open(cx, vec![row("user", "Ship it"), list("in_progress")]);
+        window
+            .update(cx, |view, _, cx| {
+                assert!(view.todos().is_some());
+                view.streaming(true, cx);
+                view.patch(2, vec![list(status)], cx);
+                if status == "cancelled" {
+                    assert!(view.todos().is_none());
+                }
+                view.streaming(false, cx);
+                assert!(view.todos().is_none());
+                let lists = view
+                    .rows
+                    .iter()
+                    .filter(|row| matches!(row.body, Body::Todos(_)));
+                assert_eq!(lists.count(), settled, "no stale or empty list in the chat");
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn an_abandoned_list_moves_to_the_chat_with_the_next_request() {
     let cx = &mut TestAppContext::new();
     let window = open(cx, Vec::new());
@@ -358,13 +394,22 @@ fn a_turn_that_only_thought_folds_too() {
 fn a_task_result_message_adds_nothing_beside_its_card() {
     let cx = &mut TestAppContext::new();
     let task = vorkspace_core::bot::BotTask {
+        ticket: None,
+        queued_prompt: None,
+        request_origin: None,
         session: 9,
         title: "Check".into(),
+        message_id: None,
+        peer_request: None,
+        peer_hop: 0,
         started_at: 0,
         result: Some(vorkspace_core::bot::TaskResult {
+            history_revision: None,
             outcome: vorkspace_core::bot::TaskOutcome::Done,
             finished_at: 5_000,
             summary: "Fine".into(),
+            end_row: None,
+            batch: None,
             delivered: true,
         }),
     };

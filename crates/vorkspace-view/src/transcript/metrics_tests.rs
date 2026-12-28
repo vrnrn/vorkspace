@@ -134,6 +134,34 @@ fn tooltip_entrance_does_not_steal_hover_at_the_edge_of_its_trigger() {
 }
 
 #[test]
+fn a_sent_time_shows_its_tooltip_from_its_very_edge_without_flickering() {
+    let cx = &mut TestAppContext::new();
+    let window = fixture(cx, true);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    vorkspace_ui::clock::settle_animations(window, visual);
+    window
+        .update(visual, |view, _, cx| {
+            view.hovered_prompt = Some(0);
+            view.hovered_prompt_actions = Some(0);
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let time = visual.debug_bounds("message-sent-at").unwrap();
+    // A card that caught the pointer here would close itself and reopen on
+    // every frame, so the window would never settle.
+    visual.simulate_mouse_move(
+        point(time.center().x, time.top() + px(0.5)),
+        None,
+        Default::default(),
+    );
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("response-tooltip-content-0").is_some());
+    vorkspace_ui::clock::settle_animations(window, visual);
+    assert!(visual.debug_bounds("response-tooltip-content-0").is_some());
+}
+
+#[test]
 fn bot_and_session_metrics_hover_show_the_same_text_and_fit_at_both_widths() {
     let cx = &mut vorkui::TestAppContext::new();
     for bot in [false, true] {

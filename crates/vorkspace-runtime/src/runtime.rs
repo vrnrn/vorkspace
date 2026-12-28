@@ -98,7 +98,7 @@ fn turn_prompt(
     let added = settings
         .bot
         .as_ref()
-        .map(BotContext::prompt_context)
+        .map(|bot| bot.prompt_context(settings.habit_run_id.is_some()))
         .transpose()?;
     let prompt = if let Some(handoff) = &settings.handoff {
         vorkspace_core::response::wrap_handoff_prompt(&handoff.from, &handoff.brief, &prompt)

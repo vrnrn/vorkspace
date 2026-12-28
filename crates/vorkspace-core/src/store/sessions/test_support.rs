@@ -2,6 +2,25 @@
 use super::*;
 
 impl Store {
+    /// Leave one confirmed user message running, as a provider turn would.
+    pub fn accept_test_request(&self, session: i64, id: &str) -> Result<(), String> {
+        self.reserve_local_submission(
+            session,
+            crate::store::SubmissionInput {
+                attempt_id: id.into(),
+                user_turn_id: id.into(),
+                payload_json: serde_json::json!({"text":"Build undo"}).to_string(),
+                user_turn: Some(serde_json::json!({
+                    "id":id,"role":"user","text":"Build undo","internal":false
+                })),
+            },
+        )?;
+        self.dispatch_local_submission(id)?;
+        let tx = self.write_transaction()?;
+        self.accept_dispatch(&tx, session, id)?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     pub fn seed_turn(
         &self,
         session: i64,
@@ -14,16 +33,52 @@ impl Store {
     }
 
     pub fn test_live_input(&self, id: i64, message: &str) -> crate::store::SubmissionReceipt {
+        self.test_live_text(id, message, "test")
+    }
+
+    fn test_live_text(
+        &self,
+        id: i64,
+        message: &str,
+        text: &str,
+    ) -> crate::store::SubmissionReceipt {
         let input = crate::store::SubmissionInput {
             attempt_id: crate::session::new_id(),
             user_turn_id: message.into(),
             payload_json: "{}".into(),
             user_turn: Some(
-                serde_json::json!({"id":message,"role":"user","text":"test","attachments":[]}),
+                serde_json::json!({"id":message,"role":"user","text":text,"attachments":[]}),
             ),
         };
         self.begin_live_input(&self.test_source(id).unwrap(), input)
             .unwrap()
+    }
+
+    /// Accept an ordinary message with matching source text in a UI fixture.
+    pub fn deliver_test_prompt(
+        &self,
+        session: i64,
+        start: usize,
+        message: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let prompt = crate::store::Prompt::LiveInput {
+            input: &self.test_live_text(session, message, text),
+            receipt: None,
+        };
+        self.write_history_rows(
+            self.write_transaction()?,
+            session,
+            start,
+            &[Row {
+                role: "user".into(),
+                text: text.into(),
+                first: true,
+                sent_at: None,
+            }],
+            Some(prompt),
+            None,
+        )
     }
 
     pub fn deliver_message(

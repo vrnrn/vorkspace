@@ -143,7 +143,7 @@ fn every_kind_of_navigation_leaves_the_same_state() {
     walk.window
         .update(walk.cx, |shell, w, cx| {
             shell.bot_manager().update(cx, |m, cx| {
-                m.create_named(vec!["/work/vorkspace".into()], w, cx);
+                m.create_named(w, cx);
             });
         })
         .unwrap();
@@ -262,7 +262,7 @@ fn opening_a_project_leaves_settings() {
             assert_ne!(project, s.workspace.project);
             s.open_settings(crate::settings::Section::General, w, cx);
             // What the Open Project picker runs with the chosen folder.
-            s.workspace.restore_project(&project);
+            s.workspace.add_project(&project);
             s.open_project_from_user(project.clone(), w, cx);
             assert_eq!(s.workspace.project, project);
             assert!(

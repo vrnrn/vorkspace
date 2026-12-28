@@ -34,10 +34,12 @@ fn project_sidebar_lists_current_sessions_without_materializing_them() {
         expected.insert(summary.id);
         summaries.push(summary);
     }
+    // History outside the shared folders stays listed. Only new work needs access.
     let mut other = store
         .create("codex", "/work/unlisted-other-project")
         .unwrap();
     other.has_messages = true;
+    expected.insert(other.id);
     summaries.push(other);
     let database = Arc::new(Mutex::new(store));
     let window = cx.update(|cx| {
@@ -109,7 +111,7 @@ fn restoring_large_history_materializes_only_visible_chats() {
             assert_eq!(shell.sessions.len(), 1);
             assert_eq!(shell.session_marks.len(), 1);
             assert_eq!(shell.tab_marks.len(), 1);
-            assert_eq!(shell.sidebar_session_ids(cx).len(), 1000);
+            assert_eq!(shell.sidebar_session_ids(cx).len(), 1200);
             assert_eq!(shell.visible_tabs(cx).len(), 2);
             assert_eq!(
                 shell.tab_copy(oldest, cx).headline,
@@ -226,6 +228,7 @@ fn handoff_from_a_recent_window_names_files_edited_earlier() {
     }
     let created = window
         .update(cx, |shell, _, cx| {
+            shell.share("/work/project", cx);
             let before: HashSet<_> = shell.directory.ordered().iter().copied().collect();
             locked(&shell.store)
                 .unwrap()

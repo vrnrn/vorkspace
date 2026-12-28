@@ -75,9 +75,9 @@ fn command_w_parks_bot_work_and_draft_and_restores_conversation() {
     let (window, other, session) = window(cx);
     window
         .update(cx, |shell, w, cx| {
-            shell.bot_manager().update(cx, |bots, cx| {
-                bots.create_named(vec!["/work/vorkspace".into()], w, cx)
-            });
+            shell
+                .bot_manager()
+                .update(cx, |bots, cx| bots.create_named(w, cx));
         })
         .unwrap();
     cx.run_until_parked();
@@ -139,7 +139,7 @@ fn one_bot_tab_keeps_its_chat_and_order_across_projects_and_restart() {
     window
         .update(cx, |shell, w, cx| {
             shell.bot_manager().update(cx, |m, cx| {
-                m.create_named(vec!["/work/vorkspace".into()], w, cx);
+                m.create_named(w, cx);
                 m.dismiss_settings(w, cx);
             });
         })
@@ -227,13 +227,13 @@ fn rapid_new_tabs_follow_request_order() {
 }
 
 #[test]
-fn deleting_a_bot_prunes_its_saved_tabs() {
+fn archiving_a_bot_prunes_its_saved_tabs() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = window(cx);
     window
         .update(cx, |shell, window, cx| {
             shell.bot_manager().update(cx, |bots, cx| {
-                bots.create_named(vec!["/work/vorkspace".into()], window, cx);
+                bots.create_named(window, cx);
             });
         })
         .unwrap();
@@ -252,7 +252,7 @@ fn deleting_a_bot_prunes_its_saved_tabs() {
     let delete = visual.debug_bounds("bot-delete").unwrap();
     visual.simulate_click(delete.center(), Default::default());
     visual.run_until_parked();
-    visual.simulate_prompt_answer("Delete");
+    visual.simulate_prompt_answer("Archive");
     visual.run_until_parked();
     window
         .update(visual, |shell, _, cx| {
@@ -280,7 +280,7 @@ fn bot_tab_reconciliation_preserves_unavailable_rosters() {
     window
         .update(cx, |shell, window, cx| {
             shell.bot_manager().update(cx, |bots, cx| {
-                bots.create_named(vec!["/work/vorkspace".into()], window, cx);
+                bots.create_named(window, cx);
                 bots.dismiss_settings(window, cx);
             });
         })

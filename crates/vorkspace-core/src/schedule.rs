@@ -122,7 +122,6 @@ pub struct Scan {
 pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
     let mut deadline = now.saturating_add(RECONCILE_MS);
     let mut error = None;
-    let mut running = false;
     let mut due = Vec::new();
     let mut recovered = Vec::new();
     let mut open_chats = Vec::new();
@@ -142,8 +141,10 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
         }) {
             Ok(check) => {
                 started_cards.insert(id.clone(), check.started_cards);
-                running |= check.running;
-                if let Some(at) = check.next_at {
+                // One run at a time per Bot. A Bot waiting for approval must
+                // not hold up anyone else, and its own next occurrence is
+                // looked at again when this run ends.
+                if let Some(at) = check.next_at.filter(|_| !check.running) {
                     deadline = deadline.min(at);
                 }
                 recovered.extend(check.recovered.into_iter().map(|(session, run)| {
@@ -153,7 +154,7 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
                         .flatten();
                     (id.clone(), summary, run)
                 }));
-                if check.due {
+                if check.due && !check.running {
                     due.push(id.clone());
                 }
             }
@@ -166,26 +167,34 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
         }
     }
     let mut claim = None;
-    if running {
-        deadline = now.saturating_add(RECONCILE_MS);
-    } else {
-        for id in due {
-            match habits::claim_due(root, &id, now) {
-                Ok(Some(habit)) => {
-                    claim = Some((id, habit));
-                    break;
-                }
-                Ok(None) => {}
-                Err(message) => {
-                    error.get_or_insert((id, message));
-                }
+    let mut waiting = due.into_iter();
+    for id in waiting.by_ref() {
+        match habits::claim_due_with_projects(root, &id, now, || {
+            let db = locked(store)?;
+            let roster = crate::bot::Roster::load(&db)?;
+            Ok(roster
+                .get(&id)
+                .ok_or("Bot is no longer available")?
+                .projects
+                .clone())
+        }) {
+            Ok(Some(habit)) => {
+                claim = Some((id, habit));
+                break;
+            }
+            Ok(None) => {}
+            Err(message) => {
+                error.get_or_insert((id, message));
             }
         }
+    }
+    if waiting.next().is_some() {
+        // Another Bot is due too. Look again as soon as this run has started.
+        deadline = now;
+    } else if deadline <= now {
         // A refused or concurrently superseded occurrence cannot keep
         // the idle scheduler busy-looping at an old wall-clock time.
-        if deadline <= now {
-            deadline = now.saturating_add(RETRY_PENDING_WRITE_MS);
-        }
+        deadline = now.saturating_add(RETRY_PENDING_WRITE_MS);
     }
 
     Scan {
@@ -297,6 +306,134 @@ mod tests {
     use crate::bot::Roster;
     use crate::store::{Store, SubmissionInput};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn file_checks_use_current_folder_access_and_do_not_block_other_due_work() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let project_path = project
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let store = Arc::new(Mutex::new(Store::test(Path::new(":memory:")).unwrap()));
+        let bot = Bot::default();
+        let mut roster = Roster {
+            filesystem: vec![project_path.clone()],
+            ..Default::default()
+        };
+        roster.bots.push(bot.clone());
+        roster.save(&locked(&store).unwrap()).unwrap();
+        let now = 1_792_411_200_000;
+        std::fs::write(project.path().join("status.txt"), "A").unwrap();
+        let mut conditional = Habit::new(
+            "Build".into(),
+            "Review".into(),
+            habits::Schedule::default(),
+            now,
+        )
+        .unwrap();
+        conditional.only_when_changed =
+            Some(habits::FileChange::new(project_path, "status.txt".into()).unwrap());
+        conditional.next_run_at = now;
+        habits::add(root.path(), &bot.id, conditional.clone()).unwrap();
+        let mut ordinary = Habit::new(
+            "Digest".into(),
+            "Read".into(),
+            habits::Schedule::default(),
+            now,
+        )
+        .unwrap();
+        ordinary.next_run_at = now;
+        habits::add(root.path(), &bot.id, ordinary.clone()).unwrap();
+        let first = scan(&store, root.path(), vec![bot.id.clone()], now);
+        assert_eq!(
+            first.claim.unwrap().1.id,
+            ordinary.id,
+            "baseline-only checks do not delay another due Habit"
+        );
+        habits::update(root.path(), &bot.id, |all| {
+            all.iter_mut()
+                .find(|habit| habit.id == ordinary.id)
+                .unwrap()
+                .finish(Run::settled(now, now + 10, true, None, None));
+            all.iter_mut()
+                .find(|habit| habit.id == conditional.id)
+                .unwrap()
+                .next_run_at = now + 1000;
+            Ok(())
+        })
+        .unwrap();
+        roster.filesystem.clear();
+        roster.save(&locked(&store).unwrap()).unwrap();
+        std::fs::write(project.path().join("status.txt"), "B").unwrap();
+        assert!(scan(&store, root.path(), vec![bot.id.clone()], now + 1000)
+            .claim
+            .is_none());
+        let saved = habits::load(root.path(), &bot.id).unwrap();
+        let condition = saved
+            .iter()
+            .find(|habit| habit.id == conditional.id)
+            .unwrap()
+            .only_when_changed
+            .as_ref()
+            .unwrap();
+        assert!(condition
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains("no longer shared"));
+        assert_eq!(condition.attempts, 0);
+        assert!(condition.baseline.is_some() && condition.pending.is_none());
+    }
+
+    #[test]
+    fn a_waiting_habit_only_holds_up_its_own_bot_and_missed_runs_are_recorded() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(Mutex::new(Store::test(Path::new(":memory:")).unwrap()));
+        let mut roster = Roster::default();
+        let now = 1_792_411_200_000;
+        for id in ["waiting", "ready", "later"] {
+            roster.bots.push(Bot {
+                id: id.into(),
+                ..Default::default()
+            });
+            for name in ["First", "Second"] {
+                let schedule = habits::Schedule::default();
+                let mut habit = Habit::new(name.into(), "Read".into(), schedule, now).unwrap();
+                habit.next_run_at = now;
+                habits::add(root.path(), id, habit).unwrap();
+            }
+        }
+        roster.save(&locked(&store).unwrap()).unwrap();
+        let ids = || ["waiting", "ready", "later"].map(String::from).to_vec();
+        // A run in progress, for example one waiting for approval overnight.
+        let (bot, habit) = scan(&store, root.path(), ids(), now).claim.unwrap();
+        assert_eq!(bot, "waiting");
+        let session = locked(&store).unwrap().create("codex", "/p").unwrap().id;
+        bind_session(root.path(), &bot, &habit.id, now, session).unwrap();
+        locked(&store)
+            .unwrap()
+            .accept_test_request(session, &habit.submission_id(session, now))
+            .unwrap();
+        let next = scan(&store, root.path(), ids(), now + 1);
+        assert_eq!(next.claim.unwrap().0, "ready");
+        assert_eq!(next.deadline, now + 1, "the third Bot is due as well");
+
+        // Nothing ran the third Bot's habits for the rest of the night.
+        let morning = now + 9 * 60 * 60 * 1000;
+        scan(&store, root.path(), vec!["later".into()], morning);
+        for habit in habits::load(root.path(), "later").unwrap() {
+            assert!(habit.next_run_at > morning);
+            assert_eq!(habit.runs.len(), 1);
+            assert_eq!(habit.runs[0].outcome, "missed");
+            assert_eq!(habit.runs[0].at, now);
+        }
+        scan(&store, root.path(), vec!["later".into()], morning + 1);
+        let saved = habits::load(root.path(), "later").unwrap();
+        assert!(saved.iter().all(|habit| habit.runs.len() == 1));
+    }
 
     fn dispatched_habit(path: &std::path::Path) -> (Database, Habit, u64, i64, String) {
         let store = Arc::new(Mutex::new(Store::test(path).unwrap()));

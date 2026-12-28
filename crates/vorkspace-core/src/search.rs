@@ -22,7 +22,7 @@ impl Scope {
         (Self::All, "All"),
         (Self::Conversations, "Conversations"),
         (Self::Files, "Files"),
-        (Self::Projects, "Projects"),
+        (Self::Projects, "Folders"),
         (Self::FileContents, "File contents"),
     ];
     pub fn sessions(self) -> bool {

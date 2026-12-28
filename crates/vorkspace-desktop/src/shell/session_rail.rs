@@ -37,6 +37,8 @@ impl Shell {
     pub(super) fn rail_sessions_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let sessions = self.rail_session_ids(cx);
         let scoped = self.task_scope(cx).is_some();
+        let teammates = self.task_panel_teammates(cx);
+        let has_teammates = teammates.is_some();
         if self.rail.list_ids.as_slice() != sessions.as_slice() {
             let mut offset = self.rail.list.logical_scroll_top();
             let anchor = self.rail.list_ids.get(offset.item_ix);
@@ -57,6 +59,7 @@ impl Shell {
         }
         let filtering = self.session_filters_active();
         let searching = self.rail.search_open || !self.sidebar.query.is_empty();
+        let show_tasks = !has_teammates || !sessions.is_empty() || searching || filtering;
         let search = searching.then(|| {
             div()
                 .mx_2()
@@ -84,13 +87,13 @@ impl Shell {
                         ),
                 )
         });
-        let heading = section_label("All tasks").mx_2().child(
+        let heading = section_label("All sessions").mx_2().child(
             div()
                 .flex()
                 .items_center()
                 .gap_0p5()
                 .child(
-                    icon_button("rail-sessions-search", "Search tasks", "search")
+                    icon_button("rail-sessions-search", "Search sessions", "search")
                         .debug_selector(|| "rail-sessions-search".into())
                         .size(px(20.))
                         .when(searching, |d| d.bg(content(0.1)))
@@ -106,7 +109,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    icon_button("rail-sessions-filter", "Filter tasks", "filter")
+                    icon_button("rail-sessions-filter", "Filter sessions", "filter")
                         .debug_selector(|| "rail-sessions-filter".into())
                         .size(px(20.))
                         .relative()
@@ -128,17 +131,17 @@ impl Shell {
                             }
                         })),
                 )
-                // New tasks here are the user's own; a Bot starts its own.
+                // New sessions here are the user's own; a Bot starts its own.
                 .when(!scoped, |d| {
                     d.child(
                         if self.workspace.project.is_empty() {
                             icon_button(
                                 "rail-sessions-new",
-                                "Open project to start a task",
+                                "Add a shared folder to start a session",
                                 "folder-open",
                             )
                         } else {
-                            icon_button("rail-sessions-new", "New task", "plus")
+                            icon_button("rail-sessions-new", "New session", "plus")
                         }
                         .debug_selector(|| "rail-sessions-new".into())
                         .size(px(20.))
@@ -168,51 +171,55 @@ impl Shell {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(heading)
+            .children(teammates)
+            .when(show_tasks, |d| d.child(heading))
             .children(search)
-            .child(if sessions.is_empty() {
-                div()
-                    .mx_2()
-                    .px_2()
-                    .py_1()
-                    .text_size(px(12.))
-                    .text_color(content(0.55))
-                    .child(if scoped && !filtering && self.sidebar.query.is_empty() {
-                        "Work this Bot delegates appears here."
-                    } else if self.workspace.project.is_empty() {
-                        "Open a project to start a task"
-                    } else if filtering || !self.sidebar.query.is_empty() {
-                        "No tasks match"
-                    } else {
-                        "New task · ⌘N"
-                    })
-                    .into_any_element()
-            } else {
-                let count = sessions.len();
-                let owner = cx.weak_entity();
-                div()
-                    .id("rail-sessions-list")
-                    .debug_selector(|| "rail-sessions-list".into())
-                    .h(px(count as f32 * RAIL_ROW_HEIGHT))
-                    .flex_shrink_1()
-                    .min_h(px(RAIL_CARD_HEIGHT))
-                    .px_2()
-                    .child(
-                        vorkui::list(self.rail.list.clone(), move |ix, window, cx| {
-                            let id = sessions[ix];
-                            let shown = window.is_visible();
-                            owner
-                                .update(cx, |this, cx| {
-                                    div()
-                                        .pb(px(1.))
-                                        .child(this.rail_session_card(id, shown, cx))
-                                        .into_any_element()
-                                })
-                                .unwrap_or_else(|_| div().into_any_element())
+            .when(show_tasks, |d| {
+                d.child(if sessions.is_empty() {
+                    div()
+                        .debug_selector(|| "rail-sessions-empty".into())
+                        .mx_2()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(12.))
+                        .text_color(content(0.55))
+                        .child(if scoped && !filtering && self.sidebar.query.is_empty() {
+                            "This Bot’s working sessions appear here."
+                        } else if self.workspace.project.is_empty() {
+                            "Add a shared folder to start a session"
+                        } else if filtering || !self.sidebar.query.is_empty() {
+                            "No sessions match"
+                        } else {
+                            "New session · ⌘N"
                         })
-                        .size_full(),
-                    )
-                    .into_any_element()
+                        .into_any_element()
+                } else {
+                    let count = sessions.len();
+                    let owner = cx.weak_entity();
+                    div()
+                        .id("rail-sessions-list")
+                        .debug_selector(|| "rail-sessions-list".into())
+                        .h(px(count as f32 * RAIL_ROW_HEIGHT))
+                        .flex_shrink_1()
+                        .min_h(px(RAIL_CARD_HEIGHT))
+                        .px_2()
+                        .child(
+                            vorkui::list(self.rail.list.clone(), move |ix, window, cx| {
+                                let id = sessions[ix];
+                                let shown = window.is_visible();
+                                owner
+                                    .update(cx, |this, cx| {
+                                        div()
+                                            .pb(px(1.))
+                                            .child(this.rail_session_card(id, shown, cx))
+                                            .into_any_element()
+                                    })
+                                    .unwrap_or_else(|_| div().into_any_element())
+                            })
+                            .size_full(),
+                        )
+                        .into_any_element()
+                })
             })
             .into_any_element()
     }
@@ -272,7 +279,8 @@ impl Shell {
         if let Some(row) = self.rename_row(id, cx) {
             return row;
         }
-        // What a working task is doing matters more than where it lives.
+        let queued = self.directory.assignment(id) == Some(crate::conversation::Assignment::Queued);
+        // Show current work in preference to the folder name.
         let progress = self
             .sessions
             .get(&id)
@@ -329,6 +337,11 @@ impl Shell {
         } else if s.busy {
             // The title shimmers while the session works.
             div().into_any_element()
+        } else if queued {
+            div()
+                .text_color(content(0.55))
+                .child("Queued")
+                .into_any_element()
         } else if unread {
             div()
                 .text_color(vorkspace_ui::theme::success())
@@ -348,6 +361,8 @@ impl Shell {
             "Needs approval"
         } else if s.busy {
             "Working"
+        } else if queued {
+            "Queued"
         } else if unread {
             "Unread reply"
         } else {

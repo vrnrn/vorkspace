@@ -115,7 +115,7 @@ fn empty_root_shows_saved_topics_without_changing_prompt_memory() {
             .get(&s.id)
             .unwrap()
             .launch_context(s.root.clone(), "vorkspace".into());
-        let context = launch.prompt_context().unwrap();
+        let context = launch.prompt_context(false).unwrap();
         assert!(!context.contains("Keep ownership explicit"));
     });
     assert!(read(&s, None).is_empty());

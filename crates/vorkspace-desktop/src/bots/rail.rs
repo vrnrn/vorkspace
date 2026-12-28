@@ -1,6 +1,35 @@
 //! Bot rows and their shared drag targets. The containing window tracks the pointer.
 use super::*;
 
+/// Replies to Chief go to its chat. They should not light up every helper
+/// in the sidebar. Keep unread human conversations and Habit reports visible.
+pub(super) fn unread_replies(rows: &[vorkspace_core::transcript::Row], seen: usize) -> usize {
+    if seen >= rows.len() {
+        return 0;
+    }
+    let assigned = |row: &vorkspace_core::transcript::Row| {
+        row.role == "bot-system"
+            && (bot::peers::from_main(&row.text) || bot::tasks::for_main(&row.text))
+    };
+    let mut for_chief = rows[..seen]
+        .iter()
+        .rev()
+        .find(|row| row.first && row.is_prompt())
+        .is_some_and(assigned);
+    let mut count = 0;
+    for row in rows[seen..].iter().filter(|row| row.first) {
+        if row.is_prompt() {
+            for_chief = assigned(row);
+        } else if row.role == "assistant"
+            && !row.text.trim().is_empty()
+            && (!for_chief || row.text.starts_with("**Habit report**\n\n"))
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
 #[derive(Default)]
 pub(super) struct Rail {
     pub(super) bounds: HashMap<String, AnchorSlot>,
@@ -63,7 +92,7 @@ impl Bots {
                     .size(px(20.))
                     .relative()
                     .mr(px(-2.))
-                    .on_click(cx.listener(move |this, _, w, cx| this.create(Vec::new(), w, cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
             )
         });
         div()
@@ -91,9 +120,7 @@ impl Bots {
                         })
                         .child(icon("plus", 16.))
                         .child("New bot")
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.create(Vec::new(), w, cx)),
-                        ),
+                        .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
                 )
             })
             .children(roster.iter().map(|bot| {
@@ -104,14 +131,11 @@ impl Bots {
                     .get(&bot.id)
                     .filter(|_| !active)
                     .map(|v| {
-                        v.read(cx)
-                            .bot_rows(cx)
-                            .iter()
-                            .skip(bot.seen_rows.saturating_sub(v.read(cx).bot_row_origin(cx)))
-                            .filter(|r| {
-                                r.role == "assistant" && r.first && !r.text.trim().is_empty()
-                            })
-                            .count()
+                        let view = v.read(cx);
+                        unread_replies(
+                            view.bot_rows(cx),
+                            bot.seen_rows.saturating_sub(view.bot_row_origin(cx)),
+                        )
                     })
                     .unwrap_or(0);
                 let label = if unread == 0 {

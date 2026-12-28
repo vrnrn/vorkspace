@@ -29,6 +29,7 @@ pub mod tool;
 pub mod transcript;
 pub mod visual;
 pub mod visual_bridge;
+pub mod work;
 
 pub mod composer;
 

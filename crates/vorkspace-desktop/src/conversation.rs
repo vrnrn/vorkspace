@@ -124,6 +124,8 @@ pub(crate) enum SessionChanged {
     Settled,
     Attention,
     Loaded,
+    /// A usage limit ended. Messages held back for it can go out.
+    Available,
     /// The to-do list or the tool in use moved on.
     Progress,
 }
@@ -146,7 +148,7 @@ impl SessionChanged {
     pub(crate) fn affects_attention(self) -> bool {
         matches!(
             self,
-            Self::Attention | Self::Turn | Self::Settled | Self::Loaded
+            Self::Attention | Self::Turn | Self::Settled | Self::Loaded | Self::Available
         )
     }
 }
@@ -154,19 +156,47 @@ pub(crate) type BotConversations = std::rc::Rc<
     std::cell::RefCell<std::collections::HashMap<i64, vorkui::WeakEntity<Conversation>>>,
 >;
 
+/// A reserved session can have an empty history and no running turn yet.
+/// It belongs to its Bot until the roster records a result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Assignment {
+    Queued,
+    Running,
+}
+
+impl Assignment {
+    pub(crate) fn from_task(task: &vorkspace_core::bot::BotTask) -> Option<Self> {
+        if task.result.is_some() {
+            None
+        } else if task.queued_prompt.is_some() {
+            Some(Self::Queued)
+        } else {
+            Some(Self::Running)
+        }
+    }
+
+    fn notice(self) -> &'static str {
+        match self {
+            Self::Queued => "This session is queued. You can send a message when the Bot finishes.",
+            Self::Running => "A Bot is working here. You can send a message when it finishes.",
+        }
+    }
+}
+
 pub(crate) struct Conversation {
     pub(crate) summary: Session,
+    pub(crate) assignment: Option<Assignment>,
+    limit_reset: Option<vorkui::Task<()>>,
     store: Database,
     pub(crate) transcript: Entity<TranscriptView>,
     pub(crate) input: Entity<input::Input>,
-    completion: Option<Entity<crate::composer::composer_completion::Completion>>,
+    completion: Entity<crate::composer::composer_completion::Completion>,
     _completion_event: Subscription,
     _command_removal: Subscription,
     _draft_observation: Subscription,
     composer_draft: composer_draft::State,
     _draft_quit: Subscription,
     _input_focus: Option<[Subscription; 2]>,
-    draft_has_value: bool,
     attachments: Vec<std::path::PathBuf>,
     pending_attachments: Vec<std::path::PathBuf>,
     attaching: bool,
@@ -210,6 +240,7 @@ pub(crate) struct Conversation {
     context: Option<vorkspace_core::context::Usage>,
     context_hovered: bool,
     menu: Option<OpenMenu>,
+    requested_menu: Option<ComposerMenu>,
     add_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
@@ -301,6 +332,11 @@ impl Conversation {
             TurnState::Idle
         };
     }
+    pub(crate) fn shared_folders_changed(&self, cx: &mut Context<Self>) {
+        self.completion
+            .update(cx, |completion, cx| completion.folders_changed(cx));
+    }
+
     pub(crate) fn new(summary: Session, store: Database, cx: &mut Context<Self>) -> Self {
         #[cfg(test)]
         vorkspace_ui::clock::use_test_clock(cx);
@@ -309,6 +345,7 @@ impl Conversation {
             crate::composer::composer_completion::Completion::new(
                 input.clone(),
                 summary.cwd.clone(),
+                (store.clone(), summary.id),
                 cx,
             )
         });
@@ -317,17 +354,21 @@ impl Conversation {
         });
         let completion_event = cx.subscribe(
             &completion,
-            |this, _, _: &crate::composer::composer_completion::PlanPicked, cx| {
-                this.enable_plan(cx);
+            |this, _, picked: &crate::composer::composer_completion::Picked, cx| {
+                this.command_picked(*picked, cx);
             },
         );
         let command_removal = cx.subscribe(&input, |this, _, _: &input::CommandRemoved, cx| {
             this.clear_plan(cx)
         });
-        let draft_observation = cx.observe(&input, |this, input, cx| {
-            let has_value = input.read(cx).has_message_text();
-            if this.draft_has_value != has_value {
-                this.draft_has_value = has_value;
+        let mut last_send_state = (false, false);
+        let draft_observation = cx.observe(&input, move |this, input, cx| {
+            let send_state = (
+                input.read(cx).has_message_text(),
+                this.completion.read(cx).has_selected_skills(),
+            );
+            if last_send_state != send_state {
+                last_send_state = send_state;
                 cx.notify();
             }
             this.persist_composer(cx);
@@ -384,17 +425,18 @@ impl Conversation {
             store,
             submission_generation: 0,
             settings_write: None,
+            assignment: None,
+            limit_reset: None,
             bot_ui: bot::ChatState::default(),
             transcript,
             input,
-            completion: Some(completion),
+            completion,
             _completion_event: completion_event,
             _command_removal: command_removal,
             _draft_observation: draft_observation,
             composer_draft: draft_state,
             _draft_quit: draft_quit,
             _input_focus: None,
-            draft_has_value: false,
             attachments: Vec::new(),
             pending_attachments: Vec::new(),
             attaching: false,
@@ -438,6 +480,7 @@ impl Conversation {
             context: None,
             context_hovered: false,
             menu: None,
+            requested_menu: None,
             add_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
@@ -534,10 +577,13 @@ impl Render for Conversation {
                 },
             ));
         }
+        if let Some(kind) = self.requested_menu.take() {
+            self.toggle_menu(kind, window, cx);
+        }
         if self.settings.bot.is_some() {
             return self.render_bot(window, cx);
         }
-        if !self.summary.has_messages {
+        if !self.summary.has_messages && !self.needs_approval() {
             return self.empty(window, cx);
         }
         self.attachment_drop_target("session-chat", cx)
@@ -568,16 +614,17 @@ impl Render for Conversation {
                     .children(self.find_bar(cx)),
             )
             .child(
-                // A column, as in a Bot chat, so the shared column's auto
-                // margins centre it.
-                div().flex_shrink_0().w_full().flex().flex_col().child(
-                    composer_column(cx)
-                        .when_some(
-                            self.questions.front().filter(|_| self.can_answer()),
-                            |d, (card, _)| d.child(card.clone()),
-                        )
-                        .child(self.composer_motion.clone().wrap(self.composer(window, cx))),
-                ),
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .when(self.needs_approval(), request_scroll)
+                    .child(
+                        composer_column(cx)
+                            .flex_shrink_0()
+                            .child(self.composer_motion.clone().wrap(self.composer(window, cx))),
+                    ),
             )
             .into_any()
     }
@@ -608,6 +655,18 @@ fn full_width_chat(cx: &App) -> bool {
     cx.try_global::<vorkspace_ui::preferences::Preferences>()
         .is_some_and(|prefs| prefs.full_width_chat())
 }
+/// The request body has its own scroll area, but in a short split even
+/// the title, choices and actions together can be taller than the pane.
+/// Keep the full column reachable without clipping the first-send animation.
+fn request_scroll(frame: vorkui::Div) -> vorkui::Div {
+    frame
+        .id("request-scroll")
+        .min_h_0()
+        .flex_shrink_1()
+        .overflow_y_scroll()
+        .reveal_focus()
+}
+
 /// The column a composer sits in, shared by sessions and Bots.
 pub(super) fn composer_column(cx: &App) -> vorkui::Div {
     div()

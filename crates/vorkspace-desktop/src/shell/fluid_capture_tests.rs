@@ -8,6 +8,21 @@ use vorkspace_core::store::Store;
 /// Settings → Appearance), and a hover point in logical points for 1400×900.
 const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("rest", Some(0), (1390., 890.)),
+    ("home", Some(0), (1390., 890.)),
+    ("home-work", Some(0), (1390., 890.)),
+    ("home-work-narrow", Some(0), (850., 610.)),
+    ("home-compact", Some(0), (1390., 890.)),
+    ("home-compact-narrow", Some(0), (850., 610.)),
+    ("first-run-narrow", None, (850., 610.)),
+    ("home-evidence", Some(0), (1390., 890.)),
+    ("home-evidence-narrow", Some(0), (850., 610.)),
+    ("home-review", Some(0), (1390., 890.)),
+    ("home-review-narrow", Some(0), (850., 610.)),
+    ("home-answer", Some(0), (1390., 890.)),
+    ("home-clear", Some(0), (1390., 890.)),
+    ("home-clear-narrow", Some(0), (850., 610.)),
+    ("home-narrow", Some(0), (850., 610.)),
+    ("home-answer-narrow", Some(0), (850., 610.)),
     ("hover-session", Some(0), (420., 165.)),
     ("hover-nav", Some(0), (90., 192.)),
     ("hover-tab", Some(0), (720., 20.)),
@@ -40,6 +55,9 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     ("file", Some(0), (1390., 890.)),
     ("search", Some(0), (1390., 890.)),
     ("typed", Some(0), (1390., 890.)),
+    ("commands", Some(0), (1390., 890.)),
+    ("codex-skills-narrow", Some(0), (850., 610.)),
+    ("claude-skills", Some(0), (1390., 890.)),
     ("project-menu", Some(0), (1390., 890.)),
     ("session-filter", Some(0), (1390., 890.)),
     ("compact-rail", Some(0), (1390., 890.)),
@@ -53,12 +71,15 @@ const SHOTS: &[(&str, Option<usize>, (f32, f32))] = &[
     // Bots persist in the shared store, so their scenes run last.
     ("bot", Some(0), (1390., 890.)),
     ("bot-peers", Some(0), (1390., 890.)),
+    ("bot-skills", Some(0), (1390., 890.)),
     ("bot-new", Some(0), (1390., 890.)),
     ("bot-look", Some(0), (1390., 890.)),
     ("bot-look-narrow", Some(0), (1390., 890.)),
     ("bot-soul", Some(0), (1390., 890.)),
     ("bot-memory", Some(0), (1390., 890.)),
     ("bot-habits", Some(0), (1390., 890.)),
+    ("bot-habit-condition", Some(0), (1390., 890.)),
+    ("bot-habit-condition-narrow", Some(0), (850., 610.)),
     ("bot-narrow", Some(0), (850., 610.)),
     ("bot-soul-narrow", Some(0), (850., 610.)),
 ];
@@ -100,7 +121,7 @@ fn fluid_capture() {
     let output = std::path::PathBuf::from(std::env::var_os("VORKSPACE_FLUID_CAPTURE_DIR").unwrap());
     assert!(output.is_absolute() && output.is_dir());
     let scratch = tempfile::tempdir().unwrap();
-    let project_path = scratch.path().join("glide");
+    let project_path = scratch.path().canonicalize().unwrap().join("glide");
     seed_project(&project_path);
     let project = project_path.to_str().unwrap();
     let fixture_db = scratch.path().join("fixtures.sqlite");
@@ -213,6 +234,15 @@ fn fluid_capture() {
     vorkspace_ui::clock::use_test_clock(&cx);
     // A comma-separated subset of shot names, to iterate on one surface.
     let only = std::env::var("VORKSPACE_FLUID_CAPTURE_ONLY").ok();
+    let zoom = std::env::var("VORKSPACE_FLUID_CAPTURE_ZOOM").ok().map(|s| {
+        let percent = s.parse::<u32>().expect("UI zoom percentage");
+        use vorkspace_ui::preferences::Preferences;
+        assert!(
+            (Preferences::MIN_UI_SCALE_PERCENT..=Preferences::MAX_UI_SCALE_PERCENT)
+                .contains(&percent)
+        );
+        percent
+    });
     // Screens that keep asking for frames once settled: an idle app should
     // draw nothing until something changes.
     let mut busy: Vec<String> = Vec::new();
@@ -229,8 +259,14 @@ fn fluid_capture() {
         let base = file.trim_end_matches("-narrow");
         let name = &base;
         let mut state = Workspace::default();
+        if let Some(percent) = zoom {
+            state.preferences.ui_scale = percent;
+        }
         // A first launch: no project, no session, nothing open.
         let first_run = name.starts_with("first-run");
+        if *name == "home-compact" {
+            state.project_rail_open = false;
+        }
         if !first_run {
             state.add_project(project);
             state.project = project.into();
@@ -244,6 +280,9 @@ fn fluid_capture() {
             std::fs::copy(&fixture_db, &scene_db).unwrap();
         }
         let store = Arc::new(Mutex::new(Store::test(&scene_db).unwrap()));
+        if name.starts_with("home") && *name != "home-clear" {
+            home::fixtures::seed_capture(&mut locked(&store).unwrap(), project);
+        }
         let summaries = if first_run {
             Vec::new()
         } else {
@@ -265,6 +304,16 @@ fn fluid_capture() {
             )
             .unwrap();
         cx.run_until_parked();
+        if let Some(percent) = zoom {
+            // Apply the preference before positioning popovers and simulating input.
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx);
+                assert!((w.ui_scale() - percent as f32 / 100.).abs() < f32::EPSILON);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
         if first_run {
             window
                 .update(&mut cx, |shell, _, _| {
@@ -273,6 +322,55 @@ fn fluid_capture() {
                 })
                 .unwrap();
         }
+        let _home = if name.starts_with("home") {
+            let fixture = window
+                .update(&mut cx, |shell, window, cx| {
+                    let id = sessions[0].id;
+                    let answers = (*name != "home-clear")
+                        .then(|| shell.sessions[&id].update(cx, |v, cx| v.inbox_fixture(cx)));
+                    shell.close_title_tabs(&shell.visible_tabs(cx), None, window, cx);
+                    answers
+                })
+                .unwrap();
+            cx.run_until_parked();
+            if matches!(*name, "home-work" | "home-evidence") {
+                super::home::tests::click(
+                    &mut vorkui::VisualTestContext::from_window(window.into(), &mut cx),
+                    "home-activity",
+                );
+                window
+                    .update(&mut cx, |shell, _, cx| {
+                        shell.inspect_home_work_fixture(false, cx)
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                if *name == "home-evidence" {
+                    window
+                        .update(&mut cx, |shell, _, cx| {
+                            shell.inspect_home_work_fixture(true, cx)
+                        })
+                        .unwrap();
+                    cx.run_until_parked();
+                }
+            }
+            if matches!(*name, "home-answer" | "home-review") {
+                window
+                    .update(&mut cx, |shell, window, cx| {
+                        let id = sessions[0].id;
+                        let row = shell.attention(id, cx).unwrap();
+                        shell.open_attention(&row, window, cx);
+                        if *name == "home-review" {
+                            shell.sessions[&id]
+                                .update(cx, |chat, cx| chat.focus_pending_approval(window, cx));
+                        }
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            fixture
+        } else {
+            None
+        };
         if *name == "live" {
             let id = sessions[2].id;
             window
@@ -390,6 +488,22 @@ fn fluid_capture() {
                 "project-notifications" => {
                     shell.open_settings(crate::settings::Section::General, window, cx)
                 }
+                "commands" | "codex-skills" | "claude-skills" => {
+                    use vorkspace_core::provider::Kind;
+                    let (kind, draft) = match *name {
+                        "claude-skills" => (Kind::Claude, "/review"),
+                        "codex-skills" => (Kind::Codex, "Check the latest change with $rev"),
+                        _ => (Kind::Codex, "/"),
+                    };
+                    shell.sessions[&sessions[0].id]
+                        .clone()
+                        .update(cx, |view, cx| {
+                            view.sample_commands(kind, cx);
+                            view.input
+                                .update(cx, |input, cx| input.set_text(draft.into(), cx));
+                            window.focus(&view.input.focus_handle(cx), cx);
+                        });
+                }
                 "typed" => {
                     let view = shell.sessions[&sessions[0].id].clone();
                     view.update(cx, |view, cx| {
@@ -434,15 +548,18 @@ fn fluid_capture() {
                     let manager = shell.bot_manager();
                     manager.update(cx, |manager, cx| {
                         if new {
-                            manager.create(vec![project.into()], w, cx)
+                            manager.create(w, cx)
                         } else {
-                            manager.create_named(vec![project.into()], w, cx);
+                            manager.create_named(w, cx);
                             match name.strip_prefix("bot-") {
                                 // The bot's own pane, not its settings.
-                                None | Some("peers") => {
+                                None | Some("peers" | "skills") => {
                                     manager.dismiss_settings(w, cx);
                                 }
                                 Some("look") => manager.open_look_for_capture(w, cx),
+                                Some("habit-condition") => {
+                                    manager.show_habit_condition_for_capture(cx)
+                                }
                                 Some(section) => manager.show_settings_section(section, cx),
                             }
                         }
@@ -451,13 +568,27 @@ fn fluid_capture() {
                 })
                 .unwrap();
             cx.run_until_parked();
+            if *name == "bot-skills" {
+                window
+                    .update(&mut cx, |shell, window, cx| {
+                        let chat = shell.bot_manager().read(cx).chat().unwrap();
+                        chat.update(cx, |chat, cx| {
+                            chat.sample_commands(vorkspace_core::provider::Kind::Claude, cx);
+                            chat.input
+                                .update(cx, |input, cx| input.set_text("/".into(), cx));
+                            window.focus(&chat.input.focus_handle(cx), cx);
+                        });
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
             if *name == "bot-peers" {
                 window
                     .update(&mut cx, |shell, w, cx| {
                         let manager = shell.bot_manager();
                         // A second Bot, so the first can write to it.
                         manager.update(cx, |manager, cx| {
-                            manager.create_named(vec![project.into()], w, cx);
+                            manager.create_named(w, cx);
                             manager.dismiss_settings(w, cx);
                         });
                     })

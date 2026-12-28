@@ -5,8 +5,14 @@ use crate::settings::{Section, SettingsContext, SettingsEvent, SettingsView};
 use vorkspace_ui::preferences::Preferences;
 
 impl Shell {
-    fn settings_context(&self) -> SettingsContext {
+    fn settings_context(&self, cx: &App) -> SettingsContext {
+        let state = self.app_core.read(cx).bot_roster.read(cx);
         SettingsContext {
+            folders: state
+                .committed()
+                .map(|roster| roster.filesystem_roots().to_vec())
+                .unwrap_or_default(),
+            limits: state.execution_limits(),
             cwd: self.workspace.project.clone(),
         }
     }
@@ -23,7 +29,7 @@ impl Shell {
             return;
         }
         self.navigation_revision += 1;
-        let context = self.settings_context();
+        let context = self.settings_context(cx);
         let prefs = self.workspace.preferences.clone();
         let view = cx.new_entity(|cx| SettingsView::new(section, prefs, context, cx));
         self.pages.settings_events = Some(cx.subscribe_in(
@@ -31,6 +37,16 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
+                SettingsEvent::Filesystem { add, remove } => {
+                    this.change_folders(add.clone(), remove.clone(), cx);
+                }
+                SettingsEvent::ExecutionLimit { per_bot, value } => {
+                    let shared = this.app_core.read(cx).bot_roster.clone();
+                    let result = shared.update(cx, |roster, cx| {
+                        roster.set_execution_limit(*per_bot, *value, cx)
+                    });
+                    this.finish_settings_change(result, true, cx);
+                }
 
                 SettingsEvent::WhatsNew => {
                     this.open_whats_new(env!("CARGO_PKG_VERSION").into(), cx)
@@ -59,6 +75,50 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
         this_update(self, cx);
     }
+    pub(crate) fn change_folders(
+        &mut self,
+        add: Vec<std::path::PathBuf>,
+        remove: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let shared = self.app_core.read(cx).bot_roster.clone();
+        let result = shared.update(cx, |roster, cx| roster.update_filesystem(add, remove, cx));
+        self.finish_settings_change(result, false, cx);
+    }
+
+    fn finish_settings_change(
+        &self,
+        result: async_channel::Receiver<Result<(), String>>,
+        execution: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = result
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Saving settings was interrupted.".into()));
+            let _ = this.update(cx, |this, cx| {
+                if result.is_ok()
+                    && execution
+                    && let Some(bots) = &this.bots
+                {
+                    bots.update(cx, |bots, cx| bots.drain_work_queue(cx));
+                }
+                this.sync_settings_context(cx);
+                if let Some(view) = &this.pages.settings {
+                    view.update(cx, |view, cx| {
+                        view.save_error = result.err();
+                        cx.notify();
+                    });
+                } else if let Err(error) = result {
+                    this.error = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn select_settings(&mut self, section: Section, cx: &mut Context<Self>) {
         if let Some(view) = &self.pages.settings {
             view.update(cx, |v, cx| v.select_section(section, cx));
@@ -68,7 +128,7 @@ impl Shell {
     }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.pages.settings.clone() {
-            let context = self.settings_context();
+            let context = self.settings_context(cx);
             view.update(cx, |v, cx| {
                 v.set_context(context, cx);
                 v.set_preferences(&self.workspace.preferences, cx);
@@ -78,7 +138,7 @@ impl Shell {
 
     pub(super) fn sync_settings_context(&self, cx: &mut Context<Self>) {
         if let Some(view) = self.pages.settings.clone() {
-            let context = self.settings_context();
+            let context = self.settings_context(cx);
             view.update(cx, |v, cx| v.set_context(context, cx));
         }
     }
@@ -123,6 +183,16 @@ impl Shell {
         } else {
             0.
         };
+        // Settings parks search with its draft. Rebuild a visible search
+        // against the updated folder selection before resuming its index.
+        if let Some(active) = self.workspace.active
+            && let Some(search) = &self.pages.parked_search
+            && !self.search_available(search, &self.workspace.project, cx)
+            && let Some(id) = self.app_pane_id(&crate::workspace::AppPane::Search)
+            && self.workspace.tab_of(id) == self.workspace.active_tab()
+        {
+            self.open(active, window, cx);
+        }
         self.focus_active(window, cx);
         this_update(self, cx);
     }

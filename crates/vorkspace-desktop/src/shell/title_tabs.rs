@@ -277,8 +277,6 @@ impl Shell {
                 self.open_behind_settings(window, cx, |this, window, cx| {
                     this.open_title_tab(&tab, window, cx)
                 });
-            } else {
-                self.ensure_project_session(window, cx);
             }
         } else {
             self.workspace.active =

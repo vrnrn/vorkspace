@@ -668,7 +668,7 @@ pub(crate) enum ProjectPicked {
 }
 
 /// ProjectPickerPopover: a search field over the projects, the current one
-/// first and checked, and "New project" at the foot.
+/// first and checked, and "Manage folders…" at the foot.
 pub(crate) struct ProjectPicker {
     projects: Vec<String>,
     current: String,
@@ -679,7 +679,7 @@ pub(crate) struct ProjectPicker {
 impl EventEmitter<ProjectPicked> for ProjectPicker {}
 impl ProjectPicker {
     pub(crate) fn new(projects: &[String], current: &str, cx: &mut Context<Self>) -> Self {
-        let search = search_field("Search projects", "Search projects…", 0.35, cx);
+        let search = search_field("Search folders", "Search folders…", 0.35, cx);
         let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
             this.active = 0;
             cx.notify();
@@ -815,7 +815,7 @@ impl Render for ProjectPicker {
         div()
             .id("project-picker")
             .role(Role::Dialog)
-            .aria_label("Project picker")
+            .aria_label("Folder picker")
             .size_full()
             .min_h_0()
             .flex()
@@ -855,7 +855,7 @@ impl Render for ProjectPicker {
                 div()
                     .id("project-list")
                     .role(Role::ListBox)
-                    .aria_label("Projects")
+                    .aria_label("Folders")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -871,7 +871,7 @@ impl Render for ProjectPicker {
                                 .justify_center()
                                 .text_size(px(12.))
                                 .text_color(content(0.45))
-                                .child("No projects found"),
+                                .child("No folders found"),
                         )
                     })
                     .children(rows),
@@ -887,7 +887,7 @@ impl Render for ProjectPicker {
                             .id("project-new")
                             .role(Role::Button)
                             .map(vorkspace_ui::theme::tab_reachable)
-                            .aria_label("New project")
+                            .aria_label("Manage folders…")
                             .group("project-new")
                             .cursor(CursorStyle::Arrow)
                             .h(px(36.))
@@ -907,7 +907,7 @@ impl Render for ProjectPicker {
                                     .text_color(content(0.75))
                                     .group_hover("project-new", |s| s.text_color(content(1.))),
                             )
-                            .child("New project")
+                            .child("Manage folders…")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ProjectPicked::New))),
                     ),
             )

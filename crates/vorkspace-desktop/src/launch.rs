@@ -118,7 +118,7 @@ impl DataSource {
 fn default_database(home: &Path, folder: &str) -> PathBuf {
     home.join("Library/Application Support")
         .join(folder)
-        .join(format!("format-{}", vorkspace_core::store::DATA_FORMAT))
+        .join("format-10")
         .join("vorkspace.db")
 }
 
@@ -255,7 +255,7 @@ pub(crate) fn prepare() -> Option<Startup> {
     if options.check_data {
         let count = db.check_data().unwrap_or_else(|error| fail(&error, 1));
         eprintln!(
-            "Database: {}\n{} saved sessions in the current Vorkspace format.",
+            "Database: {}\n{} saved sessions.",
             database.display(),
             count
         );
@@ -306,22 +306,32 @@ fn prepare_startup(mut db: Store, database: &Path, options: Options) -> Result<S
     db.recover_local_submissions()
         .map_err(|error| format!("Cannot recover pending submissions: {error}"))?;
     let saved = db.ui_state()?;
-    let core = PreparedCore::read(&db);
+    let explicit_project = options.cwd.is_some();
     let mut sessions = db.sessions()?;
     let cwd = launch_cwd(
         options.cwd,
-        matches!(options.source, DataSource::Desktop(_)),
+        matches!(options.source, DataSource::Desktop(_)) || bundle_uses_desktop_data().is_some(),
         saved.as_deref(),
         &sessions,
     );
+    // Only an explicit folder supplied for a new workspace is an initial grant.
+    // Never infer a grant from cwd, the last session or Finder's home directory.
+    if !options.samples.requested() {
+        let project =
+            (explicit_project && Path::new(&cwd).is_dir() && Path::new(&cwd).parent().is_some())
+                .then_some(cwd.as_str());
+        db.initialize_main_bot(project)?;
+    }
+    let saved = db.ui_state()?;
+    let core = PreparedCore::read(&db);
     if options.samples.requested() {
         options.samples.seed(&mut db, &cwd)?;
         sessions = db.sessions()?;
     }
-    if sessions.is_empty() {
-        sessions = db.initial_sessions(&cwd)?;
-    }
-    let workspace = Workspace::restore_sessions(saved.as_deref(), &sessions, &cwd)?;
+    // With no tabs, Home owns the first frame. A conversation is created
+    // only when the person starts one.
+    let mut workspace = Workspace::restore_sessions(saved.as_deref(), &sessions, &cwd)?;
+    workspace.apply_filesystem(&db.filesystem_roots()?);
     Ok(Startup {
         metadata: db.session_sidebar_metadata(&workspace.projects),
         db: Arc::new(Mutex::new(db)),
@@ -352,18 +362,18 @@ fn launch_cwd(
                     .filter(|project| !project.is_empty())
                     .map(str::to_owned)
             });
-        if let Some(project) =
-            saved_project.or_else(|| sessions.first().map(|session| session.cwd.clone()))
-        {
-            return project;
-        }
+        // Finder and the Dock supply no explicit working folder. On a
+        // fresh install avoid silently treating the user's home as a project.
+        return saved_project
+            .or_else(|| sessions.first().map(|session| session.cwd.clone()))
+            .unwrap_or_default();
     }
     let cwd =
         explicit.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let cwd = cwd.canonicalize().unwrap_or(cwd);
     let root = cwd.parent().is_none();
     let cwd = cwd.to_string_lossy().into_owned();
-    // Finder and the Dock launch from `/`. Fall back to a project or the home directory.
+    // A development launch can still inherit `/` as its working directory.
     if specified || !root {
         return cwd;
     }
@@ -404,6 +414,95 @@ fn plist_data_mode(plist: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_launch_shows_home_without_creating_a_session_or_choosing_a_folder() {
+        for specified in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let database = root.path().join("vorkspace.db");
+            let dir = root.path().canonicalize().unwrap();
+            let db = open_app_store(&database).unwrap();
+            let options = Options {
+                source: DataSource::Desktop(Some(database.clone())),
+                cwd: specified.then(|| dir.clone()),
+                check_data: false,
+                samples: Samples::default(),
+            };
+            let startup = prepare_startup(db, &database, options).unwrap();
+            assert!(startup.sessions.is_empty());
+            assert!(startup.db.lock().unwrap().sessions().unwrap().is_empty());
+            assert!(startup.workspace.tabs.is_empty());
+            assert_eq!(startup.workspace.active, None);
+            let db = startup.db.lock().unwrap();
+            let roster = vorkspace_core::bot::Roster::load(&db).unwrap();
+            let [chief] = roster.bots.as_slice() else {
+                panic!("expected just Chief")
+            };
+            assert_eq!(chief.name, "Chief");
+            assert!(chief.session_id.is_none());
+            assert_eq!(
+                startup.workspace.main_bot.as_deref(),
+                Some(chief.id.as_str())
+            );
+            assert_eq!(
+                chief.projects,
+                specified
+                    .then(|| dir.to_string_lossy().to_string())
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+            if specified {
+                assert_eq!(startup.workspace.project, dir.to_string_lossy());
+            } else {
+                assert!(startup.workspace.project.is_empty());
+                assert!(startup.workspace.projects.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_layout_restores_history_without_granting_its_folders() {
+        let data = tempfile::tempdir().unwrap();
+        let previous = tempfile::tempdir().unwrap();
+        let folder = previous.path().canonicalize().unwrap();
+        let cwd = folder.to_str().unwrap();
+        let database = data.path().join("vorkspace.db");
+        let db = open_app_store(&database).unwrap();
+        let session = db.create("codex", cwd).unwrap();
+        let mut roster = vorkspace_core::bot::Roster::default();
+        let mut owner = roster.draft();
+        owner.name = "Riley".into();
+        let id = roster.create(owner).unwrap().id.clone();
+        roster.save(&db).unwrap();
+        db.save_ui_state(
+            &serde_json::json!({
+                "project":cwd, "projects":[cwd], "main_bot":id,
+                "tabs":[session.id], "active":session.id
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let startup = prepare_startup(
+            db,
+            &database,
+            Options {
+                source: DataSource::Desktop(Some(database.clone())),
+                cwd: Some(folder.clone()),
+                check_data: false,
+                samples: Samples::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(startup.workspace.main_bot.as_deref(), Some(id.as_str()));
+        assert_eq!(startup.workspace.active, Some(session.id));
+        assert!(startup.workspace.project.is_empty());
+        assert!(startup.workspace.projects.is_empty());
+        let db = startup.db.lock().unwrap();
+        let after = vorkspace_core::bot::Roster::load(&db).unwrap();
+        assert!(after.get(&id).unwrap().projects.is_empty());
+        assert_eq!(db.session(session.id).unwrap().unwrap().cwd, cwd);
+        assert!(db.available_filesystem().unwrap().is_empty());
+    }
 
     #[test]
     fn bundle_plist_selects_the_data_mode() {

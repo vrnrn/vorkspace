@@ -5,6 +5,245 @@ use vorkspace_ui::radius;
 use vorkui::AnyElement;
 
 impl TranscriptView {
+    pub(super) fn assignment_message_body(
+        &self,
+        start: usize,
+        first: bool,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !first {
+            return body;
+        }
+        let end = (start + 1..self.source.len())
+            .find(|&index| self.source[index].first)
+            .unwrap_or(self.source.len());
+        let saved: String = self.source[start..end]
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect();
+        let instructions = vorkspace_core::bot::tasks::assignment_presentation(&saved)
+            .map(|(_, instructions)| instructions.to_owned())
+            .unwrap_or(saved);
+        div()
+            .id(("app-assignment", start))
+            .debug_selector(|| "app-assignment".into())
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(first, |d| {
+                d.pt_3().child(
+                    div()
+                        .debug_selector(|| "app-assignment-byline".into())
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .pb_1()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(content(0.55))
+                        .child("Task assignment")
+                        .child(
+                            div()
+                                .id(("copy-app-instructions", start))
+                                .role(Role::Button)
+                                .map(vorkspace_ui::theme::tab_reachable)
+                                .aria_label("Copy exact machine instructions")
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(content(1.)))
+                                .child("Copy instructions")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        instructions.clone(),
+                                    ));
+                                })),
+                        ),
+                )
+            })
+            .child(body)
+            .into_any_element()
+    }
+
+    pub(super) fn main_report_body(
+        &self,
+        start: usize,
+        peer: &vorkspace_core::bot::peers::Origin,
+        first: bool,
+        body: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !first {
+            return body;
+        }
+        let open = self.expanded_prompts.contains(&start);
+        let end = (start + 1..self.source.len())
+            .find(|&index| self.source[index].first)
+            .unwrap_or(self.source.len());
+        let saved: String = self.source[start..end]
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect();
+        let full_report = vorkspace_core::bot::peers::presentation(&saved)
+            .map(|(_, report)| report.to_owned())
+            .unwrap_or(saved);
+        div()
+            .id(("main-bot-report", start))
+            .debug_selector(|| "main-bot-report".into())
+            .role(Role::Group)
+            .aria_label(format!("Report from {}", peer.name))
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(first, |d| {
+                d.pt_2().child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pb_1()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(content(0.55))
+                        .child(Self::bot_pill(
+                            peer.name.clone().into(),
+                            self.peer_looks.get(&peer.id).copied(),
+                        ))
+                        .child("reported")
+                        .child(
+                            div()
+                                .id(("main-report-disclosure", start))
+                                .debug_selector(|| "main-report-disclosure".into())
+                                .role(Role::Button)
+                                .map(vorkspace_ui::theme::tab_reachable)
+                                .aria_label(if open {
+                                    "Hide full report"
+                                } else {
+                                    "Show full report"
+                                })
+                                .aria_expanded(open)
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(content(1.)))
+                                .child(if open { "Hide report" } else { "Show report" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_prompt(start, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("copy-main-report", start))
+                                .role(Role::Button)
+                                .map(vorkspace_ui::theme::tab_reachable)
+                                .aria_label("Copy full report")
+                                .cursor_pointer()
+                                .hover(|style| style.text_color(content(1.)))
+                                .child("Copy")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        full_report.clone(),
+                                    ));
+                                })),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .text_color(content(if open { 0.9 } else { 0.6 }))
+                    .when(!open, |d| d.max_h(px(24.)).overflow_hidden())
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn with_request_details(
+        &self,
+        start: usize,
+        body: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let end = (start + 1..self.source.len())
+            .find(|&index| self.source[index].first)
+            .unwrap_or(self.source.len());
+        let saved: String = self.source[start..end]
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect();
+        let Some((message, details)) = main_request_parts(&saved) else {
+            return body;
+        };
+        let long = self.clamped_prompts.contains(&start)
+            || message.len() > vorkspace_core::transcript::ROW_BYTES
+            || message.lines().count() > 4
+            || self.prompt_lines(message, window) > 4;
+        if !long && details.is_none() {
+            return body;
+        }
+        let open = self.expanded_prompts.contains(&start);
+        let has_details = details.is_some();
+        let full = main_request_copy(&saved).unwrap_or_default();
+        let label = match (has_details, open) {
+            (true, false) => "Show details",
+            (true, true) => "Hide details",
+            (false, false) => "Show more",
+            (false, true) => "Show less",
+        };
+        div()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(body)
+            .child(
+                div()
+                    .pl_3()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(content(0.6))
+                    .child(
+                        div()
+                            .id(("main-request-details", start))
+                            .debug_selector(|| "main-request-details".into())
+                            .role(Role::Button)
+                            .map(vorkspace_ui::theme::tab_reachable)
+                            .aria_label(label)
+                            .aria_expanded(open)
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(content(1.)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_prompt(start, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("copy-main-request", start))
+                            .debug_selector(|| "copy-main-request".into())
+                            .role(Role::Button)
+                            .map(vorkspace_ui::theme::tab_reachable)
+                            .aria_label(if has_details {
+                                "Copy full message and details"
+                            } else {
+                                "Copy full message"
+                            })
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(content(1.)))
+                            .child("Copy full message")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn interjection_row(
         &mut self,
         note: &vorkspace_core::transcript::Interjection,
@@ -345,6 +584,7 @@ impl TranscriptView {
     ) -> AnyElement {
         let MessageLook {
             user,
+            collapsible_prompt,
             stacked,
             error,
             message_start,
@@ -353,7 +593,7 @@ impl TranscriptView {
             ..
         } = look;
         let collapsed = !self.expanded_prompts.contains(&message_start);
-        let clamp = user && first && collapsed;
+        let clamp = collapsible_prompt && first && collapsed;
         // `overflows`: hidden chunks, or more than four wrapped lines.
         let overflows = user
             && last
@@ -500,6 +740,7 @@ pub(super) fn gutter_line(top: f32, height: Option<f32>, color: vorkui::Hsla) ->
 #[derive(Clone, Copy)]
 pub(super) struct MessageLook {
     pub user: bool,
+    pub collapsible_prompt: bool,
     pub stacked: bool,
     pub error: bool,
     pub reasoning: bool,

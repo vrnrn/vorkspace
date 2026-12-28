@@ -516,6 +516,7 @@ fn publish_with_environment(
 fn current_environment() -> HashMap<String, String> {
     [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE]
         .into_iter()
+        .chain(crate::shell_env::OPERATOR_ENV)
         .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
         .collect()
 }
@@ -637,13 +638,14 @@ pub(crate) fn configure_codex(
     if !configured(environment) {
         return;
     }
+    let mut keys = vec![ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
+    if bot_tools_available(environment) {
+        keys.extend(crate::shell_env::OPERATOR_ENV);
+    }
     for (key, value) in [
         ("command", json!(environment[ENV_EXECUTABLE])),
         ("args", json!(["visual-mcp"])),
-        (
-            "env_vars",
-            json!([ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE]),
-        ),
+        ("env_vars", json!(keys)),
     ] {
         // JSON's strings and arrays are valid TOML literals for these values.
         command.args(["-c", &format!("mcp_servers.vorkspace_visual.{key}={value}")]);
@@ -663,6 +665,14 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
     ]
 }
 
+// Share one stdio process. The session match is in addition to the Bot
+// bridge's own authenticated caller and live-turn checks.
+fn bot_tools_available(environment: &HashMap<String, String>) -> bool {
+    environment
+        .get(ENV_SESSION)
+        .is_some_and(|session| crate::bot::bridge::tools::available(environment, session))
+}
+
 fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option<Value> {
     let id = request.get("id")?.clone();
     let result = match request["method"].as_str().unwrap_or("") {
@@ -670,7 +680,13 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
             json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"vorkspace_visual","version":env!("CARGO_PKG_VERSION")}}),
         ),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools":tool_definitions()})),
+        "tools/list" => {
+            let mut tools = tool_definitions();
+            if bot_tools_available(environment) {
+                tools.extend(crate::bot::bridge::tools::definitions());
+            }
+            Ok(json!({"tools":tools}))
+        }
         "tools/call" => {
             let input = request["params"]["arguments"].clone();
             let result = match request["params"]["name"].as_str().unwrap_or("") {
@@ -680,6 +696,9 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
                     .ok_or("source must be a JavaScript string".into())
                     .and_then(check),
                 "visual_show" => publish_with_environment(input, environment),
+                tool if bot_tools_available(environment) => {
+                    crate::bot::bridge::tools::call(environment, tool, input)
+                }
                 _ => Err("Unknown native visual tool".into()),
             };
             Ok(match result {

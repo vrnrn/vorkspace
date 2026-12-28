@@ -29,11 +29,11 @@ impl SettingsView {
             self.row(
                 Some("collapsed-project-rail"),
                 true,
-                "Collapsed project rail",
-                Some("Show project icons or hide navigation when collapsed.".into()),
+                "Collapsed sidebar",
+                Some("Show folder icons or hide navigation when collapsed.".into()),
                 vec![self.segmented(
                     "collapsed-project-rail",
-                    "Collapsed project rail",
+                    "Collapsed sidebar",
                     &p.collapsed_project_rail,
                     &[("compact", "Icon rail"), ("hidden", "Hidden")],
                     cx,
@@ -63,7 +63,7 @@ impl SettingsView {
                 Some("show-excluded-files"),
                 false,
                 "Show excluded files",
-                Some("Include files hidden by project ignore rules in Explorer.".into()),
+                Some("Include files hidden by ignore rules in Explorer.".into()),
                 vec![self.toggle(
                     "show-excluded-files",
                     "Show excluded files",

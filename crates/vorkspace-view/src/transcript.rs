@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod assignment_tests;
 pub mod attachments;
 pub mod bot_cards;
 mod bot_rows;
@@ -100,6 +102,9 @@ struct Message {
     turn: usize,
     attachments: Arc<[attachments::Attachment]>,
     peer: Option<vorkspace_core::bot::peers::Origin>,
+    assignment: Option<vorkspace_core::bot::tasks::AssignmentPresentation>,
+    main_report: bool,
+    main_request: bool,
 }
 #[derive(Clone)]
 enum Body {
@@ -307,6 +312,7 @@ pub(crate) fn bot_continues(source: &[Row], turn: usize) -> Option<usize> {
     if prompt == 0
         || source[prompt..turn].iter().any(|r| r.role != "bot-system")
         || peers::prompt_origin(&source[prompt..turn]).is_some()
+        || assignment_origin(&source[prompt..turn]).is_some()
         || source[prompt - 1].is_prompt()
         || dates::bot_opens_stretch(source, prompt)
     {
@@ -318,6 +324,66 @@ pub(crate) fn bot_continues(source: &[Row], turn: usize) -> Option<usize> {
             .rposition(|r| r.is_prompt())
             .map_or(0, |i| i + 1),
     )
+}
+
+fn assignment_origin(rows: &[Row]) -> Option<vorkspace_core::bot::tasks::AssignmentPresentation> {
+    if !rows.first().is_some_and(|row| {
+        row.role == "bot-system" && row.text.starts_with("<vorkspace_assignment>\n")
+    }) {
+        return None;
+    }
+    let text: String = rows.iter().map(|row| row.text.as_str()).collect();
+    vorkspace_core::bot::tasks::assignment_presentation(&text).map(|(presentation, _)| presentation)
+}
+
+fn main_request_parts(prompt: &str) -> Option<(&str, Option<&str>)> {
+    if !vorkspace_core::bot::peers::from_main(prompt) {
+        return None;
+    }
+    let (origin, body) = vorkspace_core::bot::peers::presentation(prompt)?;
+    if origin.answer {
+        return None;
+    }
+    let details = vorkspace_core::bot::peers::assignment_details(prompt);
+    Some((body, details))
+}
+
+fn main_request_text(body: &str, details: Option<&str>, expanded: bool) -> String {
+    match details.filter(|_| expanded) {
+        Some(details) => format!("{body}\n\nTechnical details\n{details}"),
+        None => body.to_owned(),
+    }
+}
+
+fn main_request_copy(prompt: &str) -> Option<String> {
+    let (body, details) = main_request_parts(prompt)?;
+    Some(match details {
+        Some(details) => format!("{body}\n\n{details}"),
+        None => body.to_owned(),
+    })
+}
+
+fn main_report_summary(body: &str) -> String {
+    let summary = vorkspace_core::bot::tasks::summary(body);
+    let line = summary.lines().next().unwrap_or("Report received");
+    // Use the same link labels as rendered Markdown. A file's absolute
+    // destination can otherwise consume the whole collapsed summary.
+    let plain = line
+        .contains("](")
+        .then(|| {
+            use vorkspace_model::markdown_model::{Block, parse_full};
+            let tree = parse_full(line);
+            let Block::Paragraph { runs } = &tree.blocks.first()?.block else {
+                return None;
+            };
+            Some(runs.iter().map(|r| r.text.as_str()).collect::<String>())
+        })
+        .flatten();
+    let line = plain.as_deref().unwrap_or(line);
+    match line.char_indices().nth(180) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line.to_owned(),
+    }
 }
 /// isEmojiOnlyMessage: up to three emoji, which read as a reaction.
 pub(crate) fn is_emoji_only(text: &str) -> bool {

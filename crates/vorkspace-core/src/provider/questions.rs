@@ -140,7 +140,7 @@ impl Protocol {
             id: id.clone(),
             title: request["title"]
                 .as_str()
-                .unwrap_or("The agent has a question")
+                .unwrap_or(Question::DEFAULT_TITLE)
                 .into(),
             items,
             auto_resolve_at: None,
@@ -203,6 +203,44 @@ impl Protocol {
         Ok(events)
     }
 
+    // A Codex async question can be the only record of what the Bot asked.
+    // When the turn ends its steer token is dead. Keep the missing question
+    // text in the conversation without creating a new actionable request.
+    pub(super) fn retain_open_codex_questions(&mut self, events: &mut Vec<Event>) {
+        let mut pending = Vec::new();
+        for id in self.visible_question.iter().chain(&self.question_order) {
+            let Some((_, kind, _, question)) = self.questions.get(id) else {
+                continue;
+            };
+            if kind != "codex-async" {
+                continue;
+            }
+            for item in &question.items {
+                if self
+                    .emitted
+                    .values()
+                    .any(|t| t.contains(item.prompt.trim()))
+                {
+                    continue;
+                }
+                let mut text = item.prompt.clone();
+                for option in &item.options {
+                    text.push_str("\n- ");
+                    text.push_str(&option.label);
+                }
+                pending.push(text);
+            }
+        }
+        if !pending.is_empty() {
+            let text = pending.join("\n\n");
+            if self.text_key.is_some() {
+                events.push(Event::Text(format!("\n\n{text}")));
+            } else {
+                self.text("codex-open-questions", &text, false, events);
+            }
+        }
+    }
+
     pub(super) fn codex_async_questions(
         &mut self,
         value: &Value,
@@ -230,7 +268,8 @@ impl Protocol {
         };
         let mut questions = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
-            if row["title"].as_str().is_none_or(|t| t.trim().is_empty())
+            if row["isSecret"] == true
+                || row["title"].as_str().is_none_or(|t| t.trim().is_empty())
                 || row
                     .get("options")
                     .filter(|v| !v.is_null())
@@ -334,6 +373,87 @@ mod tests {
             .unwrap();
         assert_eq!(resolved, Some(Event::QuestionResolved(question.id.clone())));
         serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn codex_retains_only_unanswered_async_text_when_the_turn_finishes() {
+        let mut p = protocol(Kind::Codex);
+        let mut out = Vec::new();
+        let ask = |id: &str, title: &str| {
+            json!({"method":"item/completed","params":{"item":{
+                "id":id,"type":"agentMessage","delivery":"async","questions":[{"title":title,"options":["A","B"]}]
+            }}})
+        };
+        let first = p.frame(ask("a", "Skip this?"), &mut out).unwrap();
+        let Event::Question(q) = &first[0] else {
+            panic!()
+        };
+        p.respond(
+            Control {
+                id: q.id.clone(),
+                decision: Decision::Deny,
+            },
+            &mut out,
+        )
+        .unwrap();
+        p.frame(ask("b", "First?"), &mut out).unwrap();
+        p.frame(ask("c", "Already asked?"), &mut out).unwrap();
+        p.frame(ask("d", "Last?"), &mut out).unwrap();
+        p.frame(
+            json!({"method":"item/completed","params":{"item":{
+                "type":"agentMessage","id":"final","text":"Already asked? A or B"
+            }}}),
+            &mut out,
+        )
+        .unwrap();
+        let end = p
+            .frame(
+                json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(
+            end,
+            vec![
+                Event::Text("\n\nFirst?\n- A\n- B\n\nLast?\n- A\n- B".into()),
+                Event::Done
+            ]
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn codex_unanswered_form_without_a_message_survives_only_normal_completion() {
+        for (status, secret, keep) in [
+            ("completed", false, true),
+            ("interrupted", false, false),
+            ("completed", true, false),
+        ] {
+            let mut p = protocol(Kind::Codex);
+            let mut out = Vec::new();
+            let events = p.frame(json!({"method":"item/completed","params":{"item":{
+                "id":"x","type":"agentMessage","delivery":"async","questions":[{"title":"Which?","isSecret":secret}]
+            }}}), &mut out).unwrap();
+            assert_eq!(matches!(&events[..], [Event::Question(_)]), !secret);
+            let end = p
+                .frame(
+                    json!({"method":"turn/completed","params":{"turn":{"status":status}}}),
+                    &mut out,
+                )
+                .unwrap();
+            if keep {
+                assert_eq!(
+                    end,
+                    vec![
+                        Event::BeginAssistant,
+                        Event::Text("Which?".into()),
+                        Event::Done
+                    ]
+                );
+            } else {
+                assert_eq!(end, vec![Event::Done]);
+            }
+        }
     }
 
     #[test]

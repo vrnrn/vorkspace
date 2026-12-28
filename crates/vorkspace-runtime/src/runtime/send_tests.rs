@@ -7,6 +7,7 @@ fn startup_failure_leaves_the_draft_and_attachments_intact() {
     let root = tempfile::tempdir().unwrap();
     let db = Store::test(&root.path().join("sessions.db")).unwrap();
     let summary = db.create("codex", root.path().to_str().unwrap()).unwrap();
+    db.share_for_test(&[&summary.cwd]).unwrap();
     let id = summary.id;
     let attachment = root.path().join("brief.txt");
     std::fs::write(&attachment, "Review").unwrap();
@@ -93,6 +94,7 @@ for line in sys.stdin:
     let summary = store
         .create("codex", fixture.path().to_str().unwrap())
         .unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
     let session = summary.id;
     let text = "Change direction\nwith more detail";
     let draft = serde_json::json!({"cwd":summary.cwd,"text":text,"selectionStart":0,"selectionEnd":0,"attachments":[]});
@@ -229,6 +231,7 @@ for line in sys.stdin:
     let summary = store
         .create("codex", directory.path().to_str().unwrap())
         .unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
     let id = summary.id;
     let db = Arc::new(Mutex::new(store));
     for retry in [false, true] {
@@ -316,6 +319,7 @@ for line in sys.stdin:
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let db = Store::test(&root.path().join("test.db")).unwrap();
         let summary = db.create("codex", root.path().to_str().unwrap()).unwrap();
+        db.share_for_test(&[&summary.cwd]).unwrap();
         let id = summary.id;
         let draft = serde_json::json!({"cwd":summary.cwd,"text":text,"selectionStart":1,"selectionEnd":2,"attachments":[]});
         let origin = vorkspace_core::session::new_id();

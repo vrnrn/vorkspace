@@ -10,6 +10,8 @@ pub(crate) enum AppPane {
         document: String,
     },
     Search,
+    Board,
+    Sessions,
     Files {
         project: String,
         bot: Option<String>,

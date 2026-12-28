@@ -132,7 +132,9 @@ impl Shell {
     }
     #[cfg(test)]
     pub(super) fn add(&mut self, summary: Session, cx: &mut Context<Self>) {
-        self.workspace.restore_project(&summary.cwd);
+        if !self.workspace.has_project(&summary.cwd) {
+            self.workspace.projects.push(summary.cwd.clone());
+        }
         self.add_loaded(summary, cx);
     }
 
@@ -145,15 +147,13 @@ impl Shell {
         if self.sessions.contains_key(&summary.id) {
             return None;
         }
-        let project = summary.cwd.clone();
         let view = self.add_loaded_with_install(summary, Some(install), cx)?;
-        self.workspace.restore_project(&project);
         Some(view)
     }
 
     pub(super) fn session_install_failed(&mut self, cx: &mut Context<Self>) {
         self.error
-            .get_or_insert_with(|| "The new task could not be opened in this window.".into());
+            .get_or_insert_with(|| "The new session could not be opened in this window.".into());
         cx.notify();
     }
 
@@ -193,9 +193,6 @@ impl Shell {
         let record = self.directory.get(id);
         let draft = record.is_some_and(|record| record.draft);
         let known = record.is_some();
-        if !self.allow_project_entry(&summary.cwd, cx) {
-            return None;
-        }
         if !self.can_open_session(id, install, cx) {
             return None;
         }
@@ -221,6 +218,7 @@ impl Shell {
         });
         view.update(cx, |view, cx| {
             view.draft_hint = draft;
+            view.assignment = self.directory.assignment(id);
             view.transcript.update(cx, |transcript, cx| {
                 transcript.apply_preferences(&self.workspace.preferences, cx);
                 if new_view {

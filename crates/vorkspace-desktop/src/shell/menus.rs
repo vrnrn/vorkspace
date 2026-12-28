@@ -89,7 +89,7 @@ impl Shell {
                     })
                     .collect();
                 items.push(MenuItem::Separator);
-                items.push(MenuAction::new("new", "New task").icon("plus").into());
+                items.push(MenuAction::new("new", "New session").icon("plus").into());
                 ("Open tabs".into(), items, 300., MenuStyle::Switcher)
             }
             MenuTarget::Tab(id) => {
@@ -98,11 +98,9 @@ impl Shell {
                 let tabs = self.visible_tabs(cx);
                 let ix = tabs.iter().position(|entry| *entry == tab).unwrap_or(0);
                 let count = tabs.len();
-                let closable = self.tab_can_close(*id, cx);
                 let mut items = vec![
                     MenuAction::new("close", "Close Tab")
                         .shortcut(format!("{MOD}W"))
-                        .disabled(!closable)
                         .into(),
                     MenuItem::Separator,
                     MenuAction::new("others", "Close Other Tabs")
@@ -116,7 +114,6 @@ impl Shell {
                         .into(),
                     MenuAction::new("all", "Close All Tabs")
                         .shortcut("⌘⌥W")
-                        .disabled(count < 2 && !closable)
                         .into(),
                 ];
                 items.extend([
@@ -144,13 +141,13 @@ impl Shell {
                 )
             }
             MenuTarget::Session(id) => (
-                format!("Task actions for {}", title(id)).into(),
+                format!("Session actions for {}", title(id)).into(),
                 self.session_menu_items(*id, cx),
                 228.,
                 MenuStyle::Explorer,
             ),
             MenuTarget::SessionFilter => (
-                "Filter tasks".into(),
+                "Filter sessions".into(),
                 self.filter_menu_items(cx),
                 228.,
                 MenuStyle::Filter,
@@ -168,7 +165,9 @@ impl Shell {
                             ProjectPicked::Project(path) => {
                                 this.open_project_from_user(path.clone(), window, cx)
                             }
-                            ProjectPicked::New => this.open_project(cx),
+                            ProjectPicked::New => {
+                                this.open_settings(crate::settings::Section::Filesystem, window, cx)
+                            }
                         }
                         this.focus_active(window, cx);
                         this.invalidate_chrome(cx);
@@ -180,29 +179,24 @@ impl Shell {
                 if !self.workspace.project.is_empty() {
                     items.push(MenuItem::Separator);
                     items.push(
-                        MenuAction::new("project-actions", "Project actions…")
+                        MenuAction::new("project-actions", "Folder actions…")
                             .icon("more-horizontal")
                             .into(),
                     );
                 }
-                ("Switch project".into(), items, 286., MenuStyle::Switcher)
+                ("Switch folder".into(), items, 286., MenuStyle::Switcher)
             }
             MenuTarget::Project(path) => {
                 let items = vec![
                     MenuAction::new("reveal", REVEAL_LABEL)
                         .icon("folder-open")
                         .into(),
-                    MenuAction::new("remove", "Remove from list")
-                        .icon("x")
-                        .into(),
-                    MenuItem::Separator,
-                    MenuAction::new("delete", "Delete")
-                        .icon("trash")
-                        .danger()
+                    MenuAction::new("manage-folders", "Manage folders…")
+                        .icon("settings")
                         .into(),
                 ];
                 (
-                    format!("Project actions for {}", project_name(path)).into(),
+                    format!("Folder actions for {}", project_name(path)).into(),
                     items,
                     260.,
                     MenuStyle::Group,
@@ -249,10 +243,8 @@ impl Shell {
                 }
             }
             MenuTarget::Project(path) => {
-                if action == "delete" {
-                    self.confirm_delete_project(path, window, cx);
-                } else if action == "remove" {
-                    self.remove_project(path, window, cx);
+                if action == "manage-folders" {
+                    self.open_settings(crate::settings::Section::Filesystem, window, cx);
                 } else if action == "reveal" {
                     cx.reveal_path(std::path::Path::new(&path));
                 }

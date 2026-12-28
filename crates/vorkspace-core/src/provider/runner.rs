@@ -2,6 +2,9 @@
 use super::*;
 use std::collections::HashSet;
 
+#[path = "filesystem.rs"]
+mod filesystem;
+
 const BATCH_BYTES: usize = 64 * 1024;
 
 /// A tool's output changes in place between publications. Record its first
@@ -172,6 +175,11 @@ pub(super) fn drive(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
+    if request.kind == Kind::Codex {
+        if let Some(bot) = &request.settings.bot {
+            request.cwd = crate::bot::home::codex_cwd(&bot.root, &bot.id, &request.cwd)?;
+        }
+    }
     if compact {
         for key in crate::shell_env::OPERATOR_ENV {
             request.settings.environment.remove(key);
@@ -182,14 +190,52 @@ pub(super) fn drive(
     } else {
         None
     };
-    let claude_new_session = (request.kind == Kind::Claude && claude_resume_id.is_none())
-        .then(lifecycle::claude_session_id);
+    let claude_new_session =
+        (request.kind == Kind::Claude && !command_probe && claude_resume_id.is_none())
+            .then(lifecycle::claude_session_id);
+    let scratch = request
+        .settings
+        .filesystem_roots
+        .as_ref()
+        .map(|_| tempfile::Builder::new().prefix("vorkspace-cli-").tempdir())
+        .transpose()
+        .map_err(|e| format!("Cannot create temporary files for this session: {e}"))?;
     let mut command = provider_command(
         &request,
         claude_new_session.as_deref(),
         probe,
         command_probe,
+        scratch.as_ref().map(|dir| dir.path()),
     )?;
+    // Keep the private file alive through startup, including a delayed resume.
+    // Bot instructions never enter argv, the slash arguments or saved settings.
+    let notice = (request.kind == Kind::Claude && filesystem::external(&request))
+        .then_some(filesystem::NOTICE);
+    let _context = if let Some(mut context) = request
+        .settings
+        .claude_command_context
+        .take()
+        .filter(|_| request.kind == Kind::Claude && matches!(operation, Operation::Turn))
+    {
+        if let Some(notice) = notice {
+            context.push_str("\n\n");
+            context.push_str(notice);
+        }
+        let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        file.write_all(context.as_bytes())
+            .map_err(|e| e.to_string())?;
+        command
+            .arg("--append-system-prompt-file")
+            .arg(file.path())
+            .args(["--system-prompt-snapshot", "off"]);
+        Some(file)
+    } else {
+        // The CLI takes either a file or text, never both.
+        if let Some(notice) = notice.filter(|_| !probe && !command_probe) {
+            command.args(["--append-system-prompt", notice]);
+        }
+        None
+    };
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
@@ -227,6 +273,7 @@ fn provider_command(
     session: Option<&str>,
     probe: bool,
     command_probe: bool,
+    scratch: Option<&std::path::Path>,
 ) -> Result<Command, String> {
     if std::env::var_os("VORKSPACE_NATIVE_TRACE").is_some() {
         unsafe {
@@ -239,7 +286,7 @@ fn provider_command(
         }
     }
 
-    let mut command = Command::new(&request.binary);
+    let mut command = filesystem::command(request, scratch)?;
     if request.kind == Kind::Claude {
         crate::shell_env::apply_claude_env(&mut command);
     }
@@ -252,6 +299,12 @@ fn provider_command(
         Kind::Claude => {
             claude_arguments(&mut command, request);
             claude_settings(&mut command, request, session);
+            if command_probe {
+                // Collect local commands without connecting external servers or saving history.
+                command
+                    .args(["--no-session-persistence", "--strict-mcp-config"])
+                    .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+            }
         }
         Kind::Omp => {
             omp::configure(&mut command, request, probe || command_probe);
@@ -281,8 +334,8 @@ fn claude_arguments(command: &mut Command, request: &Request) {
         "stdio",
     ]);
     // Claude Code offers its to-do list to other apps only on request.
-    command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
     let settings = &request.settings;
+    command.env("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1");
     let mode = if settings.plan {
         "plan"
     } else {
@@ -297,13 +350,7 @@ fn claude_arguments(command: &mut Command, request: &Request) {
             "Read,Glob,Grep,Bash(pwd),Bash(ls *),Bash(rg *)",
         ]);
     }
-    if let Some(bot) = &settings.bot {
-        for project in &bot.projects {
-            if std::path::Path::new(project).is_absolute() {
-                command.args(["--add-dir", project]);
-            }
-        }
-    }
+    request.add_shared_directories(command);
     if let Some(server) = crate::visual_bridge::mcp_server(&settings.environment) {
         command.args([
             "--mcp-config",
@@ -621,7 +668,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                         protocol.request.provider_id.as_deref(),
                     ))?;
                 }
-                if !ready_emitted && protocol.ready() && !protocol.done {
+                if !ready_emitted && protocol.live_input_ready() && !protocol.done {
                     ready_emitted = true;
                     self.pending.push(Event::Ready);
                 }
@@ -653,9 +700,6 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                     published?;
                 }
                 last_emit = Instant::now();
-            }
-            if protocol.command_probe && started.elapsed() > Duration::from_secs(45) {
-                return Err("Command discovery timed out".into());
             }
             if protocol.probe
                 && protocol.request.kind == Kind::Omp
@@ -923,6 +967,43 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_and_omp_use_shared_folders_in_ordinary_sessions_and_keep_read_only_tools() {
+        let request = Request {
+            kind: Kind::Claude,
+            cwd: "/shared/one".into(),
+            binary: "unused".into(),
+            prompt: "Check".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                access: AccessMode::ReadOnly,
+                filesystem_roots: Some(vec!["/shared/one".into(), "/shared/two".into()]),
+                ..Default::default()
+            },
+        };
+        let mut command = Command::new(&request.binary);
+        claude_arguments(&mut command, &request);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        assert!(args.windows(2).any(|v| v == ["--add-dir", "/shared/two"]));
+        assert!(!args.iter().any(|arg| arg == "/shared/one"));
+        let mut omp = Command::new(&request.binary);
+        omp::configure(&mut omp, &request, true);
+        let omp_args: Vec<_> = omp.get_args().map(|arg| arg.to_string_lossy()).collect();
+        assert!(omp_args
+            .windows(2)
+            .any(|v| v == ["--add-dir", "/shared/two"]));
+        assert!(!omp_args.iter().any(|arg| arg == "/shared/one"));
+        assert!(omp_args.iter().any(|arg| arg == "--no-tools"));
+        assert!(args.windows(2).any(|v| v == ["--permission-mode", "plan"]));
+        assert!(args
+            .windows(2)
+            .any(|v| v == ["--tools", "Read,Glob,Grep,Bash"]));
+    }
 
     fn claude_missing_result(id: &str) -> Value {
         json!({

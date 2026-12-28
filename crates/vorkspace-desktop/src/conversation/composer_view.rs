@@ -29,7 +29,7 @@ impl Conversation {
             .children(self.usage_notice(false, cx))
             .children(self.auth_notice(cx))
             .children(self.handoff_notice(cx))
-            .child(self.approval_shelf(window, cx))
+            .child(self.inline_provider_requests(window, cx))
             .children(self.todo_card(cx))
             .child(self.composer_box(window, cx))
             .child(self.composer_tools(cx))
@@ -82,7 +82,10 @@ impl Conversation {
         let fill = composer_fill();
         let input = self.input.read(cx);
         let has_value = input.has_message_text() || !self.attachments.is_empty();
-        let blocked = if has_value && self.turn_in_flight() && !self.composer_draft.submitting() {
+        let assignment = self.assignment.map(Assignment::notice);
+        let blocked = if assignment.is_some() {
+            assignment
+        } else if has_value && self.turn_in_flight() && !self.composer_draft.submitting() {
             self.live_input_available(Kind::from_id(&self.summary.provider), cx)
                 .err()
         } else {
@@ -91,12 +94,12 @@ impl Conversation {
         let failure = self.composer_draft.refusal.as_deref();
         let failed = failure.is_some();
         let message = failure
-            .or(blocked.filter(|_| self.composer_draft.tried_send))
+            .or(assignment)
+            .or(blocked.filter(|_| {
+                self.composer_draft.tried_send || self.completion.read(cx).has_selected_skills()
+            }))
             .map(|text| vorkspace_core::response::limit(text, 240));
-        let field = match &self.completion {
-            Some(completion) => completion.clone().into_any_element(),
-            None => self.input.clone().into_any_element(),
-        };
+        let field = self.completion.clone();
         div()
             .id("composer-box")
             .debug_selector(|| "composer-box".into())
@@ -120,9 +123,7 @@ impl Conversation {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.input.focus_handle(cx), cx)),
             )
-            .when_some(self.completion.as_ref(), |d, completion| {
-                d.child(completion.read(cx).composer_probe())
-            })
+            .child(self.completion.read(cx).composer_probe())
             .child(
                 canvas(
                     |_, _, _| {},
@@ -230,6 +231,20 @@ impl Conversation {
             )
     }
     pub(crate) fn composer_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.assignment.is_some() {
+            return div()
+                .pt_2()
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(content(0.6))
+                .child(provider_icon(&self.summary.provider, 14.))
+                .child(Kind::display_label(&self.summary.provider).to_owned())
+                .children(self.context_meter(false, cx))
+                .into_any_element();
+        }
         let wide = self.composer_tools_variant(cx, false);
         let compact = self.composer_tools_variant(cx, true);
         responsive_toolbar::ResponsiveToolbar::new(wide, compact).into_any_element()
@@ -633,7 +648,9 @@ impl Conversation {
                             // A narrow pane wraps the question onto a second
                             // line rather than cutting off the project name.
                             .line_clamp(2)
-                            .child(if self.summary.cwd.is_empty() {
+                            .child(if self.assignment.is_some() {
+                                self.summary.title.clone()
+                            } else if self.summary.cwd.is_empty() {
                                 "What should we work on?".to_owned()
                             } else {
                                 format!(
@@ -643,17 +660,23 @@ impl Conversation {
                             }),
                     )
                     .child(self.composer(window, cx))
-                    .when(!narrow && !short && !self.summary.cwd.is_empty(), |d| {
-                        d.child(div().mt_4().flex().justify_center().child(self.starters(
-                            "session-starter",
-                            vec![
-                                "Explain how this project is organized".into(),
-                                "Find and fix a failing test".into(),
-                                "Find a performance bottleneck".into(),
-                            ],
-                            cx,
-                        )))
-                    })
+                    .when(
+                        self.assignment.is_none()
+                            && !narrow
+                            && !short
+                            && !self.summary.cwd.is_empty(),
+                        |d| {
+                            d.child(div().mt_4().flex().justify_center().child(self.starters(
+                                "session-starter",
+                                vec![
+                                    "Explain how this folder is organized".into(),
+                                    "Find and fix a failing test".into(),
+                                    "Find a performance bottleneck".into(),
+                                ],
+                                cx,
+                            )))
+                        },
+                    )
                     .when(!docked, |d| {
                         d.child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(18.)))
                     }),

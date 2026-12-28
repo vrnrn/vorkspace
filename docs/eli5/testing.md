@@ -6,8 +6,14 @@ Database tests and local stand-ins for provider programs use disposable data. Th
 
 To try the live process path with a signed-in provider, send a prompt and quit while it is replying. Type **r** then Enter in the shell running npm to reopen with the same practice data. Check that you can see the reply again. Try **Stop** on a separate active request. Provider sign-in and native CLI history are stored separately from the practice database.
 
+Try a build in a fresh practice folder. Ask Chief a question first, then ask for working software. Follow the task under **Tasks**, open a linked session and send Chief a separate message while it runs. After reopening the app, check the work log and the final result.
+
 Screenshots use a Metal-capable Mac and an output folder you choose. `npm run benchmark:native` measures a large pretend conversation in an invisible window. It measures how much CPU work a frame takes. The separate Metal measurement also includes drawing and reading back the pixels.
 
 `npm run load:native` keeps six pretend agents busy, cuts the app off in the middle and opens it again. Afterward every word must be saved exactly once. It also prints how much memory, processor time and disk writing the work took.
+
+Run `VORKSPACE_LOAD_HOME=1 npm run load:native` to check that Home stays selected after the app restarts and all six tabs are still there.
+
+Use `VORKSPACE_LOAD_HOME=decisions npm run load:native` to leave two chats waiting for you during the restart. The test opens both chats from Home. It answers a question in one and denies a command in the other. It checks that each chat gets its own reply even when both requests have the same number.
 
 Test installing updates with spare copies of the app and its data. A damaged update should be refused, and a good update should reopen with its saved settings and drafts.

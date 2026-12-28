@@ -10,6 +10,10 @@ pub struct Update {
     /// Only the runner needs to distinguish a proven refusal from uncertain delivery.
     #[serde(skip)]
     pub input_refused: bool,
+    /// Runner only. The opening input and its linked question, if any,
+    /// have committed together. A provider acknowledgement can precede this.
+    #[serde(skip)]
+    pub opening_committed: bool,
     pub transcript: TranscriptPatch,
     pub commands: Option<Vec<provider::NativeCommand>>,
     pub provider_turn_id: Option<String>,

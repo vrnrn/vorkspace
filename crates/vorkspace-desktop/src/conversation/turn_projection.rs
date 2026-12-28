@@ -12,6 +12,70 @@ pub(super) struct TurnProjection {
     pub(super) message_id: Option<String>,
 }
 
+#[cfg(test)]
+impl Conversation {
+    pub(crate) fn project_inbox_update(&mut self, update: Update, cx: &mut Context<Self>) {
+        TurnProjection::new(
+            self.submission_generation,
+            self.summary.provider.clone(),
+            self.summary.provider_id.clone(),
+            None,
+        )
+        .apply(self, update, cx);
+    }
+
+    pub(crate) fn inbox_fixture(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> std::sync::mpsc::Receiver<Control> {
+        self.inbox_with_deadline(None, cx)
+    }
+
+    pub(crate) fn inbox_with_deadline(
+        &mut self,
+        auto_resolve_at: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> std::sync::mpsc::Receiver<Control> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.set_running_for_test(true);
+        self.turn.connect_for_test(tx);
+        self.approvals.clear();
+        self.questions.clear();
+        self.approvals.push_back(Approval {
+            id: "run".into(),
+            title: "Run the regression suite".into(),
+            detail: "cargo nextest run --cargo-profile verify -p vorkspace-desktop".into(),
+            can_remember: false,
+        });
+        TurnProjection::append_question(
+            self,
+            vorkspace_core::agent::Question {
+                id: "coverage".into(),
+                title: "Which releases should we support?".into(),
+                auto_resolve_at,
+                items: vec![vorkspace_core::agent::QuestionItem {
+                    id: "targets".into(),
+                    prompt: "Select the macOS versions for the release checks.".into(),
+                    multiple: false,
+                    allow_custom: true,
+                    options: ["Current release", "Last two releases"]
+                        .into_iter()
+                        .map(|label| vorkspace_core::agent::QuestionOption {
+                            id: label.into(),
+                            label: label.into(),
+                            description: String::new(),
+                        })
+                        .collect(),
+                }],
+            },
+            cx,
+        );
+        cx.emit(SessionChanged::Attention);
+        cx.notify();
+        rx
+    }
+}
+
 impl TurnProjection {
     pub(super) fn new(
         generation: u64,
@@ -42,6 +106,11 @@ impl TurnProjection {
             TurnTransition::Reconnecting => {
                 this.turn.set_ready(false);
                 if !this.is_stopping() {
+                    if this.turn.state != TurnState::Reconnecting && this.needs_approval() {
+                        // Home subscribes to session events. Remove actionable
+                        // controls while waiting for the runner's snapshot.
+                        cx.emit(SessionChanged::Attention);
+                    }
                     this.turn.state = TurnState::Reconnecting;
                     this.status = update.status;
                     cx.notify();
@@ -98,7 +167,21 @@ impl TurnProjection {
             this.rename(title, cx);
         }
         let new_requests = !update.approvals.is_empty() || !update.questions.is_empty();
-        let inputs_changed = update.reconnected
+        // The runner clears a main Bot question in the same transaction as
+        // the accepted human message. Refresh Home now, even while the Bot
+        // is busy, so its next tool call can use the newly supplied answer.
+        let bot_input_accepted = this.settings.bot.is_some()
+            && (accepted || matches!(&update.input_result, Some((_, Ok(_)))));
+        if bot_input_accepted {
+            // A live steer can replace the starting message, including in a reconnect snapshot.
+            if let Some((message, Ok(()))) = &update.input_result {
+                this.turn.accepted_bot_message = Some(message.clone());
+            } else if this.turn.accepted_bot_message.is_none() {
+                this.turn.accepted_bot_message.clone_from(&self.message_id);
+            }
+        }
+        let inputs_changed = bot_input_accepted
+            || update.reconnected
             || (!stopping && new_requests)
             || !update.approvals_resolved.is_empty()
             || !update.questions_resolved.is_empty();
@@ -117,10 +200,8 @@ impl TurnProjection {
                 .is_some_and(|context| this.context != Some(context))
             || update.metrics.is_some()
             || update.handoff_retired;
-        if let Some(commands) = update.commands.take().filter(|_| source_selected)
-            && let Some(completion) = &this.completion
-        {
-            completion.update(cx, |completion, cx| {
+        if let Some(commands) = update.commands.take().filter(|_| source_selected) {
+            this.completion.update(cx, |completion, cx| {
                 completion.set_native_commands(commands, cx)
             });
         }
@@ -288,14 +369,27 @@ impl TurnProjection {
             this.questions.retain(|(card, _)| card.read(cx).id() != id);
         }
         for request in update.questions.into_iter().filter(|_| !stopping) {
-            if let Some((card, _)) = this
+            let index = this
                 .questions
                 .iter()
-                .find(|(card, _)| card.read(cx).id() == request.id)
+                .position(|(card, _)| card.read(cx).id() == request.id);
+            if let Some(index) = index
+                && this.questions[index]
+                    .0
+                    .read(cx)
+                    .matches_request(&request, this.submission_generation)
             {
+                let card = &this.questions[index].0;
                 card.update(cx, |card, cx| card.refresh_question(request, cx));
             } else {
+                if let Some(index) = index {
+                    this.questions.remove(index);
+                }
                 Self::append_question(this, request, cx);
+                if let Some(index) = index {
+                    let replacement = this.questions.pop_back().expect("new question");
+                    this.questions.insert(index, replacement);
+                }
             }
         }
         if !finished && !this.approvals.is_empty() {
@@ -310,15 +404,19 @@ impl TurnProjection {
         request: vorkspace_core::agent::Question,
         cx: &mut Context<Conversation>,
     ) {
-        let card = cx.new_entity(|cx| crate::composer::questions::QuestionCard::new(request, cx));
+        let generation = this.submission_generation;
+        let card = cx.new_entity(|cx| {
+            crate::composer::questions::QuestionCard::new(request, cx).in_turn(generation)
+        });
         let events = cx.subscribe(
             &card,
-            |this, _, reply: &crate::composer::questions::Answered, cx| {
-                if !this.can_answer()
+            move |this, source, reply: &crate::composer::questions::Answered, cx| {
+                if this.submission_generation != generation
+                    || !this.can_answer()
                     || this
                         .questions
                         .front()
-                        .is_none_or(|(card, _)| card.read(cx).id() != reply.id)
+                        .is_none_or(|(card, _)| *card != source || card.read(cx).id() != reply.id)
                 {
                     return;
                 }
@@ -346,7 +444,16 @@ impl TurnProjection {
         );
         let keep_open = cx.subscribe(
             &card,
-            |this, _, request: &crate::composer::questions::KeptOpen, cx| {
+            move |this, source, request: &crate::composer::questions::KeptOpen, cx| {
+                if this.submission_generation != generation
+                    || !this.can_answer()
+                    || !this
+                        .questions
+                        .iter()
+                        .any(|(card, _)| *card == source && card.read(cx).id() == request.id)
+                {
+                    return;
+                }
                 this.turn.send(request.id.clone(), Decision::KeepOpen);
                 cx.emit(SessionChanged::Attention);
                 cx.notify();
@@ -387,7 +494,10 @@ impl TurnProjection {
         }
         // A refusal before the first provider acknowledgement has no row
         // in the transcript to explain it. Keep the reason with the input.
+        // An automatic report has its own retry state and must never label
+        // an unrelated human draft as refused.
         if outcome == TurnOutcome::Failed
+            && !this.turn.reporting
             && transcript.active_turn().is_none()
             && this.settings.usage_limit.is_none()
             && this.status != "Ready"
@@ -412,5 +522,185 @@ impl TurnProjection {
             this.recover_history_in_place(cx);
         }
         cx.emit(SessionChanged::Settled);
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+    use crate::composer::questions::{Answered, KeptOpen};
+    use std::sync::{Arc, Mutex, mpsc};
+    use vorkspace_core::agent::{Question, QuestionItem, QuestionOption};
+    use vorkspace_core::store::Store;
+    use vorkui::TestAppContext;
+
+    fn request() -> Question {
+        Question {
+            id: "reused-id".into(),
+            title: "Choose coverage".into(),
+            auto_resolve_at: None,
+            items: vec![QuestionItem {
+                id: "release".into(),
+                prompt: "Which release?".into(),
+                multiple: false,
+                allow_custom: false,
+                options: vec![QuestionOption {
+                    id: "current".into(),
+                    label: "Current".into(),
+                    description: String::new(),
+                }],
+            }],
+        }
+    }
+
+    fn conversation(cx: &mut TestAppContext) -> (Entity<Conversation>, mpsc::Receiver<Control>) {
+        let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/fixture").unwrap();
+        let view = cx.new_entity(|cx| Conversation::new(summary, Arc::new(Mutex::new(store)), cx));
+        let (tx, rx) = mpsc::channel();
+        view.update(cx, |view, cx| {
+            view.set_running_for_test(true);
+            view.turn.connect_for_test(tx);
+            TurnProjection::append_question(view, request(), cx);
+        });
+        (view, rx)
+    }
+
+    #[test]
+    fn accepted_bot_message_tracks_live_steers_through_settlement_only() {
+        let cx = &mut TestAppContext::new();
+        let (view, _rx) = conversation(cx);
+        view.update(cx, |view, cx| {
+            view.settings.bot = Some(
+                vorkspace_core::bot::Bot::default()
+                    .launch_context("/tmp".into(), "/fixture/bin".into()),
+            );
+            view.project_inbox_update(
+                Update {
+                    transition: TurnTransition::MessageAccepted("initial".into()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(view.accepted_bot_message(), Some("initial"));
+            for result in [Ok(()), Err("Refused".to_owned())] {
+                let id = if result.is_ok() { "steer" } else { "refused" };
+                view.project_inbox_update(
+                    Update {
+                        input_result: Some((id.into(), result)),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                assert_eq!(view.accepted_bot_message(), Some("steer"));
+            }
+            view.project_inbox_update(
+                Update {
+                    transition: TurnTransition::settled(TurnOutcome::Completed),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(view.turn_message_id(), None);
+            assert_eq!(view.accepted_bot_message(), Some("steer"));
+            view.begin_turn(cx);
+            assert_eq!(view.accepted_bot_message(), None);
+        });
+    }
+
+    fn reconcile(view: &mut Conversation, request: Question, cx: &mut Context<Conversation>) {
+        TurnProjection::apply_inputs(
+            view,
+            Update {
+                reconnected: true,
+                questions: vec![request],
+                ..Default::default()
+            },
+            false,
+            false,
+            cx,
+        );
+    }
+
+    #[test]
+    fn reconnect_preserves_identical_form_and_retires_changed_form_before_queued_answers() {
+        let cx = &mut TestAppContext::new();
+        let (view, rx) = conversation(cx);
+        let retired = view.update(cx, |view, cx| {
+            let original = view.questions.front().unwrap().0.clone();
+            reconcile(view, request(), cx);
+            assert_eq!(view.questions.front().unwrap().0, original);
+            original.update(cx, |_, cx| {
+                cx.emit(Answered {
+                    id: "reused-id".into(),
+                    answers: Some(vec![vec!["Old answer".into()]]),
+                });
+                cx.emit(KeptOpen {
+                    id: "reused-id".into(),
+                });
+            });
+            let mut changed = request();
+            changed.items[0].options[0].label = "Different release".into();
+            reconcile(view, changed, cx);
+            assert_ne!(view.questions.front().unwrap().0, original);
+            original
+        });
+        cx.run_until_parked();
+        retired.update(cx, |_, cx| {
+            cx.emit(Answered {
+                id: "reused-id".into(),
+                answers: None,
+            })
+        });
+        cx.run_until_parked();
+        assert!(
+            rx.try_recv().is_err(),
+            "retired forms cannot send queued or late controls"
+        );
+        view.update(cx, |view, cx| {
+            view.questions
+                .front()
+                .unwrap()
+                .0
+                .clone()
+                .update(cx, |_, cx| {
+                    cx.emit(Answered {
+                        id: "reused-id".into(),
+                        answers: Some(vec![vec!["Different release".into()]]),
+                    });
+                });
+        });
+        cx.run_until_parked();
+        let answer = rx.try_recv().unwrap();
+        assert!(
+            matches!(answer.decision, Decision::Answer(values) if values == vec![vec!["Different release"]])
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_new_turn_rejects_the_old_form_before_replacing_its_reused_id() {
+        let cx = &mut TestAppContext::new();
+        let (view, rx) = conversation(cx);
+        let original = view.update(cx, |view, cx| {
+            let original = view.questions.front().unwrap().0.clone();
+            view.submission_generation += 1;
+            original.update(cx, |_, cx| {
+                cx.emit(Answered {
+                    id: "reused-id".into(),
+                    answers: None,
+                });
+                cx.emit(KeptOpen {
+                    id: "reused-id".into(),
+                });
+            });
+            original
+        });
+        cx.run_until_parked();
+        assert!(rx.try_recv().is_err());
+        view.update(cx, |view, cx| {
+            reconcile(view, request(), cx);
+            assert_ne!(view.questions.front().unwrap().0, original);
+        });
     }
 }

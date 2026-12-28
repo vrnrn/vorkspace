@@ -1,6 +1,25 @@
 # Choose an agent
 
-Install and sign in to Claude Code, Codex, or omp. One is enough. Open **Settings → Providers** to see which programs Vorkspace found. Choose a project and a model, type a message, and press **Send**.
+Install and sign in to Claude Code, Codex, or omp. One is enough. Open **Settings → Providers** to see which programs Vorkspace found. Choose a model, type a message, and press **Send**.
+
+## Find a skill or command
+
+Start a message with `/` and type a few letters. Click a suggestion or use the arrow keys and **Tab**. **Esc** hides the list. You can keep writing before you send. This works in Bot chats too.
+
+- With **Claude Code**, choose a command like `/review` if it’s available, then add what you want reviewed.
+- With **Codex**, type `$` anywhere in your message to find a skill. You can also choose `/skills`. If Codex is already replying, send the skill when it finishes. Try `/model` to change models or `/permissions` to see what the agent can do.
+- In a **standalone Codex chat**, use `/mention` to find a file. Send `/review` to check uncommitted changes, or type something like `/review Check the new parser for mistakes`. The review gets its own turn. Send files and skills in a separate message.
+- With **omp**, the list includes the commands it shares with Vorkspace.
+
+Use `/plan` to ask for a plan or `/compact` to make room in a long chat. The choices depend on the agent and folder. Use the agent’s own program to manage its tools and other skills.
+
+## Can Chief write code?
+
+Yes. Ask Chief in the usual chat. Chief can own the task or choose a teammate. The owner starts working sessions for coding and testing in your shared folders. The sessions get the ticket requirements and report back automatically. A Bot you already have keeps its own settings.
+
+## Planning turns
+
+During a planning turn, Codex should pause for a decision. Answer or skip in the chat that asked. The finished plan appears in the same conversation. A timed question is optional. If Codex finishes while you are deciding, you can still read the question in chat and reply with a new message.
 
 ## While the agent works
 
@@ -10,11 +29,11 @@ Quitting the app leaves active turns running. Reopen to read the answer or respo
 
 With omp, choose **Supervised** to review writes and commands. **Read-only** and Plan give it just the tools to read and search files. If you switch from an Auto mode, Vorkspace selects Supervised.
 
-When a turn finishes, its agent program closes. Send another message to continue the same conversation. Manage skills in the agent’s own CLI.
+When a turn finishes, its agent program closes. Send another message to continue the same conversation.
 
 ## Sign-in and tools
 
-Each agent uses the same signed-in account across your projects. When it reports a usage limit, the chat shows the reset time if available. Use **Send** if your message is still in the box. With an empty box, **Retry now** asks the agent to continue its last conversation. Use the agent’s own settings to configure tools.
+Each agent uses the same signed-in account across your folders. When it reports a usage limit, the chat shows the reset time if available. Reports from other Bots wait and arrive by themselves after the reset. Use **Send** if your message is still in the box. With an empty box, **Retry now** asks the agent to continue its last conversation. Use the agent’s own settings to configure tools.
 
 Bots can message each other. Vorkspace opens the recipient’s own chat if needed. The recipient can get a message while it works, and the sender hears back if delivery fails. Use **Handoff** to open a new chat with another provider. The next message you send there includes a short recap.
 

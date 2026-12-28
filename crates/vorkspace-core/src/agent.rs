@@ -115,10 +115,17 @@ pub struct Settings {
     pub native_prompt_id: Option<String>,
     #[serde(skip)]
     pub disable_claude_hooks: bool,
+    /// Trusted, per-turn instructions kept separate from a leading slash command.
+    #[serde(skip)]
+    pub claude_command_context: Option<String>,
     #[serde(skip)]
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]
     pub bot: Option<BotContext>,
+    /// Re-derived at launch from saved workspace settings. A session, UI
+    /// snapshot, or provider cannot persist its own grants.
+    #[serde(skip)]
+    pub filesystem_roots: Option<Vec<String>>,
     /// A scheduled occurrence has one durable provider admission.
     #[serde(skip)]
     pub habit_run_id: Option<String>,
@@ -128,6 +135,16 @@ pub struct Settings {
     pub peer_hop: u8,
     #[serde(skip)]
     pub attachments: Vec<std::path::PathBuf>,
+    /// Skills explicitly selected for this prompt, with paths from Codex.
+    #[serde(skip)]
+    pub codex_skills: Vec<(String, String)>,
+    /// Number of app-prepended bytes in this one prepared provider request.
+    /// The runner measures this from its actual input. Never infer it from text.
+    #[serde(skip)]
+    pub codex_context_bytes: usize,
+    /// Only an explicit project-composer command opens Codex's review mode.
+    #[serde(skip)]
+    pub codex_review: bool,
     pub revision: u64,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -210,7 +227,12 @@ impl ConfigurationPatch {
 pub struct BotContext {
     pub id: String,
     pub name: String,
-    /// The first assigned project is the default for project actions.
+    /// App-selected coordination guidance, never an access grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main_bot: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub specialty: String,
+    /// Shared folders, ordered by default working directory.
     pub projects: Vec<String>,
     /// Used only if SOUL.md has not been created yet.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,6 +321,9 @@ pub struct Question {
     pub title: String,
     pub items: Vec<QuestionItem>,
     pub auto_resolve_at: Option<u64>,
+}
+impl Question {
+    pub const DEFAULT_TITLE: &'static str = "The agent has a question";
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Control {

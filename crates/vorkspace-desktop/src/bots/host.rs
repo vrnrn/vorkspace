@@ -143,6 +143,16 @@ impl Bots {
                 return;
             }
         };
+        // Accepting a reply clears its question in the runner's transaction.
+        // A fresh tool call can outrun the corresponding UI notification.
+        let refresh = (call.action == "bots.send"
+            && self.main_bot.as_deref() == Some(&bot_id)
+            && (self.waiting_for_user(&bot_id, cx)
+                || self.shared_roster.read(cx).has_pending_writes()))
+        .then(|| {
+            self.shared_roster
+                .update(cx, |shared, cx| shared.refresh_question(call.session, cx))
+        });
         let store = self.store.clone();
         let admission_store = store.clone();
         let work = cx.background_executor().spawn(async move {
@@ -159,6 +169,16 @@ impl Bots {
                 }
             };
             let admitted = matches!(&admission, AppCommandAdmission::Admitted);
+            if admitted && let Some(refresh) = refresh {
+                let refreshed = refresh
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("Cannot check the pending question".into()));
+                if let Err(error) = refreshed {
+                    finish_app_call(cx.background_executor(), &store, call, Err(error));
+                    return;
+                }
+            }
             let mut pending = Some(call);
             let _ = this.update_in(cx, |this, window, cx| {
                 let mut call = pending.take().expect("undispatched app call");
@@ -240,24 +260,60 @@ impl Bots {
                 );
                 return;
             }
+            "bots.create" | "user.ask" => {
+                self.main_action(call, bot, cx);
+                return;
+            }
             "bots.send" => {
                 self.send_peer(call, &bot, cx);
                 return;
             }
-            action if action.starts_with("tasks.") => {
+            "sessions.start" | "sessions.send" | "sessions.stop" | "sessions.list"
+            | "sessions.read" => {
                 self.task_action(call, bot, cx);
                 return;
             }
+            action if action.starts_with("tasks.") || action.starts_with("epics.") => {
+                if bot::api::is_read_only(action) {
+                    self.call_work(
+                        call,
+                        bot.id,
+                        view,
+                        |call, owner, store| {
+                            Ok((locked(store)?.run_work_command(owner, call)?, Effect::None))
+                        },
+                        cx,
+                    );
+                } else {
+                    let reply = call.reply.clone();
+                    let saved = self
+                        .shared_roster
+                        .update(cx, |shared, cx| shared.edit_ticket(bot.id, call, cx));
+                    let shared = self.shared_roster.clone();
+                    cx.spawn(async move |_,cx|{
+                        let result=saved.recv().await.unwrap_or_else(|_|Err("Work edit could not be confirmed. Check the ticket before trying again.".into()));
+                        if result.is_ok() {
+                            cx.update(|cx|shared.update(cx,|_,cx|cx.emit(WorkChanged)));
+                        }
+                        let _=reply.send(result);
+                    }).detach();
+                }
+                return;
+            }
             "bots.list" => {
-                let result = self.list_peers(&bot.id, cx);
-                self.finish_call(call, Ok(result), cx);
+                self.discover_peers(call, bot.id, view, cx);
                 return;
             }
             _ => {}
         }
         let project =
             if call.action.starts_with("workspace.") || call.action.starts_with("folders.") {
-                match bot.project(call.input.get("project").and_then(Value::as_str)) {
+                match bot.project(
+                    call.input
+                        .get("cwd")
+                        .or_else(|| call.input.get("project"))
+                        .and_then(Value::as_str),
+                ) {
                     Ok(p) => p,
                     Err(e) => {
                         self.finish_call(call, Err(e), cx);
@@ -420,6 +476,47 @@ impl Bots {
             return Err("The calling Bot is unavailable".into());
         }
         Ok(bot)
+    }
+
+    fn discover_peers(&self, call: Call, sender: String, view: TurnView, cx: &mut Context<Self>) {
+        // An unopened Bot can already have its own saved permissions. Check
+        // those preferences without creating, resuming or warming its chat.
+        let cold: Vec<_> = self
+            .shared_roster
+            .read(cx)
+            .committed()
+            .into_iter()
+            .flat_map(|roster| &roster.bots)
+            .filter(|bot| !self.chats.contains_key(&bot.id))
+            .filter_map(|bot| bot.session_id)
+            .collect();
+        let store = self.store.clone();
+        cx.spawn(async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut modes = HashMap::new();
+                    if !cold.is_empty() {
+                        let db = locked(&store)?;
+                        for session in cold {
+                            if let Some(settings) = db.agent_preferences(session)? {
+                                modes.insert(session, super::chief::delegate_access(&settings));
+                            }
+                        }
+                    }
+                    Ok::<_, String>(modes)
+                })
+                .await;
+            let result = this
+                .update(cx, |this, cx| {
+                    this.matching_operator(&call, &sender, view, cx)?;
+                    let access = this.operator_view(&call, cx)?.read(cx).settings.access;
+                    Ok(this.list_peers(&sender, access, &saved?, cx))
+                })
+                .unwrap_or_else(|_| Err("This Bot is no longer active".into()));
+            let _ = call.reply.send(result);
+        })
+        .detach();
     }
 
     fn app_call_owner(&self, call: &Call, cx: &App) -> Result<&Bot, String> {

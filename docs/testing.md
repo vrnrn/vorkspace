@@ -16,6 +16,12 @@ Use a fresh directory for `VORKSPACE_DEV_DATA_DIR`, then launch `npm run dev -- 
 
 With a signed-in provider, send a prompt and quit during the reply. Type **r** then Enter in the shell running npm to reopen with the same test database. Check that the conversation can reconnect to active work or display the finished reply. Use Stop to cancel an active request and verify the draft you typed afterward survives. Provider sign-in and CLI histories use their own locations. See the [provider guide](providers.md).
 
+## Check a delegated build
+
+Launch with an empty development data directory and a disposable working folder. Check that only Chief appears and no provider starts until you send a message. Ask an ordinary question, then request a build with testable acceptance criteria. Use **Tasks** to inspect ownership and **Sessions** to follow execution. Check the ticket log after completion and reopen the app to verify the records remain linked.
+
+The desktop test `tickets_route_work_to_separate_sessions_and_log_both_reports` runs a local CLI stand-in through the runner, app controls and UI. It sets a two-session team limit and a one-session limit per Bot, keeps a second owner’s session queued, sends another user message to Chief and checks the final log and session identities. Core work tests cover rejected starts, retries, reassignment, dependencies and queue recovery. The Home and conversation tests exercise exact request ownership, drafts, switching between requests and stale approval rejection.
+
 ## Render and performance checks
 
 List ignored tests with `cargo nextest list --locked --cargo-profile verify --workspace --run-ignored ignored-only`. On a Metal-capable Mac, exercise the renderer with `cargo nextest run --locked --cargo-profile verify -p vorkspace-desktop --run-ignored ignored-only -E 'test(metal_tests::)'`. The `ui_parity_capture` test writes dark-theme desktop captures to an existing absolute directory configured through `VORKSPACE_UI_PARITY_DIR`. Keep captures outside the repository. Live notices can appear in a capture.
@@ -24,10 +30,14 @@ List ignored tests with `cargo nextest list --locked --cargo-profile verify --wo
 
 `npm run load:native` streams six conversations through a separate turn runner, using local stand-ins for the provider CLI and disposable data. Halfway through, the app process exits without cleanup. A second process reattaches to the live turns and finishes. The test fails if any streamed text is lost, repeated or reordered, if the window disagrees with storage, or if the runner or a provider process stays behind. It prints memory, CPU, disk writes, tab switches and per-tick work for you to compare. It does not enforce limits on them. The app side runs offscreen and performs thread pool work inline, so its timings overstate the main thread. `VORKSPACE_LOAD_SECONDS` sets the length, 60 by default. `VORKSPACE_LOAD_PACE` speeds up the providers to build long conversations sooner. `VORKSPACE_LOAD_TOOL_KIB` sets how much each tool prints, 64 by default. Use 2 to see the fixed cost of saving.
 
+Set `VORKSPACE_LOAD_HOME=1` with `npm run load:native` to alternate between Home and chat tabs. The first process exits on Home with all six tabs still open. The second verifies that reconnecting restores the tabs and leaves Home selected. Home switch timings include work performed by the offscreen test executor.
+
+Set `VORKSPACE_LOAD_HOME=decisions` to hold one question and one command approval open on separate provider processes while the four other chats continue. The two requests reuse the same provider request number. The first app checks both rows on Home and exits without answering. The second reconnects and opens each row and uses the controls in its source conversation to select a specific option and deny the command. The stand-ins check the wire replies, and the coordinator checks that each came back to its original process.
+
 The `verify` profile keeps QuickJS optimized so file analysis, diagrams, and visual tests use representative interpreter timings.
 
 ## Bundles and updates
 
-Use `VORKSPACE_NO_INSTALL=1 npm run build` to put the bundle in the output directory only. Native CI separately packages the `verify` executable and checks the bundle’s signature. See [updates](updates.md) for release packaging. Use disposable apps and data to check signature rejection, installation, relaunch, and reopening current-format drafts and settings. Verify that an unsupported format is refused. Keep test feeds and signing keys outside the repository.
+Use `VORKSPACE_NO_INSTALL=1 npm run build` to put the bundle in the output directory only. Native CI separately packages the `verify` executable and checks the bundle’s signature. See [updates](updates.md) for release packaging. Use disposable apps and data to check signature rejection, installation, relaunch, and reopening drafts and settings. Verify that an unsupported format is refused. Keep test feeds and signing keys outside the repository.
 
 The release-helper tests run under `npm run test:tooling`. Set `VORKSPACE_TEST_SPARKLE` to the pinned Sparkle distribution directory to include the signed archive tests, which generate temporary keys and app bundles.

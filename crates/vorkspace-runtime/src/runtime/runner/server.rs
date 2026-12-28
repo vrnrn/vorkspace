@@ -10,7 +10,11 @@ use std::{
     },
     thread,
 };
-use vorkspace_core::{process, store::Store};
+use vorkspace_core::{
+    bot::{peers, tasks},
+    process,
+    store::Store,
+};
 
 // Only this loop adds and removes active turns. No socket I/O or provider
 // work on this thread: a wedged GUI or provider must never delay Stop.
@@ -32,7 +36,11 @@ struct Live {
 struct Projection {
     snapshot: Update,
     peer_hop: u8,
-    pending_hops: HashMap<String, u8>,
+    peer_request: Option<String>,
+    request_origin: Option<vorkspace_core::bot::RequestOrigin>,
+    session: i64,
+    pending_hops: HashMap<String, (u8, Option<String>)>,
+    pending_origins: HashMap<String, Option<vorkspace_core::bot::RequestOrigin>>,
     subscriber: Option<async_channel::Sender<Message>>,
 }
 
@@ -42,21 +50,79 @@ enum Message {
     Call(bridge::Call),
 }
 
+fn request_origin(
+    session: i64,
+    message_id: &str,
+    prompt: &str,
+    internal: bool,
+) -> Option<vorkspace_core::bot::RequestOrigin> {
+    if internal {
+        peers::origin(prompt)
+            .and_then(|origin| origin.request_origin)
+            .or_else(|| tasks::request_origin(prompt))
+    } else {
+        let origin = vorkspace_core::bot::RequestOrigin {
+            session,
+            message_id: message_id.to_owned(),
+        };
+        origin.valid().then_some(origin)
+    }
+}
+
 impl Projection {
+    /// The CLI socket and its stdout arrive on different threads. Keep early
+    /// calls in the bridge's bounded channel until the opening transaction
+    /// has committed and its update is ahead of those calls in this view.
+    fn publish_turn(
+        projection: &Arc<Mutex<Self>>,
+        update: Update,
+        waiting: &mut Option<async_channel::Receiver<bridge::Call>>,
+    ) {
+        let committed = update.opening_committed;
+        let session = {
+            let mut view = projection.lock().unwrap_or_else(|e| e.into_inner());
+            view.publish(update);
+            view.session
+        };
+        if committed && let Some(calls) = waiting.take() {
+            let weak = Arc::downgrade(projection);
+            thread::spawn(move || {
+                while let Ok(call) = calls.recv_blocking() {
+                    let Some(view) = weak.upgrade() else { break };
+                    if call.session == session {
+                        view.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .app_call(call);
+                    }
+                }
+            });
+        }
+    }
+
     fn peer_depth(&self) -> u8 {
         self.pending_hops
             .values()
-            .copied()
+            .map(|(hop, _)| *hop)
             .fold(self.peer_hop, u8::max)
     }
 
     fn publish(&mut self, update: Update) {
-        if let Some((id, _)) = &update.input_result
-            && let Some(hop) = self.pending_hops.remove(id)
+        if let Some((id, status)) = &update.input_result
+            && let Some(origin) = self.pending_origins.remove(id)
+            && !update.input_refused
+        {
+            // Dispatch without confirmation cannot safely transfer ownership.
+            self.request_origin = origin.filter(|_| status.is_ok());
+        }
+        if let Some((id, status)) = &update.input_result
+            && let Some((hop, request)) = self.pending_hops.remove(id)
             && !update.input_refused
         {
             // An unconfirmed message may have reached the CLI.
             self.peer_hop = self.peer_hop.max(hop);
+            // An unconfirmed change of sender must not assign subsequent
+            // work to either sender. An explicit refusal keeps the old one.
+            self.peer_request = request.filter(|_| status.is_ok());
         }
         if !update.finished() {
             self.snapshot.observe(&update);
@@ -73,6 +139,41 @@ impl Projection {
     fn app_call(&self, mut call: bridge::Call) {
         // The call handler and transcript projection can run independently in the UI.
         call.peer_hop = self.peer_depth();
+        // Depth is conservative before acceptance, but ownership must be
+        // certain. A task from the original turn may race a new live input.
+        if matches!(
+            call.action.as_str(),
+            "sessions.start"
+                | "sessions.send"
+                | "tasks.create"
+                | "tasks.update"
+                | "tasks.log"
+                | "epics.create"
+                | "epics.update"
+                | "bots.send"
+                | "bots.create"
+                | "user.ask"
+        ) && (self
+            .pending_hops
+            .values()
+            .any(|(_, request)| request != &self.peer_request)
+            || self
+                .pending_origins
+                .values()
+                .any(|origin| origin != &self.request_origin))
+        {
+            let _ = call.reply.send(Err(
+                "Wait for the new message to be confirmed before delegating work.".into(),
+            ));
+            return;
+        }
+        call.peer_request = self.peer_request.clone();
+        call.request_origin = self
+            .pending_origins
+            .values()
+            .all(|origin| origin == &self.request_origin)
+            .then(|| self.request_origin.clone())
+            .flatten();
         let failed = if let Some(tx) = &self.subscriber {
             match tx.try_send(Message::Call(call)) {
                 Ok(()) => return,
@@ -136,13 +237,23 @@ fn serve(
                     if tx.is_closed() {
                         break;
                     }
-                    if let vorkspace_core::agent::Decision::Send(message) = &control.decision
-                        && message.peer_hop > 0
-                    {
+                    if let vorkspace_core::agent::Decision::Send(message) = &control.decision {
+                        let origin = request_origin(
+                            state.session,
+                            &message.id,
+                            &message.text,
+                            message.internal,
+                        );
+                        state.pending_origins.insert(message.id.clone(), origin);
                         // An Operator call may arrive before the input receipt.
+                        let request = message
+                            .internal
+                            .then(|| peers::origin(&message.text))
+                            .flatten()
+                            .and_then(|o| o.request);
                         state
                             .pending_hops
-                            .insert(message.id.clone(), message.peer_hop);
+                            .insert(message.id.clone(), (message.peer_hop, request));
                     }
                     if controls.send(control).is_err() {
                         break;
@@ -181,6 +292,8 @@ fn serve(
                     action: call.action,
                     input: call.input,
                     peer_hop: call.peer_hop,
+                    peer_request: call.peer_request,
+                    request_origin: call.request_origin,
                 }
             }
         };
@@ -208,6 +321,19 @@ struct Service {
     decoding: VecDeque<(RawFd, Option<(UnixStream, Request)>)>,
 }
 
+/// Bridge clients await replies on their own threads. A refused opening
+/// must release them immediately, even if a client still holds a sender.
+fn close_waiting_calls(waiting: Option<async_channel::Receiver<bridge::Call>>) {
+    if let Some(calls) = waiting {
+        calls.close();
+        while let Ok(call) = calls.try_recv() {
+            let _ = call.reply.send(Err(
+                "The turn ended before the message was saved. The app action did not run.".into(),
+            ));
+        }
+    }
+}
+
 impl Service {
     fn start(&mut self, socket: UnixStream, start: Start) {
         let (info, mut input, binary) = start.unpack();
@@ -224,10 +350,24 @@ impl Service {
         let cancel = Arc::new(AtomicBool::new(false));
         let (controls, rx) = mpsc::channel();
         let projection = Arc::new(Mutex::new(Projection {
+            session,
+            request_origin: request_origin(
+                session,
+                &input.message_id,
+                &input.prompt,
+                input.settings.internal_message && input.settings.habit_run_id.is_none(),
+            ),
             peer_hop: input.settings.peer_hop,
+            peer_request: if input.settings.internal_message && input.settings.peer_hop > 0 {
+                peers::origin(&input.prompt)
+                    .and_then(|o| o.request)
+                    .or_else(|| tasks::report(&input.prompt).map(|(id, _)| id.to_owned()))
+            } else {
+                None
+            },
             ..Default::default()
         }));
-        let server = if info.bot.is_some() && !input.compact {
+        let (server, mut waiting) = if info.bot.is_some() && !input.compact {
             let (server, calls) = match bridge::Server::start() {
                 Ok(pair) => pair,
                 Err(error) => {
@@ -236,20 +376,9 @@ impl Service {
                 }
             };
             input.settings.environment = server.environment(session);
-            let weak = Arc::downgrade(&projection);
-            thread::spawn(move || {
-                while let Ok(call) = calls.recv_blocking() {
-                    let Some(view) = weak.upgrade() else { break };
-                    if call.session == session {
-                        view.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .app_call(call);
-                    }
-                }
-            });
-            Some(server)
+            (Some(server), Some(calls))
         } else {
-            None
+            (None, None)
         };
         let id = info.id.clone();
         let live = Live {
@@ -291,11 +420,9 @@ impl Service {
                     terminal = Some(Box::new(update));
                     break;
                 }
-                projection
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .publish(update);
+                Projection::publish_turn(&projection, update, &mut waiting);
             }
+            close_waiting_calls(waiting);
             let _ = task.join();
             let _ = events.send(Event::Done(id, terminal));
         });
@@ -496,6 +623,262 @@ mod tests {
     use super::*;
     use vorkspace_core::agent::{Decision, LiveInput};
 
+    fn origin(message: &str) -> vorkspace_core::bot::RequestOrigin {
+        vorkspace_core::bot::RequestOrigin {
+            session: 7,
+            message_id: message.into(),
+        }
+    }
+
+    fn queue_task_read(
+        calls: &async_channel::Sender<bridge::Call>,
+    ) -> mpsc::Receiver<Result<serde_json::Value, String>> {
+        let (reply, result) = mpsc::channel();
+        assert!(
+            calls
+                .try_send(bridge::Call {
+                    request_origin: None,
+                    run_id: None,
+                    peer_hop: 0,
+                    peer_request: None,
+                    session: 7,
+                    action: "tasks.read".into(),
+                    request_id: "signed-build".into(),
+                    input: serde_json::json!({"id":"T-1"}),
+                    reply,
+                })
+                .is_ok()
+        );
+        result
+    }
+
+    #[test]
+    fn stopping_before_acceptance_releases_the_queued_caller_without_dispatch() {
+        let (calls, inbox) = async_channel::bounded(1);
+        let result = queue_task_read(&calls);
+        close_waiting_calls(Some(inbox));
+        assert!(calls.is_closed());
+        assert!(
+            result
+                .try_recv()
+                .unwrap()
+                .unwrap_err()
+                .contains("did not run")
+        );
+    }
+
+    #[test]
+    fn early_bot_calls_follow_the_committed_opener_even_when_its_first_write_was_deferred() {
+        let (messages, outgoing) = async_channel::bounded(8);
+        let view = Arc::new(Mutex::new(Projection {
+            session: 7,
+            request_origin: Some(origin("answer")),
+            subscriber: Some(messages),
+            ..Default::default()
+        }));
+        let (calls, inbox) = async_channel::bounded(1);
+        let mut waiting = Some(inbox);
+        let result = queue_task_read(&calls);
+        Projection::publish_turn(
+            &view,
+            Update {
+                transition: TurnTransition::MessageAccepted("answer".into()),
+                ..Default::default()
+            },
+            &mut waiting,
+        );
+        assert_eq!(waiting.as_ref().unwrap().len(), 1);
+        assert!(
+            matches!(outgoing.try_recv().unwrap(), Message::Update(update)
+            if matches!(&update.transition, TurnTransition::MessageAccepted(id) if id == "answer"))
+        );
+        assert!(outgoing.is_empty());
+
+        Projection::publish_turn(
+            &view,
+            Update {
+                opening_committed: true,
+                ..Default::default()
+            },
+            &mut waiting,
+        );
+        assert!(waiting.is_none());
+        assert!(
+            matches!(outgoing.try_recv().unwrap(), Message::Update(update) if update.opening_committed)
+        );
+        let reader = thread::spawn(move || {
+            let Message::Call(call) = outgoing.recv_blocking().unwrap() else {
+                panic!("expected the queued tool call after the opening commit");
+            };
+            assert_eq!(call.action, "tasks.read");
+            assert_eq!(call.request_origin, Some(origin("answer")));
+            call.reply.send(Ok(serde_json::Value::Null)).unwrap();
+        });
+        assert_eq!(
+            result
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .unwrap(),
+            serde_json::Value::Null
+        );
+        drop(calls);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn only_confirmed_live_input_transfers_the_origin_and_uncertainty_clears_it() {
+        let (sender, receiver) = async_channel::bounded(2);
+        let mut projection = Projection {
+            request_origin: Some(origin("first")),
+            subscriber: Some(sender),
+            ..Default::default()
+        };
+        projection
+            .pending_origins
+            .insert("next".into(), Some(origin("second")));
+        let (reply, result) = mpsc::channel();
+        projection.app_call(bridge::Call {
+            run_id: None,
+            request_origin: None,
+            peer_hop: 0,
+            peer_request: None,
+            session: 7,
+            request_id: "task".into(),
+            action: "sessions.start".into(),
+            input: serde_json::json!({}),
+            reply,
+        });
+        assert!(
+            result
+                .try_recv()
+                .unwrap()
+                .unwrap_err()
+                .contains("confirmed")
+        );
+        projection.publish(Update {
+            input_result: Some(("next".into(), Err("refused".into()))),
+            input_refused: true,
+            ..Default::default()
+        });
+        assert_eq!(projection.request_origin, Some(origin("first")));
+        let _ = receiver.try_recv();
+        projection
+            .pending_origins
+            .insert("next".into(), Some(origin("second")));
+        projection.publish(Update {
+            input_result: Some(("next".into(), Ok(()))),
+            ..Default::default()
+        });
+        assert_eq!(projection.request_origin, Some(origin("second")));
+        let _ = receiver.try_recv();
+        projection
+            .pending_origins
+            .insert("lost".into(), Some(origin("third")));
+        projection.publish(Update {
+            input_result: Some(("lost".into(), Err("acknowledgement lost".into()))),
+            ..Default::default()
+        });
+        assert_eq!(projection.request_origin, None);
+    }
+
+    #[test]
+    fn peer_roots_are_explicit_and_legacy_or_user_text_cannot_supply_them() {
+        let bot = vorkspace_core::bot::Bot::default();
+        let prompt = peers::request_for(&bot, "Check", 0, "peer".into(), Some(origin("original")))
+            .unwrap()
+            .0;
+        assert_eq!(
+            request_origin(9, "accepted", &prompt, true),
+            Some(origin("original"))
+        );
+        assert_eq!(
+            request_origin(9, "accepted", &prompt, false),
+            Some(vorkspace_core::bot::RequestOrigin {
+                session: 9,
+                message_id: "accepted".into()
+            })
+        );
+        let legacy = peers::request(&bot, "Check", 0, "peer".into()).unwrap().0;
+        assert_eq!(request_origin(9, "accepted", &legacy, true), None);
+        assert_eq!(
+            request_origin(9, "accepted", "ordinary internal message", true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_forward_during_pending_input_waits_for_its_confirmed_root() {
+        for action in ["bots.send", "bots.create", "user.ask"] {
+            let (sender, receiver) = async_channel::bounded(1);
+            let mut projection = Projection {
+                request_origin: Some(origin("first")),
+                subscriber: Some(sender),
+                ..Default::default()
+            };
+            projection
+                .pending_origins
+                .insert("next".into(), Some(origin("second")));
+            let (reply, result) = mpsc::channel();
+            projection.app_call(bridge::Call {
+                run_id: None,
+                request_origin: None,
+                peer_hop: 0,
+                peer_request: None,
+                session: 7,
+                request_id: "forward".into(),
+                action: action.into(),
+                input: serde_json::json!({}),
+                reply,
+            });
+            assert!(
+                result
+                    .try_recv()
+                    .unwrap()
+                    .unwrap_err()
+                    .contains("confirmed")
+            );
+            assert!(receiver.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn live_work_changes_request_only_on_confirmed_delivery() {
+        let mut view = Projection::default();
+        view.pending_hops
+            .insert("peer".into(), (2, Some("id".into())));
+        let (reply, result) = mpsc::channel();
+        view.app_call(bridge::Call {
+            request_origin: None,
+            run_id: None,
+            peer_hop: 0,
+            peer_request: None,
+            session: 7,
+            action: "sessions.start".into(),
+            request_id: "early".into(),
+            input: serde_json::json!({}),
+            reply,
+        });
+        assert!(
+            result
+                .try_recv()
+                .unwrap()
+                .unwrap_err()
+                .contains("confirmed")
+        );
+        view.publish(Update {
+            input_result: Some(("peer".into(), Ok(()))),
+            ..Default::default()
+        });
+        assert_eq!(view.peer_request.as_deref(), Some("id"));
+        view.pending_hops.insert("user".into(), (0, None));
+        view.publish(Update {
+            input_result: Some(("user".into(), Ok(()))),
+            ..Default::default()
+        });
+        assert_eq!(view.peer_request, None);
+        assert_eq!(view.peer_depth(), 2);
+    }
+
     #[test]
     fn operator_frame_carries_the_runner_hop_without_a_prior_update() {
         let (client, socket) = UnixStream::pair().unwrap();
@@ -514,6 +897,14 @@ mod tests {
         });
         read::<Result<(), String>>(&client).unwrap().unwrap();
 
+        let header = peers::request(
+            &vorkspace_core::bot::Bot::default(),
+            "Continue",
+            3,
+            "asked".into(),
+        )
+        .unwrap()
+        .0;
         for (id, hop) in [("peer", 4), ("user", 0)] {
             write(
                 &client,
@@ -521,7 +912,7 @@ mod tests {
                     id: id.into(),
                     decision: Decision::Send(LiveInput {
                         id: id.into(),
-                        text: "Continue".into(),
+                        text: header.clone(),
                         attachments: Vec::new(),
                         internal: hop != 0,
                         peer_hop: hop,
@@ -534,23 +925,27 @@ mod tests {
 
         let (reply, result) = mpsc::channel();
         view.lock().unwrap().app_call(bridge::Call {
+            request_origin: None,
             run_id: None,
             peer_hop: 0,
+            peer_request: None,
             session: 1,
-            action: "bots.send".into(),
+            action: "bots.list".into(),
             request_id: "forward".into(),
-            input: serde_json::json!({"to":"Reviewer","message":"Check this"}),
+            input: serde_json::json!({}),
             reply,
         });
         let Output::Operator {
             request_id,
             peer_hop,
+            peer_request,
             ..
         } = read::<Output>(&client).unwrap()
         else {
             panic!("expected the Operator request ahead of any view update");
         };
         assert_eq!(peer_hop, 4);
+        assert_eq!(peer_request, None, "pending input cannot own a call");
         write(
             &client,
             &Input::Reply(request_id, Ok(serde_json::Value::Null)),
@@ -569,12 +964,13 @@ mod tests {
                 ..Default::default()
             });
             assert_eq!(view.peer_depth(), 2);
-            view.pending_hops.insert("unconfirmed".into(), 4);
+            assert_eq!(view.peer_request, None);
+            view.pending_hops.insert("unconfirmed".into(), (4, None));
             view.publish(Update {
                 input_result: Some(("unconfirmed".into(), Err("Lost acknowledgement".into()))),
                 ..Default::default()
             });
-            view.pending_hops.insert("nearer".into(), 1);
+            view.pending_hops.insert("nearer".into(), (1, None));
             assert_eq!(view.peer_depth(), 4);
         }
         for _ in 0..2 {

@@ -17,9 +17,7 @@ impl Shell {
         let active = self.workspace.active;
         let before = self.active_leaves();
         if !self.workspace.close_pane(id) {
-            if self.tab_can_close(id, cx)
-                && let Some(tab) = self.workspace.tab_of(id)
-            {
+            if let Some(tab) = self.workspace.tab_of(id) {
                 self.close_title_tabs(&[tab], None, window, cx);
             }
             return;
@@ -162,6 +160,10 @@ impl Shell {
         };
         let before = self.workspace.layout(tab);
         let project = self.focused_folder(cx);
+        if project.is_empty() {
+            self.open_project(cx);
+            return;
+        }
         if !self.split_allowed(&before, focused, dir, i64::MAX) {
             self.reject_pane_placement(cx);
             return;
@@ -182,7 +184,7 @@ impl Shell {
         let mut install = self.session_install(cx);
         let work = cx.background_executor().spawn(async move {
             let store = locked(&store)?;
-            let summary = store.create_configured(kind.id(), &cwd, None, &settings)?;
+            let summary = store.create_direct_session(kind.id(), &cwd, None, &settings)?;
             install.track(summary.id);
             Ok::<_, String>((summary, settings, install))
         });

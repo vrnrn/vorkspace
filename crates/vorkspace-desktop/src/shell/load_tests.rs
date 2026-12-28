@@ -21,6 +21,8 @@ const TEST: &str = "shell::load_tests::sustained_load";
 const ROLE: &str = "VORKSPACE_LOAD_ROLE";
 const DIRECTORY: &str = "VORKSPACE_LOAD_DIR";
 const SECONDS: &str = "VORKSPACE_LOAD_SECONDS";
+/// Visit Home while all six chats stream. In decisions mode two wait for input.
+const LOAD_HOME: &str = "VORKSPACE_LOAD_HOME";
 /// Speeds up every provider, to reach long conversations sooner.
 const PACE: &str = "VORKSPACE_LOAD_PACE";
 /// Output of each tool, at least 2. Small tools expose the fixed cost of a save.
@@ -50,6 +52,24 @@ for line in sys.stdin:
     elif method == "turn/start":
         send({"id": request["id"], "result": {"turn": {"id": "turn"}}})
         session, turn = re.findall(r"load-(\d+)-(\d+)", json.dumps(params["input"]))[-1]
+        if HOME_CHOICES and session in ("0", "1") and turn == "1":
+            # The request number belongs to this one provider, never the whole app.
+            base = os.path.join(os.path.dirname(os.path.realpath(__file__)), "request-" + session)
+            with open(base, "x") as marker:
+                marker.write(thread)
+            if session == "0":
+                send({"id": 1037, "method": "item/tool/requestUserInput", "params": {
+                     "questions": [{"id": "coverage", "question": "Which releases?",
+                     "options": [{"label": "Latest"}, {"label": "Last two releases"}]}]}})
+                expected = {"answers": {"coverage": {"answers": ["Last two releases"]}}}
+            else:
+                send({"id": 1037, "method": "item/commandExecution/requestApproval",
+                     "params": {"command": "cargo check", "itemId": "compile"}})
+                expected = {"decision": "decline"}
+            reply = json.loads(next(sys.stdin))
+            assert reply["id"] == 1037 and reply["result"] == expected, reply
+            with open(base + "-answered", "x") as marker:
+                marker.write(thread)
         for block in range(BLOCKS):
             for index in range(DELTAS):
                 end = "\n" if index % 8 == 7 else " "
@@ -167,6 +187,78 @@ fn timing(mut samples: Vec<f64>) -> String {
     )
 }
 
+fn with_decisions() -> bool {
+    std::env::var(LOAD_HOME).as_deref() == Ok("decisions")
+}
+
+/// Exercise the same Home controls the person sees on both sides of a crash.
+/// The guest CLIs hold the first turn open until the second app answers.
+fn pending_decisions(
+    paths: &Paths,
+    first: bool,
+    ids: &[i64],
+    window: vorkui::WindowHandle<Shell>,
+    cx: &mut vorkui::HeadlessAppContext,
+) {
+    let question = format!("home-attention-{}", ids[0]);
+    let approval = format!("home-attention-{}", ids[1]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let visible = |cx: &mut vorkui::TestAppContext, expected| loop {
+        cx.run_until_parked();
+        let (count, question_shown, approval_shown) = window
+            .update(cx, |shell, w, _| {
+                assert!(shell.workspace.active.is_none());
+                (
+                    shell.pending_home_count(),
+                    w.debug_bounds(&question).is_some(),
+                    w.debug_bounds(&approval).is_some(),
+                )
+            })
+            .unwrap();
+        if (count, question_shown, approval_shown) == expected {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Home expected {expected:?}, found {count} requests, question {question_shown}, approval {approval_shown}"
+        );
+        std::thread::sleep(TICK);
+        cx.advance_clock(TICK);
+    };
+    visible(cx, (2, true, true));
+    for index in 0..2 {
+        assert!(paths.0.join(format!("request-{index}")).is_file());
+        assert!(!paths.0.join(format!("request-{index}-answered")).exists());
+    }
+    if first {
+        println!("  leaving one question and one approval unanswered on Home");
+        return;
+    }
+    use super::home::tests::click;
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    let open = |visual: &mut vorkui::VisualTestContext, selector: &str, id| {
+        assert!(visual.debug_bounds("question-answer").is_none());
+        assert!(visual.debug_bounds("approval-deny").is_none());
+        click(visual, selector);
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.active, Some(id))
+            })
+            .unwrap();
+    };
+    open(visual, &question, ids[0]);
+    click(visual, "question-option-0-1");
+    click(visual, "question-answer");
+    click(visual, "rail-home");
+    visible(visual, (1, false, true));
+    open(visual, &approval, ids[1]);
+    vorkspace_ui::clock::settle_animations(window, visual);
+    click(visual, "approval-deny");
+    click(visual, "rail-home");
+    visible(visual, (0, false, false));
+    println!("  opened both chats from Home after reconnect, answered one and denied the other");
+}
+
 fn app(paths: &Paths, first: bool, length: Duration) {
     let project = paths.project().to_string_lossy().into_owned();
     let endpoint = Endpoint::for_database(&paths.database()).unwrap();
@@ -206,6 +298,25 @@ fn app(paths: &Paths, first: bool, length: Duration) {
     let runner = paths.runner();
     let own = std::process::id() as i32;
 
+    let visit_home = with_decisions() || std::env::var(LOAD_HOME).as_deref() == Ok("1");
+    if visit_home && !first {
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |shell, _, _| {
+                assert!(
+                    shell.workspace.active.is_none(),
+                    "reattaching stole Home focus"
+                );
+                assert_eq!(shell.workspace.tabs.len(), SESSIONS);
+                assert!(ids.iter().all(|id| shell.workspace.tabs.contains(id)));
+            })
+            .unwrap();
+        println!("  restored Home with all {SESSIONS} conversation tabs");
+        if with_decisions() {
+            pending_decisions(paths, false, &ids, window, &mut cx);
+        }
+    }
+    let mut home_switches = Vec::new();
     let mut sent: Vec<Option<usize>> = vec![first.then_some(0); SESSIONS];
     let (mut ticks, mut switches) = (Vec::new(), Vec::new());
     let started = Instant::now();
@@ -225,6 +336,19 @@ fn app(paths: &Paths, first: bool, length: Duration) {
         let live = ids.iter().filter(|id| in_flight(&mut cx, **id)).count();
         if elapsed >= length {
             if first && live == SESSIONS {
+                if visit_home {
+                    window
+                        .update(&mut cx, |shell, w, cx| shell.show_home(w, cx))
+                        .unwrap();
+                    cx.run_until_parked();
+                    let saved = locked(&store).unwrap().ui_state().unwrap().unwrap();
+                    let layout: Workspace = serde_json::from_str(&saved).unwrap();
+                    assert!(layout.active.is_none());
+                    assert_eq!(layout.tabs.len(), SESSIONS);
+                    if with_decisions() {
+                        pending_decisions(paths, true, &ids, window, &mut cx);
+                    }
+                }
                 break;
             }
             if !first && live == 0 {
@@ -277,6 +401,19 @@ fn app(paths: &Paths, first: bool, length: Duration) {
                 .unwrap();
             cx.run_until_parked();
             switches.push(switched.elapsed().as_secs_f64() * 1000.);
+            if visit_home && switches.len() % 2 == 1 {
+                let started = Instant::now();
+                window
+                    .update(&mut cx, |shell, w, cx| {
+                        let tabs = shell.workspace.tabs.clone();
+                        shell.show_home(w, cx);
+                        assert!(shell.workspace.active.is_none());
+                        assert_eq!(shell.workspace.tabs, tabs);
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+                home_switches.push(started.elapsed().as_secs_f64() * 1000.);
+            }
         }
         // Real time drives the simulated clock. Work the app runs on its thread
         // pool runs inline here, so these figures overstate main-thread time.
@@ -312,14 +449,57 @@ fn app(paths: &Paths, first: bool, length: Duration) {
                 "conversation {id} shows something other than its saved history"
             );
             loaded += usize::from(!shown.is_empty());
+            if visit_home && shown.is_empty() {
+                window
+                    .update(&mut cx, |shell, _, _| {
+                        assert_ne!(
+                            shell.workspace.active,
+                            Some(id),
+                            "an active conversation cannot have an empty transcript"
+                        );
+                    })
+                    .unwrap();
+            }
         }
-        assert!(
-            loaded > 0,
-            "the check needs at least one loaded conversation"
-        );
+        if visit_home {
+            // Home has no selected pane. The inactive history budget can
+            // legitimately suspend all six long transcripts. Opening every
+            // tab must recover a nonempty tail identical to the saved one.
+            for &id in &ids {
+                window
+                    .update(&mut cx, |shell, w, cx| shell.open(id, w, cx))
+                    .unwrap();
+                cx.run_until_parked();
+                let shown = window
+                    .update(&mut cx, |shell, _, cx| {
+                        assert_eq!(shell.workspace.active, Some(id));
+                        let transcript = &shell.sessions[&id].read(cx).transcript;
+                        streamed(transcript.read(cx).source_rows())
+                    })
+                    .unwrap();
+                let stored = streamed(&locked(&store).unwrap().load(id).unwrap().rows);
+                assert!(
+                    !shown.is_empty(),
+                    "conversation {id} stayed empty after reopening"
+                );
+                assert!(
+                    stored.ends_with(&shown),
+                    "conversation {id} showed a different tail on return"
+                );
+            }
+            println!("  verified all {SESSIONS} reopened tabs ({loaded} already had visible text)");
+        } else {
+            assert!(
+                loaded > 0,
+                "the check needs at least one loaded conversation"
+            );
+        }
     }
     println!("  tick       {}", timing(ticks));
     println!("  tab switch {}", timing(switches));
+    if visit_home {
+        println!("  open Home  {}", timing(home_switches));
+    }
     // Transcript text held by the window, and conversations held from their start.
     println!("    time   text MiB  whole   app MiB  cpu%  written   runner MiB  cpu%  written");
     let step = (samples.len() / 10).max(1);
@@ -426,6 +606,10 @@ fn sustained_load() {
     let pace = std::env::var(PACE).map_or(1., |value| value.parse::<f64>().unwrap());
     let tool = std::env::var(TOOL_KIB).map_or(64, |value| value.parse::<usize>().unwrap());
     let script = PROVIDER
+        .replace(
+            "HOME_CHOICES",
+            if with_decisions() { "True" } else { "False" },
+        )
         .replace("TOOL_LINES", &(tool / 2).max(1).to_string())
         .replace("PACE", &pace.to_string())
         .replace("BLOCKS", &BLOCKS.to_string())
@@ -445,6 +629,18 @@ fn sustained_load() {
         assert!(paths.role(role).status().unwrap().success(), "{role} app");
     }
     check(&paths, &ids);
+    if with_decisions() {
+        for index in 0..2 {
+            let sender = fs::read_to_string(paths.0.join(format!("request-{index}"))).unwrap();
+            let receiver =
+                fs::read_to_string(paths.0.join(format!("request-{index}-answered"))).unwrap();
+            assert_eq!(
+                sender, receiver,
+                "a different provider answered request {index}"
+            );
+        }
+        println!("Both replies reached the original provider with the expected content.");
+    }
     let runner = paths.runner();
     let deadline = Instant::now() + Duration::from_secs(10);
     while usage(runner).is_some() {

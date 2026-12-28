@@ -1,25 +1,53 @@
 # What a Bot can do
 
-Ask a Bot to open a project file beside its chat, put a conversation in a folder, save a report or check for updates on a schedule. Use the normal message box. The Bot can use Vorkspace’s controls during a turn. It works with the folders you assign to it and uses the first one by default.
+Tell Chief what you want to build. Chief can keep the task or assign it to an existing teammate. The owner can open several sessions for different parts of the job. You can follow the work without passing messages between them.
 
-For work in another service, such as looking up an issue, the Bot uses the tools its provider offers. Planning and read-only turns can look up information in Vorkspace. For changes, use a Bot turn with the appropriate permissions.
+## Share folders once
 
-## Hand work to tasks
+Go to **Settings → Filesystem** and choose **Add folder**. Every Bot and working session can use the folders you share, including teammates who join later. You can chat with Chief before sharing anything.
 
-Ask for something big, and a Bot can split it into tasks that run at the same time. Each task gets a card in the chat that shows its result when it finishes, and the panel on the right shows what it is doing. Click either one to open the task and talk to it directly. You can also ask the Bot to arrange its tasks beside the chat so you can watch them work.
+You can name the folder you want to work in. Otherwise the team starts with the first available one. If a drive is disconnected, reconnect it to use that folder again.
 
-When a task finishes, its result goes back to the Bot by itself. The Bot checks it and tells you what matters. If you stop the Bot, finished results wait until you talk to it again.
+Finish or stop active turns before removing a folder. **Remove** keeps the files on disk and the conversation history in Vorkspace. To continue a session based there, share the folder again. If the parent folder is still shared, the team can still reach everything inside it.
 
-For longer requests, the Bot keeps a to-do list above the message box. Click the list’s title to fold it down to the current step. Once everything is done, the finished list stays in the chat.
+Bots have built-in tools for looking up work and making changes. A Bot that can only read cannot use those tools to make edits. Your coding tool’s own permissions still apply. Shared folders control where work starts and where tools can normally write. They do not hide every other file on your computer. **Full access** can change anything you can. The other modes keep changes to the shared folders, temporary folders and build caches, which prevents accidents but is not a lock. In **Auto**, Codex can ask before doing something bigger, such as a commit or an install. Coding tools also need temporary files, saved sign-in information and some build caches.
+
+## Follow tasks and sessions
+
+A **task** describes a result you want. For example, Chief might create a task to add offline search, assign it to a teammate and record what needs to pass before it is done. An **epic** groups related tasks, such as offline search, syncing and conflict handling.
+
+A **session** is a conversation with a coding tool. The owner might use one session to build the search index and another to test it. Both belong to the same task. Their results return automatically. The owner checks the work and records the outcome on the task. A teammate then puts the task up for review, and you or Chief mark it done. You can open the task later to see who did what and which checks passed. If the Bot goes back to the same session for another check, you still have one conversation and you can see both runs. A long work log opens with the most recent entries.
+
+**Settings → Execution** lets you choose how many working sessions can run at once. The starting limits are six for the team and three for each Bot. Extra work waits for a free place. Urgent tasks go first. Changing the limit leaves current work running. You can always talk to Chief directly.
+
+Longer conversations can also show a short to-do list above the message box. Click its title to fold it down to the current step. The finished list stays in the chat.
+
+## Let Chief organize the team
+
+Chief starts with room for five teammates. If someone would be useful over time, Chief can suggest a hire in your conversation. Each proposal explains the role. To grow beyond the budget, Chief also needs to explain why the existing team cannot cover the work. You decide whether to approve it. A proposed teammate can start only after you approve the hire.
+
+Each teammate has a name, a conversation and its own memory. You can open that conversation whenever you want. To retire a teammate, finish outstanding work first and confirm the archive.
+
+Reply directly to Chief in chat. You can also find every conversation waiting for you under **Needs you** on Home. Answer before changing that task’s status or owner. A teammate who still owes a report can finish it before the work changes hands. Your coding tool may also ask you to approve an action.
 
 ## Send a message to another Bot
 
-You can ask a Bot to send a question to another Bot by name. The recipient gets the message in its own conversation. If its provider can accept input during work, it can receive the message while its turn is running. It carries out ordinary requests, and its answer goes back to the Bot that asked by itself. If it hands the work to tasks, the asking Bot hears once when they start and again when they are done. It checks with you first before deleting or publishing anything, even if the other Bot says you agreed.
+You can ask one Bot to check something with another. Their replies return automatically. When a teammate starts a session on a task Chief assigned, the progress note stays on the task. Chief gets the report when the work comes back, or hears sooner about a blocker. For other questions you may see a first reply and a later report. Each request keeps its own results. When a Bot is busy, messages wait or join its current conversation if the coding tool supports it.
 
-If delivery fails or the provider’s answer is unclear, the sending Bot reports that result. Check the recipient’s conversation before asking the sender to try again. The sender can also look up its original request with the same request ID.
+If delivery is uncertain, check the recipient’s conversation before sending the same request again. If you stop a Bot, outstanding reports wait until its next turn finishes.
 
 ## Come back to ongoing work
 
-Each Bot keeps its standing instructions, memory and conversation. A habit gets its own run. Accepted work can continue after you quit, and Vorkspace reconnects to it or shows the saved result when you return. Vorkspace starts new habit runs while the app is open.
+Each Bot keeps its instructions, memory and conversation. The folder named after a Bot points to its own files. Vorkspace checks that shortcut before using it. A scheduled habit gets a separate session. Accepted work can continue after you quit. Vorkspace reconnects or shows the saved result when you return. New habit runs start while the app is open. If the app was closed or your Mac was asleep for too long, the run shows as **Missed**.
+
+## Run a Habit when a file changes
+
+Turn on **Only when changed** in the Habit’s settings and choose a text file in a shared folder. The first scheduled check remembers the file. Later checks start work when its contents change. Use a file no larger than 256 KiB. Hidden files and linked files or folders are unsupported.
+
+If a run fails or its result is unclear, inspect what happened before choosing **Retry change**. Vorkspace checks the file again. **Run now** ignores the file check and leaves the saved comparison alone. A different file starts with a fresh comparison.
+
+## Follow a request’s work
+
+Request history keeps the messages and sessions that belong to a request together. You can inspect the original request and saved answer while those messages remain available.
 
 [Technical guide](../agent-access.md)

@@ -15,12 +15,8 @@ impl Shell {
             .into_iter()
             .flat_map(|bots| bots.roster.internal_session_ids())
             .collect();
-        let projects: HashSet<String> = self
-            .workspace
-            .projects
-            .iter()
-            .map(|p| vorkspace_core::files::path_key(p))
-            .collect();
+        // Folder access controls new work. History from nested folders and
+        // removed roots remains readable, without adding a folder back.
         let mut ids: Vec<_> = self
             .directory
             .ordered()
@@ -28,8 +24,7 @@ impl Shell {
             .copied()
             .filter(|&id| {
                 let s = self.session_metadata(id, cx);
-                (s.summary.has_messages || s.busy)
-                    && projects.contains(&vorkspace_core::files::path_key(&s.summary.cwd))
+                (s.summary.has_messages || s.busy || self.directory.assignment(id).is_some())
                     && !bot_sessions.contains(&id)
                     && filters.matches(
                         s.summary,

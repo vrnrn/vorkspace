@@ -209,7 +209,7 @@ impl Render for LiveAgents {
                     "compact-working",
                     format!(
                         "{count} working {}. Show them",
-                        if count == 1 { "task" } else { "tasks" }
+                        if count == 1 { "session" } else { "sessions" }
                     ),
                     true,
                 )

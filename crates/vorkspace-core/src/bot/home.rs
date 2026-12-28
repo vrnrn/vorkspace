@@ -50,6 +50,36 @@ fn owned_alias(path: &Path, owner: &Path) -> bool {
         && same_path(path, owner)
 }
 
+/// Codex rejects symlink components in a writable root, including its cwd.
+/// Keep the friendly link as the session identity, but run from the specific
+/// Bot's storage directory. Never follow a replacement to a different owner.
+pub(crate) fn codex_cwd(root: &Path, id: &str, cwd: &Path) -> Result<PathBuf, String> {
+    let Some(folder) = cwd.parent().filter(|p| p.ends_with("bot-workspaces")) else {
+        return Ok(cwd.to_owned());
+    };
+    if !same_path(folder, &homes_root(root)?) {
+        // An older conversation may use its project as the working directory.
+        return Ok(cwd.to_owned());
+    }
+    let invalid = "This Bot's workspace no longer points to its own files. Check its folder before continuing.";
+    if !files::valid_id(id) {
+        return Err(invalid.into());
+    }
+    let data = root
+        .parent()
+        .ok_or(invalid)?
+        .canonicalize()
+        .map_err(|_| invalid)?;
+    let owner = data.join(root.file_name().ok_or(invalid)?).join(id);
+    if !owner.is_dir()
+        || owner.canonicalize().ok().as_deref() != Some(owner.as_path())
+        || !owned_alias(cwd, &owner)
+    {
+        return Err(invalid.into());
+    }
+    Ok(owner)
+}
+
 /// Publish the named workspace for a new conversation beside its durable files.
 pub fn ensure(root: &Path, bot: &Bot) -> Result<PathBuf, String> {
     let context = super::load_files(root, bot)?;
@@ -78,7 +108,7 @@ pub fn ensure(root: &Path, bot: &Bot) -> Result<PathBuf, String> {
     }
     let path = selected.ok_or("A different folder already occupies this Bot's home")?;
     let instructions = format!(
-        "# Bot workspace\n\nThis is the persistent workspace for {}.\n\nRead the standing instructions in `{}/SOUL.md` and the root memory in `{}/MEMORY.md`. Topic memories are in `{}/memory/`. Keep user instructions ahead of saved memory, and verify current project and task state before acting. Change the soul only when the user asks. Keep memory concise; never save credentials.\n\nVorkspace supplies authenticated app controls during managed turns. Outside the app, those controls may be unavailable; do not reuse stale endpoint credentials from conversation history. See `SESSION.md` for assigned projects, the provider session and the resume command.\n",
+        "# Bot workspace\n\nThis is the persistent workspace for {}.\n\nRead the standing instructions in `{}/SOUL.md` and the root memory in `{}/MEMORY.md`. Topic memories are in `{}/memory/`. Keep user instructions ahead of saved memory, and verify the current files and task status before acting. Change the soul only when the user asks. Keep memory concise; never save credentials.\n\nVorkspace supplies authenticated app controls during managed turns. Outside the app, those controls may be unavailable; do not reuse stale endpoint credentials from conversation history. See `SESSION.md` for shared folders, the provider session and the resume command.\n",
         bot.label(),
         context.dir,
         context.dir,
@@ -154,10 +184,10 @@ fn publish_session(
     let resume = if let Some(id) = &session.provider_id {
         match kind {
             Kind::Codex => {
+                let cwd = codex_cwd(root, &bot.id, Path::new(&session.cwd))?;
+                let cd = quote(&cwd.to_string_lossy())?;
                 format!(
-                    "```sh\ncd {}\ncodex resume --cd {}{directories} -- {}\n```",
-                    quote(&session.cwd)?,
-                    quote(&session.cwd)?,
+                    "```sh\ncd {cd}\ncodex resume --cd {cd}{directories} -- {}\n```",
                     quote(id)?
                 )
             }
@@ -175,7 +205,7 @@ fn publish_session(
     };
     let context = super::load_files(root, bot)?;
     let text = format!(
-        "{marker}# Bot session\n\nBot: {}\nProvider: {}\nWorking directory: {}\n\n{resume}\n\nThe transcript stays in the provider's native storage; this file points to that same session. Finish the current Bot turn before resuming outside Vorkspace. Only activity in Vorkspace appears in its local history. Finish the external turn before sending here.\n\nSoul and memory: `{}` (`SOUL.md`, `MEMORY.md`, `memory/`). The working directory links to the Bot’s original files. History and memory stay in place.\n\nAssigned projects:\n{}\n",
+        "{marker}# Bot session\n\nBot: {}\nProvider: {}\nWorking directory: {}\n\n{resume}\n\nThe transcript stays in the provider's native storage; this file points to that same session. Finish the current Bot turn before resuming outside Vorkspace. Only activity in Vorkspace appears in its local history. Finish the external turn before sending here.\n\nSoul and memory: `{}` (`SOUL.md`, `MEMORY.md`, `memory/`). The working directory links to the Bot’s original files. History and memory stay in place.\n\nShared folders:\n{}\n",
         bot.label(),
         kind.label(),
         session.cwd,

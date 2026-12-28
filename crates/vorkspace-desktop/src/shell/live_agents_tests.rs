@@ -38,6 +38,45 @@ fn bounds(visual: &mut VisualTestContext, selector: String) -> Option<Bounds<Pix
 }
 
 #[test]
+fn expanded_rail_counts_background_sessions_without_a_presentation_clock() {
+    let cx = &mut TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(820.)));
+    window
+        .update(visual, |shell, w, cx| {
+            shell.workspace.task_panel_open = false;
+            shell.workspace.project_rail_open = true;
+            shell.close_title_tabs(&[a, b], None, w, cx);
+            shell.show_home(w, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    busy(window, b, true, visual);
+    assert!(visual.debug_bounds("rail-tasks").is_some());
+    assert!(visual.debug_bounds("rail-sessions-working-1").is_some());
+    assert!(visual.debug_bounds("workspace-home").is_some());
+    assert!(visual.debug_bounds("task-panel").is_none());
+    assert!(bounds(visual, format!("rail-session-{b}")).is_none());
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(shell.sidebar_session_ids(cx).contains(&b));
+            assert!(shell.session_metadata(b, cx).responding());
+        })
+        .unwrap();
+    for _ in 0..3 {
+        visual.advance_clock(Duration::from_millis(60));
+        visual.run_until_parked();
+    }
+    assert!(
+        !visual.update(|w, _| w.pulse_pending()),
+        "the count must stay still between real changes"
+    );
+    busy(window, b, false, visual);
+    assert!(visual.debug_bounds("rail-sessions-working-1").is_none());
+}
+
+#[test]
 fn rail_sessions_list_running_work_across_projects_without_hydrating_history() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = fixture(cx);

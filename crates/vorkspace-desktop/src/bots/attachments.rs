@@ -57,6 +57,8 @@ impl Bots {
         cx: &mut Context<Self>,
     ) {
         self.apply_chat_visibility(&id, &view, cx);
+        let decisions = decisions::Requests::attach(&id, &view, self.shared_roster.clone(), cx);
+        view.update(cx, |chat, cx| chat.set_bot_requests(decisions.into(), cx));
         let roster = self.shared_roster.clone();
         let owner = id.clone();
         let tasks = roster.clone();

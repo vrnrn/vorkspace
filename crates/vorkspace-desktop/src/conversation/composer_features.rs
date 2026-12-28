@@ -21,6 +21,9 @@ impl Conversation {
         self.clear_plan(cx);
     }
     pub(crate) fn toggle_plan(&mut self, cx: &mut Context<Self>) {
+        if self.assignment.is_some() {
+            return;
+        }
         self.settings.plan = !self.settings.plan;
         let selected = self.settings.plan.then_some("plan");
         self.input.update(cx, |input, cx| {

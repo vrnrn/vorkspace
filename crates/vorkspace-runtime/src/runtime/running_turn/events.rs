@@ -35,10 +35,19 @@ impl RunningTurn {
             if !cancelling && self.pending.due(false, now) {
                 let _ = self.flush(now);
             }
+            // The provider may be waiting for a queued app call and have
+            // nothing else to say until the delayed prompt write succeeds.
+            if self.update.opening_committed {
+                let mut update = std::mem::take(&mut self.update);
+                update.status = "Streaming…".into();
+                self.publish(update)?;
+            }
             return Ok(());
         }
         self.from = self.transcript.rows.len();
         self.update = Update {
+            // A live input can flush a deferred opening before its events.
+            opening_committed: self.update.opening_committed,
             status: "Streaming…".to_string(),
             ..Default::default()
         };
@@ -113,10 +122,10 @@ impl RunningTurn {
             .as_ref()
             .filter(|input| input.user_turn_id == message.id)
             .ok_or("Unexpected message acknowledgement")?;
-        let peer = self.bot.is_some()
-            && message.internal
-            && bot::peers::presentation(&message.text).is_some();
-        let role = if peer { "bot-system" } else { "user" };
+        let authored = message.internal
+            && ((self.bot.is_some() && bot::peers::presentation(&message.text).is_some())
+                || bot::tasks::assignment_presentation(&message.text).is_some());
+        let role = if authored { "bot-system" } else { "user" };
         let at = self.transcript.begin(role);
         self.from = self.from.min(at);
         self.transcript.append(&message.text);

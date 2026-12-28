@@ -32,10 +32,13 @@ impl Store {
         sql(tx.commit())
     }
 
-    pub(super) fn delete_session_settings(&self, id: i64) -> Result<(), String> {
+    pub(super) fn delete_session_settings(&self, id: i64) -> Result<bool, String> {
+        let linked = self.delete_bot_work_session(id)?;
+        self.retire_chat_decisions(id)?;
+        self.delete_accepted_prompt_locators(id)?;
         sql(self
             .conn
             .execute("DELETE FROM settings WHERE key='bot-context:'||?1", [id]))?;
-        Ok(())
+        Ok(linked)
     }
 }

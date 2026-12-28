@@ -149,6 +149,9 @@ impl Conversation {
         .detach();
     }
     pub(super) fn menu_choice(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.assignment.is_some() {
+            return;
+        }
         if let Some(choice) = id.strip_prefix("recent-model:") {
             if let Ok((provider, model)) = serde_json::from_str::<(String, Option<String>)>(choice)
                 && let Some(kind) = Kind::parse(&provider)
@@ -225,6 +228,9 @@ impl Conversation {
         picked: &ModelPicked,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        if let Some(assignment) = self.assignment {
+            return Err(assignment.notice().into());
+        }
         // Until the runner accepts this handoff, the old thread is still restorable.
         if self.turn_in_flight()
             && self.settings.pending_provider_switch.is_some()
@@ -288,9 +294,8 @@ impl Conversation {
             }
             self.summary.provider = provider.into();
             self.sign_in = None;
-            if let Some(completion) = &self.completion {
-                completion.update(cx, |completion, cx| completion.set_provider(provider, cx));
-            }
+            self.completion
+                .update(cx, |completion, cx| completion.set_provider(provider, cx));
             self.catalog = Default::default();
         }
         self.settings = next;
@@ -348,9 +353,8 @@ impl Conversation {
         }
         // Another menu gives way at once rather than overlapping this one.
         self.menu = None;
-        if let Some(completion) = &self.completion {
-            completion.update(cx, |completion, cx| completion.dismiss(cx));
-        }
+        self.completion
+            .update(cx, |completion, cx| completion.dismiss(cx));
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(kind, &mut events, window, cx);
         // The recent models open on the current one.

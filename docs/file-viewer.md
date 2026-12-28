@@ -10,7 +10,7 @@ Explorer opens the shared Search pane in **File contents** for its folder. The s
 
 ## File updates
 
-Explorer watches only visible, expanded directories, opening and closing watchers as the tree changes. Directory events trigger a coalesced reread of the affected directory. Quick Open and Search have separate bounded project walks. Replacing a file query or changing a filter cancels the old search.
+Explorer watches only visible, expanded directories, opening and closing watchers as the tree changes. Directory events trigger a coalesced reread of the affected directory. Quick Open and Search have separate bounded folder walks. Replacing a file query or changing a filter cancels the old search.
 
 Each visible viewer watches its file and the containing directory, so it can detect both in-place writes and atomic replacements. It also checks for changes when the window regains focus or the viewer becomes visible again. Local HTML checks up to 256 previously requested assets at those times and reloads the page if any changed. During a burst of writes, the viewer waits briefly for a complete file and checks again within about a quarter second if writes continue. Automatic refresh keeps the source position, selection, and folds where possible. HTML also tries to keep its scroll position. A reload runs the page’s scripts again and can reset form inputs or other page state. Use **File → Reload File** for a fresh preview and a full reread of linked assets.
 
@@ -22,4 +22,4 @@ The file's containing directory defines the base for relative assets. A custom W
 
 ## Code
 
-`crates/vorkspace-desktop/src/file_tools` owns the viewer, Explorer, and Quick Open. `crates/vorkspace-desktop/src/search.rs` owns Search and its file filters. `crates/vorkspace-core/src/files` owns bounded file reads and project file lookup. `crates/vorkspace-editor` provides Tree-sitter highlighting and folding, with bundled Lezer and CodeMirror support for fallback grammars and Find. `crates/vorkspace-macos/src/events` owns the file and directory watchers. `crates/vorkspace-desktop/src/native_view/html.rs` owns the WebKit host and local asset policy.
+`crates/vorkspace-desktop/src/file_tools` owns the viewer, Explorer, and Quick Open. `crates/vorkspace-desktop/src/search.rs` owns Search and its file filters. `crates/vorkspace-core/src/files` owns bounded file reads and file lookup in shared folders. `crates/vorkspace-editor` provides Tree-sitter highlighting and folding, with bundled Lezer and CodeMirror support for fallback grammars and Find. `crates/vorkspace-macos/src/events` owns the file and directory watchers. `crates/vorkspace-desktop/src/native_view/html.rs` owns the WebKit host and local asset policy.

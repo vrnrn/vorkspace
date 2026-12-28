@@ -1,6 +1,7 @@
 //! Visual-only tool captions shared by restored blocks and live tools.
 use super::{ToolCall, ToolState};
 use serde_json::Value;
+mod vorkspace;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolPresentation {
@@ -99,6 +100,9 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
     }
     let mut input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
     normalize_inputs(&mut input, 0);
+    if let Some(shown) = vorkspace::present(call, &input) {
+        return shown;
+    }
     let metadata = call.display.as_ref().unwrap_or(&Value::Null);
     let preview = &metadata["preview"];
     let mut records = Vec::new();

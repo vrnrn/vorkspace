@@ -11,7 +11,10 @@ fn failure_on_the_second_delete_preserves_the_entire_confirmed_set() {
     store.conn.execute_batch(&format!("CREATE TRIGGER fail_delete BEFORE DELETE ON sessions WHEN OLD.id={second} BEGIN SELECT RAISE(ABORT,'second refused'); END;")).unwrap();
     store.save_ui_state("before").unwrap();
     let error = store
-        .delete_project("/project", &[first, second], "after")
+        .delete_sessions(
+            store.conn.unchecked_transaction().unwrap(),
+            &[first, second],
+        )
         .unwrap_err();
     assert_eq!(store.ui_state().unwrap().as_deref(), Some("before"));
     assert!(error.contains("second refused"), "{error}");
@@ -24,17 +27,6 @@ fn failure_on_the_second_delete_preserves_the_entire_confirmed_set() {
         Some("kept")
     );
 }
-#[test]
-fn project_deletion_admission_releases_after_completion() {
-    let mut store = Store::test(std::path::Path::new(":memory:")).unwrap();
-    store.begin_project_deletion("/project/").unwrap();
-    assert!(store.create("codex", "/project").is_err());
-    assert!(store.create("codex", "/project/sub").is_err());
-    assert!(store.create("codex", "/project-other").is_ok());
-    store.end_project_deletion("/project");
-    assert!(store.create("codex", "/project").is_ok());
-}
-
 #[test]
 fn related_settings_roll_back_together_if_one_write_fails() {
     let db = Store::test(std::path::Path::new(":memory:")).unwrap();

@@ -1,5 +1,5 @@
 //! Session-scoped local app access. Provider children inherit only their own
-//! capability; all requests are checked again against the Bot's project list.
+//! capability. The host checks each request against the active turn and its access.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,50 +19,60 @@ use std::{
 
 // The Bot's whole manual for the app, sent with its context. One action per
 // line: its fields, then only what the names do not say.
-const ACTIONS: &str = r#"models.list {}: harness IDs and their models
-bots.list {}: other Bots {id,name,status}
-bots.send {to,message}: to is an ID or name; its reply comes back by itself as a new message, so never wait for it
-tasks.start {title,instructions,project?,harness?,model?}: returns id; six can run at once
-tasks.list {}: your tasks {id,title,status,detail}
-tasks.read {id}: its full answer
-tasks.send {id,message}
-tasks.stop {id}
-workspace.list {}: tabs {tabId,panes:[{paneId,kind,title,...}],sashes:[{sashPath,index,ratio}]}, activePaneId, availableBots, availableBotDocuments. A task's pane has its id as sessionId
-workspace.open {kind,placement?,targetPaneId?}: kind task {id}, bot {bot}, botDocument {bot,document}, file {path} relative to the project, or search {}. placement right or down splits targetPaneId; omit both for a tab. Returns paneId
+const ACTIONS: &str = r#"models.list {}
+bots.list {}: specialties, seats, availability
+bots.create {name,specialty,reason,evidence?}: Chief proposes a hire in this chat with a short role label
+user.ask {question,ticket?}: Chief asks in this chat, then ends the turn
+bots.send {to,message,details?,ticket?}: to is a Bot ID or name
+epics.create {title,description?}
+epics.update {id,title?,description?,revision?}
+epics.list {limit?,offset?}
+tasks.create {title,description?,owner?,epic?,priority?,criteria?,dependencies?}: owner Bot ID defaults to you, last two fields are string lists
+tasks.update {id,owner?,epic?,status?,priority?,title?,description?,criteria?,dependencies?,note?,revision?}: todo|in-progress|blocked|in-review|done|cancelled, low|normal|high|urgent
+tasks.log {id,note,artifact?}
+tasks.list {owner?,epic?,status?,limit?,offset?}
+tasks.read {id,logLimit?,logOffset?}: sessions and latest 50 log entries
+sessions.start {ticket,title,instructions,cwd?,harness?,model?}: returns session number
+sessions.list {}
+sessions.read {id}
+sessions.send {id,message}
+sessions.stop {id}
+workspace.list {}: tabs with panes and sashes, activePaneId, Bots and documents
+workspace.open {kind,placement?,targetPaneId?}: tasks, sessions, session {id}, bot {bot}, botDocument {bot,document}, file {path} or search. Split right or down, else new tab
 workspace.focus {paneId}
 workspace.close {paneId}
-workspace.move {paneId|tabId,targetPaneId,edge}: edge left, right, top or bottom, or tab to share that pane's spot
-workspace.detach {paneId,index?}: gives a pane its own tab
+workspace.move {paneId|tabId,targetPaneId,edge}: left|right|top|bottom|tab
+workspace.detach {paneId,index?}
 workspace.reorder {tabId,index}
-workspace.resize {tabId,sashPath,index,ratio}: moves a listed sash. ratio is its position along its row or column from 0 to 1, so three even panes are 0.333 at index 0 and 0.667 at index 1
+workspace.resize {tabId,sashPath,index,ratio}: listed sash, ratio along row or column (0..1)
 folders.list {}: {id,name,sessionIds}
-folders.move {sessionId,folderId?|newFolderName?}: neither takes it out of its folder
-artifacts.list {kind?,limit?,offset?}: without bodies
+folders.move {sessionId,folderId?|newFolderName?}: omit both to ungroup
+artifacts.list {kind?,limit?,offset?}
 artifacts.read {id}
-artifacts.write {title,body,kind?,summary?,id?}: kind document (Markdown) or html; a used id replaces that one
+artifacts.write {title,body,kind?,summary?,id?}: document (Markdown) or html, id replaces
 soul.read {}: {text,hash} of SOUL.md
 soul.update {text,expectedHash}
-memory.read {topic?}: {text,hash} of MEMORY.md, memory/<topic>.md, or memory/archive.md for topic archive; null text means no file
-memory.search {query,since?}: since is 24h, 7d, 2w or YYYY-MM-DD
-memory.add {fact,topic?,until?}: until is YYYY-MM-DD
-memory.replace {find,fact,topic?,until?}: find is text in exactly one entry
+memory.read {topic?}: {text,hash} of MEMORY.md, memory/<topic>.md or memory/archive.md. Missing text is null
+memory.search {query,since?}: 24h, 7d, 2w or YYYY-MM-DD
+memory.add {fact,topic?,until?}: YYYY-MM-DD
+memory.replace {find,fact,topic?,until?}: match one entry
 memory.remove {find,topic?}
 habits.list {}
-habits.add {name,instructions,schedule}: schedule is {kind:"hourly",minute}, {kind:"daily" or "weekdays",time:"HH:MM"} or {kind:"weekly",dayOfWeek,time}, Sunday 0
+habits.add {name,instructions,schedule}: {kind:"hourly",minute}, {kind:"daily" or "weekdays",time:"HH:MM"} or {kind:"weekly",dayOfWeek,time}, Sunday 0
 habits.update {id,name?,instructions?,schedule?,enabled?}
 habits.run {id}
 habits.remove {id}
-chat.card {type:"choices",options}: one to four reply buttons. Or {type:"habit",name,instructions,schedule} to suggest one
+chat.card {type:"choices",options}: 1-4 replies. Or {type:"habit",name,instructions,schedule}
 "#;
 
-const COMMAND_NOTES: &str = "? marks an optional field. workspace.* and folders.* also take project, one of your assigned projects by path or folder name; the default is the first. Use --input FILE or --input - for long JSON. Replies are {ok,result or error,requestId}. If a reply is unconfirmed, report it and never resend; the same action with --request-id ID returns the earlier result. Never print the credentials in the environment.";
+const COMMAND_NOTES: &str = "? marks an optional field. workspace.* and folders.* accept cwd, a working directory under a shared folder. Use --input FILE or --input - for long JSON. Replies are {ok,result or error,requestId}. If a reply is unconfirmed, report it and never resend; the same action with --request-id ID returns the earlier result. Never print the credentials in the environment.";
 
 fn help() -> String {
     format!("vorkspace app access\nUsage: vorkspace-desktop app ACTION --json '{{...}}' [--request-id ID]\nActions:\n{ACTIONS}{COMMAND_NOTES}\n")
 }
 
 pub(super) fn command_reference() -> String {
-    format!("This list is complete, so call actions directly; do not look up how they work:\n{ACTIONS}{COMMAND_NOTES} In a read-only or planning turn use only the reading actions. For external services, use the MCP tools your provider offers. If something you need is missing or denied, say what is blocked and what access it needs.")
+    format!("Prefer Vorkspace tools. Use dedicated bots, user, epics, tasks and sessions tools (e.g. tasks_list). Otherwise use app_read for queries or app_action for changes, e.g. app_read {{\"action\":\"memory.read\",\"input\":{{}}}}. CLI is fallback only. Read only in plan or read-only mode. Report denied access.\n{ACTIONS}{COMMAND_NOTES}")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,8 +85,12 @@ struct Wire {
 }
 pub struct Call {
     pub run_id: Option<String>,
+    /// Supplied by the runner from confirmed input, never by the CLI.
+    pub request_origin: Option<super::RequestOrigin>,
     /// Forwarding limit metadata supplied by the runner.
     pub peer_hop: u8,
+    /// Set by the runner for work requested by a peer, never by the CLI.
+    pub peer_request: Option<String>,
     pub session: i64,
     pub request_id: String,
     pub action: String,
@@ -220,8 +234,10 @@ fn serve(
     let (reply, result) = mpsc::channel();
     let request_id = wire.request_id;
     tx.send_blocking(Call {
+        request_origin: None,
         run_id: None,
         peer_hop: 0,
+        peer_request: None,
         session: wire.session,
         request_id: request_id.clone(),
         action: wire.action,
@@ -268,16 +284,36 @@ pub fn client(args: &[String]) -> Result<Value, String> {
             _ => return Err(format!("Unknown app argument: {arg}")),
         }
     }
-    let endpoint: SocketAddr = std::env::var("VORKSPACE_APP_ENDPOINT")
-        .map_err(|_| "App access is unavailable outside a Bot's provider process")?
+    let environment = OPERATOR_ENV
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+        .collect();
+    dispatch(&environment, action, input, request_id)
+}
+
+/// CLI and native tools share the exact same authenticated, turn-scoped path.
+fn dispatch(
+    environment: &HashMap<String, String>,
+    action: String,
+    input: Value,
+    request_id: String,
+) -> Result<Value, String> {
+    let [address, credential, owner] = OPERATOR_ENV;
+    let endpoint: SocketAddr = environment
+        .get(address)
+        .ok_or("App access is unavailable outside a Bot's provider process")?
         .parse()
         .map_err(|_| "Invalid app endpoint")?;
     if !endpoint.ip().is_loopback() {
         return Err("App access requires a local endpoint".into());
     }
-    let token = std::env::var("VORKSPACE_APP_TOKEN").map_err(|_| "App capability missing")?;
-    let session = std::env::var("VORKSPACE_APP_SESSION")
-        .map_err(|_| "App session missing")?
+    let token = environment
+        .get(credential)
+        .ok_or("App capability missing")?
+        .clone();
+    let session = environment
+        .get(owner)
+        .ok_or("App session missing")?
         .parse()
         .map_err(|_| "Invalid app session")?;
     let wire = Wire {
@@ -310,6 +346,8 @@ pub fn client(args: &[String]) -> Result<Value, String> {
     }
     serde_json::from_str(&line).map_err(|e| e.to_string())
 }
+
+pub(crate) mod tools;
 
 fn read_input(input: impl Read) -> Result<Value, String> {
     let mut bytes = Vec::new();
@@ -347,6 +385,51 @@ mod capability_tests {
             assert!(help.lines().any(|candidate| candidate == line), "{action}");
             assert!(bot.lines().any(|candidate| candidate == line), "{action}");
         }
+    }
+
+    #[test]
+    fn native_tools_cover_each_documented_action_exactly_once() {
+        let manual: std::collections::BTreeSet<_> = ACTIONS
+            .lines()
+            .map(|line| line.split_once(' ').unwrap().0.to_owned())
+            .collect();
+        let mut exposed = std::collections::BTreeSet::new();
+        for definition in tools::definitions() {
+            let name = definition["name"].as_str().unwrap();
+            let read_only = definition["annotations"]["readOnlyHint"].as_bool().unwrap();
+            if matches!(name, "app_read" | "app_action") {
+                assert_eq!(read_only, name == "app_read");
+                assert_eq!(
+                    definition["inputSchema"]["required"],
+                    json!(["action", "input"])
+                );
+                assert_eq!(
+                    definition["inputSchema"]["properties"]["input"]["type"],
+                    "object"
+                );
+                for action in definition["inputSchema"]["properties"]["action"]["enum"]
+                    .as_array()
+                    .unwrap()
+                {
+                    let action = action.as_str().unwrap();
+                    assert_eq!(
+                        read_only,
+                        super::super::api::is_read_only(action),
+                        "{action}"
+                    );
+                    assert!(exposed.insert(action.to_owned()), "{action}");
+                }
+            } else {
+                let action = name.replace('_', ".");
+                assert_eq!(
+                    read_only,
+                    super::super::api::is_read_only(&action),
+                    "{action}"
+                );
+                assert!(exposed.insert(action), "{name}");
+            }
+        }
+        assert_eq!(exposed, manual);
     }
 
     fn send(

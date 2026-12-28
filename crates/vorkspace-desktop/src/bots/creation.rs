@@ -43,13 +43,8 @@ impl Creation {
 }
 impl Bots {
     #[cfg(test)]
-    pub(crate) fn create_named(
-        &mut self,
-        projects: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.create(projects, window, cx);
+    pub(crate) fn create_named(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create(window, cx);
         self.creation.as_mut().unwrap().bot.name =
             format!("Test bot {}", self.roster.bots.len() + 1);
         self.confirm_creation(window, cx);
@@ -78,12 +73,7 @@ impl Bots {
             .or(self.active.clone())
     }
 
-    pub(crate) fn create(
-        &mut self,
-        projects: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_creation(window, cx) {
             return;
         }
@@ -92,6 +82,7 @@ impl Bots {
         self.picker = None;
         self.menu = None;
         self.fields.remove("bot-name");
+        self.fields.remove("bot-specialty");
         let provider = self
             .prefs
             .default_provider
@@ -110,7 +101,7 @@ impl Bots {
             _observe: cx.observe(&owner, |_, _, cx| cx.notify()),
         });
         self.creation = Some(Creation {
-            bot: self.roster.draft(projects),
+            bot: self.roster.draft(),
             provider,
             settings,
             soul: bot::DEFAULT_SOUL.into(),
@@ -170,6 +161,7 @@ impl Bots {
         self.creation = None;
         self.settings = None;
         self.fields.remove("bot-name");
+        self.fields.remove("bot-specialty");
         let soul = format!("{id}:SOUL.md");
         self.fields.remove(&format!("file:{soul}"));
         self.file_versions.remove(&soul);
@@ -186,6 +178,7 @@ impl Bots {
             self.picker = None;
             self.menu = None;
             self.fields.remove("bot-name");
+            self.fields.remove("bot-specialty");
             self.fields.retain(|key, _| !key.contains(&draft.bot.id));
             self.file_versions
                 .retain(|key, _| !key.starts_with(&draft.bot.id));

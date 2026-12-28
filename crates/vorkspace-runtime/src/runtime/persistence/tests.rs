@@ -219,6 +219,7 @@ fn streaming_overlap_preserves_both_writes_the_draft_and_provider_session() {
     let path = dir.path().join("history.db");
     let mut store = Store::open_vorkspace(&path).unwrap();
     let mut summary = store.create("codex", dir.path().to_str().unwrap()).unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
     let id = summary.id;
     store.provider_id(id, "fixture-thread").unwrap();
     summary.provider_id = Some("fixture-thread".into());

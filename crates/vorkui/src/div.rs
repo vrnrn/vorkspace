@@ -105,6 +105,12 @@ impl Div {
         self.rules().scroll = Some(h.clone());
         self
     }
+    /// Reveal a newly focused descendant in this tracked scroll container.
+    /// Manual scrolling stays in effect until focus actually changes.
+    pub fn reveal_focus(mut self) -> Self {
+        self.rules().reveal_focus = true;
+        self
+    }
     pub fn occlude(mut self) -> Self {
         self.rules().cover = true;
         self

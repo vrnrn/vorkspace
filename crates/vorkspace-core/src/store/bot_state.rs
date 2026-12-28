@@ -7,6 +7,59 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[path = "filesystem.rs"]
+pub(crate) mod filesystem;
+
+impl Store {
+    fn has_bot_roster(&self) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key='bot-roster')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    /// The first roster and its Home selection are one publication. An existing
+    /// empty roster is deliberate, including after removing the last Bot.
+    pub fn initialize_main_bot(&self, project: Option<&str>) -> Result<(), String> {
+        if self.has_bot_roster()? {
+            return Ok(());
+        }
+        let tx = self.write_transaction()?;
+        if self.has_bot_roster()? {
+            return Ok(());
+        }
+        let mut workspace = self
+            .ui_state()?
+            .map(|raw| serde_json::from_str::<serde_json::Value>(&raw))
+            .transpose()
+            .map_err(|error| format!("Cannot open the workspace settings: {error}"))?
+            .unwrap_or_else(|| serde_json::json!({}));
+        let fields = workspace
+            .as_object_mut()
+            .ok_or("Invalid workspace settings")?;
+        if fields.contains_key("main_bot") {
+            return Ok(());
+        }
+        let mut roster = Roster {
+            filesystem: project.into_iter().map(String::from).collect(),
+            ..Roster::default()
+        };
+        let mut chief = roster.draft();
+        chief.name = "Chief".into();
+        fields.insert("main_bot".into(), roster.create(chief)?.id.clone().into());
+        // A new identity has no session, work, or derived home to publish.
+        self.save_setting(
+            "bot-roster",
+            &serde_json::to_string(&roster).map_err(|e| e.to_string())?,
+        )?;
+        self.save_ui_state(&workspace.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+}
+
 impl Roster {
     pub fn load(store: &Store) -> Result<Self, String> {
         let raw = store.setting("bot-roster")?;
@@ -26,7 +79,8 @@ impl Roster {
 
     /// Returns the roster actually committed, including concurrent edits from
     /// other writers. The caller's queued snapshots keep their local baseline.
-    pub fn save_snapshot(self, store: &Store) -> Result<Self, String> {
+    pub fn save_snapshot(mut self, store: &Store) -> Result<Self, String> {
+        self.sync_filesystem();
         let value = Arc::new(serde_json::to_string(&self).map_err(|e| e.to_string())?);
         let lineage = Arc::clone(&self.storage_baseline);
         let mut baseline = lineage.lock().map_err(|e| e.to_string())?;
@@ -44,28 +98,42 @@ impl Roster {
             } else {
                 self.merge(baseline.as_deref().map(String::as_str), &previous)?
             };
-            let (snapshot, encoded) = if let Some(merged) = merged {
+            let (mut snapshot, mut encoded) = if let Some(merged) = merged {
                 let encoded = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
                 (merged, Arc::new(encoded))
             } else {
                 (self, Arc::clone(&value))
             };
+            if snapshot.retire_finished() {
+                encoded = Arc::new(serde_json::to_string(&snapshot).map_err(|e| e.to_string())?);
+            }
             let previous = if current.as_ref() == Some(encoded.as_ref()) {
                 None
             } else {
-                for removed in previous
-                    .bots
-                    .iter()
-                    .filter(|old| snapshot.get(&old.id).is_none())
-                {
-                    tx.execute("DELETE FROM bot_documents WHERE bot_id=?1", [&removed.id])
-                        .map_err(|e| e.to_string())?;
+                for old in &previous.bots {
+                    let current = snapshot.get(&old.id);
+                    if let Some(session) = old.session_id {
+                        if current.and_then(|bot| bot.session_id) != Some(session) {
+                            store.retire_chat_decisions(session)?;
+                        }
+                        if current.is_none() {
+                            store.delete_bot_peer_evidence_session(session)?;
+                        }
+                    }
+                    if current.is_none() {
+                        tx.execute("DELETE FROM bot_documents WHERE bot_id=?1", [&old.id])
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
                 store.save_setting("bot-roster", &encoded)?;
                 Some(previous)
             };
             (snapshot, encoded, previous)
         };
+        if let Some(previous) = &previous {
+            store.sync_work_sessions(previous, &snapshot)?;
+            store.index_bot_work(previous, &snapshot)?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
         *baseline = Some(value);
         drop(baseline);
@@ -77,11 +145,12 @@ impl Roster {
     }
 
     fn decode(raw: Option<&str>) -> Result<Self, String> {
-        let roster = raw
+        let mut roster: Self = raw
             .map(serde_json::from_str)
             .transpose()
             .map_err(|e| format!("Cannot read Bot roster: {e}"))?
             .unwrap_or_default();
+        roster.sync_filesystem();
         Ok(roster)
     }
 
@@ -107,9 +176,9 @@ impl Roster {
         if merged == local {
             return Ok(None);
         }
-        serde_json::from_value(merged)
-            .map(Some)
-            .map_err(|e| e.to_string())
+        let mut next: Self = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+        next.sync_filesystem();
+        Ok(Some(next))
     }
 
     // SESSION.md contains a runnable resume command with the assigned folders.
@@ -155,6 +224,17 @@ impl Roster {
             let base = self.storage_baseline.lock().map_err(|e| e.to_string())?;
             if *base == remote {
                 return Ok(false);
+            }
+            // Most publications come from Bots working, while nobody is
+            // editing here. Without local edits there is nothing to merge.
+            let encoded = serde_json::to_string(self).map_err(|e| e.to_string())?;
+            if base.as_deref().is_some_and(|base| *base == encoded) {
+                drop(base);
+                self.bots.clone_from(&committed.bots);
+                self.hidden_sessions.clone_from(&committed.hidden_sessions);
+                self.filesystem.clone_from(&committed.filesystem);
+                *self.storage_baseline.lock().map_err(|e| e.to_string())? = remote;
+                return Ok(true);
             }
             self.merge(base.as_deref().map(String::as_str), committed)?
         };

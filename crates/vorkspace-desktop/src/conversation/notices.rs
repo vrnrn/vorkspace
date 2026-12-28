@@ -75,14 +75,55 @@ impl Conversation {
         {
             self.settings.usage_limit = Some(limit);
             self.save_settings(cx);
+            self.arm_limit_reset(cx);
             cx.notify();
         }
+    }
+
+    /// Reports wait while a provider is limited. Without this, work that
+    /// finished overnight would wait for someone to open the chat.
+    pub(super) fn arm_limit_reset(&mut self, cx: &mut Context<Self>) {
+        self.limit_reset = self
+            .settings
+            .usage_limit
+            .clone()
+            .filter(|limit| limit.resets_at.is_some())
+            .map(|limit| {
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let left = limit.resets_at.unwrap_or_default()
+                            - chrono::Utc::now().timestamp_millis();
+                        if left <= 0 {
+                            break;
+                        }
+                        // Timers stop while the Mac sleeps. Check the clock
+                        // again instead of trusting one long wait.
+                        let wait = left.clamp(1, 5 * 60 * 1000).unsigned_abs();
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(wait))
+                            .await;
+                    }
+                    let _ = this.update(cx, |this, cx| {
+                        if this.settings.usage_limit.as_ref() == Some(&limit) {
+                            this.clear_usage_limit(cx);
+                        }
+                    });
+                })
+            });
+    }
+
+    fn clear_usage_limit(&mut self, cx: &mut Context<Self>) {
+        self.settings.usage_limit = None;
+        self.save_settings(cx);
+        cx.emit(SessionChanged::Available);
+        cx.notify();
     }
 
     // A refused Send is still editable. Only offer to continue when there
     // is a native thread and no unsent prompt to confuse with a retry.
     fn can_continue_after_limit(&self, cx: &vorkui::App) -> bool {
-        self.settings.usage_limit.is_some()
+        self.assignment.is_none()
+            && self.settings.usage_limit.is_some()
             && self.summary.provider_id.is_some()
             && !self.turn_in_flight()
             && !self.attaching
@@ -147,9 +188,7 @@ impl Conversation {
                 usage_button("dismiss-usage-limit", "Dismiss usage limit notice")
                     .child(icon("close", 14.))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.usage_limit = None;
-                        this.save_settings(cx);
-                        cx.notify();
+                        this.clear_usage_limit(cx);
                     })),
             );
         let heading = div()

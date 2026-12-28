@@ -1,13 +1,11 @@
-//! A database is either created in full or opened with the exact current format.
+//! A database is either created in full or opened as is.
 use rusqlite::{Connection, OpenFlags};
 use std::{fs::File, os::unix::fs::FileExt, path::Path, time::Duration};
 
-// A format change also selects a fresh default folder on the next launch.
-pub const DATA_FORMAT: u8 = 10;
-
 // SQLite application_id occupies bytes 68..72 (big endian). Set it before
-// enabling WAL so we can reject other files without creating any side files.
-const FORMAT: i32 = 0x56534B00 | DATA_FORMAT as i32;
+// enabling WAL so we can reject files that aren't ours without creating any
+// side files.
+const SIGNATURE: i32 = 0x56534B0A;
 const SCHEMA: &str = include_str!("store/schema.sql");
 
 pub(crate) enum Access {
@@ -30,9 +28,12 @@ pub(crate) fn open(path: &Path, access: Access) -> Result<Connection, String> {
     let mut header = [0; 72];
     if file.read_exact_at(&mut header, 0).is_err()
         || &header[..16] != b"SQLite format 3\0"
-        || header[68..72] != FORMAT.to_be_bytes()
+        || header[68..72] != SIGNATURE.to_be_bytes()
     {
-        return Err(format!("Unsupported Vorkspace database at {}. Choose a fresh data directory. The file is unchanged.",path.display()));
+        return Err(format!(
+            "{} is not a Vorkspace database. The file is unchanged.",
+            path.display()
+        ));
     }
     let flags = if matches!(access, Access::ReadOnly) {
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -72,7 +73,7 @@ fn configure(conn: &Connection) -> Result<(), String> {
 fn initialize(conn: &mut Connection) -> Result<(), String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
-    tx.pragma_update(None, "application_id", FORMAT)
+    tx.pragma_update(None, "application_id", SIGNATURE)
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
 }
@@ -132,7 +133,7 @@ mod tests {
             assert!(attempt
                 .err()
                 .unwrap()
-                .contains("Unsupported Vorkspace database"));
+                .contains("is not a Vorkspace database"));
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

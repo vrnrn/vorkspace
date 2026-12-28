@@ -9,6 +9,8 @@ use vorkspace_core::store::Store;
 use vorkui::{TestAppContext, WindowHandle};
 #[path = "delegation_tests.rs"]
 mod delegation_tests;
+#[path = "habit_change_tests.rs"]
+mod habit_change_tests;
 #[path = "memory_tests.rs"]
 mod memory_tests;
 #[path = "task_tests.rs"]
@@ -494,7 +496,7 @@ fn bot_named_home_survives_reopening_without_replacing_its_session() {
         let home = PathBuf::from(&session.cwd);
         assert_eq!(
             home.parent(),
-            Some(Path::new(&s.project).join("bot-workspaces").as_path())
+            Some(s.root.parent().unwrap().join("bot-workspaces").as_path())
         );
         assert!(home.join("AGENTS.md").is_file());
         let pointer = std::fs::read_to_string(home.join("SESSION.md")).unwrap();
@@ -556,7 +558,8 @@ fn a_missing_backing_session_does_not_reload_on_every_redraw() {
 
 fn setup(cx: &mut TestAppContext) -> Setup {
     let db = Store::test(Path::new(":memory:")).unwrap();
-    let project = db.data_dir().unwrap().to_string_lossy().into_owned();
+    let project = db.data_dir().unwrap().canonicalize().unwrap();
+    let project = project.to_string_lossy().into_owned();
     let store = Arc::new(Mutex::new(db));
     let db = store.clone();
     let cwd = project.clone();
@@ -577,7 +580,7 @@ fn setup(cx: &mut TestAppContext) -> Setup {
     let handle: vorkui::AnyWindowHandle = window.into();
     handle
         .update(cx, |_, w, cx| {
-            manager.update(cx, |m, cx| m.create_named(vec![project.clone()], w, cx))
+            manager.update(cx, |m, cx| m.create_named(w, cx))
         })
         .unwrap();
     cx.run_until_parked();
@@ -635,11 +638,24 @@ fn call(
     input: Value,
     cx: &mut TestAppContext,
 ) -> mpsc::Receiver<Result<Value, String>> {
+    call_for(s, request, action, input, None, cx)
+}
+
+fn call_for(
+    s: &Setup,
+    request: &str,
+    action: &str,
+    input: Value,
+    request_origin: Option<bot::RequestOrigin>,
+    cx: &mut TestAppContext,
+) -> mpsc::Receiver<Result<Value, String>> {
     let (reply, rx) = mpsc::channel();
     let call = bot::bridge::Call {
+        request_origin,
         session: s.session,
         run_id: None,
         peer_hop: 0,
+        peer_request: None,
         request_id: request.into(),
         action: action.into(),
         input,
@@ -737,7 +753,7 @@ fn settings_picker_model_overflow_preserves_bot_setup() {
                 });
                 s.manager.update(cx, |manager, cx| {
                     if creating {
-                        manager.create(Vec::new(), window, cx);
+                        manager.create(window, cx);
                         manager.creation.as_mut().unwrap().provider = Kind::Codex;
                         manager.creation.as_mut().unwrap().soul = "Keep this draft".into();
                     }
@@ -794,7 +810,7 @@ fn settings_picker_submenu_overflow_preserves_bot_setup() {
     s.window
         .update(visual, |_, window, cx| {
             s.manager
-                .update(cx, |manager, cx| manager.create(Vec::new(), window, cx));
+                .update(cx, |manager, cx| manager.create(window, cx));
         })
         .unwrap();
     visual.run_until_parked();
@@ -876,143 +892,151 @@ fn settings_picker_submenu_overflow_preserves_bot_setup() {
 }
 
 #[test]
-fn bot_folder_edits_preserve_the_chat_and_only_publish_saved_assignments() {
+fn global_folder_edits_preserve_bot_conversations_and_update_all_launch_contexts() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
-    let secondary = format!("{}/second", s.project);
-    let canceled = format!("{}/canceled", s.project);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().canonicalize().unwrap();
+    let path_text = path.to_string_lossy().to_string();
     locked(&s.store)
         .unwrap()
         .provider_id(s.session, "folder-edit-thread")
         .unwrap();
-    let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
-    visual.simulate_resize(vorkui::size(px(1400.), px(1400.)));
-    let chat = s.manager.update(visual, |m, cx| {
-        m.edit_settings_bot(
-            &s.id,
-            |bot| {
-                bot.projects
-                    .extend([secondary.clone(), format!("{secondary}/")]);
-            },
-            cx,
-        );
-        m.chats[&s.id].clone()
-    });
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("bot-project-2").is_none());
-    for selector in ["bot-primary-1", "bot-remove-project-1"] {
-        let button = visual.debug_bounds(selector).unwrap();
-        visual.simulate_click(button.center(), Default::default());
-        visual.run_until_parked();
-        s.manager.read_with(visual, |m, cx| {
-            assert_eq!(m.chats[&s.id], chat);
-            let view = chat.read(cx);
-            assert_eq!(view.summary.id, s.session);
-            assert_eq!(view.settings.bot.as_ref().unwrap().projects[0], secondary);
+    let chat = s.manager.read_with(cx, |m, _| m.chats[&s.id].clone());
+    s.window
+        .update(cx, |shell, _, cx| {
+            let folder = s.project.clone();
+            shell.change_folders(vec![], Some(folder), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    for add in [true, false] {
+        let result = s.manager.update(cx, |m, cx| {
+            m.shared_roster.update(cx, |roster, cx| {
+                if add {
+                    roster.update_filesystem(vec![path.clone()], None, cx)
+                } else {
+                    roster.update_filesystem(vec![], Some(path_text.clone()), cx)
+                }
+            })
         });
+        cx.run_until_parked();
+        result.try_recv().unwrap().unwrap();
+        let expected: Vec<_> = add.then(|| path_text.clone()).into_iter().collect();
+        s.manager.read_with(cx, |m, cx| {
+            assert_eq!(m.chats[&s.id], chat);
+            assert_eq!(m.roster.filesystem_roots(), expected);
+            assert_eq!(chat.read(cx).summary.id, s.session);
+            assert_eq!(
+                chat.read(cx).settings.bot.as_ref().unwrap().projects,
+                expected
+            );
+        });
+        let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+        assert_eq!(saved.get(&s.id).unwrap().projects, expected);
+        let pointer = std::fs::read_to_string(s.root.join(&s.id).join("SESSION.md")).unwrap();
+        let command = pointer
+            .lines()
+            .find(|s| s.contains("folder-edit-thread"))
+            .unwrap();
+        assert_eq!(command.contains(&path_text), add);
+        assert_eq!(command.matches("--add-dir").count(), usize::from(add));
+        s.window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.projects, expected);
+                assert!(!shell.workspace.has_project(&s.project));
+            })
+            .unwrap();
     }
-    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
-    assert_eq!(
-        saved.get(&s.id).unwrap().projects,
-        std::slice::from_ref(&secondary)
-    );
-    let pointer = std::fs::read_to_string(s.root.join(&s.id).join("SESSION.md")).unwrap();
-    assert!(pointer.contains(&format!("- {secondary} (primary)")));
-    let command = pointer
-        .lines()
-        .find(|s| s.contains("folder-edit-thread"))
-        .unwrap();
-    assert!(command.contains(&secondary));
-    assert_eq!(command.matches("--add-dir").count(), 1);
-    s.window
-        .update(visual, |_, window, cx| {
-            s.manager.update(cx, |m, cx| {
-                m.create(vec![canceled.clone()], window, cx);
-                m.cancel_creation(window, cx);
-            });
-        })
-        .unwrap();
-    visual.run_until_parked();
-    s.window
-        .update(visual, |shell, _, _| {
-            assert!(shell.workspace.has_project(&secondary));
-            assert!(shell.workspace.has_project(&s.project));
-            assert!(!shell.workspace.has_project(&canceled));
-        })
-        .unwrap();
 }
 
 #[test]
-fn settings_picker_project_overflow_preserves_bot_setup() {
+fn bot_setup_no_longer_exposes_independent_folder_controls() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
-    vorkspace_ui::clock::use_test_clock(cx);
-    let projects: Vec<_> = (0..16)
-        .map(|i| format!("{}/project-{i}", s.project))
-        .collect();
     let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
-    visual.simulate_resize(vorkui::size(px(1400.), px(2400.)));
-    s.window
-        .update(visual, |shell, _, cx| {
-            shell.workspace.projects = projects.clone();
-            cx.notify();
-        })
-        .unwrap();
     for creating in [false, true] {
         if creating {
             s.window
                 .update(visual, |_, window, cx| {
                     s.manager
-                        .update(cx, |manager, cx| manager.create(Vec::new(), window, cx));
+                        .update(cx, |manager, cx| manager.create(window, cx));
                 })
                 .unwrap();
         }
         visual.run_until_parked();
-        let anchor = s
-            .manager
-            .read_with(visual, |m, _| m.projects_anchor.get().unwrap());
-        visual.simulate_click(anchor.center(), Default::default());
-        visual.run_until_parked();
-        let dialog = visual.debug_bounds("bot-settings-dialog").unwrap();
-        let surface = s.manager.read_with(visual, |m, cx| {
-            m.picker
-                .as_ref()
-                .unwrap()
-                .menu
-                .read(cx)
-                .surface_region()
-                .get()
-                .unwrap()
-        });
-        let (index, click) = (0..projects.len())
-            .find_map(|i| {
-                let selector = Box::leak(format!("menu-action-project:{i}").into_boxed_str());
-                let row = visual.debug_bounds(selector)?;
-                let click = row.center();
-                (click.y > dialog.bottom() && surface.contains(&click)).then_some((i, click))
-            })
-            .expect("a long project list must extend below the settings dialog");
-        visual.simulate_click(click, Default::default());
-        visual.run_until_parked();
         assert!(visual.debug_bounds("bot-settings-dialog").is_some());
-        s.manager.read_with(visual, |manager, _| {
-            assert!(manager.picker.is_none());
-            let bot = if creating {
-                &manager
-                    .creation
-                    .as_ref()
-                    .expect("the draft must survive")
-                    .bot
-            } else {
-                manager.roster.get(&s.id).unwrap()
-            };
-            assert!(bot.projects.contains(&projects[index]));
-        });
+        assert!(visual.debug_bounds("bot-specialty-field").is_some());
+        assert!(visual.debug_bounds("bot-project-0").is_none());
+        assert!(visual.debug_bounds("bot-add-project").is_none());
     }
 }
 
 #[test]
-fn settings_sidebar_delete_confirms_and_preserves_sessions() {
+fn resetting_the_chat_updates_the_pending_team_catalog_without_reopening_home() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let s = setup(cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(s.window.into(), cx);
+    s.window
+        .update(visual, |shell, _, cx| {
+            shell.workspace.main_bot = Some(s.id.clone());
+            let db = locked(&s.store).unwrap();
+            db.save_ui_state(&serde_json::to_string(&shell.workspace).unwrap())
+                .unwrap();
+            let proposal = vorkspace_core::store::HireProposal {
+                id: "candidate".into(),
+                candidate: Bot {
+                    name: "Patch".into(),
+                    created_by: Some(s.id.clone()),
+                    ..Default::default()
+                },
+                source: bot::RequestOrigin {
+                    session: s.session,
+                    message_id: "first".into(),
+                },
+                reason: "Repeated work on CLI regression tests".into(),
+                evidence: None,
+                created_at: 1,
+            };
+            db.save_setting(
+                "team-hire/candidate",
+                &serde_json::to_string(&proposal).unwrap(),
+            )
+            .unwrap();
+            drop(db);
+            let shared = s.manager.read(cx).shared_roster.clone();
+            shared.update(cx, |shared, cx| shared.refresh_team(cx));
+        })
+        .unwrap();
+    visual.run_until_parked();
+    s.window
+        .update(visual, |_, window, cx| {
+            s.manager.update(cx, |manager, cx| {
+                assert_eq!(manager.shared_roster.read(cx).pending_decisions(), 1);
+                manager.reset_conversation(&s.id, window, cx);
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.simulate_prompt_answer("Reset");
+    visual.run_until_parked();
+    s.manager.read_with(visual, |manager, cx| {
+        let shared = manager.shared_roster.read(cx);
+        assert_eq!(shared.pending_decisions(), 0);
+        assert_eq!(shared.team().history[0].action, "expired");
+        let next = shared
+            .committed()
+            .unwrap()
+            .get(&s.id)
+            .unwrap()
+            .session_id
+            .unwrap();
+        assert_ne!(next, s.session);
+    });
+}
+
+#[test]
+fn settings_sidebar_archive_confirms_and_preserves_sessions() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
     let sessions = locked(&s.store)
@@ -1042,7 +1066,7 @@ fn settings_sidebar_delete_confirms_and_preserves_sessions() {
     visual.simulate_click(delete.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.has_pending_prompt());
-    assert_eq!(visual.pending_prompt().unwrap().0, "Delete bot?");
+    assert_eq!(visual.pending_prompt().unwrap().0, "Archive this Bot?");
     visual.simulate_prompt_answer("Cancel");
     visual.run_until_parked();
     assert!(visual.debug_bounds("bot-settings-dialog").is_some());
@@ -1060,7 +1084,7 @@ fn settings_sidebar_delete_confirms_and_preserves_sessions() {
     let delete = visual.debug_bounds("bot-delete").unwrap();
     visual.simulate_click(delete.center(), Default::default());
     visual.run_until_parked();
-    visual.simulate_prompt_answer("Delete");
+    visual.simulate_prompt_answer("Archive");
     visual.run_until_parked();
     assert!(visual.debug_bounds("bot-settings-dialog").is_none());
     s.manager.read_with(visual, |manager, _| {
@@ -1071,6 +1095,7 @@ fn settings_sidebar_delete_confirms_and_preserves_sessions() {
     });
     let db = locked(&s.store).unwrap();
     assert!(Roster::load(&db).unwrap().get(&s.id).is_none());
+    assert!(db.team().unwrap().archived.iter().any(|b| b.id == s.id));
     assert_eq!(
         db.sessions()
             .unwrap()
@@ -1079,6 +1104,53 @@ fn settings_sidebar_delete_confirms_and_preserves_sessions() {
             .collect::<Vec<_>>(),
         sessions
     );
+    drop(db);
+    visual.simulate_resize(vorkui::size(px(1200.), px(1100.)));
+    s.window
+        .update(visual, |shell, window, cx| shell.show_home(window, cx))
+        .unwrap();
+    visual.run_until_parked();
+    let selector = format!("team-restore-{}", s.id);
+    for (selector, answer) in [
+        ("home-activity", None),
+        ("home-team-history", None),
+        (selector.as_str(), Some("Cancel")),
+        (selector.as_str(), Some("Restore")),
+    ] {
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        let point = visual.update(|w, _| w.logical_to_platform_bounds(bounds).center());
+        visual.simulate_click(point, Default::default());
+        visual.run_until_parked();
+        if let Some(answer) = answer {
+            assert!(visual.has_pending_prompt());
+            assert!(
+                Roster::load(&locked(&s.store).unwrap())
+                    .unwrap()
+                    .get(&s.id)
+                    .is_none()
+            );
+            visual.simulate_prompt_answer(answer);
+            visual.run_until_parked();
+        }
+    }
+    let db = locked(&s.store).unwrap();
+    assert!(db.team().unwrap().archived.is_empty());
+    assert_eq!(
+        Roster::load(&db).unwrap().get(&s.id).unwrap().session_id,
+        Some(s.session)
+    );
+    s.manager.read_with(visual, |manager, _| {
+        assert_eq!(
+            manager.roster.get(&s.id).unwrap().session_id,
+            Some(s.session)
+        );
+        assert!(
+            manager.active.is_none(),
+            "restore must not open or run a chat"
+        );
+    });
 }
 
 #[test]
@@ -1256,8 +1328,7 @@ fn identity_and_context_editors_survive_switches_and_save_to_their_own_files() {
     let handle: vorkui::AnyWindowHandle = s.window.into();
     handle
         .update(cx, |_, w, cx| {
-            s.manager
-                .update(cx, |m, cx| m.create_named(vec![s.project.clone()], w, cx))
+            s.manager.update(cx, |m, cx| m.create_named(w, cx))
         })
         .unwrap();
     cx.run_until_parked();
@@ -1819,6 +1890,45 @@ fn new_habit_click_transfers_settings_focus_after_the_animated_page_mounts() {
 }
 
 #[test]
+fn sidebar_keeps_team_updates_with_chief_and_preserves_personal_replies() {
+    let message = bot::peers::request_for_main(
+        &Bot {
+            id: "main".into(),
+            name: "Chief".into(),
+            ..Bot::default()
+        },
+        "Can you check the CLI?",
+        None,
+        0,
+        "cli".into(),
+        None,
+    )
+    .unwrap()
+    .0;
+    let row = |role: &str, text: &str| vorkspace_core::transcript::Row {
+        role: role.into(),
+        text: text.into(),
+        first: true,
+        sent_at: None,
+    };
+    let rows = [
+        row("assistant", "Here's your answer."),
+        row("bot-system", &message),
+        row("assistant", "Checking the CLI."),
+        row("assistant", "All clear."),
+        row("assistant", "**Habit report**\n\nDaily report"),
+        row("user", &message),
+        row("assistant", "Here's my reply to you."),
+    ];
+    assert_eq!(rail::unread_replies(&rows[..4], 1), 0);
+    assert_eq!(rail::unread_replies(&rows[..4], 2), 0);
+    assert_eq!(rail::unread_replies(&rows, 0), 3);
+    assert_eq!(rail::unread_replies(&rows, 3), 2);
+    assert_eq!(rail::unread_replies(&rows, 6), 1);
+    assert_eq!(rail::unread_replies(&rows, rows.len()), 0);
+}
+
+#[test]
 fn sidebar_bot_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hover() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
@@ -2022,7 +2132,7 @@ fn reopening_bot_setup_keeps_the_draft_and_cancel_leaves_storage_unchanged() {
         .update(visual, |_, window, cx| {
             s.manager.update(cx, |manager, cx| {
                 manager.settings = None;
-                manager.create(vec![s.project.clone()], window, cx);
+                manager.create(window, cx);
                 assert_eq!(manager.active.as_deref(), Some(s.id.as_str()));
                 assert_eq!(manager.roster.bots.len(), 1);
                 assert!(
@@ -2095,7 +2205,7 @@ fn reopening_bot_setup_keeps_the_draft_and_cancel_leaves_storage_unchanged() {
     s.window
         .update(visual, |_, window, cx| {
             s.manager.update(cx, |manager, cx| {
-                manager.create(Vec::new(), window, cx);
+                manager.create(window, cx);
                 let draft = manager.creation.as_ref().unwrap();
                 assert_eq!(draft.bot.id, draft_id);
                 assert_eq!(draft.bot.name, "Recovered bot");
@@ -2141,7 +2251,7 @@ fn create_named_bot_commits_once_with_draft_choices_and_existing_settings_show_r
     s.window
         .update(visual, |_, window, cx| {
             s.manager
-                .update(cx, |manager, cx| manager.create(Vec::new(), window, cx))
+                .update(cx, |manager, cx| manager.create(window, cx))
         })
         .unwrap();
     visual.run_until_parked();
@@ -2250,7 +2360,7 @@ fn new_bot_footer_remains_visible_at_narrow_window_sizes() {
     s.window
         .update(visual, |_, window, cx| {
             s.manager
-                .update(cx, |manager, cx| manager.create(Vec::new(), window, cx))
+                .update(cx, |manager, cx| manager.create(window, cx))
         })
         .unwrap();
     for (scale, size) in [
@@ -2416,13 +2526,62 @@ fn new_session_from_a_visible_bot_shows_the_new_session() {
 }
 
 #[test]
+fn peer_discovery_checks_target_permissions_without_opening_cold_chats() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let target = s.manager.update(cx, |bots, cx| {
+        bots.chats[&s.id].update(cx, |chat, _| chat.settings.access = AccessMode::Auto);
+        let mut other = bots.roster.draft();
+        other.name = "Peer".into();
+        let session = locked(&s.store)
+            .unwrap()
+            .create_configured(
+                "codex",
+                &s.project,
+                Some("Peer"),
+                &Settings {
+                    access: AccessMode::FullAccess,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        other.session_id = Some(session.id);
+        bots.roster.create(other).unwrap();
+        bots.save(cx);
+        session.id
+    });
+    cx.run_until_parked();
+    let discover = |cx: &mut TestAppContext, request: &str| {
+        let reply = call(&s, request, "bots.list", json!({}), cx)
+            .try_recv()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply["bots"][0]["name"], "Peer");
+        reply["bots"][0]["canDelegate"].as_bool().unwrap()
+    };
+    assert!(!discover(cx, "broader-access"));
+    locked(&s.store)
+        .unwrap()
+        .save_agent_preferences(
+            target,
+            &Settings {
+                access: AccessMode::Supervised,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(discover(cx, "allowed"));
+    assert_eq!(s.manager.read_with(cx, |bots, _| bots.chats.len()), 1);
+}
+
+#[test]
 fn direct_peers_wait_for_live_delivery_and_reuse_the_command_receipt() {
     let cx = &mut TestAppContext::new();
     let s = setup(cx);
     s.window
         .update(cx, |_, window, cx| {
             s.manager.update(cx, |bots, cx| {
-                bots.create_named(vec![s.project.clone()], window, cx);
+                bots.create_named(window, cx);
             });
         })
         .unwrap();
@@ -2456,9 +2615,11 @@ fn direct_peers_wait_for_live_delivery_and_reuse_the_command_receipt() {
                 s.manager.update(cx, |bots, cx| {
                     bots.app_call(
                         bot::bridge::Call {
+                            request_origin: None,
                             session: s.session,
                             run_id,
                             peer_hop,
+                            peer_request: None,
                             request_id: request_id.into(),
                             action: "bots.send".into(),
                             input: json!({"to":target,"message":"Review the report"}),
@@ -2489,7 +2650,7 @@ fn direct_peers_wait_for_live_delivery_and_reuse_the_command_receipt() {
     let capped = request(cx, "runner-bound", None, bot::peers::MAX_HOPS)
         .try_recv()
         .unwrap();
-    assert!(capped.unwrap_err().contains("message limit reached"));
+    assert!(capped.unwrap_err().contains("too many Bots"));
     assert!(controls.try_recv().is_err());
 
     let result = request(cx, "live-peer", None, 0);
@@ -2554,9 +2715,11 @@ fn delayed_operator_effect_requires_its_original_turn_to_remain_active() {
                 actor.update(cx, |view, _| view.set_running_for_test(true));
                 bots.app_call(
                     bot::bridge::Call {
+                        request_origin: None,
                         session: s.session,
                         run_id: None,
                         peer_hop: 0,
+                        peer_request: None,
                         request_id: "late-memory".into(),
                         action: "memory.add".into(),
                         input: json!({"fact":"A note from an expired turn"}),

@@ -1,0 +1,313 @@
+//! Home links to the conversation that owns a request. Its rows never send
+//! decisions or change the deadline of a question.
+use super::*;
+use crate::conversation::TurnState;
+use vorkspace_core::process::TurnToken;
+
+/// A provider can reuse request IDs across sessions, turns and reconnects.
+/// Keep identities, never copies of the form, its answers or the command.
+#[derive(PartialEq, Eq)]
+struct Live {
+    view: vorkui::EntityId,
+    turn: TurnToken,
+    questions: Vec<vorkui::EntityId>,
+    approvals: Vec<String>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(in crate::shell) struct Attention {
+    session: i64,
+    owner: Option<String>,
+    live: Option<Live>,
+    question: Option<String>,
+    hires: Vec<String>,
+    reports: Vec<String>,
+}
+
+impl Attention {
+    /// Ticket questions are saved as "T-123 · question". Keep only the short
+    /// reference for display. The session and owner still determine routing.
+    fn primary_title(&self, mut name: String) -> String {
+        if let Some((key, _)) = self
+            .question
+            .as_deref()
+            .and_then(|text| text.split_once(" · "))
+            && let Some(number) = key.strip_prefix("T-")
+            && !number.is_empty()
+            && number.len() <= 20
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            name.push_str(" · ");
+            name.push_str(key);
+        }
+        name
+    }
+
+    fn summary(&self) -> String {
+        let (questions, approvals) = self
+            .live
+            .as_ref()
+            .map_or((0, 0), |live| (live.questions.len(), live.approvals.len()));
+        [
+            (questions + usize::from(self.question.is_some()), "question"),
+            (approvals, "approval"),
+            (self.hires.len(), "hiring request"),
+            (self.reports.len(), "undelivered report"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, kind)| format!("{count} {kind}{}", if count == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+impl Shell {
+    pub(in crate::shell) fn attention(&self, session: i64, cx: &App) -> Option<Attention> {
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        let roster = shared.committed();
+        let primary = roster.and_then(|r| r.of_session(session));
+        let owner = primary.or_else(|| {
+            let roster = roster?;
+            roster.of_task(session).or_else(|| {
+                roster
+                    .bots
+                    .iter()
+                    .find(|b| b.habit_sessions.contains(&session))
+            })
+        });
+        let question = primary.and_then(|_| shared.questions().get(&session).cloned());
+        let hires: Vec<_> = shared
+            .team()
+            .proposals
+            .iter()
+            .filter(|proposal| {
+                proposal.source.session == session
+                    && primary
+                        .is_some_and(|bot| proposal.candidate.created_by.as_ref() == Some(&bot.id))
+            })
+            .map(|proposal| proposal.id.clone())
+            .collect();
+        let reports: Vec<_> = shared
+            .report_retries()
+            .iter()
+            .filter(|retry| {
+                retry.session == session && primary.is_some_and(|bot| retry.bot == bot.id)
+            })
+            .map(|retry| retry.attempt.clone())
+            .collect();
+        let live = self.notification_chat(session, cx).and_then(|view| {
+            let chat = view.read(cx);
+            let turn = chat.decision_turn()?;
+            let (questions, approvals) = chat.pending_control_ids();
+            (!questions.is_empty() || !approvals.is_empty()).then_some(Live {
+                view: view.entity_id(),
+                turn,
+                questions,
+                approvals,
+            })
+        });
+        (live.is_some() || question.is_some() || !hires.is_empty() || !reports.is_empty()).then(
+            || Attention {
+                session,
+                owner: owner.map(|bot| bot.id.clone()),
+                live,
+                question,
+                hires,
+                reports,
+            },
+        )
+    }
+
+    pub(in crate::shell) fn open_attention(
+        &mut self,
+        row: &Attention,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.active.is_some() || self.pages.settings.is_some() {
+            return;
+        }
+        if self.attention(row.session, cx).as_ref() != Some(row) {
+            self.pages.home.feedback = Some("This request changed. Check the list again.");
+            cx.notify();
+            return;
+        }
+        self.pages.home.feedback = None;
+        self.home_chat(row.session, window, cx);
+        if self.pages.home.feedback.is_none()
+            && let Some(live) = &row.live
+            && let Some(view) = self.notification_chat(row.session, cx)
+            && view.entity_id() == live.view
+            && view.read(cx).decision_turn().as_ref() == Some(&live.turn)
+        {
+            view.update(cx, |chat, cx| chat.reveal_decision(window, cx));
+        }
+    }
+
+    pub(super) fn inbox(&mut self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let focus = self
+            .pages
+            .home
+            .inbox_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        let mut sessions = self.notification_state.pending_input_sessions.clone();
+        sessions.extend(shared.questions().keys().copied());
+        sessions.extend(shared.report_retries().iter().map(|r| r.session));
+        sessions.extend(shared.team().proposals.iter().map(|p| p.source.session));
+        let mut unavailable = shared.committed().is_none();
+        let mut rows = Vec::new();
+        for session in sessions {
+            let view = self.notification_chat(session, cx);
+            let chat = view.as_ref().map(|v| v.read(cx));
+            let Some(row) = self.attention(session, cx) else {
+                if let Some(chat) = chat.filter(|chat| chat.turn_state() == TurnState::Reconnecting)
+                {
+                    rows.push(
+                        quiet(format!("{} · Reconnecting…", chat.display_title()))
+                            .truncate()
+                            .debug_selector(|| "home-reconnecting".into()),
+                    );
+                } else {
+                    unavailable = true;
+                }
+                continue;
+            };
+            let bot = row
+                .owner
+                .as_deref()
+                .and_then(|id| shared.committed()?.get(id));
+            let title = chat.map(|chat| chat.display_title()).unwrap_or_default();
+            let source = match bot {
+                Some(bot) if bot.session_id == Some(session) => row.primary_title(bot.label()),
+                Some(bot) if bot.habit_sessions.contains(&session) => {
+                    format!("{} · Habit · {title}", bot.label())
+                }
+                Some(bot) => {
+                    let task = bot.tasks.iter().find(|s| s.session == session);
+                    let ticket = task
+                        .and_then(|s| s.ticket.as_deref())
+                        .map(|id| format!(" · {id}"))
+                        .unwrap_or_default();
+                    let task_title = task
+                        .map(|s| s.title.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&title);
+                    format!("{}{ticket} · {task_title}", bot.label())
+                }
+                None => match chat {
+                    Some(chat) if !chat.summary.cwd.is_empty() => {
+                        format!("{title} · {}", project_name(&chat.summary.cwd))
+                    }
+                    Some(_) => title,
+                    None => {
+                        unavailable = true;
+                        continue;
+                    }
+                },
+            };
+            let avatar = bot
+                .map(|bot| crate::avatar::bot_avatar(bot, "needs-you", 22.))
+                .unwrap_or_else(|| {
+                    icon("message-square", 16.)
+                        .text_color(content(0.7))
+                        .into_any_element()
+                });
+            let summary = row.summary();
+            let key = format!("home-attention-{session}");
+            rows.push(
+                button(
+                    SharedString::from(key.clone()),
+                    format!("Open {source}, {summary}"),
+                    true,
+                )
+                .debug_selector(move || key.clone())
+                .map(list_row)
+                .child(avatar)
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .when(compact, |d| d.flex_col().gap(px(2.)))
+                        .when(!compact, |d| d.items_center().gap_2())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .when(!compact, |d| d.flex_1())
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(source),
+                        )
+                        .child(quiet(summary).flex_shrink_0().truncate()),
+                )
+                .child(icon("chevron-right", 12.).text_color(content(0.5)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.open_attention(&row, window, cx)),
+                ),
+            );
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_header("Needs you", Some(self.pending_home_count())))
+            .track_focus(&focus)
+            .role(Role::Group)
+            .aria_label("Needs you")
+            .debug_selector(|| "home-inbox".into())
+            .when_some(self.pages.home.feedback, |d, message| {
+                d.child(quiet(message).text_color(warning()))
+            })
+            .when(unavailable, |d| {
+                d.child(
+                    quiet("Some conversations are unavailable.")
+                        .debug_selector(|| "home-unavailable".into())
+                        .text_color(warning()),
+                )
+            })
+            .when(rows.is_empty() && !unavailable, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "home-clear".into())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py(px(14.))
+                        .px(px(10.))
+                        .rounded(px(radius::CONTROL))
+                        .bg(content(0.035))
+                        .child(icon("check-circle", 16.).text_color(content(0.55)))
+                        .child(quiet("No one needs your input.")),
+                )
+            })
+            .children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticket_questions_and_proposals_share_a_short_private_label() {
+        let mut row = Attention {
+            session: 42,
+            owner: Some("bot".into()),
+            live: None,
+            question: Some("T-18 · Which signing identity should I use?".into()),
+            hires: vec!["a".into(), "b".into()],
+            reports: vec!["attempt".into()],
+        };
+        assert_eq!(row.primary_title("Chief".into()), "Chief · T-18");
+        assert_eq!(
+            row.summary(),
+            "1 question · 2 hiring requests · 1 undelivered report"
+        );
+        row.question = Some("T-secret · private question".into());
+        assert_eq!(row.primary_title("Chief".into()), "Chief");
+    }
+}

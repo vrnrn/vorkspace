@@ -36,8 +36,8 @@ Appearance settings adjust sidebar opacity, blur and main pane glass. Menus, dia
 
 ## Layout and continuity
 
-Search opens in a tab or split. Focusing an existing pane retains its query. The layout keeps the project associated with a file result. A project change rebuilds the file index while preserving the scope and query. General Search offers recent conversations, files and open projects for an empty query. The File contents scope shows folder-specific filters and waits for a query.
+Search opens in a tab or split. Focusing an existing pane retains its query. The layout keeps the folder associated with a file result. A folder change rebuilds the file index while preserving the scope and query. General Search offers recent conversations, files and shared folders for an empty query. The File contents scope shows folder-specific filters and waits for a query.
 
-Project navigation stays on the left. Each Bot has a right-hand document panel with access to Bot settings. A 316 px lane fits beside the normal 832 px chat column at 1,148 logical pixels of Bot pane width. In smaller panes the top-right button or Bot face opens an overlay. Escape, an outside click or opening a resource dismisses it. A document opens beside the Bot when space permits, otherwise in its own tab.
+Home, Tasks, Search, Sessions and Bots are on the left. Each Bot has a right-hand document panel with access to Bot settings. A 316 px lane fits beside the normal 832 px chat column at 1,148 logical pixels of Bot pane width. In smaller panes the top-right button or Bot face opens an overlay. Escape, an outside click or opening a resource dismisses it. A document opens beside the Bot when space permits, otherwise in its own tab.
 
 See [the plain-English companion](eli5/native-pages.md) for the visible behavior.

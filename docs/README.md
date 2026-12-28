@@ -3,7 +3,7 @@
 Start with [building](building.md), [architecture](architecture.md), and the [repository map](repository.md).
 
 - [Installation](install.md)
-- [Projects and Bots](projects.md) and [native pages](native-pages.md)
+- [Home and decisions](home.md), [shared folders, tasks and sessions](folders.md) and [native pages](native-pages.md)
 - [File viewer and Explorer](file-viewer.md)
 - [Data selection and continuity](data-storage.md)
 - [Provider CLIs](providers.md)

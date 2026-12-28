@@ -211,7 +211,7 @@ impl Shell {
                     .icon("pencil-edit")
                     .shortcut("F2")
                     .into(),
-                MenuAction::new("copy-session-id", "Copy task ID")
+                MenuAction::new("copy-session-id", "Copy session ID")
                     .icon("response-copy")
                     .submenu(vec![
                         MenuAction::new("copy-harness-session-id", "Agent’s own ID")
@@ -337,6 +337,11 @@ impl Shell {
         if !self.has_session(id, cx) || self.deleting.contains(&id) {
             return;
         }
+        if self.directory.assignment(id).is_some() {
+            self.report_session_delete_error(id, "wait for the Bot to finish this session first");
+            cx.notify();
+            return;
+        }
         if self
             .sessions
             .get(&id)
@@ -403,6 +408,7 @@ impl Shell {
         }
         let removed: HashSet<_> = ids.iter().copied().collect();
         self.directory.remove(&removed);
+        self.refresh_home_work(true, cx);
         if let Some(bots) = &self.bots {
             bots.update(cx, |bots, cx| bots.forget_tasks(ids, cx));
         }

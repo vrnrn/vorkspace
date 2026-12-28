@@ -599,7 +599,7 @@ impl Render for Explorer {
                 .py_2()
                 .text_size(px(12.))
                 .text_color(content(0.5))
-                .child("No project folder")
+                .child("No folder selected")
                 .into_any_element();
         }
         let root_open = self.expanded.contains(&self.cwd);

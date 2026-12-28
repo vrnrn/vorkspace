@@ -58,7 +58,7 @@ impl Store {
                 let summary = self.session(id)?;
                 if summary.is_none_or(|session| session.cwd != project) {
                     return Err(
-                        "A selected conversation is outside this project or was removed.".into(),
+                        "A selected conversation is outside this folder or was removed.".into(),
                     );
                 }
             }

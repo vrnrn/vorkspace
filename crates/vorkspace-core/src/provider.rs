@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 
 mod commands;
 pub use commands::{
-    compact, discover_commands, native_invocation, native_prompt, prepare_prompt, supports_compact,
-    NativeCommand, NativeSubcommand,
+    compact, discover_commands, is_native_command, native_invocation, native_prompt,
+    prepare_prompt, supports_compact, NativeCommand, NativeSubcommand,
 };
 mod attachments;
 mod claude;
@@ -142,10 +142,31 @@ fn write_json(out: &mut impl Write, value: Value) -> Result<(), String> {
 }
 
 impl Request {
+    /// Both Claude and omp accept this flag per extra working directory.
+    fn add_shared_directories(&self, command: &mut Command) {
+        let settings = &self.settings;
+        if let Some(folders) = settings.filesystem_roots.as_ref() {
+            for folder in folders {
+                let path = std::path::Path::new(folder);
+                if path.is_absolute() && self.cwd != path {
+                    command.args(["--add-dir", folder]);
+                }
+            }
+        }
+    }
+
     fn apply_environment(&self, command: &mut Command, interactive: bool) {
         crate::shell_env::apply_gui_env(command);
         let operator = interactive && self.settings.bot.is_some();
         command.envs(self.settings.environment.iter().filter(|(key, _)| {
+            if self.settings.filesystem_roots.is_some()
+                && matches!(
+                    key.as_str(),
+                    "TMP" | "TEMP" | "TMPDIR" | "CLAUDE_CODE_TMPDIR"
+                )
+            {
+                return false;
+            }
             operator || !crate::shell_env::OPERATOR_ENV.contains(&key.as_str())
         }));
     }
@@ -167,9 +188,34 @@ struct ApprovalDetails<'a> {
     detail: String,
 }
 
+// Claude may suggest persistent settings or a mode change alongside a
+// session rule. "Allow for this chat" must never write those back.
+fn claude_session_rules(request: &Value) -> Vec<&Value> {
+    if request["suppress_always_allow_rule"] == true || request["suppressAlwaysAllowRule"] == true {
+        return Vec::new();
+    }
+    request["permission_suggestions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|update| {
+            update["destination"] == "session"
+                && update["type"] == "addRules"
+                && update["behavior"] == "allow"
+                && update["rules"].as_array().is_some_and(|rules| {
+                    !rules.is_empty()
+                        && rules.iter().all(|rule| {
+                            rule["toolName"].is_string() && rule["toolName"] == request["tool_name"]
+                        })
+                })
+        })
+        .collect()
+}
+
 /// State machine is deliberately testable without spawning a provider.
 struct Protocol {
     initialized: bool,
+    codex_context: bool,
     prompted: bool,
     compact: bool,
     command_probe: bool,
@@ -184,6 +230,7 @@ struct Protocol {
     opening_prompt: Option<Value>,
     pending_input: Option<send::PendingInput>,
     claude_inputs: claude::Inputs,
+    claude_commands: HashMap<String, NativeCommand>,
     request: Request,
     emitted: HashMap<String, String>,
     claude_message: usize,
@@ -214,6 +261,7 @@ impl Protocol {
         Self {
             request,
             initialized: false,
+            codex_context: false,
             prompted: false,
             compact: false,
             command_probe: false,
@@ -228,6 +276,7 @@ impl Protocol {
             opening_prompt: None,
             pending_input: None,
             claude_inputs: Default::default(),
+            claude_commands: Default::default(),
             emitted: HashMap::new(),
             claude_message: 0,
             begun: false,
@@ -278,6 +327,10 @@ impl Protocol {
             }
         }
         if self.request.kind == Kind::Claude {
+            // Neither init variant may open an empty user turn during discovery.
+            if self.command_probe {
+                return self.claude_command_probe(&v);
+            }
             if v["type"] == "control_cancel_request" {
                 return Ok(self.claude_cancel(&v).into());
             }
@@ -402,35 +455,49 @@ impl Protocol {
         } else if kind.contains("fileChange") || kind == "applyPatchApproval" {
             "Allow file changes?".into()
         } else if kind.contains("permissions") {
-            "Allow additional permissions?".into()
+            "Allow additional permissions for this turn?".into()
         } else {
             "Allow this command?".into()
         };
-        let mut detail =
-            if let Some(tool) = request["itemId"].as_str().and_then(|id| self.tools.get(id)) {
-                let detail = if detail.is_empty() {
-                    tool.summary().1
-                } else {
-                    detail
-                };
-                let streamed = self
-                    .tool_output
-                    .get(&tool.id)
-                    .map(output::OutputTail::snapshot);
-                let output = streamed.as_deref().unwrap_or(&tool.output);
-                if output.is_empty() {
-                    detail
-                } else {
-                    format!("{detail}\n\n{output}")
-                }
-            } else {
-                detail
-            };
+        let tool = request["itemId"].as_str().and_then(|id| self.tools.get(id));
+        let mut detail = if detail.is_empty() {
+            tool.map(|tool| tool.summary().1).unwrap_or_default()
+        } else {
+            detail
+        };
+        if self.request.kind == Kind::Codex {
+            codex::approval_scope(&request, &mut detail);
+        }
         if detail.is_empty() {
             detail = request
                 .get("permissions")
                 .and_then(|p| serde_json::to_string_pretty(p).ok())
                 .unwrap_or_else(|| "The agent is requesting permission to continue.".into());
+        }
+        if let Some(tool) = tool {
+            let streamed = self
+                .tool_output
+                .get(&tool.id)
+                .map(output::OutputTail::snapshot);
+            let output = streamed.as_deref().unwrap_or(&tool.output);
+            if !output.is_empty() {
+                detail.push_str("\n\n");
+                detail.push_str(output);
+            }
+        }
+        let mut can_remember = false;
+        if kind == "claude" {
+            for update in claude_session_rules(&request) {
+                for rule in update["rules"].as_array().into_iter().flatten() {
+                    let tool = &rule["toolName"];
+                    let scope = match rule["ruleContent"].as_str().filter(|v| !v.is_empty()) {
+                        Some(pattern) => format!("{tool} matching {pattern}"),
+                        None => format!("all calls to {tool}"),
+                    };
+                    detail.push_str(&format!("\nAllow for this chat covers {scope}."));
+                    can_remember = true;
+                }
+            }
         }
         self.approvals
             .insert(id.clone(), (wire, kind.into(), request));
@@ -446,11 +513,15 @@ impl Protocol {
         }
         let file_change = kind.contains("fileChange") || kind == "applyPatchApproval";
         let permissions = kind.contains("permissions");
+        // A scoped Codex workspace already allows ordinary edits inside
+        // the selected folders. An explicit expansion needs a decision.
+        let unscoped_codex =
+            self.request.kind == Kind::Codex && self.request.settings.filesystem_roots.is_none();
         if self.request.settings.access == AccessMode::FullAccess
-            || (self.request.kind == Kind::Codex
+            || (unscoped_codex
                 && self.request.settings.access == AccessMode::AutoAcceptEdits
                 && file_change)
-            || (self.request.kind == Kind::Codex
+            || (unscoped_codex
                 && permissions
                 && matches!(
                     self.request.settings.access,
@@ -470,7 +541,7 @@ impl Protocol {
             id,
             title,
             detail,
-            can_remember: self.request.kind != Kind::Codex && !file_change,
+            can_remember,
         }));
         Ok(())
     }
@@ -547,8 +618,9 @@ impl Protocol {
                 json!({"behavior":"deny","message":"Denied by the user"})
             };
             if session && allow {
-                if let Some(suggestions) = request.get("permission_suggestions") {
-                    response["updatedPermissions"] = suggestions.clone();
+                let suggestions = claude_session_rules(&request);
+                if !suggestions.is_empty() {
+                    response["updatedPermissions"] = json!(suggestions);
                 }
             }
             write_json(

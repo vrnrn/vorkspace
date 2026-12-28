@@ -177,7 +177,7 @@ fn titlebar_bot_and_app_views_keep_the_same_zoomed_navigation() {
         .update(cx, |shell, w, cx| {
             let manager = shell.bot_manager();
             let bot = manager.update(cx, |manager, cx| {
-                manager.create_named(Vec::new(), w, cx);
+                manager.create_named(w, cx);
                 manager.dismiss_settings(w, cx);
                 manager.active.clone().unwrap()
             });

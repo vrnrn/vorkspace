@@ -81,7 +81,7 @@ pub(super) fn run_using(
 ) -> Finished {
     let TurnInput {
         summary,
-        settings,
+        mut settings,
         message_id,
         ..
     } = input;
@@ -126,6 +126,9 @@ pub(super) fn run_using(
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped".into());
         }
+        let folders = locked(&store)?.shared_folders()?;
+        let folders = folders.available();
+        locked(&store)?.bind_filesystem(&summary, &mut settings, folders)?;
         let request = Request {
             kind,
             binary,

@@ -20,7 +20,7 @@ fn hover_cursor_composer_through_session_and_bot_shell() {
                 .update(visual, |shell, window, cx| {
                     let manager = shell.bot_manager();
                     let bot = manager.update(cx, |manager, cx| {
-                        manager.create_named(Vec::new(), window, cx);
+                        manager.create_named(window, cx);
                         manager.dismiss_settings(window, cx);
                         manager.active.clone().unwrap()
                     });

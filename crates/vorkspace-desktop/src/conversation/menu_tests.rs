@@ -563,3 +563,108 @@ fn pressing_outside_dismisses_and_the_trigger_toggles() {
         .unwrap();
     assert!(input_focused(window, cx));
 }
+
+impl Conversation {
+    pub(crate) fn sample_commands(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        use vorkspace_core::provider::NativeCommand;
+        let commands = [
+            ("code-review", "Review the working changes for mistakes"),
+            (
+                "git:review-pr",
+                "Review a pull request and summarize the changes",
+            ),
+            (
+                "release-notes",
+                "Draft release notes from the latest commits",
+            ),
+            (
+                "test-runner",
+                "Run the relevant tests for the current change",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, description)| NativeCommand {
+            name: name.into(),
+            invocation: name.into(),
+            source: kind,
+            origin: Some("skill".into()),
+            description: description.into(),
+            aliases: vec![],
+            input_hint: None,
+            subcommands: vec![],
+            skill_path: (kind == Kind::Codex).then(|| format!("skill://project/{name}")),
+        })
+        .collect();
+        self.summary.provider = kind.id().into();
+        self.completion.update(cx, |view, cx| {
+            view.set_provider(kind.id(), cx);
+            view.set_native_commands(commands, cx);
+        });
+    }
+}
+
+#[test]
+fn project_review_requires_a_new_turn_and_keeps_an_incompatible_draft() {
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.sample_commands(Kind::Codex, cx);
+            view.loaded = true;
+            assert!(!view.project_review("/reviewed"));
+            assert!(view.project_review(" /review inspect the parser"));
+            view.input.update(cx, |input, cx| {
+                input.set_text("/review inspect the parser".into(), cx)
+            });
+            view.attachments.push("/tmp/example".into());
+            view.send(cx);
+            assert!(
+                view.composer_draft
+                    .refusal
+                    .as_ref()
+                    .is_some_and(|s| s.contains("attachments"))
+            );
+            assert_eq!(view.input.read(cx).content, "/review inspect the parser");
+            assert_eq!(view.attachments.len(), 1);
+            assert!(!view.turn_in_flight());
+            view.attachments.clear();
+            assert_eq!(
+                view.live_input_available(Kind::Codex, cx),
+                Err("Start the review when Codex finishes replying.")
+            );
+            view.sample_commands(Kind::Claude, cx);
+            assert!(!view.project_review("/review"));
+        })
+        .unwrap();
+}
+
+#[test]
+fn codex_local_controls_open_from_the_keyboard_without_sending() {
+    for (text, target) in [
+        ("/model", ComposerMenu::Model),
+        ("/permissions", ComposerMenu::Access),
+    ] {
+        let cx = &mut TestAppContext::new();
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.sample_commands(Kind::Codex, cx);
+                view.input
+                    .update(cx, |input, cx| input.set_text(text.into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "enter");
+        cx.run_until_parked();
+        window
+            .read_with(cx, |view, cx| {
+                assert!(
+                    view.menu.as_ref().is_some_and(|open| open.kind == target),
+                    "{text}"
+                );
+                assert!(view.input.read(cx).content.is_empty());
+                assert!(!view.turn_in_flight());
+            })
+            .unwrap();
+    }
+}

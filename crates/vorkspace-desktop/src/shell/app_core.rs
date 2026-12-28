@@ -109,21 +109,6 @@ impl AppCore {
 }
 
 impl Shell {
-    pub(super) fn project_is_deleting(&self, path: &str) -> bool {
-        self.deleting_project
-            .as_deref()
-            .is_some_and(|root| vorkspace_core::files::is_equal_or_inside(path, root))
-    }
-
-    pub(super) fn allow_project_entry(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
-        if !self.project_is_deleting(path) {
-            return true;
-        }
-        self.error = Some("This project is being deleted.".into());
-        cx.notify();
-        false
-    }
-
     pub(super) fn bind_app_core(&self, cx: &mut Context<Self>) {
         let me = cx.weak_entity();
         self.app_core.update(cx, |core, _| core.shell = Some(me));

@@ -3,6 +3,89 @@ use std::path::PathBuf;
 use vorkui::TestAppContext;
 
 #[test]
+fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exact() {
+    use vorkspace_core::bot::tasks::assignment_presentation;
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.summary.title = "Check the closing order".into();
+            let (controls, received) = std::sync::mpsc::channel();
+            view.begin_turn(cx);
+            view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
+            let machine = "Work only in /private/project. Check the final handover.";
+            assert!(
+                view.send_task_prompt(machine.into(), "task-follow-up".into(), None, cx)
+                    .unwrap()
+            );
+            let Decision::Send(task) = received.try_recv().unwrap().decision else {
+                panic!("expected delegated task input")
+            };
+            assert!(task.internal);
+            assert_eq!(task.id, "task-follow-up");
+            let (presentation, exact) = assignment_presentation(&task.text).unwrap();
+            assert_eq!(presentation.body, "Check the closing order");
+            assert_eq!(exact, machine);
+            let literal = task.text;
+            view.input
+                .update(cx, |input, cx| input.set_text(literal.clone(), cx));
+            view.send(cx);
+            let Decision::Send(human) = received.try_recv().unwrap().decision else {
+                panic!("expected human input")
+            };
+            assert!(!human.internal);
+            assert_eq!(human.text, literal);
+            assert_ne!(human.id, "task-follow-up");
+        })
+        .unwrap();
+}
+
+#[test]
+fn changing_a_waiting_review_to_a_follow_up_restores_the_send_button() {
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
+    let rx = window
+        .update(cx, |view, w, cx| {
+            w.set_ui_scale(0.8, cx);
+            let (controls, rx) = std::sync::mpsc::channel();
+            view.begin_turn(cx);
+            view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
+            view.input.update(cx, |field, cx| {
+                field.set_text("/review the parser".into(), cx)
+            });
+            rx
+        })
+        .unwrap();
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(880.), px(640.)));
+    visual.run_until_parked();
+    window.update(visual, |view, _, cx| view.send(cx)).unwrap();
+    visual.run_until_parked();
+    assert!(rx.try_recv().is_err());
+    assert!(visual.debug_bounds("send-notice").is_some());
+    window
+        .update(visual, |view, _, cx| {
+            view.input.update(cx, |field, cx| {
+                field.set_text("Just check the parser".into(), cx)
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("send-notice").is_none());
+    let button = visual.debug_bounds("composer-send").unwrap();
+    let center = visual.update(|w, _| w.logical_to_platform_bounds(button).center());
+    visual.simulate_click(center, Default::default());
+    visual.run_until_parked();
+    let Decision::Send(message) = rx.try_recv().unwrap().decision else {
+        panic!("Expected the edited follow-up")
+    };
+    assert_eq!(message.text, "Just check the parser");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
     let cx = &mut TestAppContext::new();
     let window = loaded_conversation(cx);

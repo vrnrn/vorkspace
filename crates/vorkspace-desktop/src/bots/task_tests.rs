@@ -1,16 +1,52 @@
 use super::*;
 use vorkspace_core::bot::TaskOutcome;
 
+const ASKED: &str = "user-request";
+
+/// A call made while answering the user's confirmed message.
+fn asked(
+    s: &Setup,
+    request: &str,
+    action: &str,
+    input: Value,
+    cx: &mut TestAppContext,
+) -> mpsc::Receiver<Result<Value, String>> {
+    let db = locked(&s.store).unwrap();
+    if db
+        .local_submission_by_message(s.session, ASKED)
+        .unwrap()
+        .is_none()
+    {
+        db.accept_test_request(s.session, ASKED).unwrap();
+    }
+    drop(db);
+    let origin = bot::RequestOrigin {
+        session: s.session,
+        message_id: ASKED.into(),
+    };
+    call_for(s, request, action, input, Some(origin), cx)
+}
+
 fn start(s: &Setup, request: &str, cx: &mut TestAppContext) -> i64 {
-    let reply = call(
+    let ticket = asked(
+        s,
+        &format!("{request}-ticket"),
+        "tasks.create",
+        json!({"title":"Check the build"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let reply = asked(
         s,
         request,
-        "tasks.start",
-        json!({"title":"Check the build","instructions":"Run the build and report"}),
+        "sessions.start",
+        json!({"ticket":ticket["id"],"title":"Check the build","instructions":"Run the build and report"}),
         cx,
     );
     let result = reply.try_recv().unwrap().unwrap();
-    assert_eq!(result["status"], "working");
+    assert_eq!(result["status"], "queued");
     result["id"].as_i64().unwrap()
 }
 
@@ -58,15 +94,15 @@ fn a_bot_starts_a_task_in_its_project_with_no_more_access_than_its_own() {
                 .any(|row| row.role == "bot-card" && row.text.contains("\"task\""))
     );
     drop(db);
-    let refused = call(
+    let refused = asked(
         &s,
         "elsewhere",
-        "tasks.start",
-        json!({"title":"Escape","instructions":"Look around","project":"/etc"}),
+        "sessions.start",
+        json!({"ticket":"T-1","title":"Escape","instructions":"Look around","cwd":"/etc"}),
         cx,
     );
     assert!(refused.try_recv().unwrap().is_err());
-    let foreign = call(&s, "foreign", "tasks.read", json!({"id":s.session}), cx);
+    let foreign = call(&s, "foreign", "sessions.read", json!({"id":s.session}), cx);
     assert!(foreign.try_recv().unwrap().is_err());
 }
 
@@ -121,7 +157,7 @@ fn stopping_a_task_needs_no_result_message_and_deleting_it_drops_the_claim() {
         )
     });
     cx.run_until_parked();
-    let stopped = call(&s, "stop", "tasks.stop", json!({"id":session}), cx);
+    let stopped = asked(&s, "stop", "sessions.stop", json!({"id":session}), cx);
     assert_eq!(stopped.try_recv().unwrap().unwrap()["stopped"], true);
     let result = record(&s, session, cx).result.unwrap();
     assert_eq!(result.outcome, TaskOutcome::Stopped);
@@ -149,7 +185,7 @@ fn a_bot_arranges_its_tasks_and_files_beside_its_chat() {
             .try_recv()
             .unwrap()
     };
-    let beside = |id: i64, placement: &str, target: i64| json!({"kind":"task","id":id,"placement":placement,"targetPaneId":target});
+    let beside = |id: i64, placement: &str, target: i64| json!({"kind":"session","id":id,"placement":placement,"targetPaneId":target});
     show("a", beside(tasks[0], "right", chat), cx).unwrap();
     show("b", beside(tasks[1], "down", tasks[0]), cx).unwrap();
     show("c", beside(tasks[2], "down", tasks[1]), cx).unwrap();
@@ -176,13 +212,17 @@ fn a_bot_arranges_its_tasks_and_files_beside_its_chat() {
     // A full column refuses a fourth and leaves the layout alone.
     assert!(show("d", beside(tasks[3], "down", tasks[2]), cx).is_err());
     assert_eq!(leaves(cx), shown);
-    let missing = show("e", json!({"kind":"task","id":999_999}), cx);
-    assert!(missing.unwrap_err().contains("No such task"));
-    // Without a placement the task gets its own tab.
-    show("f", json!({"kind":"task","id":tasks[3]}), cx).unwrap();
+    let missing = show("e", json!({"kind":"session","id":999_999}), cx);
+    assert_eq!(
+        missing.unwrap_err(),
+        "No such session in this folder. Check the session ID and folder."
+    );
+    assert_eq!(leaves(cx), shown);
+    // Without a placement the session gets its own tab.
+    show("f", json!({"kind":"session","id":tasks[3]}), cx).unwrap();
     assert_eq!(leaves(cx), shown);
 
-    // A file needs no open task: the Bot's own chat is enough.
+    // The Bot's own chat gives a file somewhere to open.
     let focus = call(&s, "g", "workspace.focus", json!({"paneId":chat}), cx);
     focus.try_recv().unwrap().unwrap();
     std::fs::write(Path::new(&s.project).join("one.log"), "one").unwrap();
@@ -194,4 +234,72 @@ fn a_bot_arranges_its_tasks_and_files_beside_its_chat() {
     assert!(leaves(cx).iter().any(|leaf| leaf.id == first));
     let again = show("i", file("two.log", first), cx).unwrap();
     assert_eq!(again["paneId"], first, "files beside one Bot share a pane");
+}
+
+#[test]
+fn a_result_that_could_not_be_saved_is_saved_again() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let s = setup(cx);
+    let session = start(&s, "start", cx);
+    s.manager.update(cx, |m, cx| {
+        m.edit_tasks_for_test(
+            &s.id,
+            move |tasks| tasks.iter_mut().for_each(|task| task.result = None),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let fail = |error| locked(&s.store).unwrap().fail_setting_for_test(error);
+    fail(Some(("bot-roster", "disk full")));
+    s.manager.update(cx, |m, cx| {
+        m.delivering_results.insert(s.id.clone());
+        m.finish_task_for_test(&s.id, session, TaskOutcome::Done, "Build passes", cx);
+    });
+    cx.run_until_parked();
+    assert!(record(&s, session, cx).result.is_none());
+    fail(None);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(6));
+    cx.run_until_parked();
+    let result = record(&s, session, cx).result.unwrap();
+    assert_eq!(result.outcome, TaskOutcome::Done);
+    assert_eq!(result.summary, "Build passes");
+}
+
+#[test]
+fn resetting_a_chat_tells_the_bot_that_was_waiting() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let s = setup(cx);
+    let id = s.id.clone();
+    let saved = s.manager.update(cx, |m, cx| {
+        m.shared_roster.update(cx, |shared, cx| {
+            shared.update_roster(
+                move |roster| {
+                    let mut asker = roster.draft();
+                    asker.name = "Asker".into();
+                    let asker = roster.create(asker).unwrap().id.clone();
+                    let bot = roster.get_mut(&id).unwrap();
+                    bot.owe_answer("open".into(), &asker, 1);
+                },
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    saved.try_recv().unwrap().unwrap();
+    s.window
+        .update(cx, |_, window, cx| {
+            s.manager
+                .update(cx, |m, cx| m.reset_conversation(&s.id, window, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Reset");
+    cx.run_until_parked();
+    let roster = bot::Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let bot = roster.get(&s.id).unwrap();
+    assert_ne!(bot.session_id, Some(s.session));
+    let (stage, answer) = bot.asks[0].pending_answer().unwrap();
+    assert_eq!(stage, bot::AskState::Finished);
+    assert!(answer.contains("reset this Bot’s chat"), "{answer}");
 }

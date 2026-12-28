@@ -4,7 +4,9 @@ pub(crate) use crate::avatar;
 use vorkspace_ui::radius;
 mod attachments;
 pub(crate) mod cards;
+mod chief;
 mod creation;
+mod decisions;
 mod document_pane;
 mod files;
 mod habit_panel;
@@ -21,7 +23,7 @@ mod peers;
 mod rail;
 mod reattach;
 mod roster;
-pub(crate) use roster::{PreparedRoster, SharedRoster};
+pub(crate) use roster::{PreparedRoster, ReportRetry, SharedRoster};
 mod scheduler;
 mod search;
 mod tasks;
@@ -97,6 +99,14 @@ pub(crate) enum Changed {
     Display,
     Conversation(i64),
 }
+pub(crate) struct WorkChanged;
+impl EventEmitter<WorkChanged> for SharedRoster {}
+
+/// A roster commit changed persisted task or session data. This event
+/// updates the open views without asking the scheduler to admit more work.
+pub(crate) struct BoardChanged;
+impl EventEmitter<BoardChanged> for SharedRoster {}
+
 pub(crate) struct DocumentSaved {
     pub bot: String,
     pub id: String,
@@ -133,7 +143,9 @@ pub(crate) struct Bots {
     roster_revision: u64,
     pending_roster_writes: usize,
     pub(crate) active: Option<String>,
+    main_bot: Option<String>,
     chats: attachments::Chats,
+    pending_jump: Option<(i64, usize, String)>,
     visible_panes: HashSet<String>,
     visible_session_views: HashSet<vorkui::EntityId>,
     observations: Vec<Subscription>,
@@ -159,7 +171,6 @@ pub(crate) struct Bots {
     habit_ui: habit_settings::HabitUi,
     picker: Option<OpenPicker>,
     settings_anchor: AnchorSlot,
-    projects_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
@@ -168,6 +179,9 @@ pub(crate) struct Bots {
     failed_reports: HashSet<String>,
     report_reloads: HashSet<String>,
     delivering_results: HashSet<String>,
+    // Keep an uncertain submission from blocking unrelated replies. The
+    // existing submission log is authoritative again on the next launch.
+    unconfirmed_deliveries: HashSet<String>,
 }
 impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
@@ -233,6 +247,7 @@ impl Bots {
         owner: std::rc::Rc<dyn host_api::BotsHost>,
         prefs: vorkspace_ui::preferences::Preferences,
         active: Option<String>,
+        main_bot: Option<String>,
         notice_region: AnchorSlot,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -258,6 +273,11 @@ impl Bots {
                     cx.notify();
                 }
             });
+        cx.subscribe(&shared_roster, |this, _, _: &WorkChanged, cx| {
+            this.drain_work_queue(cx);
+            this.deliver_cancelled(cx);
+        })
+        .detach();
         let task_subscription =
             cx.subscribe(&shared_roster, |this, _, event: &tasks::TaskMoved, cx| {
                 this.notify_task_cards(&event.0, cx);
@@ -288,7 +308,9 @@ impl Bots {
             roster_revision,
             pending_roster_writes: 0,
             active: None,
+            main_bot,
             chats: attachments::Chats::default(),
+            pending_jump: None,
             visible_panes: HashSet::new(),
             visible_session_views: HashSet::new(),
             observations: vec![
@@ -319,7 +341,6 @@ impl Bots {
             habit_ui: habit_settings::HabitUi::default(),
             picker: None,
             settings_anchor: AnchorSlot::default(),
-            projects_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
             menu: None,
@@ -328,6 +349,7 @@ impl Bots {
             failed_reports: HashSet::new(),
             report_reloads: HashSet::new(),
             delivering_results: HashSet::new(),
+            unconfirmed_deliveries: HashSet::new(),
         };
         this.restore_active(cx);
         this.scheduler.arm(!this.roster.bots.is_empty(), cx);
@@ -338,9 +360,21 @@ impl Bots {
         }
         this.open_report_chats(cx);
         this.restore_unread_habit_chats(cx);
-        this.recover_tasks(cx);
-        this.recover_peer_answers(cx);
+        this.recover_work(cx);
         this
+    }
+
+    /// Settle what ended without this app, then start what is still queued.
+    fn recover_work(&mut self, cx: &mut Context<Self>) {
+        self.recover_tasks(cx);
+        self.drain_work_queue(cx);
+        self.recover_peer_answers(cx);
+    }
+
+    pub(crate) fn runner_recovered(&mut self, cx: &mut Context<Self>) {
+        self.restore_active(cx);
+        self.recheck_habits(cx);
+        self.recover_work(cx);
     }
     pub(crate) fn is_bot_session(&self, id: i64) -> bool {
         self.roster
@@ -538,6 +572,7 @@ impl Bots {
         self.roster
             .bots
             .retain(|bot| !shared.removed.contains_key(&bot.id));
+        let folders_changed = committed.filesystem_roots() != self.roster.filesystem_roots();
         let changed = match self.roster.rebase_onto(committed) {
             Ok(changed) => changed,
             Err(error) => {
@@ -553,6 +588,14 @@ impl Bots {
             .any(|&revision| revision > self.roster_revision);
         self.roster_revision = shared.revision;
         self.roster_loaded = true;
+        if folders_changed {
+            if let Some(draft) = &mut self.creation {
+                draft.bot.projects = self.roster.filesystem_roots().to_vec();
+            }
+            for id in self.chats.keys().cloned().collect::<Vec<_>>() {
+                self.configure_chat(&id, cx);
+            }
+        }
         if changed || deletion_published {
             self.sync_peer_looks(cx);
             if let Some(id) = self.active.clone() {
@@ -680,9 +723,11 @@ impl Bots {
                         view.install_transfer(settings, cx);
                     }
                     view.configure_bot(bot, root, cx);
+                    view.set_main_bot(this.main_bot.as_deref());
                     view.load(cx);
                 });
                 this.attach_chat(id.clone(), view.clone(), cx);
+                this.reveal_pending_jump(&view, cx);
                 if let Some(ready) = ready {
                     let _ = ready.try_send(Ok(view));
                 }
@@ -715,7 +760,10 @@ impl Bots {
     fn configure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         if let (Some(bot), Some(view)) = (self.roster.get(id), self.chats.get(id)) {
             let root = self.root.clone();
-            view.update(cx, |view, cx| view.configure_bot(bot, root, cx));
+            view.update(cx, |view, cx| {
+                view.configure_bot(bot, root, cx);
+                view.set_main_bot(self.main_bot.as_deref());
+            });
         }
     }
     fn chat_changed(&mut self, id: &str, event: &SessionChanged, cx: &mut Context<Self>) {
@@ -725,8 +773,21 @@ impl Bots {
         let Some(view) = self.chats.get(id).cloned() else {
             return;
         };
+        if matches!(
+            event,
+            SessionChanged::Loaded | SessionChanged::Attention | SessionChanged::Settled
+        ) {
+            self.refresh_main_question(id, view.read(cx).summary.id, cx);
+        }
+        if matches!(event, SessionChanged::Available) {
+            self.deliver_task_results(id, cx);
+            self.deliver_peer_answers(id, cx);
+        }
         if matches!(event, SessionChanged::Loaded | SessionChanged::Settled) {
             self.answer_peers(id, cx);
+            if matches!(event, SessionChanged::Settled) {
+                self.close_failed_asks(id, None, cx);
+            }
             self.deliver_task_results(id, cx);
             self.deliver_peer_answers(id, cx);
         }
@@ -743,6 +804,7 @@ impl Bots {
         let row_count = view.bot_row_count(cx);
         let finished = view.bot_settled() && matches!(event, SessionChanged::Settled);
         let completion = (finished
+            && !self.quiet_completion(id, view, cx)
             && matches!(
                 view.turn_state(),
                 crate::conversation::TurnState::Settled(_)
@@ -825,6 +887,7 @@ impl Bots {
         if self.active == bot {
             return;
         }
+        self.pending_jump = None;
         let Some(id) = bot else {
             self.park_workspace_context(cx);
             return;
@@ -888,6 +951,7 @@ impl Bots {
         self.park_workspace_context(cx);
     }
     fn park_workspace_context(&mut self, cx: &mut Context<Self>) {
+        self.pending_jump = None;
         self.save_open_file(cx);
         if self.active.take().is_some() {
             self.habit_panel.update(cx, |panel, cx| panel.reset(cx));
@@ -978,6 +1042,9 @@ impl Bots {
         .detach();
     }
     pub(crate) fn activity(&self, id: &str, cx: &App) -> &'static str {
+        if self.needs_decision(id, cx) {
+            return "needs-you";
+        }
         let mut status = self
             .chats
             .get(id)

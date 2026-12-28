@@ -15,6 +15,10 @@ pub(super) struct Start {
     peer_hop: u8,
     habit_run_id: Option<String>,
     attachments: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    codex_skills: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_review: bool,
 }
 
 impl Start {
@@ -30,6 +34,8 @@ impl Start {
             peer_hop: settings.peer_hop,
             habit_run_id: settings.habit_run_id.take(),
             attachments: std::mem::take(&mut settings.attachments),
+            codex_skills: std::mem::take(&mut settings.codex_skills),
+            codex_review: settings.codex_review,
             input,
         }
     }
@@ -43,6 +49,8 @@ impl Start {
         settings.peer_hop = self.peer_hop;
         settings.habit_run_id = self.habit_run_id;
         settings.attachments = self.attachments;
+        settings.codex_skills = self.codex_skills;
+        settings.codex_review = self.codex_review;
         let meta = ActiveRun {
             id: self.id,
             session: input.summary.id,
@@ -111,6 +119,10 @@ pub(super) enum Output {
         action: String,
         input: serde_json::Value,
         peer_hop: u8,
+        #[serde(default)]
+        peer_request: Option<String>,
+        #[serde(default)]
+        request_origin: Option<vorkspace_core::bot::RequestOrigin>,
     },
 }
 
@@ -138,6 +150,28 @@ mod tests {
     };
 
     #[test]
+    fn project_review_mode_crosses_the_runner_boundary_but_is_never_a_saved_preference() {
+        let store = Store::test(Path::new(":memory:")).unwrap();
+        let input = TurnInput {
+            compact: false,
+            summary: store.create("codex", "/project").unwrap(),
+            prompt: "/review Check @parser.rs".into(),
+            message_id: "review".into(),
+            settings: Settings {
+                codex_review: true,
+                ..Default::default()
+            },
+        };
+        let value = serde_json::to_value(Start::new("review".into(), input)).unwrap();
+        assert_eq!(value["codex_review"], true);
+        assert!(value["input"]["settings"].get("codex_review").is_none());
+        let decoded: Start = serde_json::from_value(value).unwrap();
+        let (_, input, _) = decoded.unpack();
+        assert!(input.settings.codex_review);
+        assert_eq!(input.prompt, "/review Check @parser.rs");
+    }
+
+    #[test]
     fn bot_turn_and_compaction_wire_carry_only_the_launch_context() {
         let store = Store::test(Path::new(":memory:")).unwrap();
         let summary = store.create("codex", "/bot/home").unwrap();
@@ -157,6 +191,11 @@ mod tests {
         };
         let launch = bot.launch_context("/bot/data".into(), "/Applications/Vorkspace App".into());
         for compact in [false, true] {
+            let skills = if compact {
+                vec![]
+            } else {
+                vec![("review".into(), "skill://private/review".into())]
+            };
             let input = TurnInput {
                 compact,
                 summary: summary.clone(),
@@ -164,6 +203,7 @@ mod tests {
                 message_id: "message-id".into(),
                 settings: Settings {
                     bot: Some(launch.clone()),
+                    codex_skills: skills.clone(),
                     access: AccessMode::AutoAcceptEdits,
                     environment: [("VORKSPACE_APP_TOKEN".to_owned(), "gui-token".to_owned())]
                         .into(),
@@ -190,6 +230,11 @@ mod tests {
                 })
             );
             assert!(value["Start"]["input"]["settings"].get("bot").is_none());
+            assert!(
+                value["Start"]["input"]["settings"]
+                    .get("codex_skills")
+                    .is_none()
+            );
             let Request::Start(decoded) = serde_json::from_str(payload).unwrap() else {
                 panic!("Expected a Start request")
             };
@@ -200,6 +245,7 @@ mod tests {
             assert_eq!(active.access, AccessMode::AutoAcceptEdits);
             assert_eq!(input.compact, compact);
             assert_eq!(input.settings.bot, Some(launch.clone()));
+            assert_eq!(input.settings.codex_skills, skills);
             assert!(input.settings.environment.is_empty());
             assert!(input.settings.native_prompt_id.is_none());
         }

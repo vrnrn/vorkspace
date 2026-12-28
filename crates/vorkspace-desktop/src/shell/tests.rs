@@ -313,18 +313,17 @@ fn closing_all_tabs_from_the_menu_or_keyboard_keeps_the_selected_project() {
         window
             .update(cx, |shell, _, cx| {
                 assert_eq!(shell.workspace.project, "/work/another-project");
-                let active = shell.workspace.active.unwrap();
-                assert!(![a, b].contains(&active));
-                assert_eq!(shell.visible_tabs(cx), [active]);
-                assert!(!shell.sessions[&active].read(cx).summary.has_messages);
+                assert_eq!(shell.workspace.active, None);
+                assert!(shell.visible_tabs(cx).is_empty());
                 let db = locked(&shell.store).unwrap();
+                assert_eq!(db.sessions().unwrap().len(), 2);
                 assert!(db.session(a).unwrap().is_some());
                 assert!(db.session(b).unwrap().is_some());
                 let saved: Workspace =
                     serde_json::from_str(&db.ui_state().unwrap().unwrap()).unwrap();
                 assert_eq!(saved.project, "/work/another-project");
-                assert_eq!(saved.tabs, [active]);
-                assert_eq!(saved.active, Some(active));
+                assert!(saved.tabs.is_empty());
+                assert_eq!(saved.active, None);
             })
             .unwrap();
     }
@@ -425,6 +424,9 @@ fn tab_lifecycle_opening_a_conversation_replaces_the_blank_tab() {
             shell.sessions[&b].update(cx, |s, _| s.summary.has_messages = true);
             shell.close(a, w, cx);
             shell.close(b, w, cx);
+            assert!(shell.workspace.active.is_none());
+            // Only an explicit new task creates the replacement target.
+            shell.create(Kind::Codex, cx);
         })
         .unwrap();
     cx.run_until_parked();
@@ -555,6 +557,7 @@ fn projects_without_tabs_land_on_one_reusable_blank_session() {
     };
     window
         .update(cx, |shell, w, cx| {
+            shell.share("/work/empty", cx);
             // Repeated selections before the async blank publishes must share one session.
             for _ in 0..5 {
                 shell.select_project("/work/empty".into(), w, cx);
@@ -775,7 +778,7 @@ fn rail_and_task_panel_buttons_keep_window_bounds_for_single_and_double_clicks()
         .update(cx, |shell, window, cx| {
             let manager = shell.bot_manager();
             manager.update(cx, |manager, cx| {
-                manager.create_named(Vec::new(), window, cx);
+                manager.create_named(window, cx);
                 manager.dismiss_settings(window, cx);
             });
         })
@@ -1006,7 +1009,7 @@ fn project_rail_toggle_holds_still_and_history_follows_the_rail() {
     );
 }
 #[test]
-fn compact_rail_follows_the_full_rail_and_tasks_keeps_it_compact() {
+fn compact_rail_opens_the_global_session_browser_without_creating_a_blank_chat() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, active) = window(cx);
     vorkspace_ui::clock::use_test_clock(cx);
@@ -1037,16 +1040,13 @@ fn compact_rail_follows_the_full_rail_and_tasks_keeps_it_compact() {
     window
         .update(visual, |shell, _, _| {
             assert!(!shell.workspace.project_rail_open);
-            assert!(shell.task_panel_visible(), "Tasks shows the list");
             assert_eq!(shell.workspace.project, "/work/vorkspace");
-            assert_eq!(
-                shell.workspace.active,
-                Some(active),
-                "a blank task is reused"
-            );
+            assert!(shell.on_work_page(crate::workspace::AppPane::Sessions));
+            assert!(shell.workspace.tab_of(active).is_some());
+            assert_eq!(locked(&shell.store).unwrap().sessions().unwrap().len(), 2);
         })
         .unwrap();
-    assert!(visual.debug_bounds("rail-sessions").is_some());
+    assert!(visual.debug_bounds("all-sessions").is_some());
 }
 #[test]
 fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
@@ -1772,12 +1772,12 @@ fn many_blank_tabs_fit_without_creating_sidebar_conversations() {
             let id = shell.workspace.active.unwrap();
             let anchor = Anchor::Point(vorkui::point(px(400.), px(30.)));
             shell.open_menu(MenuTarget::Tab(id), anchor, w, cx);
-            // Closing every tab preserves one fresh blank tab, as in vorkspace.
+            // Even a final empty tab can close. No placeholder owns Home.
             for id in shell.workspace.tabs.clone() {
                 shell.close(id, w, cx);
             }
-            assert_eq!(shell.workspace.tabs.len(), 1);
-            assert!(!shell.tab_can_close(shell.workspace.tabs[0], cx));
+            assert!(shell.workspace.tabs.is_empty());
+            assert_eq!(shell.workspace.active, None);
         })
         .unwrap();
     cx.run_until_parked();
@@ -2305,6 +2305,15 @@ pub(super) fn fixture_window(
     state.open(b.id);
     let saved = serde_json::to_string(&state).unwrap();
     let store = Arc::new(Mutex::new(store));
+    crate::workspace::FIXTURE_FOLDERS.with_borrow_mut(|all| {
+        let temp = std::env::temp_dir();
+        *all = vec![
+            temp.canonicalize().unwrap(),
+            temp,
+            "/tmp".into(),
+            "/missing".into(),
+        ];
+    });
     let window = cx.update(|cx| {
         cx.open_window(Default::default(), |_, cx| {
             cx.new_entity(|cx| {
@@ -2322,6 +2331,59 @@ pub(super) fn fixture_window(
     cx.run_until_parked();
     (window, ids.0, ids.1)
 }
+#[test]
+fn skill_rows_accept_pointer_clicks_in_a_scaled_window_and_keep_the_draft_focused() {
+    use vorkspace_core::provider::Kind;
+    let cx = &mut TestAppContext::new();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, codex, claude) = window_with_scale(cx, 80);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.update(|w, _| w.activate_window());
+    visual.simulate_resize(vorkui::size(px(850.), px(610.)));
+    for (id, provider, draft, expected) in [
+        (codex, Kind::Codex, "Use $code", "Use $code-review "),
+        (claude, Kind::Claude, "/code", "/code-review "),
+    ] {
+        window
+            .update(visual, |shell, w, cx| shell.open(id, w, cx))
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                shell.sessions[&id].clone().update(cx, |view, cx| {
+                    view.sample_commands(provider, cx);
+                    view.input
+                        .update(cx, |input, cx| input.set_text(draft.into(), cx));
+                    w.focus(&view.input.focus_handle(cx), cx);
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.draw(cx);
+            assert!((w.ui_scale() - 0.8).abs() < f32::EPSILON);
+        });
+        visual.run_until_parked();
+        let row = visual
+            .debug_bounds("completion-row-0")
+            .expect("first suggestion");
+        let composer = visual.debug_bounds("composer-box").unwrap();
+        assert!(row.top() >= px(0.) && row.bottom() <= composer.top());
+        let center = visual.update(|w, _| w.logical_to_platform_bounds(row).center());
+        visual.simulate_click(center, Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                let input = &shell.sessions[&id].read(cx).input;
+                assert_eq!(input.read(cx).content, expected);
+                assert!(input.focus_handle(cx).is_focused(w));
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("completion-row-0").is_none());
+    }
+}
+
 #[test]
 fn compact_file_switches_surfaces_without_changing_the_draft_or_split() {
     let cx = &mut vorkui::TestAppContext::new();

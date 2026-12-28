@@ -67,23 +67,204 @@ fn operator_is_limited_to_the_current_bot_turn_and_its_access() {
     let window = chat(cx);
     window
         .update(cx, |view, _, _| {
-            assert!(view.completion.is_none());
             assert!(!view.operator_allows("models.list"));
             view.settings.access = AccessMode::ReadOnly;
             view.set_running_for_test(true);
             assert!(view.operator_allows("models.list"));
+            assert!(view.operator_allows("memory.read"));
+            assert!(!view.operator_allows("memory.add"));
+            assert!(!view.operator_allows("habits.run"));
             assert!(!view.operator_allows("bots.send"));
             view.settings.access = AccessMode::FullAccess;
             assert!(!view.operator_allows("bots.send"));
+            assert!(!view.operator_allows("memory.add"));
             view.set_running_for_test(false);
             assert!(!view.operator_allows("models.list"));
             view.set_running_for_test(true);
             assert!(view.operator_allows("bots.send"));
+            assert!(view.operator_allows("memory.add"));
             view.loaded = false;
             assert!(!view.operator_allows("bots.send"));
             view.loaded = true;
             view.turn.state = TurnState::Stopping;
             assert!(!view.operator_allows("models.list"));
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_live_peer_request_cannot_be_reused_by_another_human_origin() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, _| {
+            let first = vorkspace_core::bot::RequestOrigin {
+                session: 7,
+                message_id: "first".into(),
+            };
+            let second = vorkspace_core::bot::RequestOrigin {
+                session: 7,
+                message_id: "second".into(),
+            };
+            view.set_running_for_test(true);
+            view.turn.peer = Some(vorkspace_core::bot::peers::Origin {
+                id: "sender".into(),
+                name: "Sender".into(),
+                hop: 1,
+                answer: false,
+                request: Some("request".into()),
+                reply_to: None,
+                request_origin: Some(first.clone()),
+            });
+            assert_eq!(
+                view.peer_request_id("sender", Some(&first)).unwrap(),
+                "request"
+            );
+            assert!(view.peer_request_id("sender", Some(&second)).is_err());
+            assert!(view.peer_request_id("sender", None).is_err());
+            assert!(view.peer_request_id("other-sender", Some(&first)).is_err());
+            view.turn.peer.as_mut().unwrap().request_origin = None;
+            assert_eq!(view.peer_request_id("sender", None).unwrap(), "request");
+            view.set_running_for_test(false);
+        })
+        .unwrap();
+}
+
+#[test]
+fn main_followups_require_the_live_peer_and_reject_drafts_approvals_and_human_intervention() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            let root = vorkspace_core::bot::RequestOrigin {
+                session: 7,
+                message_id: "human".into(),
+            };
+            let sender = Bot {
+                id: "sender".into(),
+                name: "Sender".into(),
+                ..Bot::default()
+            };
+            let prompt = vorkspace_core::bot::peers::request_for_main(
+                &sender,
+                "Work",
+                None,
+                0,
+                "assignment".into(),
+                Some(root.clone()),
+            )
+            .unwrap()
+            .0;
+            view.input
+                .clone()
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            view.bot_post_reports(&[("bot-system", &prompt)], cx)
+                .unwrap();
+            view.set_running_for_test(true);
+            let (tx, _rx) = std::sync::mpsc::channel();
+            view.turn.connect_for_test(tx);
+            view.turn.peer = vorkspace_core::bot::peers::origin(&prompt);
+            let generation = view.submission_generation;
+            assert!(view.peer_delivery_status(Some(generation)).is_none());
+            assert!(
+                view.peer_delivery_status(Some(generation + 1))
+                    .unwrap()
+                    .is_err()
+            );
+            view.turn.set_ready(true);
+            assert_eq!(view.peer_delivery_status(Some(generation)), Some(Ok(())));
+            assert_eq!(
+                view.main_peer_followup_request("sender", Some(&root), cx),
+                Some("assignment")
+            );
+            let other = vorkspace_core::bot::RequestOrigin {
+                session: 7,
+                message_id: "other-human".into(),
+            };
+            assert!(
+                view.main_peer_followup_request("sender", Some(&other), cx)
+                    .is_none()
+            );
+            assert!(
+                view.main_peer_followup_request("another", Some(&root), cx)
+                    .is_none()
+            );
+            assert!(
+                view.main_peer_followup_request("sender", None, cx)
+                    .is_none()
+            );
+            view.input
+                .clone()
+                .update(cx, |input, cx| input.set_text("Private draft".into(), cx));
+            assert!(
+                view.main_peer_followup_request("sender", Some(&root), cx)
+                    .is_none()
+            );
+            assert_eq!(&*view.input.read(cx).content, "Private draft");
+            view.input
+                .clone()
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            view.request_approval_for_test("approval", "Permission");
+            assert!(
+                view.main_peer_followup_request("sender", Some(&root), cx)
+                    .is_none()
+            );
+            view.approvals.clear();
+            let question = cx.new_entity(|cx| {
+                crate::composer::questions::QuestionCard::new(
+                    vorkspace_core::agent::Question {
+                        id: "optional".into(),
+                        title: "A decision".into(),
+                        auto_resolve_at: Some(vorkspace_core::time::now_ms() + 120_000),
+                        items: vec![vorkspace_core::agent::QuestionItem {
+                            id: "choice".into(),
+                            prompt: "Which one?".into(),
+                            multiple: false,
+                            allow_custom: true,
+                            options: Vec::new(),
+                        }],
+                    },
+                    cx,
+                )
+            });
+            view.questions.push_back((question, Vec::new()));
+            assert!(
+                view.main_peer_followup_request("sender", Some(&root), cx)
+                    .is_none()
+            );
+            view.questions.clear();
+            view.turn.state = TurnState::Reconnecting;
+            assert!(
+                view.main_peer_followup_request("sender", Some(&root), cx)
+                    .is_none()
+            );
+            view.turn.state = TurnState::Stopping;
+            assert!(
+                view.main_peer_followup_request("sender", Some(&root), cx)
+                    .is_none()
+            );
+            view.turn.state = TurnState::Running;
+            view.transcript.update(cx, |transcript, cx| {
+                let start = transcript.source_rows().len();
+                transcript.patch(
+                    start,
+                    vec![vorkspace_core::transcript::Row {
+                        role: "user".into(),
+                        text: "I am taking over this work".into(),
+                        first: true,
+                        sent_at: None,
+                    }],
+                    cx,
+                );
+            });
+            assert!(
+                view.turn.peer.is_some(),
+                "cached peer metadata alone is not authority"
+            );
+            assert!(
+                view.main_peer_followup_request("sender", Some(&root), cx)
+                    .is_none()
+            );
         })
         .unwrap();
 }
@@ -249,4 +430,81 @@ fn direct_peer_cannot_expand_the_senders_access_or_wait_for_an_idle_slot() {
             assert_eq!(message.peer_hop, 1);
         })
         .unwrap();
+}
+
+#[test]
+fn a_selected_codex_skill_waits_in_the_bot_draft_until_the_next_turn() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    let rx = window
+        .update(cx, |view, w, cx| {
+            crate::composer::composer_completion::bind(cx);
+            crate::popover::bind(cx);
+            view.sample_commands(Kind::Codex, cx);
+            let (controls, rx) = std::sync::mpsc::channel();
+            view.begin_turn(cx);
+            view.turn.connect_for_test(controls);
+            view.turn.set_ready(true);
+            w.focus(&view.input.focus_handle(cx), cx);
+            view.input
+                .update(cx, |input, cx| input.set_text("Use $code".into(), cx));
+            rx
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window.into(), "tab");
+    cx.run_until_parked();
+    assert!(rx.try_recv().is_err());
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.run_until_parked();
+    assert!(rx.try_recv().is_err());
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(
+                view.live_input_available(Kind::Codex, cx),
+                Err("Send this skill when Codex finishes replying.")
+            );
+            assert!(view.composer_draft.tried_send);
+            assert!(!view.composer_draft.submitting());
+            view.turn = Default::default();
+            let draft = &view.input.read(cx).content;
+            assert_eq!(draft, "Use $code-review ");
+            assert_eq!(
+                view.completion.read(cx).codex_skills(draft),
+                [("code-review".into(), "skill://project/code-review".into())]
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn held_back_reports_can_go_out_once_the_usage_limit_resets() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = chat(cx);
+    let view = window.root(cx).unwrap();
+    let ended = Rc::new(std::cell::Cell::new(0));
+    let _events = cx.update(|cx| {
+        let ended = ended.clone();
+        cx.subscribe(&view, move |_, event: &SessionChanged, _| {
+            if matches!(event, SessionChanged::Available) {
+                ended.set(ended.get() + 1);
+            }
+        })
+    });
+    let now = chrono::Utc::now().timestamp_millis();
+    for (resets_at, limited) in [
+        (Some(now + 60 * 60 * 1000), true),
+        (None, true),
+        (Some(now - 1), false),
+    ] {
+        view.update(cx, |view, cx| {
+            view.settings.usage_limit = Some(vorkspace_core::limit::Limit { resets_at });
+            view.arm_limit_reset(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.settings.usage_limit.is_some(), limited);
+        });
+    }
+    assert_eq!(ended.get(), 1);
 }

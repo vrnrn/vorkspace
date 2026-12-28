@@ -8,6 +8,8 @@ pub struct NativeCommand {
     pub invocation: String,
     pub source: Kind,
     pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_path: Option<String>,
     pub aliases: Vec<String>,
     pub input_hint: Option<String>,
     pub subcommands: Vec<NativeSubcommand>,
@@ -41,7 +43,25 @@ pub fn native_prompt(kind: Kind, text: &str) -> String {
     text.into()
 }
 
-/// OMP owns slash arguments, including @file-like text. Prepending mention
+/// A leading slash must survive context assembly and attachment handling.
+/// A path such as /tmp/file is still ordinary message text in Claude.
+pub fn is_native_command(kind: Kind, text: &str) -> bool {
+    let Some(body) = text.trim_start().strip_prefix('/') else {
+        return false;
+    };
+    match kind {
+        Kind::Omp => true,
+        Kind::Claude => {
+            let name = body.split(char::is_whitespace).next().unwrap_or_default();
+            !name.is_empty()
+                && !name.contains('\\')
+                && (!name.contains('/') || crate::composer::namespaced_command(name))
+        }
+        _ => false,
+    }
+}
+
+/// Claude and omp own slash arguments, including @file-like text. Prepending mention
 /// context would turn a command into normal text.
 pub fn prepare_prompt(
     kind: Kind,
@@ -50,9 +70,13 @@ pub fn prepare_prompt(
     attachments: &[PathBuf],
 ) -> Result<String, String> {
     let text = native_prompt(kind, text);
-    if kind == Kind::Omp && text.trim_start().starts_with('/') {
+    if is_native_command(kind, &text) {
         crate::composer::validate_attachments(attachments)?;
-        return Ok(text);
+        return Ok(if kind == Kind::Claude {
+            text.trim_start().to_owned()
+        } else {
+            text
+        });
     }
     crate::composer::prepare_prompt(&text, cwd, attachments)
 }
@@ -63,6 +87,7 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
         .into_iter()
         .flatten()
         .filter_map(|row| {
+            let claude = kind == Kind::Claude;
             let name = row
                 .as_str()
                 .or_else(|| row["name"].as_str())?
@@ -70,17 +95,27 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
             if name.is_empty()
                 || name
                     .chars()
-                    .any(|c| c.is_whitespace() || matches!(c, '/' | '\\'))
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+                || (name.contains('/') && !(claude && crate::composer::namespaced_command(name)))
                 || !seen.insert(name.to_owned())
             {
                 return None;
             }
             Some(NativeCommand {
                 name: name.into(),
-                description: row["description"].as_str().unwrap_or("").into(),
+                description: row["menuDescription"]
+                    .as_str()
+                    .filter(|s| claude && !s.is_empty())
+                    .or_else(|| row["description"].as_str())
+                    .unwrap_or("")
+                    .into(),
                 invocation: native_invocation(kind, name),
                 source: kind,
-                origin: row["source"].as_str().map(str::to_owned),
+                origin: row["source"]
+                    .as_str()
+                    .or_else(|| (claude && row["builtin"] == true).then_some("builtin"))
+                    .map(str::to_owned),
+                skill_path: None,
                 aliases: row["aliases"]
                     .as_array()
                     .into_iter()
@@ -94,7 +129,14 @@ pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {
                     })
                     .map(str::to_owned)
                     .collect(),
-                input_hint: row["input"]["hint"].as_str().map(str::to_owned),
+                input_hint: row["input"]["hint"]
+                    .as_str()
+                    .or_else(|| {
+                        row["argumentHint"]
+                            .as_str()
+                            .filter(|s| claude && !s.is_empty())
+                    })
+                    .map(str::to_owned),
                 subcommands: row["subcommands"]
                     .as_array()
                     .into_iter()
@@ -139,42 +181,60 @@ pub fn compact(
     runner::drive(request, cancel, None, Operation::Compact, emit).map(|_| ())
 }
 
-/// omp command discovery is an isolated no-session RPC. It never
-/// submits an empty prompt or resumes the main session.
+/// Isolated command discovery never submits an empty prompt or resumes a session.
 pub fn discover_commands(
     mut request: Request,
     cancel: Arc<AtomicBool>,
 ) -> Result<Vec<NativeCommand>, String> {
-    if request.kind != Kind::Omp {
+    if !request.kind.is_supported() {
         return Ok(Vec::new());
+    }
+    if request.kind == Kind::Claude {
+        request.settings = Settings {
+            // Match the actual Bot's --add-dir list. Discovery still gets no
+            // bridge credentials, prior messages, hooks or session binding.
+            bot: request.settings.bot.take(),
+            filesystem_roots: request.settings.filesystem_roots.take(),
+            access: AccessMode::ReadOnly,
+            disable_claude_hooks: true,
+            ..Default::default()
+        };
+        request.model = None;
     }
     request.provider_id = None;
     request.prompt.clear();
     request.settings.attachments.clear();
+    request.settings.codex_skills.clear();
     let mut commands = Vec::new();
-    run_operation(request, cancel, None, Operation::Commands, |events| {
-        for event in events {
-            if let Event::Commands(discovered) = event {
-                commands = discovered;
+    run_operation(
+        request,
+        cancel.clone(),
+        None,
+        Operation::Commands,
+        |events| {
+            for event in events {
+                if let Event::Commands(discovered) = event {
+                    commands = discovered;
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        },
+    )?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("Stopped".into());
+    }
     Ok(commands)
 }
 
 impl Protocol {
     pub(super) fn command_updates(&self, v: &Value) -> Option<Vec<NativeCommand>> {
-        let rows =
-            if self.request.kind == Kind::Claude && v["type"] == "system" && v["subtype"] == "init"
-            {
-                v.get("slash_commands")?
-            } else if self.request.kind == Kind::Omp && v["type"] == "available_commands_update" {
-                v.get("commands")?
-            } else {
-                return None;
-            };
-        Some(parse_commands(self.request.kind, rows))
+        match self.request.kind {
+            Kind::Claude => self.claude_session_commands(v),
+            Kind::Omp if v["type"] == "available_commands_update" => {
+                Some(parse_commands(Kind::Omp, v.get("commands")?))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -210,6 +270,22 @@ mod tests {
     }
     #[test]
     fn raw_provider_commands_preserve_their_arguments_without_local_expansion() {
+        assert!(is_native_command(Kind::Claude, "  /plugin:review @path"));
+        assert!(!is_native_command(Kind::Claude, "/tmp/file @path"));
+        assert!(is_native_command(Kind::Claude, "/apps/web:review @path"));
+        assert!(!is_native_command(Kind::Claude, "/../project:review @path"));
+        let namespaced = parse_commands(
+            Kind::Claude,
+            &json!(["apps/web:review", "../project:review", "/bad/name"]),
+        );
+        assert_eq!(namespaced.len(), 1);
+        assert_eq!(namespaced[0].invocation, "apps/web:review");
+        assert!(!is_native_command(Kind::Claude, "/"));
+        assert!(!is_native_command(Kind::Codex, "/help"));
+        assert_eq!(
+            prepare_prompt(Kind::Claude, " /claude:plan  @foo", "", &[]).unwrap(),
+            "/plan  @foo"
+        );
         assert_eq!(
             prepare_prompt(
                 Kind::Omp,

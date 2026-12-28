@@ -6,8 +6,8 @@ To build from source, follow [building](building.md) and run `npm run build`. Th
 
 ## First launch
 
-The default database is `~/Library/Application Support/Vorkspace Local/format-10/vorkspace.db`. The app creates a fresh directory when the storage format changes and keeps the previous files intact. To practice with separate data, run `npm run dev -- --dev-data`. See [data selection](data-storage.md).
+The default database is `~/Library/Application Support/Vorkspace Local/format-10/vorkspace.db`. To practice with separate data, run `npm run dev -- --dev-data`. See [data selection](data-storage.md).
 
 Install and sign in to a supported [provider CLI](providers.md) to send messages. Vorkspace supports Codex, Claude Code, and omp. **Settings → Providers** shows detected executables, default models and CLI updates.
 
-Choose a [project](projects.md) to open its folder. Use Explorer or ⌘P to find files, and open a conversation from the project or a Bot. The **Documents** tab beside a Bot’s chat shows its material. Use **Bot settings** for assigned folders and Habits. See the [file viewer guide](file-viewer.md) for opening and reading local files.
+Start in [Home](home.md) with **Ask Chief**. Open **Settings → Filesystem** and [add a folder](folders.md) to share it with every Bot and session. Use Explorer or ⌘P to find files. The **Documents** tab beside a Bot’s chat shows its material. Use **Bot settings** for its specialty, preferences and Habits. See the [file viewer guide](file-viewer.md) for reading local files.

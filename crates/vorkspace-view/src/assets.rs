@@ -110,6 +110,9 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "send" => glyph!("<path d='M18 15s-4.42-6-6-6-6 6-6 6' stroke-width='2.25'/>"),
         "settings" => include_bytes!("../assets/settings.svg"),
         "shield-alert" => include_bytes!("../assets/hugeicons/shield-alert.svg"),
+        "home" => glyph!(
+            "<path d='M3 10.6c0-1.1.4-1.8 1.3-2.5l5.4-4.3c1.5-1.2 3.1-1.2 4.6 0l5.4 4.3c.9.7 1.3 1.4 1.3 2.5V16c0 3.5-1.5 5-5 5H8c-3.5 0-5-1.5-5-5Z'/><path d='M9.5 16.5h5'/>"
+        ),
         "sidebar" => include_bytes!("../assets/sidebar.svg"),
         "sliders" => include_bytes!("../assets/hugeicons/sliders.svg"),
         "sparkles" => include_bytes!("../assets/hugeicons/sparkles.svg"),

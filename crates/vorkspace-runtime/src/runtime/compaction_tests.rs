@@ -10,20 +10,27 @@ use vorkspace_core::{
 fn fixture(root: &Path) -> (Database, Session, Settings, Bot) {
     let store = Store::open_vorkspace(&root.join("sessions.db")).unwrap();
     let mut summary = store.create("codex", root.to_str().unwrap()).unwrap();
+    store.share_for_test(&[root.to_str().unwrap()]).unwrap();
     store.provider_id(summary.id, "durable-bot-thread").unwrap();
     summary.provider_id = Some("durable-bot-thread".into());
-    let bot = Roster::default().draft(vec![summary.cwd.clone()]);
+    let bots = vorkspace_core::store::bot_root(&store);
+    let mut roster = Roster::load(&store).unwrap();
+    let mut bot = roster.draft();
+    bot.name = "Ada".into();
+    bot.session_id = Some(summary.id);
+    let bot = roster.create(bot).unwrap().clone();
+    roster.save(&store).unwrap();
     bot::files::save(
-        root,
+        &bots,
         &bot.id,
         "SOUL.md",
         "Respect the assigned scope.",
         None,
     )
     .unwrap();
-    bot::files::save(root, &bot.id, "MEMORY.md", "Prefer small patches.", None).unwrap();
+    bot::files::save(&bots, &bot.id, "MEMORY.md", "Prefer small patches.", None).unwrap();
     let settings = Settings {
-        bot: Some(bot.launch_context(root.to_owned(), root.join("vorkspace"))),
+        bot: Some(bot.launch_context(bots, root.join("vorkspace"))),
         ..Default::default()
     };
     (Arc::new(Mutex::new(store)), summary, settings, bot)
@@ -123,19 +130,25 @@ fn remember(store: &Database, summary: &Session, receipt: &BotContextReceipt) {
 fn native_compaction_preserves_the_thread_and_refreshes_context_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let (store, summary, settings, bot) = fixture(root);
+    let (store, summary, mut settings, bot) = fixture(root);
     // Finish with an old launch context and a newer, committed folder list.
     let mut current = bot.clone();
     current.name = "Compass".into();
     current.session_id = Some(summary.id);
     let primary = root.join("current").to_string_lossy().into_owned();
-    current.projects = vec![primary.clone()];
-    let mut roster = Roster::default();
-    roster.create(current.clone()).unwrap();
-    roster.save(&locked(&store).unwrap()).unwrap();
+    current.projects = vec![primary.clone(), summary.cwd.clone()];
+    settings.bot.as_mut().unwrap().projects = current.projects.clone();
+    let bots = &root.join("bots");
+    {
+        let db = locked(&store).unwrap();
+        db.share_for_test(&[&primary, &summary.cwd]).unwrap();
+        let mut roster = Roster::load(&db).unwrap();
+        roster.get_mut(&bot.id).unwrap().name = "Compass".into();
+        roster.save(&db).unwrap();
+    }
     let mut initial_pointer = summary.clone();
     initial_pointer.provider_id = None;
-    bot::home::write_session(root, &bot, &initial_pointer).unwrap();
+    bot::home::write_session(bots, &bot, &initial_pointer).unwrap();
     locked(&store)
         .unwrap()
         .save_context_usage(
@@ -181,7 +194,7 @@ for line in sys.stdin:
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut saved_rows = Vec::new();
     for turn in 0..4 {
-        let pointer_path = root.join(&bot.id).join("SESSION.md");
+        let pointer_path = bots.join(&bot.id).join("SESSION.md");
         if turn == 2 {
             // A session-pointer write failure must not turn successful work
             // into a failed Bot delivery that could be retried.
@@ -190,11 +203,13 @@ for line in sys.stdin:
         }
         if turn == 1 {
             // A process restart must retain both the compaction and its stale receipt.
-            *locked(&store).unwrap() = Store::open_vorkspace(&root.join("sessions.db")).unwrap();
+            let db = Store::open_vorkspace(&root.join("sessions.db")).unwrap();
+            db.share_for_test(&[&primary, &summary.cwd]).unwrap();
+            *locked(&store).unwrap() = db;
         }
         if turn == 3 {
             bot::files::save(
-                root,
+                bots,
                 &bot.id,
                 "MEMORY.md",
                 "Use the new release branch. Source: project decision.",
@@ -225,12 +240,12 @@ for line in sys.stdin:
         assert_eq!(finished.binding, ProviderBinding::Unchanged);
         if turn == 2 {
             std::fs::remove_dir(&pointer_path).unwrap();
-            bot::home::write_session(root, &current, &summary).unwrap();
+            bot::home::write_session(bots, &current, &summary).unwrap();
         }
         let pointer = std::fs::read_to_string(&pointer_path).unwrap();
         assert!(pointer.contains("-- durable-bot-thread"));
         assert!(pointer.contains(&format!("- {primary} (primary)")));
-        assert_eq!(pointer.matches("--add-dir").count(), 1);
+        assert_eq!(pointer.matches("--add-dir").count(), 2);
         let store = locked(&store).unwrap();
         assert_eq!(
             store.sessions().unwrap()[0].provider_id,
@@ -253,8 +268,8 @@ for line in sys.stdin:
     );
     assert!(text(1).contains("Respect the assigned scope."));
     assert!(text(1).contains("Prefer small patches."));
-    assert!(text(1).contains("You are Bot, a persistent Bot"));
-    assert!(text(1).contains(&format!("- {} (primary)", summary.cwd)));
+    assert!(text(1).contains("You are Ada, a persistent Bot"));
+    assert!(text(1).contains(&format!("- {primary} (primary)")));
     assert!(
         !text(2).contains("<soul>"),
         "Unchanged context should not repeat on every turn"

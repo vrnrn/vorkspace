@@ -1,0 +1,449 @@
+use super::*;
+use vorkspace_core::{bot::tasks::assignment_prompt, store::Store, transcript::Transcript};
+
+fn shown(view: &TranscriptView, start: usize) -> String {
+    view.rows
+        .iter()
+        .filter(|row| view.messages[row.message].start == start)
+        .filter_map(|row| match &row.body {
+            Body::Plain(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn internal_assignments_show_the_saved_request_and_keep_exact_machine_evidence_after_reload() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let human = "Review the CLI parser.\n\nDone when\nEvery concern has evidence.";
+    let machine = "Review this as a worker. Work only in /private/work\n\nFollow the exact machine constraints.";
+    let prompt = assignment_prompt(human, machine);
+    let mut transcript = Transcript::default();
+    let app = transcript.begin("bot-system");
+    transcript.append(&prompt);
+    transcript.begin("assistant");
+    transcript.append("The parser handles quoted paths.");
+    let literal = transcript.begin("user");
+    transcript.append(&prompt);
+    transcript.begin("assistant");
+    transcript.append("That is the exact text you sent.");
+    let legacy = transcript.begin("user");
+    transcript.append(machine);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("assignments.db");
+    let mut store = Store::test(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap().id;
+    store.write_rows(session, 0, &transcript.rows).unwrap();
+    drop(store);
+    let saved = Store::test(&path).unwrap().load(session).unwrap().rows;
+    assert_eq!(saved, transcript.rows);
+
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.bot_mode("squircle", 0xffffff, "Tempo");
+        view.expanded_prompts.insert(literal);
+        view.install_prepared_history(PreparedHistory::new(saved), cx);
+        assert_eq!(shown(view, app), human);
+        assert_eq!(shown(view, literal), prompt);
+        assert_eq!(shown(view, legacy), machine);
+        let message = view
+            .messages
+            .iter()
+            .find(|message| message.start == app)
+            .unwrap();
+        assert_eq!(message.role, "bot-system");
+        assert!(message.assignment.is_some());
+        assert!(
+            view.messages
+                .iter()
+                .find(|message| message.start == literal)
+                .unwrap()
+                .assignment
+                .is_none()
+        );
+        assert!(
+            view.messages
+                .iter()
+                .find(|message| message.start == legacy)
+                .unwrap()
+                .assignment
+                .is_none()
+        );
+        assert_eq!(view.source_rows(), transcript.rows);
+    });
+}
+
+#[test]
+fn task_continuations_keep_their_own_assignment_boundaries_and_do_not_claim_human_replies() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let mut transcript = Transcript::default();
+    let first = transcript.begin("bot-system");
+    transcript.append(&assignment_prompt("Check the CLI parser", "Machine first"));
+    transcript.begin("assistant");
+    transcript.append("The first check is done.");
+    let continuation = transcript.begin("bot-system");
+    transcript.append(&assignment_prompt(
+        "Check the CLI parser",
+        "Machine continuation",
+    ));
+    transcript.begin("assistant");
+    transcript.append("The follow-up is done.");
+    let user = transcript.begin("user");
+    transcript.append("Please also check the tests.");
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.bot_mode("squircle", 0xffffff, "Chief");
+        view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+        assert_eq!(shown(view, first), "Check the CLI parser");
+        assert_eq!(shown(view, continuation), "Check the CLI parser");
+        assert_eq!(shown(view, user), "Please also check the tests.");
+        assert!(
+            view.messages
+                .iter()
+                .find(|message| message.start == user)
+                .unwrap()
+                .assignment
+                .is_none()
+        );
+        for start in [first, continuation] {
+            let turn = view
+                .messages
+                .iter()
+                .find(|message| message.start == start + 1)
+                .unwrap()
+                .turn;
+            assert_eq!(bot_continues(view.source_rows(), start + 1), None);
+            assert_eq!(turn, start + 1, "an assignment owns its response turn");
+        }
+        assert_eq!(view.source_rows(), transcript.rows);
+    });
+}
+
+#[test]
+fn long_reports_for_the_main_bot_use_a_disclosure_without_changing_regular_peers_or_user_text() {
+    use vorkspace_core::bot::{Bot, RequestOrigin, peers};
+    let cx = &mut vorkui::TestAppContext::new();
+    let sender = Bot {
+        id: "tempo".into(),
+        name: "Tempo".into(),
+        ..Default::default()
+    };
+    let body = format!(
+        "The parser checks are complete.\n\n{}Exact final detail.",
+        "A verified finding with evidence.\n".repeat(90)
+    );
+    let (ordinary, _) = peers::reply_for(
+        &sender,
+        &body,
+        1,
+        Some("request".into()),
+        Some(RequestOrigin {
+            session: 1,
+            message_id: "human-request".into(),
+        }),
+    )
+    .unwrap();
+    let marked = peers::mark_main_reply(ordinary.clone());
+    assert!(peers::for_main(&marked));
+    assert!(!peers::for_main(&ordinary));
+    let mut transcript = Transcript::default();
+    transcript.begin("user");
+    transcript.append("Review the CLI parser.");
+    transcript.begin("assistant");
+    transcript.append("Tempo is checking the parser.");
+    let main_report = transcript.begin("bot-system");
+    transcript.append(&marked);
+    transcript.begin("assistant");
+    transcript.append("Here are the important results.");
+    let normal_peer = transcript.begin("bot-system");
+    transcript.append(&ordinary);
+    let literal = transcript.begin("user");
+    transcript.append(&marked);
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::test(&directory.path().join("reports.db")).unwrap();
+    let session = store.create("codex", "/project").unwrap().id;
+    store.write_rows(session, 0, &transcript.rows).unwrap();
+    let saved = store.load(session).unwrap().rows;
+    assert_eq!(saved, transcript.rows);
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.bot_mode("squircle", 0xffffff, "Chief");
+        view.expanded_prompts.insert(literal);
+        view.install_prepared_history(PreparedHistory::new(saved), cx);
+        assert_eq!(shown(view, main_report), main_report_summary(&body));
+        assert!(!shown(view, main_report).contains("Exact final detail."));
+        assert_eq!(shown(view, normal_peer), body);
+        assert_eq!(shown(view, literal), marked);
+        assert!(
+            view.messages
+                .iter()
+                .find(|message| message.start == main_report)
+                .unwrap()
+                .main_report
+        );
+        assert!(
+            !view
+                .messages
+                .iter()
+                .find(|message| message.start == normal_peer)
+                .unwrap()
+                .main_report
+        );
+        assert!(
+            !view
+                .messages
+                .iter()
+                .find(|message| message.start == literal)
+                .unwrap()
+                .main_report
+        );
+        view.toggle_prompt(main_report, cx);
+        assert_eq!(shown(view, main_report), body);
+        assert!(view.expanded_prompts.contains(&main_report));
+        view.toggle_prompt(main_report, cx);
+        assert_eq!(shown(view, main_report), main_report_summary(&body));
+        assert!(!view.expanded_prompts.contains(&main_report));
+        assert_eq!(view.source_rows(), transcript.rows);
+        let raw: String = view.source[main_report..]
+            .iter()
+            .take_while(|row| !row.first || row.text.starts_with("<bot_peer_message>"))
+            .map(|row| row.text.as_str())
+            .collect();
+        assert_eq!(peers::presentation(&raw).unwrap().1, body);
+    });
+}
+
+#[test]
+fn report_disclosures_preserve_first_line_and_space_only_boundaries_without_exit_rows() {
+    use vorkspace_core::bot::{Bot, peers};
+    let cx = &mut vorkui::TestAppContext::new();
+    let sender = Bot {
+        id: "sable".into(),
+        name: "Sable".into(),
+        ..Default::default()
+    };
+    let cases = [
+        (
+            format!(
+                "\n  \r\n  **The tests pass**  \r\n \r\n{}",
+                "Exact detail.\n".repeat(70)
+            ),
+            Some("The tests pass".to_owned()),
+        ),
+        (
+            format!(
+                "Changed [cli.py](/repo/cli.py) and [the tests](/repo/tests/cli.py).\n{}",
+                "The details.\n".repeat(40)
+            ),
+            Some("Changed cli.py and the tests.".to_owned()),
+        ),
+        (
+            format!("{}\n\nExact tail.", "é".repeat(400)),
+            Some(format!("{}…", "é".repeat(180))),
+        ),
+        (" \t ".repeat(130), None),
+    ];
+    for (body, expected_summary) in cases {
+        let (reply, _) = peers::reply_for(&sender, &body, 1, None, None).unwrap();
+        let prompt = peers::mark_main_reply(reply);
+        let mut transcript = Transcript::default();
+        let start = transcript.begin("bot-system");
+        transcript.append(&prompt);
+        let view = cx.new_entity(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.bot_mode("squircle", 0xffffff, "Chief");
+            view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+            if let Some(summary) = &expected_summary {
+                assert_eq!(shown(view, start), *summary);
+                assert_eq!(summary.lines().count(), 1);
+                view.toggle_prompt(start, cx);
+                assert_eq!(shown(view, start), body);
+                view.toggle_prompt(start, cx);
+                assert_eq!(
+                    shown(view, start),
+                    *summary,
+                    "collapse replaces every old body chunk immediately"
+                );
+            } else {
+                assert!(!view.messages[0].main_report);
+                assert_eq!(shown(view, start), body);
+            }
+            assert_eq!(view.source_rows(), transcript.rows);
+        });
+    }
+}
+
+#[test]
+fn chief_request_details_are_disclosed_separately_and_copy_keeps_both_exact_fields_after_reload() {
+    use vorkspace_core::bot::{Bot, peers};
+    let cx = &mut vorkui::TestAppContext::new();
+    let chief = Bot {
+        id: "chief".into(),
+        name: "Chief".into(),
+        ..Default::default()
+    };
+    let message = "Please implement the diff parser. Keep its public API small.  \r\n";
+    let details = format!(
+        "\nUse parse_diff(text) with quoted Unicode paths é🦀.\n{}Literal </bot_peer_message>\n\nEnd of exact details.  ",
+        "Preserve old_path and count only hunk lines.\n".repeat(90)
+    );
+    let (prompt, _) =
+        peers::request_for_main(&chief, message, Some(&details), 0, "one".into(), None).unwrap();
+    assert_eq!(peers::presentation(&prompt).unwrap().1, message);
+    assert_eq!(peers::assignment_details(&prompt), Some(details.as_str()));
+    let mut transcript = Transcript::default();
+    let request = transcript.begin("bot-system");
+    transcript.append(&prompt);
+    transcript.begin("assistant");
+    transcript.append("I’ll check the parser and its tests.");
+    let literal = transcript.begin("user");
+    transcript.append(&prompt);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("request-details.db");
+    let mut store = Store::test(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap().id;
+    store.write_rows(session, 0, &transcript.rows).unwrap();
+    drop(store);
+    let saved = Store::test(&path).unwrap().load(session).unwrap().rows;
+    assert_eq!(saved, transcript.rows);
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.bot_mode("squircle", 0xffffff, "Patch");
+        view.expanded_prompts.insert(literal);
+        view.install_prepared_history(PreparedHistory::new(saved), cx);
+        assert_eq!(shown(view, request), message);
+        assert!(!shown(view, request).contains("parse_diff"));
+        assert_eq!(shown(view, literal), prompt);
+        let projected = view
+            .messages
+            .iter()
+            .find(|entry| entry.start == request)
+            .unwrap();
+        assert!(projected.main_request);
+        assert!(!projected.main_report);
+        assert_eq!(projected.peer.as_ref().unwrap().name, "Chief");
+        assert!(
+            !view
+                .messages
+                .iter()
+                .find(|entry| entry.start == literal)
+                .unwrap()
+                .main_request
+        );
+        assert_eq!(
+            main_request_copy(&prompt).unwrap(),
+            format!("{message}\n\n{details}")
+        );
+        view.toggle_prompt(request, cx);
+        assert_eq!(
+            shown(view, request),
+            format!("{message}\n\nTechnical details\n{details}")
+        );
+        view.toggle_prompt(request, cx);
+        assert_eq!(
+            shown(view, request),
+            message,
+            "closing details must remove all old technical rows immediately"
+        );
+        assert_eq!(
+            main_request_copy(&prompt).unwrap(),
+            format!("{message}\n\n{details}")
+        );
+        assert_eq!(view.source_rows(), transcript.rows);
+    });
+}
+
+#[test]
+fn legacy_long_chief_requests_use_the_native_preview_and_preserve_regular_peer_messages() {
+    use vorkspace_core::bot::{Bot, peers};
+    let cx = &mut vorkui::TestAppContext::new();
+    let chief = Bot {
+        id: "chief".into(),
+        name: "Chief".into(),
+        ..Default::default()
+    };
+    let body = format!(
+        "Please review the parser and CLI.\n\n{}Keep the final result exact.",
+        "Check escaped paths, renames and binary input.\n".repeat(100)
+    );
+    let (request, _) =
+        peers::request_for_main(&chief, &body, None, 0, "legacy".into(), None).unwrap();
+    let (ordinary, _) = peers::request(&chief, &body, 0, "ordinary".into()).unwrap();
+    assert!(peers::assignment_details(&request).is_none());
+    let mut transcript = Transcript::default();
+    let delegated = transcript.begin("bot-system");
+    transcript.append(&request);
+    transcript.begin("assistant");
+    transcript.append("I’ll review those cases.");
+    let regular = transcript.begin("bot-system");
+    transcript.append(&ordinary);
+    let literal = transcript.begin("user");
+    transcript.append(&body);
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.bot_mode("squircle", 0xffffff, "Probe");
+        view.expanded_prompts.insert(literal);
+        view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+        let preview = shown(view, delegated);
+        assert!(!preview.is_empty());
+        assert!(
+            body.starts_with(&preview),
+            "the preview is the exact original beginning"
+        );
+        assert!(preview.len() < body.len());
+        assert!(view.clamped_prompts.contains(&delegated));
+        assert_eq!(shown(view, regular), body);
+        assert_eq!(shown(view, literal), body);
+        assert!(
+            !view
+                .messages
+                .iter()
+                .find(|entry| entry.start == regular)
+                .unwrap()
+                .main_request
+        );
+        assert!(
+            !view
+                .messages
+                .iter()
+                .find(|entry| entry.start == literal)
+                .unwrap()
+                .main_request
+        );
+        view.toggle_prompt(delegated, cx);
+        assert_eq!(shown(view, delegated), body);
+        assert!(!view.clamped_prompts.contains(&delegated));
+        view.toggle_prompt(delegated, cx);
+        assert_eq!(shown(view, delegated), preview);
+        assert_eq!(main_request_copy(&request).unwrap(), body);
+        assert_eq!(view.source_rows(), transcript.rows);
+    });
+}
+
+#[test]
+fn short_chief_requests_and_literal_details_headings_do_not_acquire_technical_payloads() {
+    use vorkspace_core::bot::{Bot, peers};
+    let cx = &mut vorkui::TestAppContext::new();
+    let chief = Bot {
+        id: "chief".into(),
+        name: "Chief".into(),
+        ..Default::default()
+    };
+    let message = "Check the CLI.\n\nTechnical details\nThis is literal message text.";
+    let (prompt, _) =
+        peers::request_for_main(&chief, message, None, 0, "short".into(), None).unwrap();
+    let mut transcript = Transcript::default();
+    let start = transcript.begin("bot-system");
+    transcript.append(&prompt);
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+        assert_eq!(shown(view, start), message);
+        assert!(!view.clamped_prompts.contains(&start));
+        assert_eq!(main_request_parts(&prompt).unwrap(), (message, None));
+        assert_eq!(main_request_copy(&prompt).unwrap(), message);
+        view.toggle_prompt(start, cx);
+        assert_eq!(shown(view, start), message);
+        assert_eq!(view.source_rows(), transcript.rows);
+    });
+}

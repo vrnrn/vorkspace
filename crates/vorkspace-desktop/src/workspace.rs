@@ -1,12 +1,19 @@
 //! Viewport state: closing a tab never deletes or stops a session.
 //! A title tab is keyed by one of its panes; a tab holding more than one
 //! pane keeps its split tree in `layouts` and its last focused pane in
-//! `focused`. `active` is always the focused pane.
+//! `focused`. `active` is the focused pane, or None on Home.
 mod panes;
 pub(crate) use panes::AppPane;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf, spot};
+
+#[cfg(test)]
+thread_local! {
+    /// Folders a fixture may open files from without listing them in Settings.
+    pub(crate) static FIXTURE_FOLDERS: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// A tab is keyed by one of its panes, including for non-session surfaces.
 pub(crate) type TabId = i64;
@@ -18,13 +25,12 @@ pub(crate) struct Workspace {
     pub app_panes: HashMap<i64, AppPane>,
     pub scope_focus: HashMap<String, TabId>,
     pub active: Option<i64>,
+    /// Display projection only. The saved roster is the authority for access.
     pub projects: Vec<String>,
-    /// Projects hidden by versions that could archive them. Restoring lists them again.
-    #[serde(rename = "project_archive", skip_serializing)]
-    formerly_archived: HashMap<String, bool>,
-    /// Explicit native removals suppress stale project lists.
-    pub deleted_projects: HashSet<String>,
     pub project: String,
+    /// The main Bot coordinates ordinary requests and can lead optional team reviews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub main_bot: Option<String>,
     /// Last focused open session in each project, independent of tab order.
     pub project_focus: HashMap<String, i64>,
     pub recent_files: HashMap<String, Vec<String>>,
@@ -54,9 +60,8 @@ impl Default for Workspace {
             scope_focus: HashMap::new(),
             active: None,
             projects: Vec::new(),
-            formerly_archived: HashMap::new(),
-            deleted_projects: HashSet::new(),
             project: String::new(),
+            main_bot: None,
             project_focus: HashMap::new(),
             recent_files: HashMap::new(),
             sidebar_visible: true,
@@ -106,14 +111,6 @@ impl Workspace {
             .transpose()
             .map_err(|error| format!("Cannot open the workspace settings: {error}"))?
             .unwrap_or_default();
-        let mut formerly_archived: Vec<_> = std::mem::take(&mut state.formerly_archived)
-            .into_iter()
-            .filter_map(|(path, archived)| archived.then_some(path))
-            .collect();
-        formerly_archived.sort();
-        for path in formerly_archived {
-            state.add_project(&path);
-        }
         if state.project.is_empty() {
             state.project = cwd.into();
         }
@@ -176,7 +173,9 @@ impl Workspace {
             }
         }
         state.scope_focus.retain(|_, tab| state.tabs.contains(tab));
-        if state.active.is_none_or(|id| state.tab_of(id).is_none()) {
+        // A saved Home selection deliberately has no active pane, even
+        // when the tab strip still holds conversations.
+        if state.active.is_some_and(|id| state.tab_of(id).is_none()) {
             state.active = state
                 .project_focus
                 .get(&state.project)
@@ -242,21 +241,6 @@ impl Workspace {
                 || state.app_panes.contains_key(id))
                 && !file_pane.tabs.is_empty()
         });
-        state.projects.retain(|p| {
-            !state
-                .deleted_projects
-                .contains(&vorkspace_core::files::path_key(p))
-        });
-        if state
-            .deleted_projects
-            .contains(&vorkspace_core::files::path_key(&state.project))
-        {
-            state.project = state.projects.first().cloned().unwrap_or_default();
-            state.active = None;
-        }
-        if state.is_project_available(cwd) {
-            state.add_project(cwd);
-        }
         let open: HashSet<_> = state.open_sessions().into_iter().collect();
         let file_owners = &state.file_owners;
         state.project_focus.retain(|project, id| {
@@ -270,7 +254,7 @@ impl Workspace {
                 .session_for_pane(active)
                 .and_then(|id| sessions.get(&id))
             {
-                if state.is_project_available(project) {
+                if !project.is_empty() {
                     state.project = project.to_owned();
                     state.project_focus.insert(project.to_owned(), active);
                 } else {
@@ -280,7 +264,7 @@ impl Workspace {
                 .app_panes
                 .get(&active)
                 .and_then(AppPane::layout_project)
-                .is_some_and(|project| !project.is_empty() && !state.is_project_available(project))
+                .is_some_and(|project| !project.is_empty() && !!project.is_empty())
             {
                 state.active = None;
             }
@@ -290,43 +274,9 @@ impl Workspace {
                 layout.show(active);
             }
         }
-        if state.is_project_available(&state.project) {
-            state.add_project(&state.project.clone());
-        } else {
-            state.project = state.projects.first().cloned().unwrap_or_default();
-        }
         Ok(state)
     }
-    /// Project deletion owns conversations, never their unrelated neighbours
-    /// in a split. Apply the same change to the commit and the live layout.
-    pub fn remove_project(&mut self, path: &str, ids: &[i64]) {
-        use vorkspace_core::files::path_key;
-        let key = path_key(path);
-        let selected = path_key(&self.project) == key;
-        for &id in ids {
-            self.take_out(id);
-            self.file_panes.remove(&id);
-        }
-        self.projects.retain(|p| path_key(p) != key);
-        self.scope_focus.remove(&key);
-        self.project_focus.retain(|p, _| path_key(p) != key);
-        self.recent_files.retain(|p, _| path_key(p) != key);
-        self.deleted_projects.insert(key);
-        if selected {
-            self.project = self.projects.first().cloned().unwrap_or_default();
-        }
-    }
-
-    pub fn restore_project(&mut self, path: &str) {
-        self.deleted_projects
-            .remove(&vorkspace_core::files::path_key(path));
-        self.add_project(path);
-    }
-    pub(crate) fn is_project_available(&self, path: &str) -> bool {
-        let key = vorkspace_core::files::path_key(path);
-        !path.is_empty() && !self.deleted_projects.contains(&key)
-    }
-
+    #[cfg(test)]
     pub(crate) fn has_project(&self, path: &str) -> bool {
         let key = vorkspace_core::files::path_key(path);
         self.projects
@@ -334,11 +284,82 @@ impl Workspace {
             .any(|p| vorkspace_core::files::path_key(p) == key)
     }
 
-    pub fn add_project(&mut self, path: &str) {
-        let key = vorkspace_core::files::path_key(path);
-        if path.is_empty() || self.deleted_projects.contains(&key) {
-            return;
+    /// Never infer authority from an open session, a window layout, or a last
+    /// working directory. Selection and access are independent.
+    pub(crate) fn shared_folder(&self, path: &str) -> bool {
+        Self::within_roots(&self.projects, path)
+    }
+
+    fn within_roots(roots: &[String], path: &str) -> bool {
+        let path = std::path::Path::new(path);
+        !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+            && (roots.iter().any(|root| path.starts_with(root)) || Self::fixture_folder(path))
+    }
+
+    #[cfg(not(test))]
+    fn fixture_folder(_: &std::path::Path) -> bool {
+        false
+    }
+    #[cfg(test)]
+    fn fixture_folder(path: &std::path::Path) -> bool {
+        FIXTURE_FOLDERS.with_borrow(|all| all.iter().any(|root| path.starts_with(root)))
+    }
+
+    pub(crate) fn apply_filesystem(&mut self, roots: &[String]) -> bool {
+        if self.projects == roots {
+            return false;
         }
+        self.projects = roots.to_vec();
+        if !self.shared_folder(&self.project) {
+            self.project = roots.first().cloned().unwrap_or_default();
+        }
+        // Leave conversation history intact. Withdraw only files from folders
+        // that have lost access, including files in a separate split pane.
+        let mut empty = Vec::new();
+        for (&id, pane) in &mut self.file_panes {
+            let mut index = 0;
+            let mut active = 0;
+            pane.tabs.retain(|tab| {
+                let keep = Self::within_roots(roots, &tab.file_path());
+                if keep && index < pane.active {
+                    active += 1;
+                }
+                index += 1;
+                keep
+            });
+            if pane.tabs.is_empty() {
+                empty.push(id);
+            } else {
+                pane.active = active.min(pane.tabs.len() - 1);
+                if let Some(AppPane::Files { project, .. }) = self.app_panes.get_mut(&id)
+                    && !Self::within_roots(roots, project)
+                {
+                    let path = pane.tabs[pane.active].file_path();
+                    if let Some(root) = roots
+                        .iter()
+                        .find(|root| std::path::Path::new(&path).starts_with(root))
+                    {
+                        project.clone_from(root);
+                    }
+                }
+            }
+        }
+        for id in empty {
+            self.file_panes.remove(&id);
+            if self.file_owners.remove(&id).is_some()
+                || matches!(self.app_panes.get(&id), Some(AppPane::Files { .. }))
+            {
+                self.take_out(id);
+                self.app_panes.remove(&id);
+            }
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub fn add_project(&mut self, path: &str) {
         if !self.has_project(path) {
             self.projects.push(path.into());
         }

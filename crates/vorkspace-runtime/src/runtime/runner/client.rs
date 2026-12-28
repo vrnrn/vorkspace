@@ -310,11 +310,15 @@ fn receive(
                 action,
                 input,
                 peer_hop,
+                peer_request,
+                request_origin,
             } => {
                 let (reply, rx) = mpsc::channel();
                 let call = bridge::Call {
                     run_id: Some(id.into()),
                     peer_hop,
+                    peer_request,
+                    request_origin,
                     session,
                     request_id: request_id.clone(),
                     action,
@@ -434,14 +438,14 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_live_runner_receives_no_application_data() {
+    fn an_unknown_listener_receives_no_application_data() {
         let (_dir, endpoint, _lock, listener) = listener();
         let task = std::thread::spawn(move || endpoint.connect());
         let mut socket = incoming(&listener);
-        socket.write_all(b"VKR1").unwrap();
+        socket.write_all(b"NOPE").unwrap();
         assert_eq!(socket.read(&mut [0]).unwrap(), 0);
         let error = task.join().unwrap().unwrap_err();
-        assert!(error.contains("Incompatible Vorkspace runner"));
+        assert!(error.contains("not a Vorkspace runner"));
     }
 
     #[test]

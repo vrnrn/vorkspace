@@ -11,16 +11,15 @@ use std::{
     },
 };
 
-// Fail before either side sends application data if a rebuilt GUI meets
-// a runner using a different protocol. There is only one supported format.
-const PROTOCOL: &[u8; 4] = b"VKR2";
+// Confirm the other end is Vorkspace before either side sends application data.
+const HELLO: &[u8; 4] = b"VKSR";
 
 pub(super) fn accept(mut socket: &UnixStream) -> Result<Request, String> {
-    socket.write_all(PROTOCOL).map_err(failure)?;
+    socket.write_all(HELLO).map_err(failure)?;
     let mut header = [0u8; 4];
     socket.read_exact(&mut header).map_err(failure)?;
-    if &header != PROTOCOL {
-        return Err("Incompatible Vorkspace client.".into());
+    if &header != HELLO {
+        return Err("This is not a Vorkspace client.".into());
     }
     read(socket)
 }
@@ -56,13 +55,11 @@ impl Endpoint {
                 authenticate(&stream)?;
                 let mut header = [0u8; 4];
                 match stream.read_exact(&mut header) {
-                    Ok(()) if &header == PROTOCOL => {
-                        stream.write_all(PROTOCOL).map_err(failure)?;
+                    Ok(()) if &header == HELLO => {
+                        stream.write_all(HELLO).map_err(failure)?;
                         Ok(Some(stream))
                     }
-                    Ok(()) => {
-                        Err("Incompatible Vorkspace runner. Let earlier work finish first.".into())
-                    }
+                    Ok(()) => Err("This is not a Vorkspace runner.".into()),
                     // No request bytes were sent. A listener that retired while
                     // accepting this socket cannot own the new work.
                     Err(e)
