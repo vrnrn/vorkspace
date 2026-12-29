@@ -50,6 +50,13 @@ fn the_panel_follows_the_bot_in_view_and_floats_when_the_window_is_narrow() {
     );
     click(visual, "task-panel-documents");
     assert!(visual.debug_bounds("bot-documents-empty").is_some());
+    // The activity shortcut must switch to sessions even if the panel is open.
+    window
+        .update(visual, |shell, _, cx| shell.show_task_panel(cx))
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("bot-documents-empty").is_none());
+    assert!(visual.debug_bounds("rail-sessions").is_some());
     click(visual, "task-panel-settings");
     assert!(visual.debug_bounds("bot-settings-dialog").is_some());
     click(visual, "bot-settings-close");

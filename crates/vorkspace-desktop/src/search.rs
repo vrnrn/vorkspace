@@ -94,6 +94,25 @@ pub(crate) struct SearchView {
     debounce: Option<Task<()>>,
     _changed: Vec<Subscription>,
 }
+/// The session directory owns live titles. A saved search also covers
+/// sessions that have never been opened in this window.
+fn reconcile_title<'a>(hit: &mut Hit, known: impl FnOnce(i64) -> Option<&'a Session>) -> bool {
+    match hit.target {
+        Target::Conversation(id) => return known(id).is_none(),
+        Target::Message { session, .. } => {
+            if let Some(summary) = known(session) {
+                let title =
+                    vorkspace_core::session::display_title(&summary.title, &summary.provider);
+                if hit.meta != title {
+                    hit.meta = title.to_owned();
+                }
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 impl EventEmitter<Event> for SearchView {}
 impl Focusable for SearchView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -201,7 +220,12 @@ impl SearchView {
             self.refresh(cx);
         } else {
             self.listing_cancel.store(true, Ordering::Release);
-            self.live.clear();
+            self.listing_pending = false;
+            self.catalog_task = None;
+            self.summaries = Arc::default();
+            self.live = HashMap::new();
+            self.projects = Arc::default();
+            self.recent = Arc::default();
             self.cancel_query();
             if self.selected.is_none() {
                 self.selected = self.hits.get(self.active).map(|hit| hit.id.clone());
@@ -297,38 +321,60 @@ impl SearchView {
         transcript: Option<vorkui::WeakEntity<TranscriptView>>,
         cx: &mut Context<Self>,
     ) {
+        if !self.visible {
+            return;
+        }
         let id = summary.id;
-        let changed = match self.summaries.iter().position(|s| s.id == id) {
-            Some(index) if self.summaries[index] != summary => {
-                Arc::make_mut(&mut self.summaries)[index] = summary;
-                true
-            }
-            Some(_) => false,
-            None => {
-                Arc::make_mut(&mut self.summaries).push(summary);
-                true
-            }
-        };
+        let previous = self.summaries.iter().position(|s| s.id == id);
+        let changed = previous.is_none_or(|ix| self.summaries[ix] != summary);
+        let renamed = changed
+            && previous.is_none_or(|ix| {
+                let old = &self.summaries[ix];
+                old.title != summary.title || old.provider != summary.provider
+            });
         if let Some(transcript) = transcript {
             self.live.insert(id, transcript);
         } else {
             self.live.remove(&id);
+        }
+        if self.scope.sessions() && renamed {
+            let known = |session| (id == session).then_some(&summary);
+            for hits in [&mut self.remote, &mut self.local, &mut self.catalog_hits] {
+                hits.retain_mut(|hit| reconcile_title(hit, known));
+            }
+        }
+        if changed {
+            let summaries = Arc::make_mut(&mut self.summaries);
+            if let Some(ix) = previous {
+                summaries[ix] = summary;
+            } else {
+                summaries.push(summary);
+            }
+        }
+        if !self.scope.sessions() {
+            return;
+        }
+        self.live_revision += 1;
+        if changed {
+            self.request_catalog(cx);
+        }
+        let before = self.local.len();
+        if !self.live.contains_key(&id) {
             self.local.retain(
                 |hit| !matches!(hit.target, Target::Message { session, .. } if session == id),
             );
+        } else {
+            self.refresh_live(cx);
         }
-        self.live_revision += 1;
-        if self.visible {
-            if changed && (self.scope.sessions() || self.query.is_empty()) {
-                self.request_catalog(cx);
-            }
+        if renamed || self.local.len() != before {
             self.rank(cx);
-            if !self.query.is_empty() {
-                self.refresh_live(cx);
-            }
         }
     }
+
     pub(crate) fn forget_session(&mut self, id: i64, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
         Arc::make_mut(&mut self.summaries).retain(|session| session.id != id);
         self.live.remove(&id);
         self.live_revision += 1;
@@ -433,7 +479,7 @@ impl SearchView {
             let projects = matches!(scope, Scope::All | Scope::Projects)
                 .then(|| search::projects(&projects, &query));
             search::grouped(
-                titles.into_iter().chain(names).chain(projects).flatten(),
+                titles.iter().chain(&names).chain(&projects).flatten(),
                 scope,
             )
         });
@@ -460,8 +506,7 @@ impl SearchView {
                 .iter()
                 .chain(&self.local)
                 .chain(&self.remote)
-                .chain(&self.content)
-                .cloned(),
+                .chain(&self.content),
             self.scope,
         );
         let selected = self
@@ -485,11 +530,11 @@ impl SearchView {
         self.live_task = None;
     }
     fn clear_results(&mut self) {
-        self.hits.clear();
-        self.local.clear();
-        self.remote.clear();
-        self.content.clear();
-        self.catalog_hits.clear();
+        self.hits = Vec::new();
+        self.local = Vec::new();
+        self.remote = Vec::new();
+        self.content = Vec::new();
+        self.catalog_hits = Vec::new();
         self.active = 0;
         self.pointer = None;
         self.results
@@ -544,7 +589,12 @@ impl SearchView {
                     }
                     this.sessions_loading = false;
                     match saved {
-                        Ok((hits, truncated)) => {
+                        Ok((mut hits, truncated)) => {
+                            let known: HashMap<_, _> =
+                                this.summaries.iter().map(|s| (s.id, s)).collect();
+                            hits.retain_mut(|hit| {
+                                reconcile_title(hit, |id| known.get(&id).copied())
+                            });
                             this.remote = hits;
                             this.truncated.0 = truncated;
                         }

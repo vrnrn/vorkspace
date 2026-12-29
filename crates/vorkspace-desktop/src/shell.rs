@@ -529,7 +529,7 @@ impl Shell {
         let sidebar_search_events =
             cx.subscribe(&sidebar_search, |this, search, _: &input::Changed, cx| {
                 this.sidebar.query = search.read(cx).content.to_lowercase();
-                this.notify_sidebar(cx);
+                this.redraw_sidebar(cx);
                 cx.notify();
             });
         let resources = cx.new_entity(ResourceMonitor::new);
@@ -545,8 +545,6 @@ impl Shell {
             .collect();
         let directory = SessionDirectory::new(summaries, sidebar_metadata, &internal);
         let notification_state = notifications::State::new(&workspace, cx);
-        let owner = cx.weak_entity();
-        let live_agents = cx.new_entity(|_| live_agents::LiveAgents::new(owner));
 
         // Keep context mutations and the clock sample in their original order.
         let init_focus = cx.focus_handle();
@@ -572,7 +570,7 @@ impl Shell {
             busy_sessions: HashSet::new(),
             notification_state,
             unseen_finished: HashSet::new(),
-            sidebar: Self::initial_sidebar(&workspace, sidebar_metadata, live_agents),
+            sidebar: Self::initial_sidebar(&workspace, sidebar_metadata),
             deleting: HashSet::new(),
             session_removal_epoch: 0,
             bot_conversations: Default::default(),
@@ -875,13 +873,11 @@ impl Shell {
     fn initial_sidebar(
         workspace: &Workspace,
         sidebar_metadata: &vorkspace_core::store::SessionSidebarMetadata,
-        live_agents: Entity<live_agents::LiveAgents>,
     ) -> SidebarState {
         SidebarState {
             slide: None,
             fraction: if workspace.sidebar_visible { 1. } else { 0. },
             content_width: workspace.right_panel_width,
-            live_agents,
             groups: sidebar_metadata
                 .groups
                 .iter()
@@ -1007,9 +1003,6 @@ impl Shell {
         let cwd = session.summary.cwd.clone();
         // A working session's grid takes its project's colour.
         let color = vorkspace_core::project_appearance::project_color(&cwd);
-        self.sidebar.live_agents.update(cx, |activity, _| {
-            activity.record(id, busy, self.unseen_finished.contains(&id));
-        });
         self.session_marks[&id].update(cx, |mark, cx| {
             mark.set_color(color, cx);
             mark.set(&provider, state, cx)
@@ -1088,10 +1081,6 @@ impl Shell {
         })
         .detach();
     }
-    fn notify_sidebar(&self, cx: &mut Context<Self>) {
-        self.sync_live_agents(cx);
-        self.redraw_sidebar(cx);
-    }
     fn refresh_rail_times(&self, cx: &mut Context<Self>) {
         if self.window.active
             && self.task_panel_visible()
@@ -1107,7 +1096,7 @@ impl Shell {
         self.task_panel_frame.update(cx, |_, cx| cx.notify());
     }
     fn invalidate_chrome(&self, cx: &mut Context<Self>) {
-        self.notify_sidebar(cx);
+        self.redraw_sidebar(cx);
         self.tabs_frame.update(cx, |_, cx| cx.notify());
     }
     fn reveal_active_tab(&self, cx: &App) {

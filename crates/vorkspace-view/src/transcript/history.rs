@@ -202,6 +202,11 @@ impl TranscriptView {
     pub fn storage_origin(&self) -> Option<usize> {
         self.storage_history.as_ref().map(|state| state.origin)
     }
+
+    pub fn storage_cursor(&self) -> Option<&vorkspace_core::store::IndexedHistoryCursor> {
+        self.storage_history.as_ref()?.cursor.as_ref()
+    }
+
     pub fn take_storage_search(&mut self) -> Option<(usize, String)> {
         self.storage_history
             .as_mut()

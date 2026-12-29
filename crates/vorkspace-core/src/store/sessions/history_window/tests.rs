@@ -27,6 +27,15 @@ fn pages_stay_valid_while_history_grows_and_refuse_a_moved_boundary() {
         assert_eq!(info.model, full_turns[row].model);
     }
     let cursor = newest.before.unwrap();
+    let pattern = crate::search::literal("needle").unwrap();
+    let cancel = AtomicBool::new(false);
+    let prefix = store.find_before(id, &cursor, &pattern, &cancel).unwrap();
+    assert_eq!(prefix, (0..30).rev().collect::<Vec<_>>());
+    assert!(store
+        .find_before(id, &cursor, &pattern, &AtomicBool::new(true))
+        .unwrap()
+        .is_empty());
+
     let middle = store.indexed_history_page(id, Some(&cursor), 10).unwrap();
     assert_eq!(middle.global_start, 10);
     assert_eq!(middle.rows, full[10..30]);
@@ -65,6 +74,10 @@ fn pages_stay_valid_while_history_grows_and_refuse_a_moved_boundary() {
         .indexed_history_page(id, Some(&cursor), 10)
         .unwrap_err()
         .contains("changed"));
+    assert!(store
+        .find_before(id, &cursor, &pattern, &cancel)
+        .unwrap_err()
+        .contains("changed"));
     let retry = store.indexed_history_page(id, None, 10).unwrap();
     assert!(store
         .indexed_history_page(id, retry.before.as_ref(), 10)
@@ -74,6 +87,32 @@ fn pages_stay_valid_while_history_grows_and_refuse_a_moved_boundary() {
     assert!(store
         .indexed_history_page(other.id, retry.before.as_ref(), 10)
         .is_err());
+}
+
+#[test]
+fn find_in_saved_pages_matches_global_rows_and_skips_internal_text() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let id = store.create("codex", "/project").unwrap().id;
+    let blocks = [
+        json!({"id":"a", "role":"user", "text":format!("{}needle", "a".repeat(crate::transcript::ROW_BYTES - 2))}),
+        json!({"id":"b", "role":"assistant", "text":"needle"}),
+        json!({"id":"c", "role":"user", "internal":true, "text":"needle"}),
+        json!({"id":"d", "role":"reasoning", "text":"needle"}),
+        json!({"id":"e", "role":"user", "text":"needle"}),
+    ];
+    store.replace_blocks(id, &blocks).unwrap();
+    let recent = store.indexed_history_page(id, None, 1).unwrap();
+    let pattern = crate::search::literal("needle").unwrap();
+    let cancel = AtomicBool::new(false);
+    let older = store
+        .find_before(id, recent.before.as_ref().unwrap(), &pattern, &cancel)
+        .unwrap();
+    assert_eq!(older, [2, 0]);
+    let full = store.load(id).unwrap();
+    assert_eq!(
+        crate::search::matching_rows(&full.rows, &pattern, &cancel),
+        [0, 2, recent.global_start]
+    );
 }
 
 #[test]

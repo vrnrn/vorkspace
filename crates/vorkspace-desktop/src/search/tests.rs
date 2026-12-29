@@ -73,6 +73,83 @@ fn removing_partial_live_source_keeps_saved_global_search_hits() {
 }
 
 #[test]
+fn session_renames_override_saved_titles_and_refresh_message_labels() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let mut store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let mut known = store.create("codex", "/project").unwrap();
+    known.title = "Needle before".into();
+    known.has_messages = true;
+    store.title(known.id, &known.title).unwrap();
+    store
+        .write_rows(
+            known.id,
+            0,
+            &[Row {
+                role: "assistant".into(),
+                text: "Needle in message".into(),
+                first: true,
+                sent_at: None,
+            }],
+        )
+        .unwrap();
+    let other = store.create("claude", "/project").unwrap();
+    store.title(other.id, "Needle elsewhere").unwrap();
+    let view = cx.new_entity(|cx| {
+        SearchView::new(
+            "/project".into(),
+            Arc::new(Mutex::new(store)),
+            Sources {
+                summaries: vec![known.clone()],
+                ..Default::default()
+            },
+            Scope::Conversations,
+            cx,
+        )
+    });
+    view.update(cx, |view, cx| {
+        view.restore_draft(("needle".into(), Scope::Conversations), cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        assert!(
+            view.hits
+                .iter()
+                .any(|h| h.target == Target::Conversation(known.id))
+        );
+        known.title = "Changed".into();
+        view.update_session(known.clone(), None, cx);
+    });
+    cx.run_until_parked();
+    let check = |view: &SearchView| {
+        assert!(
+            !view
+                .hits
+                .iter()
+                .any(|h| h.target == Target::Conversation(known.id))
+        );
+        assert!(
+            view.hits
+                .iter()
+                .any(|h| h.target == Target::Conversation(other.id))
+        );
+        assert!(
+            view.hits
+                .iter()
+                .any(|h| h.title == "Needle in message" && h.meta == "Changed")
+        );
+    };
+    view.update(cx, |view, cx| {
+        check(view);
+        // A saved read can finish after a more recent live title arrives.
+        view.start(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| check(view));
+}
+
+#[test]
 fn deleting_a_session_retires_its_inflight_saved_search() {
     let cx = &mut vorkui::TestAppContext::new();
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
@@ -312,8 +389,17 @@ fn reactivating_search_keeps_the_previous_file_listing_while_it_refreshes() {
     view.update(cx, |view, cx| view.set_active(Some(Sources::default()), cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.files.len()), 1);
-    // A refresh starts; until it lands the earlier listing is still there.
+    // Hidden searches release the replaceable directory snapshot, keeping
+    // only their draft and the bounded listing needed for instant file hits.
     view.update(cx, |view, cx| {
+        let session = locked(&view.store)
+            .unwrap()
+            .create("codex", "/project")
+            .unwrap();
+        view.update_session(session, None, cx);
+        view.set_active(None, cx);
+        assert!(view.catalog_task.is_none());
+        assert!(view.summaries.is_empty());
         view.set_active(Some(Sources::default()), cx);
         assert!(view.listing_pending);
         assert_eq!(view.files.len(), 1);

@@ -74,8 +74,12 @@ impl Shell {
     }
 
     pub(super) fn show_task_panel(&mut self, cx: &mut Context<Self>) {
+        let changed = self.task_panel.tab != PanelTab::Sessions;
+        self.task_panel.tab = PanelTab::Sessions;
         if !self.task_panel_visible() {
             self.toggle_task_panel(cx);
+        } else if changed {
+            self.task_panel_frame.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -102,18 +106,7 @@ impl Shell {
 
     /// The global session browser retains the activity marks from the rail.
     pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let own = self.sidebar_session_ids(cx);
-        let working = own
-            .iter()
-            .filter(|id| {
-                let session = self.session_metadata(**id, cx);
-                session.responding() || session.needs_approval()
-            })
-            .count();
-        let unread = own
-            .iter()
-            .filter(|id| self.unseen_finished.contains(id))
-            .count();
+        let (working, unread) = self.sidebar_activity(cx);
         let active = self.on_work_page(crate::workspace::AppPane::Sessions)
             || self.pages.search.is_none()
                 && self.task_scope(cx).is_none()

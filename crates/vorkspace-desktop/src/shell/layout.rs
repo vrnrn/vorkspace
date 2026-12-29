@@ -32,11 +32,6 @@ impl Shell {
         let tab_bar = self.titlebar(window, cx);
         let navigation = self.navigation(window, cx);
         let rail_width = self.classic_rail_width();
-        if rail_width <= 0. {
-            self.sidebar
-                .live_agents
-                .update(cx, |activity, _| activity.hide());
-        }
         let header = self.classic_workspace_header(cx);
         let sidebar_navigation_row = self.rail_overhang(window) > 0.;
         // Its rule leaves the corner to the rail divider's curve.

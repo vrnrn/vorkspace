@@ -12,6 +12,76 @@ fn row(role: &str, text: String) -> Row {
 }
 
 #[test]
+fn find_refreshes_when_a_message_changes_without_adding_rows() {
+    let cx = &mut TestAppContext::new();
+    let (window, _, id) = fixture(cx);
+    let chat = window
+        .update(cx, |shell, _, cx| {
+            shell.seed_chat_for_test(
+                id,
+                &[
+                    row("user", "Found the file?".into()),
+                    row("assistant", "found here".into()),
+                    row("user", "Check this".into()),
+                    row("assistant", "found".into()),
+                ],
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |_, w, cx| {
+            chat.update(cx, |chat, cx| {
+                chat.open_find(w, cx);
+                let input = chat.find.as_ref().unwrap().input.clone();
+                input.update(cx, |i, cx| i.set_text("found".into(), cx));
+                chat.find_matches(0, cx);
+            })
+        })
+        .unwrap();
+    let settle = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(super::PAUSE);
+        cx.run_until_parked();
+    };
+    settle(cx);
+    chat.update(cx, |chat, cx| {
+        assert_eq!(chat.find.as_ref().unwrap().hits, [3, 1, 0]);
+        chat.transcript.update(cx, |view, cx| {
+            view.patch(3, vec![row("assistant", "other".into())], cx)
+        });
+        chat.step_find(1, cx);
+    });
+    settle(cx);
+    chat.update(cx, |chat, cx| {
+        let find = chat.find.as_ref().unwrap();
+        assert_eq!(find.hits, [1, 0]);
+        assert_eq!(find.index, 0, "do not skip the next surviving match");
+        chat.transcript.update(cx, |view, cx| {
+            view.patch(
+                0,
+                vec![
+                    row("user", "Check this".into()),
+                    row("assistant", "other".into()),
+                    row("user", "What else?".into()),
+                    row("assistant", "nothing".into()),
+                ],
+                cx,
+            )
+        });
+        chat.step_find(1, cx);
+    });
+    settle(cx);
+    chat.update(cx, |chat, cx| {
+        let find = chat.find.as_ref().unwrap();
+        assert!(matches!(find.results, super::Results::Ready));
+        assert!(find.hits.is_empty());
+        assert!(chat.transcript.read(cx).search_match_row().is_none());
+    });
+}
+
+#[test]
 fn find_steps_back_through_a_whole_chat_and_returns_to_the_composer() {
     let cx = &mut TestAppContext::new();
     vorkspace_ui::clock::use_test_clock(cx);

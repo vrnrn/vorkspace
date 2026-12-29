@@ -1298,6 +1298,13 @@ fn old_finished_sessions_leave_the_roster_but_keep_their_owner_and_ticket() {
     assert_eq!(chief.past_tasks[0].session, sessions[0]);
     assert_eq!(chief.past_tasks[0].outcome, TaskOutcome::Done);
     assert_eq!(roster.of_task(sessions[0]).unwrap().id, f.chief);
+    let owners = roster.task_owners();
+    for session in sessions {
+        assert_eq!(owners[&session], roster.of_task(session).unwrap().id);
+    }
+    if let Some(chat) = chief.session_id {
+        assert!(!owners.contains_key(&chat));
+    }
     let ticket = db.ticket(&id).unwrap();
     assert!(ticket.sessions.iter().all(|s| s.state == "Completed"));
     assert!(!ticket

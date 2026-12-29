@@ -5,7 +5,6 @@ pub(super) struct SidebarState {
     pub(super) slide: Option<PaneSlide>,
     pub(super) fraction: f32,
     pub(super) content_width: f32,
-    pub(super) live_agents: Entity<live_agents::LiveAgents>,
     pub(super) groups: HashMap<String, Arc<session_groups::FolderIndex>>,
     pub(super) renaming: Option<session_groups::Renaming>,
     pub(super) group_writes: Option<vorkui::Task<()>>,

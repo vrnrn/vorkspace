@@ -225,8 +225,7 @@ impl Report {
                 .session_id
                 .into_iter()
                 .chain(bot.habit_sessions.iter().copied())
-                .chain(bot.tasks.iter().map(|t| t.session))
-                .chain(bot.past_tasks.iter().map(|t| t.session))
+                .chain(bot.assigned_sessions())
             {
                 owners.insert(session, bot.id.as_str());
             }

@@ -18,7 +18,7 @@ pub use crate::bot_model::*;
 use crate::project_appearance::{normalize_badge_shape, BADGE_SHAPES};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -56,6 +56,14 @@ impl Bot {
     /// working session can contribute to a ticket without acting as this Bot.
     pub(crate) fn owns_internal_session(&self, id: i64) -> bool {
         self.session_id == Some(id) || self.habit_sessions.contains(&id)
+    }
+
+    /// Current and retired working sessions, excluding the Bot’s own chat and habits.
+    pub(crate) fn assigned_sessions(&self) -> impl Iterator<Item = i64> + '_ {
+        self.tasks
+            .iter()
+            .map(|task| task.session)
+            .chain(self.past_tasks.iter().map(|task| task.session))
     }
 
     /// Fast check for UI projections. Before work starts, the Store resolves
@@ -337,10 +345,26 @@ impl Roster {
     }
     /// The Bot that delegated this session, if any did.
     pub fn of_task(&self, session: i64) -> Option<&Bot> {
-        self.bots.iter().find(|bot| {
-            bot.tasks.iter().any(|task| task.session == session)
-                || bot.past_tasks.iter().any(|task| task.session == session)
-        })
+        self.bots
+            .iter()
+            .find(|bot| bot.assigned_sessions().any(|id| id == session))
+    }
+
+    /// When listing many sessions, index the roster once. Preserve the same
+    /// first-owner rule as of_task and exclude each Bot's own conversation.
+    pub fn task_owners(&self) -> HashMap<i64, &str> {
+        let count = self
+            .bots
+            .iter()
+            .map(|b| b.tasks.len() + b.past_tasks.len())
+            .sum();
+        let mut owners = HashMap::with_capacity(count);
+        for bot in &self.bots {
+            for id in bot.assigned_sessions() {
+                owners.entry(id).or_insert(bot.id.as_str());
+            }
+        }
+        owners
     }
 
     /// The roster is read and rewritten on every step of every session. Keep

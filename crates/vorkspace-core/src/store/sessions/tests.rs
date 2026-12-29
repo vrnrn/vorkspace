@@ -141,7 +141,7 @@ fn indexed_bot_saved_and_unsaved_search_results_share_global_row_indices() {
             session: id,
             row: 40
         }));
-    let grouped = search::grouped(local.into_iter().chain(saved), Scope::Conversations);
+    let grouped = search::grouped(local.iter().chain(&saved), Scope::Conversations);
     let targets: Vec<_> = grouped.into_iter().map(|hit| hit.target).collect();
     assert_eq!(targets.len(), 2);
     assert!(targets.contains(&Target::Message {

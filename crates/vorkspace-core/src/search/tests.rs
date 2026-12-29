@@ -3,7 +3,7 @@ use crate::{
     store::Store,
     transcript::{Row, Transcript},
 };
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
 
 fn row(role: &str, text: &str, first: bool) -> Row {
     Row {
@@ -139,6 +139,41 @@ fn live_search_finds_split_phrases_tools_and_skips_reasoning() {
 }
 
 #[test]
+fn tool_matches_show_the_matching_value_and_prioritize_the_conversation() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let s = store.create("codex", "/a").unwrap();
+    let mut tool = crate::tool::ToolCall::new("1", "vorkspace_visual:tasks_list");
+    let reply = serde_json::json!({"ok":true,"result":{"tasks":[{"opaqueField":"T-1","title":"Verify café recovery"}]}});
+    tool.output =
+        serde_json::json!({"content":[{"type":"text","text":reply.to_string()}]}).to_string();
+    let text = serde_json::to_string(&tool).unwrap();
+    let pattern = literal("CAFÉ").unwrap();
+    let hit = message_hit(&s, 7, "tool", &text, &pattern, true).unwrap();
+    assert!(hit.title.contains("Verify café recovery"));
+    assert!(!hit.title.contains('"'), "{}", hit.title);
+    assert_eq!(&hit.title[hit.highlights[0].clone()], "café");
+    assert_eq!(
+        hit.target,
+        Target::Message {
+            session: s.id,
+            row: 7
+        }
+    );
+    let answer = message_hit(&s, 8, "assistant", "café is ready", &pattern, false).unwrap();
+    assert!(answer.score > hit.score);
+    // Looking for a literal field name can still find the raw tool output.
+    assert!(message_hit(
+        &s,
+        7,
+        "tool",
+        &text,
+        &literal("opaqueField").unwrap(),
+        false
+    )
+    .is_some());
+}
+
+#[test]
 fn grouping_applies_scope_limits_and_prefers_live_matches() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let mut s = store.create("codex", "/a").unwrap();
@@ -149,12 +184,12 @@ fn grouping_applies_scope_limits_and_prefers_live_matches() {
         hits.push(message_hit(&s, i, "assistant", "search here", &query, false).unwrap());
         hits.push(message_hit(&s, i, "assistant", "search live", &query, true).unwrap());
     }
-    let all = grouped(hits.clone(), Scope::All);
+    let all = grouped(&hits, Scope::All);
     assert_eq!(all.len(), 9);
     assert!(matches!(all[0].target, Target::Conversation(_)));
     assert!(all[1..].iter().all(|h| h.title == "search live"));
-    assert_eq!(grouped(hits.clone(), Scope::Conversations).len(), 25);
-    assert!(grouped(hits, Scope::Files).is_empty());
+    assert_eq!(grouped(&hits, Scope::Conversations).len(), 25);
+    assert!(grouped(&hits, Scope::Files).is_empty());
 }
 
 #[test]
@@ -177,7 +212,7 @@ fn fuzzy_paths_prefer_filenames_and_keep_utf8_highlight_ranges() {
     ];
     assert_eq!(filenames(&files, "search", &[])[0].title, "search.rs");
     let text = format!("{}café needle{}", "🙂 ".repeat(90), " end".repeat(90));
-    let preview = snippet(
+    let preview = conversation::snippet(
         &text,
         literal("CAFÉ needle").unwrap().find(&text).unwrap().range(),
     );
@@ -241,6 +276,7 @@ fn an_empty_query_offers_recent_conversations_files_and_projects() {
         "/project/c.rs".into(),
         "/gone.rs".into(),
         "/project/a.rs".into(),
+        "/project/c.rs".into(),
     ];
     let hits = recents(
         &[older, newer, blank],
@@ -253,4 +289,26 @@ fn an_empty_query_offers_recent_conversations_files_and_projects() {
     assert_eq!(titles, ["Newer", "Older", "c.rs", "a.rs", "project"]);
     let only_files = recents(&[], &files, &recent, &[], Scope::Files);
     assert_eq!(only_files.len(), 2);
+}
+
+#[test]
+fn recents_break_timestamp_ties_the_same_way_in_each_scope() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let mut session = store.create("codex", "/folder").unwrap();
+    session.has_messages = true;
+    session.updated_at = 10;
+    let mut rows: Vec<_> = (1..=40)
+        .map(|id| Session {
+            id,
+            ..session.clone()
+        })
+        .collect();
+    rows[30].updated_at += 1;
+    let all = recents(&rows, &[], &[], &[], Scope::All);
+    rows.reverse();
+    let chats = recents(&rows, &[], &[], &[], Scope::Conversations);
+    assert_eq!(all[0].target, Target::Conversation(31));
+    assert_eq!(all.len(), 8);
+    assert_eq!(chats.len(), 24);
+    assert!(all.iter().zip(chats).all(|(a, b)| a.id == b.id));
 }

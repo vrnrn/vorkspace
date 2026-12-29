@@ -91,14 +91,9 @@ impl Shell {
             .iter()
             .flat_map(|t| t.sessions.iter().map(move |s| (s.id, (t, s))))
             .collect::<HashMap<_, _>>();
-        let mut owners = HashMap::new();
-        for bot in roster.into_iter().flat_map(|roster| &roster.bots) {
-            for id in bot
-                .session_id
-                .into_iter()
-                .chain(bot.tasks.iter().map(|t| t.session))
-                .chain(bot.past_tasks.iter().map(|t| t.session))
-            {
+        let mut owners = roster.map(|r| r.task_owners()).unwrap_or_default();
+        for bot in roster.into_iter().flat_map(|r| &r.bots) {
+            if let Some(id) = bot.session_id {
                 owners.insert(id, bot.id.as_str());
             }
         }

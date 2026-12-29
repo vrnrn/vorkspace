@@ -69,11 +69,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.classic_rail_width();
-        if width <= 0. || self.pages.settings.is_some() {
-            self.sidebar
-                .live_agents
-                .update(cx, |activity, _| activity.hide());
-        }
         if width <= 0. {
             return div()
                 .id("classic-project-rail")
@@ -143,11 +138,6 @@ impl Shell {
         if !self.workspace.project_rail_open {
             return self.compact_project_rail(rail, cx);
         }
-        // The expanded rail counts working tasks in its own entries.
-        self.sidebar
-            .live_agents
-            .update(cx, |activity, _| activity.hide());
-
         let bots = self
             .bots
             .clone()
@@ -352,12 +342,8 @@ impl Shell {
         };
         // The Sessions button marks finished replies or work in progress
         // across all projects.
-        let listed = self.sidebar_session_ids(cx);
-        let unread = listed.iter().any(|id| self.unseen_finished.contains(id));
-        let working = listed.iter().any(|id| {
-            let meta = self.session_metadata(*id, cx);
-            meta.responding() || meta.needs_approval()
-        });
+        let (working, unread) = self.sidebar_activity(cx);
+        let (working, unread) = (working > 0, unread > 0);
         rail.child(
             div()
                 .id("classic-compact-actions")
