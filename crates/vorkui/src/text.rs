@@ -747,10 +747,20 @@ impl StyledText {
     }
     fn runs(&self, style: &TextStyle) -> Vec<TextRun> {
         let len = self.source.len();
-        if self.highlights.is_empty() && self.families.is_empty() {
-            return vec![style.to_run(len)];
+        // Plain labels and individual Markdown words need no boundary table.
+        if self.families.is_empty() {
+            match self.highlights.as_slice() {
+                [] => return vec![style.to_run(len)],
+                [(range, highlight)] if len != 0 && range.start == 0 && range.end >= len => {
+                    let mut span = style.to_run(len);
+                    span.highlight(highlight);
+                    return vec![span];
+                }
+                _ => {}
+            }
         }
-        let mut points = vec![0, len];
+        let mut points = Vec::with_capacity(2 * (1 + self.highlights.len() + self.families.len()));
+        points.extend([0, len]);
         for range in self
             .highlights
             .iter()
@@ -761,39 +771,53 @@ impl StyledText {
         }
         points.sort_unstable();
         points.dedup();
-        let mut spans = Vec::with_capacity(points.len() - 1);
-        for pair in points.windows(2) {
-            let mut span = style.to_run(pair[1] - pair[0]);
-            for (range, hl) in &self.highlights {
-                if !range.contains(&pair[0]) {
-                    continue;
-                }
-                if let Some(color) = hl.color {
-                    span.color = color;
-                }
-                if let Some(fade) = hl.fade_out {
-                    span.color = span.color.opacity(1. - fade);
-                }
-                if let Some(weight) = hl.font_weight {
-                    span.font.weight = weight;
-                }
-                if let Some(italic) = hl.font_style {
-                    span.font.style = italic;
-                }
-                span.background_color = hl.background_color.or(span.background_color);
-                span.underline = hl.underline.or(span.underline);
-                span.strikethrough = hl.strikethrough.or(span.strikethrough);
+        let mut spans: Vec<_> = points
+            .windows(2)
+            .map(|p| style.to_run(p[1] - p[0]))
+            .collect();
+
+        // Apply layers in their original order, touching only the spans each
+        // layer covers. Syntax and Find can overlap and later colors win.
+        let starts = &points[..spans.len()];
+        let covered = |range: &Range<usize>| {
+            let first = starts.partition_point(|&p| p < range.start);
+            let end = starts.partition_point(|&p| p < range.end);
+            first.min(end)..end
+        };
+        for (range, highlight) in &self.highlights {
+            for span in &mut spans[covered(range)] {
+                span.highlight(highlight);
             }
-            for (range, font) in &self.families {
-                if range.contains(&pair[0]) {
-                    span.font.family = font.clone();
-                }
+        }
+        for (range, font) in &self.families {
+            for span in &mut spans[covered(range)] {
+                span.font.family = font.clone();
             }
-            spans.push(span);
         }
         spans
     }
 }
+
+impl TextRun {
+    fn highlight(&mut self, hl: &HighlightStyle) {
+        if let Some(color) = hl.color {
+            self.color = color;
+        }
+        if let Some(fade) = hl.fade_out {
+            self.color = self.color.opacity(1. - fade);
+        }
+        if let Some(weight) = hl.font_weight {
+            self.font.weight = weight;
+        }
+        if let Some(italic) = hl.font_style {
+            self.font.style = italic;
+        }
+        self.background_color = hl.background_color.or(self.background_color);
+        self.underline = hl.underline.or(self.underline);
+        self.strikethrough = hl.strikethrough.or(self.strikethrough);
+    }
+}
+
 impl MeasuredText {
     fn truncate(&self, line: &WrappedLine, limit: Pixels) -> WrappedLine {
         let mut tail = line
@@ -1001,3 +1025,30 @@ macro_rules! text_element {
     };
 }
 text_element!(SharedString, String, &'static str);
+
+#[test]
+fn overlapping_highlights_keep_byte_offsets_and_layer_order() {
+    let style = TextStyle::default();
+    let syntax = HighlightStyle {
+        color: Some(white()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let found = HighlightStyle {
+        background_color: Some(black()),
+        fade_out: Some(0.5),
+        ..Default::default()
+    };
+    let runs = StyledText::new("aébc")
+        .with_highlights([(1..4, syntax), (0..3, found)])
+        .with_font_family_overrides(vec![(3..9, "Code".into()), (4..5, "Body".into())])
+        .runs(&style);
+    assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [1, 2, 1, 1]);
+    assert_eq!(runs[1].color, white().opacity(0.5));
+    assert_eq!(runs[1].background_color, Some(black()));
+    assert_eq!(runs[2].background_color, None);
+    assert_eq!(runs[2].font.weight, FontWeight::SEMIBOLD);
+    assert_eq!(runs[2].font.family, "Code");
+    assert_eq!(runs[3].font.family, "Body");
+    assert_eq!(runs[3].color, style.color);
+}
