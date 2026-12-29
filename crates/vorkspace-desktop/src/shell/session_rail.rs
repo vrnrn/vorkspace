@@ -235,9 +235,7 @@ impl Shell {
             return;
         }
         let task = cx.spawn(async move |shell, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(at - now))
-                .await;
+            crate::wait_until(at, cx).await;
             let _ = shell.update(cx, |shell, cx| {
                 shell.rail.time_refresh = None;
                 shell.refresh_rail_times(cx);

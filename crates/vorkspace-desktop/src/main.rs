@@ -1,6 +1,5 @@
 mod accounts;
 mod app_menu;
-mod bot_header;
 mod bots;
 mod composer;
 mod conversation;
@@ -26,8 +25,8 @@ mod sound;
 mod workspace;
 
 use vorkspace_view::{
-    activity, assets, avatar, color_picker, controls, diagrams, file_link, image_lightbox, input,
-    markdown, native_view, panel_kit, popover, response_actions, transcript,
+    activity, assets, avatar, bot_header, color_picker, controls, diagrams, file_link,
+    image_lightbox, input, markdown, native_view, panel_kit, popover, response_actions, transcript,
 };
 use vorkui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
@@ -41,6 +40,21 @@ enum Exit {
     Restart,
 }
 impl vorkui::Global for Exit {}
+
+/// Calendar deadlines must advance while the Mac sleeps. Keep animations and
+/// other elapsed-time delays on VorkUI's ordinary timer.
+async fn wait_until(at: u64, _cx: &vorkui::AsyncApp) {
+    let now = vorkspace_core::time::now_ms();
+    if at <= now {
+        return;
+    }
+    #[cfg(not(test))]
+    vorkspace_macos::events::wait_until(at).await;
+    #[cfg(test)]
+    _cx.background_executor()
+        .timer(std::time::Duration::from_millis(at - now))
+        .await;
+}
 
 fn quit(cx: &mut App) {
     request_exit(Exit::Quit, cx);

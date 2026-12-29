@@ -125,13 +125,11 @@ impl Shell {
             .filter(|dt| dt.date() == now.date_naive() && *dt > now.naive_local())
             .filter_map(|dt| dt.and_local_timezone(Local).latest())
             .min();
-        let Some(wait) = next.and_then(|dt| (dt - now).to_std().ok()) else {
+        let Some(next) = next else {
             return;
         };
         home.actions.deadline = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(wait + std::time::Duration::from_millis(100))
-                .await;
+            crate::wait_until(next.timestamp_millis() as u64, cx).await;
             let _ = this.update(cx, |this, cx| {
                 this.schedule_item_deadline(cx);
                 cx.notify();

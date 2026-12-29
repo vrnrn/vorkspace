@@ -31,7 +31,7 @@ fn bot_header_updates_from_chat_status_and_preserves_composer_and_layout() {
                 role: role.into(),
                 text,
                 first: true,
-                sent_at: None,
+                sent_at: (role == "user").then(vorkspace_core::time::now_ms),
             }),
         )
         .unwrap();
@@ -141,6 +141,18 @@ fn bot_header_updates_from_chat_status_and_preserves_composer_and_layout() {
         // The Channels and settings buttons no longer sit over the chat.
         assert!(visual.debug_bounds("bot-settings").is_none());
     }
+
+    // A link to the first prompt must let the reader reach the whole
+    // message, including its date, below the fixed identity.
+    chat.update(visual, |chat, cx| chat.reveal_search(0, String::new(), cx));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let date = visual.debug_bounds("bot-day-separator").unwrap();
+    let header = visual.debug_bounds("bot-chat-header").unwrap();
+    assert!(
+        date.top() >= header.bottom(),
+        "date {date:?} hidden by {header:?}"
+    );
 
     // In short panes existing attention notices may reflow/shrink the composer.
     // The identity's contract is to remain clipped to the transcript in every

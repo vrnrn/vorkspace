@@ -65,8 +65,10 @@ impl TranscriptView {
                 item_ix,
                 offset_in_item: px(0.),
             });
-            // Clear the Find bar and show a little of what came before.
-            self.list.scroll_by(px(-56.));
+            // Bot chats already clear the taller floating identity.
+            if !self.bot {
+                self.list.scroll_by(px(-56.));
+            }
         }
         self.search_match = Some(SearchMatch {
             start,

@@ -281,7 +281,7 @@ impl TranscriptView {
         self.selection.begin_frame();
         if let Some(y) = y {
             let mut item_ix = ix;
-            let mut offset_in_item = y + px(TOP_INSET) - anchor.top;
+            let mut offset_in_item = y + self.top_inset() - anchor.top;
             while offset_in_item < px(0.) && item_ix > 0 {
                 item_ix -= 1;
                 offset_in_item += self.measure_row_height(item_ix, window, cx);

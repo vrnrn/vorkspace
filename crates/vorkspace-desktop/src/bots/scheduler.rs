@@ -55,16 +55,7 @@ impl Scheduler {
         }
         self.clock = deadline.map(|at| {
             let task = cx.spawn(async move |this, cx| {
-                if at > now_ms() {
-                    #[cfg(not(test))]
-                    vorkspace_macos::events::wait_until(at).await;
-                    #[cfg(test)]
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(
-                            at.saturating_sub(now_ms()),
-                        ))
-                        .await;
-                }
+                crate::wait_until(at, cx).await;
                 let _ = this.update(cx, |this, cx| {
                     this.scheduler.clock = None;
                     let now = now_ms();

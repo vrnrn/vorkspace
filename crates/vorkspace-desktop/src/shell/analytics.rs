@@ -148,13 +148,8 @@ impl Shell {
         else {
             return;
         };
-        let Ok(wait) = (next - now).to_std() else {
-            return;
-        };
         self.pages.analytics.midnight = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(wait + std::time::Duration::from_secs(1))
-                .await;
+            crate::wait_until(next.timestamp_millis() as u64, cx).await;
             let _ = this.update(cx, |this, cx| {
                 if this.pages.analytics.visible.is_some() {
                     this.schedule_dashboard_date(cx);
