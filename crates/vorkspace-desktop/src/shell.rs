@@ -786,7 +786,7 @@ impl Shell {
         this.observations.push(cx.subscribe(
             &roster,
             |this, _, changed: &crate::bots::DashboardChanged, cx| match changed {
-                crate::bots::DashboardChanged::Home => this.refresh_home_cards(cx),
+                crate::bots::DashboardChanged::Home => this.refresh_action_items(cx),
                 crate::bots::DashboardChanged::Usage => this.refresh_analytics(cx),
             },
         ));
@@ -1881,7 +1881,10 @@ impl Shell {
         if focus_changed {
             cx.set_reduce_motion(vorkspace_macos::accessibility::reduce_motion());
             if active {
-                self.refresh_dashboard(cx);
+                // Restoring a hidden window already scheduled its visible reads.
+                if !visibility_changed {
+                    self.refresh_dashboard(cx);
+                }
                 self.refresh_files(cx);
                 for id in self.session_history.selected() {
                     if let Some(view) = self.sessions.get(id) {

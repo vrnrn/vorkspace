@@ -61,6 +61,14 @@ fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
     assert!((total.cost[WRITE] - 290. / 1e6).abs() < 1e-10);
     assert_eq!(total.unpriced, 0);
     let mut changed = frame;
+    changed["usage"]["cache_creation"]["ephemeral_1h_input_tokens"] = json!(40);
+    changed["modelUsage"]["claude-sonnet-5-6"]["cacheCreationInputTokens"] = json!(12);
+    changed["modelUsage"]["claude-opus-5-6"]["cacheCreationInputTokens"] = json!(28);
+    let split = Meter::claude(&changed, metrics);
+    assert_eq!(split.len(), 2);
+    assert!(split.iter().all(|m| m.extended_writes == m.tokens[WRITE]));
+    assert_eq!(split.iter().map(|m| m.extended_writes).sum::<u64>(), 40);
+
     changed["modelUsage"]["claude-opus-5-6"]["inputTokens"] = json!(999);
     let mismatch = Meter::claude(&changed, metrics);
     assert_eq!(mismatch.len(), 1);
@@ -183,13 +191,19 @@ fn today_compares_local_calendar_days_across_new_year_and_respects_each_filter()
         Filter::Claude,
         today,
     );
-    assert_eq!(r.rows(Group::Days).len(), 1);
-    assert_eq!(r.rows(Group::Days)["2028-01-01"].total.count(), 16);
-    assert_eq!(r.total.usd(), 16.);
-    assert_eq!(r.prior(r.filter).usd(), 4.);
+    let details = r.breakdown.as_ref().unwrap();
+    assert_eq!(details.rows(Group::Days).len(), 1);
+    assert_eq!(details.rows(Group::Days)["2028-01-01"].total.count(), 16);
+    assert_eq!(details.total.usd(), 16.);
+    assert_eq!(r.prior(details.filter).usd(), 4.);
     assert_eq!(r.prior(Filter::All).usd(), 6.);
     assert_eq!(r.by_provider[0].usd(), 8.);
     assert_eq!(r.year, [24]);
+    let overview = Report::overview(&history, Period::Today, today);
+    assert!(overview.breakdown.is_none());
+    assert_eq!(overview.year, r.year);
+    assert_eq!(overview.by_provider, r.by_provider);
+    assert_eq!(overview.prior_by_provider, r.prior_by_provider);
 }
 
 #[test]
@@ -232,8 +246,9 @@ fn reports_link_exact_originating_messages_and_workers_without_charging_the_whol
     let (empty, _, r) = reader
         .usage_report(&History::default(), Period::Week, Filter::All)
         .unwrap();
-    assert_eq!(r.rows(Group::Tasks)[""].total.count(), 342);
-    assert_eq!(r.prior(r.filter).count(), 19);
+    let details = r.breakdown.as_ref().unwrap();
+    assert_eq!(details.rows(Group::Tasks)[""].total.count(), 342);
+    assert_eq!(r.prior(details.filter).count(), 19);
     let (_, epic) = db
         .edit_work_item("epics.create", &json!({"title":"Storage"}))
         .unwrap();
@@ -266,38 +281,52 @@ fn reports_link_exact_originating_messages_and_workers_without_charging_the_whol
     let (updated, _, r) = reader
         .usage_report(&empty, Period::Week, Filter::All)
         .unwrap();
-    assert_eq!(r.rows(Group::Tasks)[&id].total.count(), 308);
-    assert_eq!(r.rows(Group::Tasks)[""].total.count(), 34);
-    assert_eq!(r.rows(Group::Epics)[&epic].total.count(), 308);
-    assert_eq!(r.rows(Group::Bots)[&owner].total.count(), 342);
-    assert_eq!(r.completed, 1);
-    assert_eq!(r.cost_per_task, Some(r.rows(Group::Tasks)[&id].total.usd()));
+    let details = r.breakdown.as_ref().unwrap();
+    assert_eq!(details.rows(Group::Tasks)[&id].total.count(), 308);
+    assert_eq!(details.rows(Group::Tasks)[""].total.count(), 34);
+    assert_eq!(details.rows(Group::Epics)[&epic].total.count(), 308);
+    assert_eq!(details.rows(Group::Bots)[&owner].total.count(), 342);
+    assert_eq!(details.completed, 1);
+    assert_eq!(
+        details.cost_per_task,
+        Some(details.rows(Group::Tasks)[&id].total.usd())
+    );
     for group in Group::ALL {
-        let rows = r.rows(group);
+        let rows = details.rows(group);
         assert_eq!(rows.values().map(|row| row.total.count()).sum::<u64>(), 342);
         assert!(
-            (rows.values().map(|row| row.total.usd()).sum::<f64>() - r.total.usd()).abs() < 1e-12
+            (rows.values().map(|row| row.total.usd()).sum::<f64>() - details.total.usd()).abs()
+                < 1e-12
         );
     }
     let (_, _, r) = reader
         .usage_report(&updated, Period::Week, Filter::Claude)
         .unwrap();
-    assert_eq!(r.total.count(), 204);
-    assert_eq!(r.rows(Group::Tasks)[&id].total.count(), 204);
-    assert_eq!(r.prior(r.filter).count(), 0);
-    assert_eq!(r.rows(Group::Days).len(), 7);
+    let details = r.breakdown.as_ref().unwrap();
+    assert_eq!(details.total.count(), 204);
+    assert_eq!(details.rows(Group::Tasks)[&id].total.count(), 204);
+    assert_eq!(r.prior(details.filter).count(), 0);
+    assert_eq!(details.rows(Group::Days).len(), 7);
     // A second ticket with the same origin makes the user's direct
     // request ambiguous. Only the actual worker remains attributable.
     ticket.id = "T-2".into();
     ticket.sessions.clear();
     db.save_setting("work/ticket/T-2", &serde_json::to_string(&ticket).unwrap())
         .unwrap();
+    // Home can keep the unchanged priced totals without reading the board.
+    // A later full report must recheck links even with no new session writes.
+    let (home, _) = reader.usage_history(&updated).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &home.sessions[&main],
+        &updated.sessions[&main]
+    ));
     let (_, _, r) = reader
-        .usage_report(&updated, Period::Month, Filter::All)
+        .usage_report(&home, Period::Month, Filter::All)
         .unwrap();
-    assert_eq!(r.total.count(), 361);
-    assert_eq!(r.rows(Group::Tasks)[&id].total.count(), 204);
-    assert_eq!(r.rows(Group::Tasks)[""].total.count(), 157);
+    let details = r.breakdown.as_ref().unwrap();
+    assert_eq!(details.total.count(), 361);
+    assert_eq!(details.rows(Group::Tasks)[&id].total.count(), 204);
+    assert_eq!(details.rows(Group::Tasks)[""].total.count(), 157);
 }
 
 #[test]
@@ -311,7 +340,7 @@ fn prices_keep_newer_bundled_rates_and_reject_invalid_out_of_order_replies() {
         .unwrap();
     db.save_setting("analytics/pricing-updated", "22").unwrap();
     let source = db.price_source().unwrap();
-    assert_eq!(*source.book, Book::bundled());
+    assert!(std::sync::Arc::ptr_eq(&source.book, &Book::bundled()));
     assert!(source.updated.is_none());
     let at = db.begin_price_check(false).unwrap().unwrap();
     assert!(db.begin_price_check(false).unwrap().is_none());

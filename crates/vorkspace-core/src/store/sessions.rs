@@ -15,7 +15,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
-use super::{LocalAgentBinding, Session, Store, TurnHistory};
+use super::{sql, text_column, LocalAgentBinding, Session, Store, TurnHistory};
 use crate::{
     agent::Settings,
     context::Usage,
@@ -32,9 +32,6 @@ use std::{
     path::Path,
 };
 
-fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
-    result.map_err(|e| e.to_string())
-}
 #[cfg(test)]
 thread_local! {
     static HISTORY_READ_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

@@ -277,7 +277,6 @@ impl Shell {
             this.pages.analytics.filter = Filter::All;
             this.pages.analytics.selection = None;
             this.show_analytics(Page::Usage, window, cx);
-            this.refresh_analytics(cx);
         };
         let panel = card()
             .debug_selector(|| "home-api-cost".into())
@@ -334,7 +333,7 @@ impl Shell {
         } else {
             format!("{} · Estimated", change(r, &total, Filter::All))
         };
-        let displayed = if r.other { 3 } else { 2 };
+        let displayed = if r.other() { 3 } else { 2 };
         panel
             .child(
                 stack(2.)
@@ -392,11 +391,17 @@ impl Shell {
             )
     }
 
-    pub(super) fn trend_chart(&self, r: &Report, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn trend_chart(
+        &self,
+        r: &Report,
+        details: &Breakdown,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let tokens = self.pages.analytics.tokens;
         let value = |t: &Total| if tokens { t.count() as f64 } else { t.usd() };
         let format_value = |n: f64| if tokens { num(n as u64) } else { dollars(n) };
-        let days: Vec<_> = r.rows(Group::Days).iter().collect();
+        let days: Vec<_> = details.rows(Group::Days).iter().collect();
         let mut bins = Vec::new();
         let stride = if days.len() > 90 || (width < 600. && days.len() > 35) {
             7
@@ -407,9 +412,9 @@ impl Shell {
         // Give a single calendar day a comparable bar without adding yesterday
         // to the selected totals or the daily breakdown.
         if r.period == Period::Today {
-            let prior = r.prior(r.filter);
+            let prior = r.prior(details.filter);
             let bars = std::array::from_fn(|i| {
-                if r.filter.includes(i) {
+                if details.filter.includes(i) {
                     value(&r.prior_by_provider[i])
                 } else {
                     0.
@@ -529,15 +534,15 @@ impl Shell {
                     .flex_wrap()
                     .child(
                         row().children(
-                            (0..if r.other
-                                || r.filter == Filter::Other
+                            (0..if r.other()
+                                || details.filter == Filter::Other
                                 || (r.period == Period::Today && r.prior_by_provider[2].count() > 0)
                             {
                                 3
                             } else {
                                 2
                             })
-                                .filter(|&i| r.filter.includes(i))
+                                .filter(|&i| details.filter.includes(i))
                                 .map(|i| {
                                     row()
                                         .gap_1()

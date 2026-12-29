@@ -343,11 +343,16 @@ impl Shell {
             .when_some(state.editor.as_ref(), |d, e| {
                 d.child(self.action_editor(e, cx))
             })
-            .when_some(home.cards.message.clone(), |d, text| {
-                d.child(quiet(text).text_color(warning()).role(Role::Alert))
-            })
+            .when_some(
+                home.cards
+                    .item_error
+                    .clone()
+                    .or_else(|| home.cards.message.clone()),
+                |d, text| d.child(quiet(text).text_color(warning()).role(Role::Alert)),
+            )
             .when(
                 home.cards.loaded
+                    && home.cards.item_error.is_none()
                     && open == 0
                     && (!state.completed || closed == 0)
                     && state.editor.is_none(),

@@ -383,6 +383,7 @@ impl Protocol {
         let output = usage["output_tokens"].as_u64().unwrap_or(0);
         let read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
         let write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+        let prompt = input as f64 + read as f64 + write as f64;
         let metrics = TurnMetrics {
             input_tokens: input,
             output_tokens: output,
@@ -390,8 +391,8 @@ impl Protocol {
             cache_write_tokens: write,
             cache_hit_percent: ((usage.get("cache_read_input_tokens").is_some()
                 || usage.get("cache_creation_input_tokens").is_some())
-                && input + read + write > 0)
-                .then(|| read as f64 / (input + read + write) as f64 * 100.),
+                && prompt > 0.)
+                .then(|| read as f64 / prompt * 100.),
         };
         if metrics.reported() {
             events.push(Event::ModelUsage(crate::agent::usage::Meter::claude(

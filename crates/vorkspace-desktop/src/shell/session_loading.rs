@@ -58,7 +58,8 @@ impl Shell {
         }
 
         if matches!(change, SessionChanged::Settled) {
-            self.refresh_dashboard(cx);
+            // Ticket changes and checklist edits have their own notifications.
+            self.refresh_analytics(cx);
         }
         use SessionChanged::*;
         let run_changed = matches!(change, Turn | Settled | Loaded);

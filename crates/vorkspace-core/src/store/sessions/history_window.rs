@@ -81,11 +81,7 @@ impl Store {
                 if offset != *global_start.get_or_insert(offset) + rows.len() {
                     return Err("Invalid transcript row offset".into());
                 }
-                let block: Value = parse(
-                    sql(record.get_ref(1))?
-                        .as_str()
-                        .map_err(|e| e.to_string())?,
-                )?;
+                let block: Value = parse(text_column(record, 1)?)?;
                 let projected = blocks::project_block(&block)?;
                 record_projected_turn(&block, &projected, offset, &mut turns)?;
                 rows.extend(projected);

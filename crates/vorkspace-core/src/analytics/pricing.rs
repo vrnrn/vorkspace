@@ -1,6 +1,11 @@
 use super::{Meter, Total, INPUT, READ, WRITE};
 use serde::Deserialize;
-use std::{collections::BTreeMap, io::Read, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 pub const PRICE_URL: &str =
     "https://raw.githubusercontent.com/vrnrn/vorkspace/vorkspacev2/pricing/models.json";
@@ -46,7 +51,7 @@ pub struct Book {
 
 #[derive(Debug, Clone)]
 pub struct PriceSource {
-    pub book: std::sync::Arc<Book>,
+    pub book: Arc<Book>,
     pub updated: Option<u64>,
     pub checked: Option<u64>,
 }
@@ -112,8 +117,11 @@ impl Book {
         Ok(book)
     }
 
-    pub fn bundled() -> Self {
-        Self::parse(INCLUDED).expect("validated bundled model prices")
+    pub fn bundled() -> Arc<Self> {
+        static BUNDLED: LazyLock<Arc<Book>> = LazyLock::new(|| {
+            Arc::new(Book::parse(INCLUDED).expect("validated bundled model prices"))
+        });
+        BUNDLED.clone()
     }
 
     pub fn model(&self, key: &str) -> Option<&Model> {

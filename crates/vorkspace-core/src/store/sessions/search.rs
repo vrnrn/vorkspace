@@ -1,4 +1,4 @@
-use super::{sql, Store};
+use super::{sql, text_column, Store};
 use std::borrow::Cow;
 
 #[derive(serde::Deserialize)]
@@ -45,7 +45,7 @@ impl Store {
                         if cancel.load(Ordering::Acquire) {
                             return Ok((Vec::new(), false));
                         }
-                        let raw = sql(row.get_ref(1))?.as_str().map_err(|e| e.to_string())?;
+                        let raw = text_column(row, 1)?;
                         let message: Message =
                             serde_json::from_str(raw).map_err(|e| e.to_string())?;
                         if message.internal {

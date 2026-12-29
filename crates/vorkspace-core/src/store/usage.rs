@@ -1,11 +1,12 @@
 //! Reuse each session's day totals until a receipt changes or is deleted.
-use super::Store;
+use super::{sql, text_column, Store};
 use crate::{
     agent::{usage::Meter, TurnMetrics},
     analytics::{Book, History, Key, PriceSource, Usage},
     time::now_ms,
 };
 use chrono::{Local, TimeZone};
+use rusqlite::OptionalExtension;
 use std::{collections::BTreeMap, sync::Arc};
 
 const CACHE: &str = "analytics/model-pricing";
@@ -18,6 +19,11 @@ impl Store {
     }
 
     pub fn price_source(&self) -> Result<PriceSource, String> {
+        let _read = sql(self.conn.unchecked_transaction())?;
+        self.read_prices()
+    }
+
+    fn read_prices(&self) -> Result<PriceSource, String> {
         let bundled = Book::bundled();
         let cache = self
             .setting(CACHE)?
@@ -30,7 +36,7 @@ impl Store {
             } else {
                 None
             },
-            book: Arc::new(cache.unwrap_or(bundled)),
+            book: cache.map(Arc::new).unwrap_or(bundled),
         })
     }
 }
@@ -53,7 +59,7 @@ impl Store {
             now
         };
         self.save_setting(CHECKED, &at.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+        sql(tx.commit())?;
         Ok(Some(at))
     }
 
@@ -63,13 +69,13 @@ impl Store {
         if self.price_time(CHECKED)? != Some(at) {
             return Err("A newer price check started.".into());
         }
-        let current = self.price_source()?;
+        let current = self.read_prices()?;
         if next.as_of < current.book.as_of {
             return Err("GitHub has an older pricing file. Keeping current rates.".into());
         }
         self.save_setting(CACHE, raw)?;
         self.save_setting(UPDATED, &at.to_string())?;
-        tx.commit().map_err(|e| e.to_string())
+        sql(tx.commit())
     }
 
     /// Called on a separate read connection. The prompt index avoids all
@@ -78,49 +84,56 @@ impl Store {
     fn usage_for_board(
         &self,
         previous: &History,
-        board: &crate::work::Board,
+        board: Option<&crate::work::Board>,
     ) -> Result<(History, PriceSource), String> {
         let tx = &self.conn;
-        let prices = self.price_source()?;
+        let prices = self.read_prices()?;
         // A Bot can finish a ticket entirely inside its main conversation.
         // Count only the originating prompt, and only with one exact link.
         let mut links: BTreeMap<i64, BTreeMap<String, Option<String>>> = BTreeMap::new();
-        for ticket in &board.tickets {
-            let Some(origin) = ticket.origin.as_ref().filter(|origin| origin.valid()) else {
-                continue;
-            };
-            if let Some(block) = self.setting(&super::bot_evidence::key(origin))? {
-                links
-                    .entry(origin.session)
-                    .or_default()
-                    .entry(block)
-                    .and_modify(|id| *id = None)
-                    .or_insert_with(|| Some(ticket.id.clone()));
+        if let Some(board) = board {
+            let mut lookup = sql(tx.prepare("SELECT value FROM settings WHERE key=?1"))?;
+            for ticket in &board.tickets {
+                let Some(origin) = ticket.origin.as_ref().filter(|origin| origin.valid()) else {
+                    continue;
+                };
+                let block = sql(lookup
+                    .query_row([super::bot_evidence::key(origin)], |row| row.get(0))
+                    .optional())?;
+                if let Some(block) = block {
+                    links
+                        .entry(origin.session)
+                        .or_default()
+                        .entry(block)
+                        .and_modify(|id| *id = None)
+                        .or_insert_with(|| Some(ticket.id.clone()));
+                }
             }
         }
         let zone = *Local::now().offset();
-        let reuse = previous.zone == Some(zone) && previous.book.as_deref() == Some(&prices.book);
+        let reuse = previous.zone == Some(zone)
+            && previous
+                .book
+                .as_ref()
+                .is_some_and(|book| Arc::ptr_eq(book, &prices.book) || book == &prices.book);
         let mut sessions = BTreeMap::new();
-        let mut revisions = tx
-            .prepare("SELECT session_id,revision FROM session_history_revisions WHERE revision>0")
-            .map_err(|e| e.to_string())?;
-        let mut prompts = tx
-            .prepare(
-                "SELECT json_extract(block_json,'$.turn'),block_id FROM session_blocks
+        let mut revisions = sql(tx.prepare(
+            "SELECT session_id,revision FROM session_history_revisions WHERE revision>0",
+        ))?;
+        let mut prompts = sql(tx.prepare(
+            "SELECT json_extract(block_json,'$.turn'),block_id FROM session_blocks
              WHERE session_id=?1 AND turn_key IS NOT NULL",
-            )
-            .map_err(|e| e.to_string())?;
-        for row in revisions
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
-            .map_err(|e| e.to_string())?
-        {
-            let (session, revision) = row.map_err(|e| e.to_string())?;
+        ))?;
+        let mut session_rows = sql(revisions.query([]))?;
+        while let Some(row) = sql(session_rows.next())? {
+            let session: i64 = sql(row.get(0))?;
+            let revision: i64 = sql(row.get(1))?;
             let origins = links.remove(&session).unwrap_or_default();
-            if let Some(old) = previous
-                .sessions
-                .get(&session)
-                .filter(|old| reuse && old.revision == revision && old.origins == origins)
-            {
+            // Home totals are independent of task attribution. Keep a detailed
+            // cache warm, but always recheck links when Analytics needs them.
+            if let Some(old) = previous.sessions.get(&session).filter(|old| {
+                reuse && old.revision == revision && (board.is_none() || old.origins == origins)
+            }) {
                 sessions.insert(session, old.clone());
                 continue;
             }
@@ -129,19 +142,22 @@ impl Store {
                 origins,
                 ..Default::default()
             };
-            let mut rows = prompts.query([session]).map_err(|e| e.to_string())?;
-            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-                if let Some(raw) = row.get::<_, Option<String>>(0).map_err(|e| e.to_string())? {
-                    let turn: Receipt = serde_json::from_str(&raw)
-                        .map_err(|_| "Unreadable usage in a saved turn.")?;
-                    let ticket = if usage.origins.is_empty() {
-                        None
-                    } else {
-                        let block = row.get::<_, String>(1).map_err(|e| e.to_string())?;
-                        usage.origins.get(&block).cloned().flatten()
-                    };
-                    turn.add_to(&mut usage, &prices.book, ticket);
-                }
+            let mut rows = sql(prompts.query([session]))?;
+            while let Some(row) = sql(rows.next())? {
+                let Some(raw) = sql(row.get_ref(0))?
+                    .as_str_or_null()
+                    .map_err(|e| e.to_string())?
+                else {
+                    continue;
+                };
+                let turn: Receipt =
+                    serde_json::from_str(raw).map_err(|_| "Unreadable usage in a saved turn.")?;
+                let ticket = if usage.origins.is_empty() {
+                    None
+                } else {
+                    usage.origins.get(text_column(row, 1)?).cloned().flatten()
+                };
+                turn.add_to(&mut usage, &prices.book, ticket);
             }
             sessions.insert(session, Arc::new(usage));
         }
@@ -218,13 +234,10 @@ impl Receipt {
 }
 
 impl Store {
-    #[cfg(any(test, feature = "test-support"))]
+    /// Cost and calendar totals don't require task attribution or the roster.
     pub fn usage_history(&self, previous: &History) -> Result<(History, PriceSource), String> {
-        let _read = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| e.to_string())?;
-        self.usage_for_board(previous, &self.work_board()?)
+        let _read = sql(self.conn.unchecked_transaction())?;
+        self.usage_for_board(previous, None)
     }
 
     pub fn usage_report(
@@ -233,31 +246,21 @@ impl Store {
         period: crate::analytics::Period,
         filter: crate::analytics::Filter,
     ) -> Result<(History, PriceSource, crate::analytics::Report), String> {
-        let read = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| e.to_string())?;
+        let read = sql(self.conn.unchecked_transaction())?;
         let board = self.work_board()?;
-        let (history, prices) = self.usage_for_board(previous, &board)?;
+        let (history, prices) = self.usage_for_board(previous, Some(&board))?;
         let mut bots = crate::bot::Roster::load(self)?.bots;
         // Retired Bot sessions are still attributable. Don't silently
         // relabel their old activity as the user's own work.
-        let mut archive = self
-            .conn
-            .prepare(
-                "SELECT json_extract(value,'$.bot') FROM settings WHERE key GLOB 'team-archive/*'",
-            )
-            .map_err(|e| e.to_string())?;
-        for raw in archive
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?
         {
-            bots.push(
-                serde_json::from_str(&raw.map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?,
-            );
+            let mut archive = sql(self.conn.prepare(
+                "SELECT json_extract(value,'$.bot') FROM settings WHERE key GLOB 'team-archive/*'",
+            ))?;
+            let mut rows = sql(archive.query([]))?;
+            while let Some(row) = sql(rows.next())? {
+                bots.push(serde_json::from_str(text_column(row, 0)?).map_err(|e| e.to_string())?);
+            }
         }
-        drop(archive);
         drop(read);
         let report = crate::analytics::Report::build(
             &history,

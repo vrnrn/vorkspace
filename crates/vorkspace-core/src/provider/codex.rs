@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::usage::Meter;
 
 pub(super) mod context;
 mod skills;
@@ -396,16 +397,13 @@ impl Protocol {
         Ok(events.into())
     }
 
-    fn codex_breakdown(last: &Value) -> Option<Box<crate::context::Breakdown>> {
+    fn codex_breakdown(last: &Value, meter: &Meter) -> Option<Box<crate::context::Breakdown>> {
         let total = last["totalTokens"].as_u64()?;
-        let input = last["inputTokens"].as_u64()?;
-        let output = last["outputTokens"].as_u64()?;
-        let cached = last["cachedInputTokens"].as_u64().unwrap_or(0);
-        let written = last["cacheWriteInputTokens"].as_u64().unwrap_or(0);
+        // A partial update can supply the context total without the details.
+        last["inputTokens"].as_u64()?;
+        last["outputTokens"].as_u64()?;
         let reasoning = last["reasoningOutputTokens"].as_u64().unwrap_or(0);
-        // Cache reads and reasoning are subsets. Only break out cache writes
-        // when the provider counts them separately from input.
-        let extra = total.checked_sub(input.checked_add(output)?)?;
+        let [fresh, cached, written, output] = meter.tokens;
         crate::context::Breakdown::from_counts(
             total,
             &[
@@ -415,10 +413,10 @@ impl Protocol {
                     } else {
                         "Input"
                     },
-                    input.checked_sub(cached)?,
+                    fresh,
                 ),
                 ("Cached input", cached),
-                ("Cache writes", if extra == written { written } else { 0 }),
+                ("Cache writes", written),
                 ("Output", output.checked_sub(reasoning)?),
                 ("Reasoning", reasoning),
             ],
@@ -427,36 +425,40 @@ impl Protocol {
 
     fn codex_usage(&mut self, p: &Value, events: &mut Vec<Event>) {
         let usage = &p["tokenUsage"];
+        let last = &usage["last"];
+        let meter = Meter::codex(last);
         events.push(Event::Context {
-            breakdown: Self::codex_breakdown(&usage["last"]),
-            used: usage["last"]["totalTokens"].as_u64(),
+            breakdown: meter.as_ref().and_then(|m| Self::codex_breakdown(last, m)),
+            used: last["totalTokens"].as_u64(),
             window: usage["modelContextWindow"].as_u64().filter(|w| *w > 0),
         });
+        let Some(meter) = meter else {
+            return;
+        };
         let total = usage["total"]["totalTokens"].as_u64().unwrap_or(0);
-        if usage["last"].is_object() && (total == 0 || total != self.usage_total) {
-            self.usage_total = total;
-            let last = &usage["last"];
-            if let Some(meter) = crate::agent::usage::Meter::codex(last) {
-                events.push(Event::RequestUsage(meter));
-            }
-            self.metrics.input_tokens += last["inputTokens"].as_u64().unwrap_or(0);
-            self.metrics.output_tokens += last["outputTokens"].as_u64().unwrap_or(0);
-            self.metrics.cache_read_tokens += last["cachedInputTokens"].as_u64().unwrap_or(0);
-            self.metrics.cache_write_tokens += last["cacheWriteInputTokens"].as_u64().unwrap_or(0);
-            if (last.get("cachedInputTokens").is_some()
-                || last.get("cacheWriteInputTokens").is_some())
-                && self.metrics.input_tokens > 0
-            {
-                self.metrics.cache_hit_percent = Some(
-                    self.metrics.cache_read_tokens as f64
-                        / (self.metrics.input_tokens + self.metrics.cache_write_tokens) as f64
-                        * 100.,
-                );
-            }
-            if self.metrics.reported() {
-                events.push(Event::Metrics(self.metrics));
-            }
+        if total != 0 && total == self.usage_total {
+            return;
         }
+        self.usage_total = total;
+
+        // Codex includes reads in its input metric. Use the same disjoint
+        // buckets as pricing so writes count once in the cache hit rate.
+        let [fresh, read, write, output] = meter.tokens;
+        let metrics = &mut self.metrics;
+        metrics.input_tokens = metrics.input_tokens.saturating_add(fresh + read);
+        metrics.output_tokens = metrics.output_tokens.saturating_add(output);
+        metrics.cache_read_tokens = metrics.cache_read_tokens.saturating_add(read);
+        metrics.cache_write_tokens = metrics.cache_write_tokens.saturating_add(write);
+        let prompt = metrics.input_tokens as f64 + metrics.cache_write_tokens as f64;
+        if prompt > 0.
+            && (metrics.cache_hit_percent.is_some()
+                || last.get("cachedInputTokens").is_some()
+                || last.get("cacheWriteInputTokens").is_some())
+        {
+            metrics.cache_hit_percent = Some(metrics.cache_read_tokens as f64 / prompt * 100.);
+        }
+        events.push(Event::RequestUsage(meter));
+        events.push(Event::Metrics(*metrics));
     }
 
     fn codex_output(&mut self, p: &Value) -> DecodedFrame {

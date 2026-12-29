@@ -13,10 +13,31 @@ pub(super) struct Cards {
     reveal: Option<String>,
     pub(super) saving: bool,
     pub(super) items: Vec<ActionItem>,
-    board: Board,
+    tasks: Option<ActiveTasks>,
     pub(super) loaded: bool,
-    error: Option<String>,
+    task_error: Option<String>,
+    pub(super) item_error: Option<String>,
     pub(super) message: Option<String>,
+}
+
+/// Project the board on the reader thread. A frame on Home only needs the
+/// five most recent active tickets and a count, regardless of board size.
+struct ActiveTasks {
+    count: usize,
+    recent: Vec<Ticket>,
+}
+
+impl From<Board> for ActiveTasks {
+    fn from(board: Board) -> Self {
+        let mut active = board.tickets.into_iter().filter(|t| {
+            !t.status.closed()
+                && (t.status != Status::Todo || t.sessions.iter().any(|s| s.active()))
+        });
+        let mut recent = Vec::with_capacity(5);
+        recent.extend(active.by_ref().take(5));
+        let count = recent.len() + active.count();
+        Self { count, recent }
+    }
 }
 
 impl Shell {
@@ -31,7 +52,9 @@ impl Shell {
         } else {
             state.read = None;
             state.dirty = false;
-            state.board = Board::default();
+            state.tasks = None;
+            state.task_error = None;
+            state.item_error = None;
             state.loaded = false;
             self.pages.home.actions.picker = None;
             if !self.showing_home() && self.pages.settings.is_none() {
@@ -43,6 +66,14 @@ impl Shell {
     }
 
     pub(in crate::shell) fn refresh_home_cards(&mut self, cx: &mut Context<Self>) {
+        self.read_home_cards(true, cx);
+    }
+
+    pub(in crate::shell) fn refresh_action_items(&mut self, cx: &mut Context<Self>) {
+        self.read_home_cards(false, cx);
+    }
+
+    fn read_home_cards(&mut self, include_tasks: bool, cx: &mut Context<Self>) {
         let state = &mut self.pages.home.cards;
         if !state.visible {
             return;
@@ -51,15 +82,19 @@ impl Shell {
             state.dirty = true;
             return;
         }
+        let include_tasks = include_tasks || state.tasks.is_none() || state.dirty;
         state.dirty = false;
         let db = self.store.clone();
         let read = cx.background_executor().spawn(async move {
             let path = locked(&db)?.database_path().to_owned();
             let reader = Store::read_vorkspace(&path)?;
-            let mut items = reader.action_items()?;
-            // Stable grouping lets the virtual list address each row directly.
-            items.sort_by_key(|item| item.done);
-            Ok::<_, String>((items, reader.work_board()?))
+            let items = reader.action_items().map(|mut items| {
+                // Stable grouping lets the virtual list address each row directly.
+                items.sort_by_key(|item| item.done);
+                items
+            });
+            let tasks = include_tasks.then(|| reader.work_board().map(ActiveTasks::from));
+            Ok::<_, String>((items, tasks))
         });
         state.read = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -73,12 +108,23 @@ impl Shell {
                     this.refresh_home_cards(cx);
                     return;
                 }
-                match result {
-                    Ok((items, board)) => {
-                        state.error = None;
+                let (items, tasks) = result.unwrap_or_else(|error| {
+                    (Err(error.clone()), include_tasks.then_some(Err(error)))
+                });
+                if let Some(tasks) = tasks {
+                    match tasks {
+                        Ok(tasks) => {
+                            state.tasks = Some(tasks);
+                            state.task_error = None;
+                        }
+                        Err(e) => state.task_error = Some(e),
+                    }
+                }
+                match items {
+                    Ok(items) => {
+                        state.item_error = None;
                         this.pages.home.actions.sync_items(&state.items, &items);
                         state.items = items;
-                        state.board = board;
                         state.loaded = true;
                         if let Some(id) = state.reveal.take()
                             && let Some(index) = state
@@ -91,7 +137,7 @@ impl Shell {
                         }
                         this.schedule_item_deadline(cx);
                     }
-                    Err(e) => state.error = Some(e),
+                    Err(e) => state.item_error = Some(e),
                 }
                 cx.notify();
             });
@@ -105,7 +151,9 @@ impl Shell {
         }
         state.saving = true;
         state.message = None;
-        state.read = None;
+        // A save supersedes an in-flight list read. Include any interrupted
+        // board refresh in the follow-up read after the write finishes.
+        state.dirty |= state.read.take().is_some();
         let shared = self.app_core.read(cx).bot_roster.clone();
         let store = self.store.clone();
         let editor = matches!(
@@ -143,7 +191,7 @@ impl Shell {
                         fields.set_saving(false, cx);
                     }
                     home.cards.message = result.err();
-                    this.refresh_home_cards(cx);
+                    this.refresh_action_items(cx);
                 }
                 cx.notify();
             });
@@ -197,11 +245,7 @@ impl Shell {
 
     fn active_tasks(&self, cx: &mut Context<Self>) -> Div {
         let state = &self.pages.home.cards;
-        let mut active = state.board.tickets.iter().filter(|t| {
-            !t.status.closed()
-                && (t.status != Status::Todo || t.sessions.iter().any(|s| s.active()))
-        });
-        let count = active.clone().count();
+        let count = state.tasks.as_ref().map_or(0, |tasks| tasks.count);
         let head = page::card_header()
             .child(
                 row()
@@ -219,12 +263,12 @@ impl Shell {
             .debug_selector(|| "home-active-tasks".into())
             .gap_2()
             .child(head)
-            .when_some(state.error.clone(), |d, msg| {
+            .when_some(state.task_error.clone(), |d, msg| {
                 d.child(quiet(msg).text_color(warning()))
             })
-            .when(count == 0 && state.error.is_none(), |d| {
+            .when(count == 0 && state.task_error.is_none(), |d| {
                 d.child(
-                    quiet(if state.loaded {
+                    quiet(if state.tasks.is_some() {
                         "No active tasks."
                     } else {
                         "Reading tasks…"
@@ -232,7 +276,9 @@ impl Shell {
                     .py_2(),
                 )
             })
-            .children(active.by_ref().take(5).map(|t| self.home_ticket(t, cx)))
+            .when_some(state.tasks.as_ref(), |d, tasks| {
+                d.children(tasks.recent.iter().map(|t| self.home_ticket(t, cx)))
+            })
     }
 
     fn home_ticket(&self, t: &Ticket, cx: &mut Context<Self>) -> Div {

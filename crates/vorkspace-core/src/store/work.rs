@@ -1,7 +1,7 @@
 //! One settings row per ticket, epic and log entry, alongside the request index.
 //! All edits read the current row under the database writer transaction. A
 //! transcript may be pruned independently of these human-readable records.
-use super::Store;
+use super::{sql, text_column, Store};
 use crate::{
     bot::{bridge::Call, RequestOrigin, Roster},
     time::now_ms,
@@ -110,17 +110,16 @@ impl Store {
 
     pub fn work_board(&self) -> Result<Board, String> {
         let mut board = Board::default();
-        let mut query = self.conn.prepare(
+        let mut query = sql(self.conn.prepare(
             "SELECT key, value FROM settings WHERE key GLOB 'work/ticket/*' OR key GLOB 'work/epic/*'"
-        ).map_err(|e| e.to_string())?;
-        let mut rows = query.query([]).map_err(|e| e.to_string())?;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let k: String = row.get(0).map_err(|e| e.to_string())?;
-            let v: String = row.get(1).map_err(|e| e.to_string())?;
-            if k.starts_with(TICKET) {
-                board.tickets.push(decode(&v)?);
+        ))?;
+        let mut rows = sql(query.query([]))?;
+        while let Some(row) = sql(rows.next())? {
+            let value = text_column(row, 1)?;
+            if text_column(row, 0)?.starts_with(TICKET) {
+                board.tickets.push(decode(value)?);
             } else {
-                board.epics.push(decode(&v)?);
+                board.epics.push(decode(value)?);
             }
         }
         board
@@ -158,17 +157,15 @@ impl Store {
 
     /// Entries numbered `from` up to but not including `to`, oldest first.
     pub fn ticket_log(&self, id: &str, from: u64, to: u64) -> Result<Vec<Entry>, String> {
-        let mut query = self
+        let mut query = sql(self
             .conn
-            .prepare("SELECT value FROM settings WHERE key>=?1 AND key<?2 ORDER BY key")
-            .map_err(|e| e.to_string())?;
-        let rows = query
-            .query_map([log_key(id, from), log_key(id, to)], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|e| e.to_string())?;
-        rows.map(|raw| decode(&raw.map_err(|e| e.to_string())?))
-            .collect()
+            .prepare("SELECT value FROM settings WHERE key>=?1 AND key<?2 ORDER BY key"))?;
+        let mut rows = sql(query.query([log_key(id, from), log_key(id, to)]))?;
+        let mut entries = Vec::new();
+        while let Some(row) = sql(rows.next())? {
+            entries.push(decode(text_column(row, 0)?)?);
+        }
+        Ok(entries)
     }
 
     pub(super) fn put_ticket(&self, ticket: &Ticket) -> Result<(), String> {

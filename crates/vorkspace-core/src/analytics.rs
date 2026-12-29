@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 mod pricing;
 mod report;
 pub use pricing::{Book, PriceSource, Rates, PRICE_URL};
-pub use report::{Filter, Group, Period, Report, Row};
+pub use report::{Breakdown, Filter, Group, Period, Report, Row};
 
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Total {
@@ -25,8 +25,8 @@ impl Total {
         self.cost.iter().sum()
     }
     pub fn hit_rate(&self) -> Option<f64> {
-        let prompt = self.count().saturating_sub(self.tokens[OUTPUT]);
-        (prompt > 0).then(|| self.tokens[READ] as f64 / prompt as f64)
+        let prompt: f64 = self.tokens[..OUTPUT].iter().map(|&n| n as f64).sum();
+        (prompt > 0.).then(|| self.tokens[READ] as f64 / prompt)
     }
     pub fn merge(&mut self, other: &Self) {
         for i in 0..4 {

@@ -26,19 +26,19 @@ fn cell(width: f32) -> Div {
         .truncate()
 }
 
-fn proportion(r: &Report, row: &Row, group: Group) -> Option<f64> {
+fn proportion(r: &Breakdown, row: &Row, group: Group) -> Option<f64> {
     if group == Group::Cache {
         (r.total.count() > 0).then(|| row.total.count() as f64 / r.total.count() as f64)
     } else {
         row.total.hit_rate()
     }
 }
-fn portion(r: &Report, row: &Row) -> Option<f64> {
+fn portion(r: &Breakdown, row: &Row) -> Option<f64> {
     (r.total.usd() > 0.).then(|| row.total.usd() / r.total.usd())
 }
 
 impl Shell {
-    pub(super) fn breakdown(&self, r: &Report, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn breakdown(&self, r: &Breakdown, width: f32, cx: &mut Context<Self>) -> Div {
         let state = &self.pages.analytics;
         let group = state.group;
         let labels = segment().children(Group::ALL.into_iter().map(|g| {

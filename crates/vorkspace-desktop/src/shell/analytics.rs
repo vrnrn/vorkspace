@@ -5,7 +5,7 @@ use super::*;
 use crate::controls::{button, secondary_button};
 use chrono::{Datelike, Local};
 use vorkspace_core::{
-    analytics::{Book, Filter, Group, History, Period, PriceSource, Report, Total},
+    analytics::{Book, Breakdown, Filter, Group, History, Period, PriceSource, Report, Total},
     store::Store,
 };
 use vorkui::{Div, Hsla};
@@ -29,12 +29,20 @@ enum Heat {
     Cumulative,
 }
 
+/// Which read is needed by the visible page. Execution has its own sampler.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dashboard {
+    Home,
+    Usage,
+    Prices,
+}
+
 #[derive(Default)]
 pub(super) struct Analytics {
     pub(super) open: bool,
     pub(super) work: requests::Work,
     page: Page,
-    visible: bool,
+    visible: Option<Dashboard>,
     history: Arc<History>,
     read: Option<vorkui::Task<()>>,
     dirty: bool,
@@ -89,25 +97,45 @@ impl Shell {
         let home = self.showing_home();
         let monitor =
             self.window.visible && analytics && self.pages.analytics.page == Page::Execution;
-        let visible = self.window.visible && (home || analytics) && !monitor;
+        let visible = if !self.window.visible {
+            None
+        } else if home {
+            Some(Dashboard::Home)
+        } else if analytics {
+            match self.pages.analytics.page {
+                Page::Usage => Some(Dashboard::Usage),
+                Page::Prices => Some(Dashboard::Prices),
+                Page::Execution => None,
+            }
+        } else {
+            None
+        };
         if self.resources.read(cx).is_open() != monitor {
             self.resources
                 .update(cx, |view, cx| view.set_active(monitor, cx));
         }
         self.sync_request_history(monitor, cx);
-        self.sync_home_cards(home && visible, cx);
+        self.sync_home_cards(visible == Some(Dashboard::Home), cx);
         let a = &mut self.pages.analytics;
         if a.visible == visible {
             return;
         }
         a.visible = visible;
-        if !visible {
+        a.error = None;
+        if (!analytics || a.page != Page::Usage)
+            && let Some(report) = &mut a.report
+        {
+            report.breakdown = None;
+        }
+        if visible.is_none() {
             a.read = None;
             a.dirty = false;
             a.midnight = None;
             return;
         }
-        self.schedule_dashboard_date(cx);
+        if a.midnight.is_none() {
+            self.schedule_dashboard_date(cx);
+        }
         self.refresh_analytics(cx);
     }
 
@@ -129,7 +157,7 @@ impl Shell {
                 .timer(wait + std::time::Duration::from_secs(1))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.pages.analytics.visible {
+                if this.pages.analytics.visible.is_some() {
                     this.schedule_dashboard_date(cx);
                     this.refresh_dashboard(cx);
                 }
@@ -144,9 +172,9 @@ impl Shell {
 
     pub(super) fn refresh_analytics(&mut self, cx: &mut Context<Self>) {
         let a = &mut self.pages.analytics;
-        if !a.visible {
+        let Some(visible) = a.visible else {
             return;
-        }
+        };
         if a.read.is_some() {
             a.dirty = true;
             return;
@@ -157,31 +185,47 @@ impl Shell {
         let (period, filter) = (a.period, a.filter);
         let read = cx.background_executor().spawn(async move {
             let path = locked(&store)?.database_path().to_owned();
-            Store::read_vorkspace(&path)?.usage_report(&old, period, filter)
+            let reader = Store::read_vorkspace(&path)?;
+            let (history, prices, report) = match visible {
+                Dashboard::Home => {
+                    let (history, prices) = reader.usage_history(&old)?;
+                    let report = Report::overview(&history, period, Local::now().date_naive());
+                    (Arc::new(history), prices, Some(report))
+                }
+                Dashboard::Usage => {
+                    let (history, prices, report) = reader.usage_report(&old, period, filter)?;
+                    (Arc::new(history), prices, Some(report))
+                }
+                Dashboard::Prices => (old, reader.price_source()?, None),
+            };
+            Ok::<_, String>((history, prices, report))
         });
         a.read = Some(cx.spawn(async move |this, cx| {
             let data = read.await;
             let _ = this.update(cx, |this, cx| {
                 let a = &mut this.pages.analytics;
                 a.read = None;
-                if !a.visible {
+                if a.visible.is_none() {
                     return;
                 }
                 let mut check = false;
                 match data {
                     Ok((history, prices, report)) => {
-                        a.history = Arc::new(history);
+                        a.history = history;
                         if !a.dirty {
                             let now = vorkspace_core::time::now_ms();
                             check = prices
                                 .checked
                                 .is_none_or(|t| t > now || now - t >= 86_400_000);
                             a.prices = Some(prices);
-                            a.report = Some(report);
+                            if report.is_some() {
+                                a.report = report;
+                            }
                             a.error = None;
                         }
                     }
-                    Err(e) => a.error = Some(e),
+                    Err(e) if !a.dirty => a.error = Some(e),
+                    Err(_) => {}
                 }
                 if a.dirty {
                     this.refresh_analytics(cx);
@@ -470,17 +514,18 @@ impl Shell {
 
     fn usage_report(&self, width: f32, compact: bool, cx: &mut Context<Self>) -> Div {
         let a = &self.pages.analytics;
+        let breakdown = a.report.as_ref().and_then(|r| r.breakdown.as_ref());
         let filters = segment().children(
             [Filter::All, Filter::Codex, Filter::Claude, Filter::Other]
                 .into_iter()
                 .filter(|f| {
                     *f != Filter::Other
                         || a.filter == Filter::Other
-                        || a.report.as_ref().is_some_and(|r| r.other)
+                        || a.report.as_ref().is_some_and(Report::other)
                 })
                 .map(|f| {
                     let id = format!("analytics-filter-{}", f.label());
-                    let selected = a.report.as_ref().map_or(a.filter, |r| r.filter);
+                    let selected = breakdown.map_or(a.filter, |b| b.filter);
                     choice(SharedString::from(id.clone()), f.label(), selected == f)
                         .debug_selector(move || id.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -501,20 +546,20 @@ impl Shell {
         let body = stack(GAP).child(tools);
         // Publish the new selection and figures together. Replacing the
         // chart with a single line mid-read collapses the whole page.
-        let Some(r) = a.report.as_ref() else {
+        let (Some(r), Some(details)) = (a.report.as_ref(), breakdown) else {
             return body.child(quiet(if a.error.is_some() {
                 "Usage unavailable"
             } else {
                 "Reading saved usage…"
             }));
         };
-        let total = &r.total;
-        let cost = r.cost_per_task.map_or_else(|| "—".into(), dollars);
-        let updating = a.read.is_some() && (r.period != a.period || r.filter != a.filter);
+        let total = &details.total;
+        let cost = details.cost_per_task.map_or_else(|| "—".into(), dollars);
+        let updating = a.read.is_some() && (r.period != a.period || details.filter != a.filter);
         let comparison = if updating {
             "Updating…".into()
         } else {
-            change(r, total, r.filter)
+            change(r, total, details.filter)
         };
         let figures = [
             ("Estimated API cost", estimate(total), comparison),
@@ -533,8 +578,12 @@ impl Shell {
                 cost,
                 format!(
                     "{} completed {}",
-                    r.completed,
-                    if r.completed == 1 { "task" } else { "tasks" }
+                    details.completed,
+                    if details.completed == 1 {
+                        "task"
+                    } else {
+                        "tasks"
+                    }
                 ),
             ),
         ];
@@ -545,7 +594,7 @@ impl Shell {
                 compact,
             ))
             .child(div().h_px().bg(content(0.07)))
-            .child(self.trend_chart(r, width, cx));
+            .child(self.trend_chart(r, details, width, cx));
         body.child(summary)
             .when(total.unpriced > 0, |d| {
                 let message = format!(
@@ -559,7 +608,7 @@ impl Shell {
                     "Some requests have only a turn total. Those estimates use standard short rates.",
                 ))
             })
-            .child(self.breakdown(r, width, cx))
+            .child(self.breakdown(details, width, cx))
             .child(quiet(
                 "Estimated in USD at current standard API rates. Cost per task uses this period’s spend on completed tasks.",
             ))
@@ -676,18 +725,69 @@ mod tests {
         assert!(v.debug_bounds("menu-action-Today").is_none());
         assert_eq!(v.debug_bounds("token-activity"), Some(first));
         win.update(v, |s, _, _| {
-            assert_eq!(s.pages.analytics.period, Period::Today)
+            let report = s.pages.analytics.report.as_ref().unwrap();
+            assert_eq!(report.period, Period::Today);
+            assert!(report.breakdown.is_none());
         })
         .unwrap();
         click(v, "rail-analytics");
         win.update(v, |s, _, _| {
-            assert_eq!(s.pages.analytics.period, Period::Today)
+            let report = s.pages.analytics.report.as_ref().unwrap();
+            assert_eq!(report.period, Period::Today);
+            assert_eq!(
+                report.breakdown.as_ref().unwrap().rows(Group::Days).len(),
+                1
+            );
         })
         .unwrap();
         click(v, "analytics-period-30 days");
         click(v, "rail-home");
         win.update(v, |s, _, _| {
-            assert_eq!(s.pages.analytics.period, Period::Month)
+            let report = s.pages.analytics.report.as_ref().unwrap();
+            assert_eq!(report.period, Period::Month);
+            assert!(report.breakdown.is_none());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_damaged_ticket_only_affects_pages_that_need_the_board() {
+        let cx = &mut TestAppContext::new();
+        let (win, _, _) = window_with_scale(cx, 80);
+        let v = &mut VisualTestContext::from_window(win.into(), cx);
+        win.update(v, |s, _, _| {
+            let db = locked(&s.store).unwrap();
+            db.save_setting("work/ticket/T-1", "{").unwrap();
+            db.edit_action_item(vorkspace_core::store::ActionEdit::Add {
+                title: "Check the release notes".into(),
+                due: None,
+            })
+            .unwrap();
+        })
+        .unwrap();
+        click(v, "rail-home");
+        assert!(v.debug_bounds("action-item-0").is_some());
+        win.update(v, |s, _, _| {
+            assert!(s.pages.analytics.report.is_some());
+            assert!(s.pages.analytics.error.is_none());
+        })
+        .unwrap();
+        click(v, "rail-analytics");
+        win.update(v, |s, _, _| {
+            assert!(
+                s.pages
+                    .analytics
+                    .error
+                    .as_ref()
+                    .unwrap()
+                    .contains("saved work")
+            );
+        })
+        .unwrap();
+        click(v, "analytics-pricing");
+        win.update(v, |s, _, _| {
+            assert!(s.pages.analytics.error.is_none());
+            assert!(s.pages.analytics.prices.is_some());
         })
         .unwrap();
     }

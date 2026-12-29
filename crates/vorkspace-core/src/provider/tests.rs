@@ -251,6 +251,43 @@ fn codex_context_keeps_cache_and_reasoning_inside_the_latest_total() {
 }
 
 #[test]
+fn codex_cache_writes_count_once_across_context_billing_and_turn_metrics() {
+    let mut codex = protocol(Kind::Codex);
+    // One request includes writes in input, the next reports them separately.
+    let frame = |input, running| {
+        json!({
+            "method":"thread/tokenUsage/updated","params":{"tokenUsage":{
+                "last":{"inputTokens":input,"cachedInputTokens":40,"cacheWriteInputTokens":25,
+                        "outputTokens":10,"totalTokens":210},
+                "total":{"totalTokens":running}
+            }}
+        })
+    };
+    for (input, n) in [(200, 1), (175, 2)] {
+        let usage = frame(input, 210 * n);
+        let events = codex.frame(usage.clone(), &mut Vec::new()).unwrap();
+        let [Event::Context {
+            breakdown: Some(context),
+            ..
+        }, Event::RequestUsage(meter), Event::Metrics(metrics)] = events.as_slice()
+        else {
+            panic!("Expected context, billing and turn totals, got {events:?}");
+        };
+        assert_eq!(context.used(), 210);
+        assert!(context
+            .categories
+            .iter()
+            .any(|c| c.name == "Cache writes" && c.tokens == 25));
+        assert_eq!(meter.tokens, [135, 40, 25, 10]);
+        assert_eq!(metrics.input_tokens, 175 * n);
+        assert_eq!(metrics.cache_write_tokens, 25 * n);
+        assert_eq!(metrics.cache_hit_percent, Some(20.));
+        let replay = codex.frame(usage, &mut Vec::new()).unwrap();
+        assert!(matches!(replay.as_slice(), [Event::Context { .. }]));
+    }
+}
+
+#[test]
 fn codex_handshake_stream_snapshot_and_resume() {
     let mut p = protocol(Kind::Codex);
     p.request.provider_id = Some("saved".into());

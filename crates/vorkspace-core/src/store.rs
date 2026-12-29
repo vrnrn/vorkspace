@@ -55,6 +55,16 @@ pub fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, Stri
         .map_err(|_| "Native session store unavailable".into())
 }
 
+fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
+    result.map_err(|e| e.to_string())
+}
+
+/// Borrow the SQLite text until the next row, so decoding a large JSON value
+/// never needs a second owned copy of its source.
+fn text_column<'r>(row: &'r rusqlite::Row<'_>, index: usize) -> Result<&'r str, String> {
+    sql(row.get_ref(index))?.as_str().map_err(|e| e.to_string())
+}
+
 fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA data_version", [], |row| row.get(0))
 }

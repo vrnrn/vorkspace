@@ -1,6 +1,6 @@
 //! Group a local view of the same receipts for Home and Analytics. Work is
 //! linked by session ID, never by matching a task name or a time window.
-use super::{Book, History, Total};
+use super::{Book, History, Key, Total};
 use crate::{
     bot::Bot,
     work::{Board, Status},
@@ -124,22 +124,38 @@ impl Row {
         self.providers[index].merge(total);
     }
 }
+/// Home uses the calendar and cost totals. Only Analytics needs to
+/// attribute usage to individual Bots, tickets and models.
 #[derive(Debug)]
 pub struct Report {
     pub today: NaiveDate,
     pub period: Period,
-    pub filter: Filter,
     pub year: Vec<u64>,
     pub by_provider: [Total; 3],
-    pub total: Total,
     pub prior_by_provider: [Total; 3],
+    pub breakdown: Option<Breakdown>,
+}
+
+#[derive(Debug)]
+pub struct Breakdown {
+    pub filter: Filter,
+    pub total: Total,
     pub cost_per_task: Option<f64>,
     pub completed: usize,
-    pub other: bool,
-    pub groups: HashMap<Group, BTreeMap<String, Row>>,
+    groups: HashMap<Group, BTreeMap<String, Row>>,
+}
+
+impl Breakdown {
+    pub fn rows(&self, group: Group) -> &BTreeMap<String, Row> {
+        &self.groups[&group]
+    }
 }
 
 impl Report {
+    pub fn other(&self) -> bool {
+        self.by_provider[2].count() > 0
+    }
+
     pub fn prior(&self, filter: Filter) -> Total {
         let mut prior = Total::default();
         for (index, value) in self.prior_by_provider.iter().enumerate() {
@@ -150,8 +166,46 @@ impl Report {
         prior
     }
 
-    pub fn rows(&self, group: Group) -> &BTreeMap<String, Row> {
-        &self.groups[&group]
+    pub fn overview(history: &History, period: Period, today: NaiveDate) -> Self {
+        Self::collect(history, period, today, |_, _, _, _| {})
+    }
+
+    /// Visit each receipt once. Only the selected period contributes rows to
+    /// the breakdown, even when the calendar or comparison spans more days.
+    fn collect(
+        history: &History,
+        period: Period,
+        today: NaiveDate,
+        mut current: impl FnMut(i64, &Key, &Total, usize),
+    ) -> Self {
+        let days = period.days(today) as i64;
+        let from = today - Duration::days(days - 1);
+        let prior_start = from - Duration::days(days);
+        let mut report = Self {
+            today,
+            period,
+            year: vec![0; today.ordinal() as usize],
+            prior_by_provider: Default::default(),
+            by_provider: Default::default(),
+            breakdown: None,
+        };
+        for (session, key, total) in history.iter() {
+            if key.date > today {
+                continue;
+            }
+            if key.date.year() == today.year() {
+                let value = &mut report.year[key.date.ordinal0() as usize];
+                *value = value.saturating_add(total.count());
+            }
+            let index = Filter::index(&key.provider);
+            if key.date >= from {
+                report.by_provider[index].merge(total);
+                current(session, key, total, index);
+            } else if key.date >= prior_start {
+                report.prior_by_provider[index].merge(total);
+            }
+        }
+        report
     }
 
     pub fn build<'a>(
@@ -193,73 +247,45 @@ impl Report {
             .collect();
         let days = period.days(today);
         let from = today - Duration::days(days as i64 - 1);
-        let prior_start = from - Duration::days(days as i64);
-        let mut report = Self {
-            today,
-            period,
+        let mut details = Breakdown {
             filter,
-            year: vec![0; today.ordinal() as usize],
             total: Total::default(),
-            prior_by_provider: Default::default(),
             cost_per_task: None,
             completed: 0,
-            other: false,
-            by_provider: Default::default(),
             groups: Group::ALL
                 .into_iter()
                 .map(|k| (k, BTreeMap::new()))
                 .collect(),
         };
-        for i in 0..days {
-            let date = from + Duration::days(i as i64);
-            report.groups.get_mut(&Group::Days).unwrap().insert(
-                date.to_string(),
-                Row {
-                    label: date.format("%a, %b %-d").to_string(),
-                    ..Default::default()
-                },
-            );
-        }
+        // Sum into calendar slots before formatting their labels. A busy day
+        // can have thousands of receipts, but needs just one row.
+        let mut daily = vec![Row::default(); days];
         let mut unpriced = [[0u64; 4]; 3];
         let mut completed = std::collections::HashSet::new();
         let mut completed_cost = Total::default();
-        for (session, key, total) in history.iter() {
-            if key.date > today {
-                continue;
+        let mut report = Self::collect(history, period, today, |session, key, total, index| {
+            if !filter.includes(index) {
+                return;
             }
-            if key.date.year() == today.year() {
-                let value = &mut report.year[key.date.ordinal0() as usize];
-                *value = value.saturating_add(total.count());
-            }
-            let index = Filter::index(&key.provider);
-            if key.date >= from {
-                report.by_provider[index].merge(total);
-                report.other |= index == 2;
-            }
-            if key.date < from && key.date >= prior_start {
-                report.prior_by_provider[index].merge(total);
-            }
-            if key.date < from || !filter.includes(index) {
-                continue;
-            }
-            report.total.merge(total);
+            details.total.merge(total);
             if total.unpriced > 0 {
                 for (sum, t) in unpriced[index].iter_mut().zip(total.tokens) {
                     *sum = sum.saturating_add(t);
                 }
             }
             let mut add = |group, id: &str, label: &str, hint: &str| {
-                report
-                    .groups
-                    .get_mut(&group)
-                    .unwrap()
-                    .entry(id.into())
-                    .or_insert_with(|| Row {
+                let rows = details.groups.get_mut(&group).unwrap();
+                if let Some(row) = rows.get_mut(id) {
+                    row.add(index, total);
+                } else {
+                    let mut row = Row {
                         label: label.into(),
                         hint: hint.into(),
                         ..Default::default()
-                    })
-                    .add(index, total);
+                    };
+                    row.add(index, total);
+                    rows.insert(id.to_owned(), row);
+                }
             };
             let owner = owners.get(&session).copied().unwrap_or("");
             let name = names
@@ -298,11 +324,17 @@ impl Report {
                 name,
                 &key.provider,
             );
-            add(Group::Days, &key.date.to_string(), "", "");
+            daily[(key.date - from).num_days() as usize].add(index, total);
+        });
+        let rows = details.groups.get_mut(&Group::Days).unwrap();
+        for (i, mut row) in daily.into_iter().enumerate() {
+            let date = from + Duration::days(i as i64);
+            row.label = date.format("%a, %b %-d").to_string();
+            rows.insert(date.to_string(), row);
         }
-        report.completed = completed.len();
+        details.completed = completed.len();
         if !completed.is_empty() && completed_cost.unpriced == 0 {
-            report.cost_per_task = Some(completed_cost.usd() / completed.len() as f64);
+            details.cost_per_task = Some(completed_cost.usd() / completed.len() as f64);
         }
         for (index, (label, hint)) in [
             ("Uncached input", "New prompt tokens"),
@@ -331,12 +363,13 @@ impl Report {
                     row.add(p, &part);
                 }
             }
-            report
+            details
                 .groups
                 .get_mut(&Group::Cache)
                 .unwrap()
                 .insert(index.to_string(), row);
         }
+        report.breakdown = Some(details);
         report
     }
 }

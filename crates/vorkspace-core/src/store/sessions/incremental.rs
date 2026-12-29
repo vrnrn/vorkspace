@@ -94,9 +94,7 @@ impl Store {
         let mut cursor = sql(query.query(params![id, from]))?;
         let mut blocks = Vec::new();
         while let Some(row) = sql(cursor.next())? {
-            blocks.push(parse(
-                sql(row.get_ref(0))?.as_str().map_err(|e| e.to_string())?,
-            )?);
+            blocks.push(parse(text_column(row, 0)?)?);
         }
         Ok(blocks)
     }
@@ -123,8 +121,7 @@ impl Store {
             ))?;
             let mut cursor = sql(query.query([id]))?;
             while let Some(row) = sql(cursor.next())? {
-                let block: Value =
-                    parse(sql(row.get_ref(0))?.as_str().map_err(|e| e.to_string())?)?;
+                let block: Value = parse(text_column(row, 0)?)?;
                 let projected = blocks::project_block(&block)?;
                 if let Some(turns) = turns.as_deref_mut() {
                     record_projected_turn(&block, &projected, rows.len(), turns)?;
@@ -198,7 +195,7 @@ impl Store {
         let mut displaced = Vec::new();
         while let Some(row) = sql(records.next())? {
             let pos: usize = sql(row.get(0))?;
-            let key = sql(row.get_ref(1))?.as_str().map_err(|e| e.to_string())?;
+            let key = text_column(row, 1)?;
             if blocks.get(pos).and_then(|b| b["id"].as_str()) != Some(key) {
                 displaced.push(pos);
             }

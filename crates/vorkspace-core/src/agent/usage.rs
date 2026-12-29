@@ -48,11 +48,10 @@ impl Meter {
         let write = n("cacheWriteInputTokens");
         // Some responses include cache writes in the input count. The
         // request total is authoritative whenever that distinction is known.
-        let included = last["totalTokens"].as_u64() == input.checked_add(output)
-            && input >= read.saturating_add(write);
+        let included = last["totalTokens"].as_u64() == Some(input.checked_add(output)?);
         let fresh = input
-            .saturating_sub(read)
-            .saturating_sub(if included { write } else { 0 });
+            .checked_sub(read)?
+            .checked_sub(if included { write } else { 0 })?;
         let tokens = [fresh, read, write, output];
         (tokens != [0; 4]).then(|| Self {
             tokens,
@@ -99,7 +98,13 @@ impl Meter {
         // Provider model totals can include unrelated subagent work. Never
         // add a model summary on top of the authoritative turn total.
         if counts == result.tokens && !parts.is_empty() {
-            if let Some(part) = parts
+            // A turn-wide lifetime is exact when every write has the same
+            // lifetime or when only one model wrote to the cache.
+            if result.extended_writes == counts[WRITE] {
+                for part in &mut parts {
+                    part.extended_writes = part.tokens[WRITE];
+                }
+            } else if let Some(part) = parts
                 .iter_mut()
                 .find(|part| part.tokens[WRITE] == counts[WRITE])
             {
