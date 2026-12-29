@@ -138,6 +138,26 @@ fn a_result_is_recorded_once_and_stays_owed_until_the_bot_receives_it() {
         .manager
         .read_with(cx, |m, cx| m.shared_roster.read(cx).task_look(session));
     assert_eq!(look.unwrap().detail, "Build passes");
+    let list = call(&s, "list", "sessions.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    let mut read = call(&s, "read", "sessions.read", json!({"id":session}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert!(
+        read.as_object_mut()
+            .unwrap()
+            .remove("answer")
+            .unwrap()
+            .is_string()
+    );
+    assert_eq!(list["sessions"], json!([read]));
+    assert_eq!(read["id"], session);
+    assert_eq!(read["ticket"], "T-1");
+    assert_eq!(read["status"], "Finished");
+    assert_eq!(read["detail"], "Build passes");
 }
 
 #[test]

@@ -599,7 +599,9 @@ fn fluid_capture() {
                         use vorkspace_core::bot::peers;
                         let manager = shell.bot_manager();
                         let sender = manager.read(cx).roster.bots[0].clone();
-                        let asked = peers::prompt(&sender, "Draw a coffee mug.", 0).unwrap().0;
+                        let asked = peers::request(&sender, "Draw a coffee mug.", 0, "mug".into())
+                            .unwrap()
+                            .0;
                         let answered = peers::answer(&sender, "The mug is done.", 1).unwrap().0;
                         let chat = manager.read(cx).chat().unwrap();
                         chat.update(cx, |chat, cx| {

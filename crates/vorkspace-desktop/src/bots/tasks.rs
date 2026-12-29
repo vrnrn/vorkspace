@@ -38,6 +38,23 @@ fn state(outcome: TaskOutcome) -> TaskState {
     }
 }
 
+fn task_status<'a>(task: &'a BotTask, live: Option<&'a LiveTask>) -> (TaskState, &'a str) {
+    if let Some(result) = &task.result {
+        return (state(result.outcome), &result.summary);
+    }
+    let state = if live.is_some_and(|live| live.needs_you) {
+        TaskState::NeedsYou
+    } else {
+        TaskState::Working
+    };
+    let detail = if task.queued_prompt.is_some() {
+        "Queued"
+    } else {
+        live.map_or("", |live| live.detail.as_str())
+    };
+    (state, detail)
+}
+
 fn answer(store: &Database, session: i64) -> Result<String, String> {
     Ok(last_message(
         &locked(store)?.indexed_history_page(session, None, 1)?.rows,
@@ -75,6 +92,14 @@ fn reports_unchanged(
 }
 
 impl SharedRoster {
+    fn owned_task(&self, bot: &str, call: &Call) -> Result<&BotTask, String> {
+        let session = vorkspace_core::session::id(&call.input["id"]).ok_or("Provide id")?;
+        self.task(session)
+            .filter(|(owner, _)| owner.id == bot)
+            .map(|(_, task)| task)
+            .ok_or_else(|| "This Bot has no such session. Use sessions.list".into())
+    }
+
     fn task(&self, session: i64) -> Option<(&Bot, &BotTask)> {
         let bot = self.committed()?.of_task(session)?;
         Some((bot, bot.tasks.iter().find(|task| task.session == session)?))
@@ -87,9 +112,9 @@ impl SharedRoster {
     }
 
     pub(crate) fn task_look(&self, session: i64) -> Option<TaskLook> {
-        let Some((_, task)) = self.task(session) else {
-            let past = self.committed()?.of_task(session)?;
-            let past = past.past_tasks.iter().find(|t| t.session == session)?;
+        let owner = self.committed()?.of_task(session)?;
+        let Some(task) = owner.tasks.iter().find(|task| task.session == session) else {
+            let past = owner.past_tasks.iter().find(|t| t.session == session)?;
             return Some(TaskLook {
                 title: past.title.clone(),
                 state: state(past.outcome),
@@ -99,29 +124,31 @@ impl SharedRoster {
             });
         };
         let live = self.live_tasks.get(&session);
-        Some(match &task.result {
-            Some(result) => TaskLook {
-                title: task.title.clone(),
-                state: state(result.outcome),
-                detail: result.summary.clone(),
-                steps: None,
-                took_ms: Some(result.finished_at.saturating_sub(task.started_at)),
-            },
-            None => TaskLook {
-                title: task.title.clone(),
-                state: if live.is_some_and(|live| live.needs_you) {
-                    TaskState::NeedsYou
-                } else {
-                    TaskState::Working
-                },
-                detail: if task.queued_prompt.is_some() {
-                    "Queued".into()
-                } else {
-                    live.map(|live| live.detail.clone()).unwrap_or_default()
-                },
-                steps: live.and_then(|live| live.steps),
-                took_ms: None,
-            },
+        let (state, detail) = task_status(task, live);
+        Some(TaskLook {
+            title: task.title.clone(),
+            state,
+            detail: detail.to_owned(),
+            steps: live
+                .filter(|_| task.result.is_none())
+                .and_then(|live| live.steps),
+            took_ms: task
+                .result
+                .as_ref()
+                .map(|r| r.finished_at.saturating_sub(task.started_at)),
+        })
+    }
+
+    /// Both list and read already have the authorized task. Avoid scanning
+    /// the team's history again for every entry on the page.
+    fn task_summary(&self, task: &BotTask) -> Value {
+        let (state, detail) = task_status(task, self.live_tasks.get(&task.session));
+        json!({
+            "id": task.session,
+            "title": task.title,
+            "ticket": task.ticket,
+            "status": if task.queued_prompt.is_some() { "Queued" } else { state.label() },
+            "detail": detail
         })
     }
 
@@ -196,62 +223,56 @@ impl Bots {
         cx.emit(Changed::Display);
     }
 
-    fn owned_task(&self, bot: &str, call: &Call, cx: &App) -> Result<BotTask, String> {
-        let session = vorkspace_core::session::id(&call.input["id"]).ok_or("Provide id")?;
-        self.shared_roster
-            .read(cx)
-            .task(session)
-            .filter(|(owner, _)| owner.id == bot)
-            .map(|(_, task)| task.clone())
-            .ok_or_else(|| "This Bot has no such session. Use sessions.list".into())
-    }
-
-    pub(super) fn task_action(&mut self, call: Call, bot: Bot, cx: &mut Context<Self>) {
+    pub(super) fn task_action(&mut self, call: Call, bot_id: String, cx: &mut Context<Self>) {
         let result = match call.action.as_str() {
-            "sessions.start" => return self.start_task(call, bot, cx),
-            "sessions.send" => return self.continue_task(call, bot, cx),
-            "sessions.read" => return self.read_task(call, bot, cx),
+            "sessions.start" => return self.start_task(call, bot_id, cx),
+            "sessions.send" => return self.continue_task(call, bot_id, cx),
+            "sessions.read" => return self.read_task(call, bot_id, cx),
             "sessions.list" => {
                 let shared = self.shared_roster.read(cx);
-                let tasks: Vec<_> = shared
+                let tasks = shared
                     .committed()
-                    .and_then(|roster| roster.get(&bot.id))
-                    .map(|bot| bot.tasks.iter().rev().take(50).collect())
-                    .unwrap_or_default();
-                Ok(json!({"sessions": tasks.into_iter().map(|task| {
-                    let look = shared.task_look(task.session);
-                    json!({"id":task.session,"title":task.title,"ticket":task.ticket,
-                        "status":if task.queued_prompt.is_some() {Some("Queued")} else {look.as_ref().map(|look| look.state.label())},
-                        "detail":look.map(|look| look.detail)})
-                }).collect::<Vec<_>>()}))
+                    .and_then(|roster| roster.get(&bot_id))
+                    .into_iter()
+                    .flat_map(|bot| bot.tasks.iter().rev().take(50));
+                let mut result = json!({});
+                result["sessions"] =
+                    Value::Array(tasks.map(|task| shared.task_summary(task)).collect());
+                Ok(result)
             }
             "sessions.stop" => {
-                let expected = match self.owned_task(&bot.id, &call, cx) {
+                let expected = match self
+                    .shared_roster
+                    .read(cx)
+                    .owned_task(&bot_id, &call)
+                    .cloned()
+                {
                     Ok(expected) => expected,
                     Err(error) => return self.finish_call(call, Err(error), cx),
                 };
-                return self.revise_task(call, bot.id, expected, cx);
+                return self.revise_task(call, bot_id, expected, cx);
             }
             _ => Err("Unknown session action".into()),
         };
         self.finish_call(call, result, cx);
     }
 
-    fn read_task(&mut self, call: Call, bot: Bot, cx: &mut Context<Self>) {
-        let task = match self.owned_task(&bot.id, &call, cx) {
+    fn read_task(&mut self, call: Call, bot_id: String, cx: &mut Context<Self>) {
+        let shared = self.shared_roster.read(cx);
+        let task = match shared.owned_task(&bot_id, &call) {
             Ok(task) => task,
             Err(error) => return self.finish_call(call, Err(error), cx),
         };
-        let look = self.shared_roster.read(cx).task_look(task.session);
+        let session = task.session;
+        let mut summary = shared.task_summary(task);
         let store = self.store.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { answer(&store, task.session) });
+            .spawn(async move { answer(&store, session) });
         cx.spawn(async move |this, cx| {
             let result = read.await.map(|answer| {
-                json!({"id":task.session,"title":task.title,"ticket":task.ticket,
-                    "status":if task.queued_prompt.is_some() {Some("Queued")} else {look.as_ref().map(|look| look.state.label())},
-                    "detail":look.map(|look| look.detail),"answer":answer})
+                summary["answer"] = Value::String(answer);
+                summary
             });
             let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
         })
@@ -294,7 +315,7 @@ impl Bots {
         Ok((provider, settings))
     }
 
-    fn start_task(&mut self, call: Call, bot: Bot, cx: &mut Context<Self>) {
+    fn start_task(&mut self, call: Call, bot_id: String, cx: &mut Context<Self>) {
         let (provider, settings) = match self.session_settings(&call, cx) {
             Ok(request) => request,
             Err(error) => return self.finish_call(call, Err(error), cx),
@@ -305,7 +326,7 @@ impl Bots {
         let owner = self.owner.clone();
         let reply = call.reply.clone();
         let saved = self.shared_roster.update(cx, |shared, cx| {
-            shared.record_task(bot.id, call, provider, settings, install, cx)
+            shared.record_task(bot_id, call, provider, settings, install, cx)
         });
         cx.spawn(async move |this, cx| {
             match saved
@@ -555,7 +576,7 @@ impl Bots {
         .detach();
     }
 
-    fn continue_task(&mut self, call: Call, bot: Bot, cx: &mut Context<Self>) {
+    fn continue_task(&mut self, call: Call, bot_id: String, cx: &mut Context<Self>) {
         if self.scheduler.running.contains_key(&call.session) {
             return self.finish_call(
                 call,
@@ -563,12 +584,17 @@ impl Bots {
                 cx,
             );
         }
-        let task = match self.owned_task(&bot.id, &call, cx) {
+        let task = match self
+            .shared_roster
+            .read(cx)
+            .owned_task(&bot_id, &call)
+            .cloned()
+        {
             Ok(task) => task,
             Err(error) => return self.finish_call(call, Err(error), cx),
         };
         if task.result.is_some() {
-            return self.revise_task(call, bot.id, task, cx);
+            return self.revise_task(call, bot_id, task, cx);
         }
         if task.queued_prompt.is_some() {
             return self.finish_call(
@@ -602,7 +628,7 @@ impl Bots {
         let previous_id = task.message_id.clone();
         let hop = call.peer_hop;
         self.edit_tasks(
-            &bot.id,
+            &bot_id,
             move |tasks| {
                 if let Some(current) = tasks.iter_mut().find(|current| **current == task) {
                     current.message_id = Some(current_id);

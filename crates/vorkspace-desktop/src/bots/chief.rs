@@ -35,8 +35,12 @@ impl Bots {
                 .is_some_and(|origin| origin.valid() && origin.session == call.session)
     }
 
-    pub(super) fn main_action(&mut self, call: Call, bot: Bot, cx: &mut Context<Self>) {
-        if !self.direct_main_request(&bot, &call) {
+    pub(super) fn main_action(&mut self, call: Call, bot_id: String, cx: &mut Context<Self>) {
+        if !self
+            .roster
+            .get(&bot_id)
+            .is_some_and(|bot| self.direct_main_request(bot, &call))
+        {
             return self.finish_call(
                 call,
                 Err("Only your main Bot can do that in response to your own request".into()),
@@ -46,7 +50,7 @@ impl Bots {
         let home = (call.action == "home.add_item").then(|| self.shared_roster.clone());
         let reply = call.reply.clone();
         let saved = self.shared_roster.update(cx, |shared, cx| {
-            shared.publish_main_action(bot.id, call, cx)
+            shared.publish_main_action(bot_id, call, cx)
         });
         cx.spawn(async move |this, cx| {
             let result = saved.recv().await.unwrap_or_else(|_| {
