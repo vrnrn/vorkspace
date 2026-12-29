@@ -278,7 +278,7 @@ impl Protocol {
 
     fn codex_message(
         &mut self,
-        v: Value,
+        mut v: Value,
         mut events: Vec<Event>,
         stdin: &mut impl Write,
     ) -> Result<DecodedFrame, String> {
@@ -351,7 +351,7 @@ impl Protocol {
                 self.compaction(None, ToolState::Completed, &mut events);
             }
             "item/commandExecution/outputDelta" => {
-                return Ok(self.codex_output(p));
+                return Ok(self.codex_output(&mut v["params"]));
             }
             "turn/completed" | "turn/aborted" => {
                 self.codex_completed(&v, p, &mut events)?;
@@ -477,22 +477,25 @@ impl Protocol {
         events.push(Event::Metrics(*metrics));
     }
 
-    fn codex_output(&mut self, p: &Value) -> DecodedFrame {
-        let id = p["itemId"].as_str().unwrap_or("");
+    fn codex_output(&mut self, p: &mut Value) -> DecodedFrame {
+        let id = match p.get_mut("itemId") {
+            Some(Value::String(id)) => std::mem::take(id),
+            _ => String::new(),
+        };
         let delta = p["delta"].as_str().unwrap_or("");
-        if let Some(tail) = self.tool_output.get_mut(id) {
+        if let Some(tail) = self.tool_output.get_mut(&id) {
             tail.append(delta);
         } else {
             let tool = self
                 .tools
-                .entry(id.into())
-                .or_insert_with(|| ToolCall::new(id, "commandExecution"));
+                .entry(id.clone())
+                .or_insert_with(|| ToolCall::new(&id, "commandExecution"));
             let mut tail = output::OutputTail::from_output(std::mem::take(&mut tool.output));
             tail.append(delta);
-            self.tool_output.insert(id.into(), tail);
+            self.tool_output.insert(id.clone(), tail);
         }
         DecodedFrame::ToolOutput {
-            id: id.into(),
+            id,
             bytes: delta.len(),
         }
     }

@@ -26,23 +26,23 @@ impl Batch {
             Event::Question(question) => question.items.iter().map(|q| q.prompt.len()).sum(),
             _ => 64,
         });
-        // A burst of deltas is one append. An output update also occupies
-        // a position in this sequence, even before take() builds its event.
-        if self
+        // Output updates have a position even before take() builds their
+        // events. Never merge text across an intervening tool update.
+        let adjacent = self
             .updates
             .last()
-            .is_none_or(|(at, _)| *at < self.events.len())
-        {
-            match (self.events.last_mut(), &event) {
-                (Some(Event::Text(before)), Event::Text(text))
-                | (Some(Event::Reasoning(before)), Event::Reasoning(text)) => {
-                    before.push_str(text);
-                    return;
-                }
-                _ => {}
+            .is_none_or(|(at, _)| *at < self.events.len());
+        match (self.events.last_mut(), &event) {
+            // A run of text often stays a single event until publication.
+            (None, Event::Text(_) | Event::Reasoning(_)) => self.events = vec![event],
+            (Some(Event::Text(before)), Event::Text(text))
+            | (Some(Event::Reasoning(before)), Event::Reasoning(text))
+                if adjacent =>
+            {
+                before.push_str(text);
             }
+            _ => self.events.push(event),
         }
-        self.events.push(event);
     }
 
     fn extend(&mut self, events: impl IntoIterator<Item = Event>) {
@@ -53,6 +53,9 @@ impl Batch {
 
     fn tool_output(&mut self, id: String, bytes: usize) {
         self.bytes = self.bytes.saturating_add(bytes);
+        if self.updates.last().is_some_and(|(_, last)| last == &id) {
+            return;
+        }
         if self.queued.insert(id.clone()) {
             self.updates.push((self.events.len(), id));
         }
@@ -1348,27 +1351,35 @@ printf '%s\n' '{refusal}'
         let mut call = ToolCall::new("running", "commandExecution");
         call.set_output("latest output");
         protocol.tools.insert(call.id.clone(), call.clone());
+        let second = ToolCall::new("second", "commandExecution");
+        protocol.tools.insert(second.id.clone(), second.clone());
         let mut batch = Batch::default();
         batch.push(Event::Text("be".into()));
         batch.push(Event::Text("fore".into()));
         batch.tool_output("running".into(), 6);
         batch.push(Event::Text("after".into()));
         batch.tool_output("running".into(), 7);
+        batch.push(Event::Text(" ✓".into()));
+        batch.tool_output("second".into(), 11);
+        batch.tool_output("running".into(), 13);
         batch.extend([
-            Event::Text(" ✓".into()),
             Event::Reasoning("step".into()),
             Event::Reasoning("\nnext".into()),
             Event::Text("new".into()),
             Event::BeginAssistant,
             Event::Text("answer".into()),
         ]);
-        assert_eq!(batch.bytes, 6 + 6 + 5 + 7 + " ✓".len() + 9 + 3 + 64 + 6);
+        assert_eq!(
+            batch.bytes,
+            6 + 6 + 5 + 7 + " ✓".len() + 11 + 13 + 9 + 3 + 64 + 6
+        );
         assert_eq!(
             batch.take(&protocol),
             [
                 Event::Text("before".into()),
                 Event::Tool(Box::new(call)),
                 Event::Text("after ✓".into()),
+                Event::Tool(Box::new(second)),
                 Event::Reasoning("step\nnext".into()),
                 Event::Text("new".into()),
                 Event::BeginAssistant,
