@@ -1,6 +1,7 @@
 //! Incremental, UTF-8-safe transcript blocks. Even a giant single answer is virtualizable.
 use memchr::memchr_iter;
 use serde::{Deserialize, Serialize};
+use std::borrow::{Borrow, Cow};
 
 pub mod attachments;
 
@@ -38,6 +39,20 @@ impl Row {
     }
 }
 
+/// Rows store one logical message in bounded chunks. Most messages fit in
+/// one row (including large tool calls), so only join when necessary.
+pub fn message_text(rows: &[impl Borrow<Row>]) -> Cow<'_, str> {
+    if let [row] = rows {
+        return Cow::Borrowed(&row.borrow().text);
+    }
+    let bytes = rows.iter().map(|row| row.borrow().text.len()).sum();
+    let mut text = String::with_capacity(bytes);
+    for row in rows {
+        text.push_str(&row.borrow().text);
+    }
+    Cow::Owned(text)
+}
+
 #[derive(Default, Debug)]
 pub struct Transcript {
     pub rows: Vec<Row>,
@@ -62,12 +77,7 @@ impl Transcript {
 
     /// Reopen a saved message with its original timestamp. Keep a tool whole
     /// and use the same row boundaries as live text for everything else.
-    pub(crate) fn push_saved(
-        &mut self,
-        role: &str,
-        text: std::borrow::Cow<'_, str>,
-        sent_at: Option<u64>,
-    ) {
+    pub(crate) fn push_saved(&mut self, role: &str, text: Cow<'_, str>, sent_at: Option<u64>) {
         let mut row = Row {
             role: role.into(),
             text: String::new(),
@@ -158,14 +168,11 @@ mod tests {
             .rows
             .iter()
             .all(|r| r.text.matches('\n').count() <= 12));
-        assert_eq!(
-            transcript
-                .rows
-                .iter()
-                .map(|r| r.text.as_str())
-                .collect::<String>(),
-            source
-        );
+        assert_eq!(message_text(&transcript.rows), source);
+        assert!(matches!(
+            message_text(&transcript.rows[..1]),
+            Cow::Borrowed(_)
+        ));
     }
     #[test]
     fn saved_messages_use_the_same_chunks_as_live_deltas() {

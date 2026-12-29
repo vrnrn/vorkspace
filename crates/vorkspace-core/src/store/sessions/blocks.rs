@@ -1,6 +1,6 @@
 //! Lossless projection of stored blocks into transcript rows. Unknown fields and
 //! non-displayed blocks stay in the source document when rows are appended or edited.
-use crate::transcript::{Row, Transcript};
+use crate::transcript::{message_text, Row, Transcript};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 
@@ -82,10 +82,7 @@ pub(super) fn project_block(block: &Value) -> Vec<Row> {
 /// display rows and retains any separate metadata groups on the same block.
 fn update(block: &mut Value, new: bool, rows: &[&Row]) -> Result<(), String> {
     let role = rows[0].role.as_str();
-    let text = match rows {
-        [row] => Cow::Borrowed(row.text.as_str()),
-        _ => Cow::Owned(rows.iter().map(|r| r.text.as_str()).collect::<String>()),
-    };
+    let text = message_text(rows);
     if role == "bot-card" {
         let mut card: Value = super::parse(&text)?;
         if new && card["id"].is_string() {
@@ -160,8 +157,7 @@ pub(super) fn merge(blocks: &[Value], start: usize, delta: &[Row]) -> Result<Vec
             let original = &displayed[local..end];
             if !group.iter().copied().eq(original) {
                 if group[0].role == "bot-card" && value["botCard"].is_object() {
-                    let card: Value =
-                        super::parse(&group.iter().map(|r| r.text.as_str()).collect::<String>())?;
+                    let card: Value = super::parse(&message_text(group))?;
                     value["botCard"] = card;
                     if let Some(object) = value["botCard"].as_object_mut() {
                         object.remove("id");
@@ -190,7 +186,7 @@ fn append(result: &mut Vec<Value>, rows: &[&Row]) -> Result<(), String> {
             .last_mut()
             .filter(|block| block["role"] == "user")
             .ok_or("Attachment manifest has no user message; history was preserved")?;
-        let files: Value = super::parse(&rows.iter().map(|r| r.text.as_str()).collect::<String>())?;
+        let files: Value = super::parse(&message_text(rows))?;
         if !files.is_array() {
             return Err("Invalid attachment manifest; history was preserved".into());
         }

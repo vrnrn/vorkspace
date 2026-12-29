@@ -1440,6 +1440,15 @@ mod diagram_tests {
         // Still streaming: no closing fence yet.
         let open = parts("```mermaid\nflowchart LR\n  A -->");
         assert!(matches!(&open[0], Part::Code { .. }));
+        // Marker-like text in the diagram belongs to its source. Only the
+        // Markdown parser's actual closing delimiter can end a stream here.
+        for text in [
+            "~~~~mermaid\nflowchart LR\n~~~",
+            "~~~mermaid\nflowchart LR\n```",
+            "~~~mermaid\nflowchart LR\n    ~~~",
+        ] {
+            assert!(matches!(&parts(text)[0], Part::Code { .. }), "{text:?}");
+        }
         // A closed fence followed by more text is complete.
         let later = parts("```mermaid\nflowchart LR\n  A --> B\n```\n\nAfter");
         assert!(matches!(&later[0], Part::Diagram { .. }));

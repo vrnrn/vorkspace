@@ -51,17 +51,13 @@ pub(super) fn page_start(rows: &[Row], before: usize) -> usize {
 fn prepare_parsers(rows: &[Row], offset: usize) -> HashMap<usize, MarkdownParser> {
     let mut parsers = HashMap::new();
     let mut at = 0;
-    while at < rows.len() {
-        let end = (at + 1..rows.len())
-            .find(|&ix| rows[ix].first)
-            .unwrap_or(rows.len());
-        if matches!(rows[at].role.as_str(), "assistant" | "reasoning") {
-            let text: String = rows[at..end].iter().map(|row| row.text.as_str()).collect();
+    for message in rows.chunk_by(|_, row| !row.first) {
+        if matches!(message[0].role.as_str(), "assistant" | "reasoning") {
             let mut parser = MarkdownParser::new();
-            parser.set_text(&text);
+            parser.set_text(&vorkspace_core::transcript::message_text(message));
             parsers.insert(offset + at, parser);
         }
-        at = end;
+        at += message.len();
     }
     parsers
 }

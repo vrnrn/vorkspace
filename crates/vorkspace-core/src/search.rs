@@ -481,25 +481,15 @@ pub fn messages(
 ) -> Vec<Hit> {
     let mut hits = vec![];
     let mut start = 0;
-    while start < rows.len() && !cancel.load(Ordering::Acquire) {
-        let mut end = start + 1;
-        while end < rows.len() && !rows[end].first {
-            end += 1;
+    for message in rows.chunk_by(|_, row| !row.first) {
+        if cancel.load(Ordering::Acquire) {
+            break;
         }
-        let combined;
-        let text = if end == start + 1 {
-            rows[start].text.as_str()
-        } else {
-            combined = rows[start..end]
-                .iter()
-                .map(|r| r.text.as_str())
-                .collect::<String>();
-            &combined
-        };
-        if let Some(hit) = message_hit(session, start, &rows[start].role, text, pattern, true) {
+        let text = crate::transcript::message_text(message);
+        if let Some(hit) = message_hit(session, start, &message[0].role, &text, pattern, true) {
             hits.push(hit);
         }
-        start = end;
+        start += message.len();
     }
     hits
 }

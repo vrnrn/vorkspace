@@ -25,12 +25,12 @@ struct Rebuilding {
     receipt_start: Option<usize>,
 }
 
-struct RebuildMessage {
+struct RebuildMessage<'a> {
     at: usize,
     end: usize,
     role: String,
     is_prompt: bool,
-    text: String,
+    text: &'a str,
     peer_origin: Option<vorkspace_core::bot::peers::Origin>,
     assignment: Option<Assignment>,
     main_report: bool,
@@ -586,9 +586,13 @@ impl TranscriptView {
     }
 
     fn rebuild_messages(&mut self, building: &mut Rebuilding) {
+        // Keep the source immutable while updating the presentation. Tool
+        // bodies can then borrow their saved JSON for the entire pass.
+        let source = self.source.clone();
         let mut at = building.source_start;
-        while at < self.source.len() {
-            at = self.rebuild_message(at, building);
+        for rows in source[at..].chunk_by(|_, row| !row.first) {
+            self.rebuild_message(at, rows, building);
+            at += rows.len();
         }
     }
 
@@ -674,17 +678,16 @@ impl TranscriptView {
         }
     }
 
-    fn rebuild_message(&mut self, at: usize, building: &mut Rebuilding) -> usize {
-        let mut end = at + 1;
-        while end < self.source.len() && !self.source[end].first {
-            end += 1;
-        }
-        let role = self.source[at].role.clone();
-        let is_prompt = self.source[at].is_prompt();
-        let text: String = self.source[at..end]
-            .iter()
-            .map(|r| r.text.as_str())
-            .collect();
+    fn rebuild_message(&mut self, at: usize, rows: &[Row], building: &mut Rebuilding) {
+        let end = at + rows.len();
+        let role = rows[0].role.clone();
+        let is_prompt = rows[0].is_prompt();
+        // User prompts render directly from their chunks. Never join a large
+        // paste just to display its first lines.
+        let text = match role.as_str() {
+            "user" | vorkspace_core::transcript::attachments::ROLE => Default::default(),
+            _ => vorkspace_core::transcript::message_text(rows),
+        };
         let peer = (role == "bot-system")
             .then(|| vorkspace_core::bot::peers::presentation(&text))
             .flatten();
@@ -752,7 +755,7 @@ impl TranscriptView {
             end,
             role,
             is_prompt,
-            text,
+            text: &text,
             peer_origin,
             assignment,
             main_report,
@@ -767,11 +770,11 @@ impl TranscriptView {
             reaction,
         };
         self.rebuild_message_body(&mut message, building);
-        self.finish_rebuild_message(message, building)
+        self.finish_rebuild_message(message, building);
     }
 
-    fn rebuild_interjection(&mut self, draft: &RebuildMessage) {
-        if let Ok(note) = serde_json::from_str(&draft.text) {
+    fn rebuild_interjection(&mut self, draft: &RebuildMessage<'_>) {
+        if let Ok(note) = serde_json::from_str(draft.text) {
             self.rows.push(UiRow {
                 key: (0, 0),
                 body: Body::Interjection(note),
@@ -784,8 +787,8 @@ impl TranscriptView {
         }
     }
 
-    fn rebuild_visual(&mut self, draft: &RebuildMessage) {
-        let document = serde_json::from_str::<vorkspace_core::visual::VisualDocument>(&draft.text)
+    fn rebuild_visual(&mut self, draft: &RebuildMessage<'_>) {
+        let document = serde_json::from_str::<vorkspace_core::visual::VisualDocument>(draft.text)
             .ok()
             .filter(|document| document.validate().is_ok());
         let body = match document {
@@ -803,9 +806,9 @@ impl TranscriptView {
         });
     }
 
-    fn rebuild_bot_card(&mut self, draft: &RebuildMessage, building: &Rebuilding) {
+    fn rebuild_bot_card(&mut self, draft: &RebuildMessage<'_>, building: &Rebuilding) {
         if !building.cards.owns(draft.at)
-            && let Ok(value) = serde_json::from_str(&draft.text)
+            && let Ok(value) = serde_json::from_str(draft.text)
         {
             self.rows.push(UiRow {
                 key: (0, 0),
@@ -819,7 +822,7 @@ impl TranscriptView {
         }
     }
 
-    fn rebuild_reaction(&mut self, draft: &RebuildMessage, building: &Rebuilding) {
+    fn rebuild_reaction(&mut self, draft: &RebuildMessage<'_>, building: &Rebuilding) {
         // BotReactionBadge: the emoji sits on the message it answers.
         if let Some(emoji) = draft
             .text
@@ -844,19 +847,19 @@ impl TranscriptView {
         }
     }
 
-    fn rebuild_markdown(&mut self, draft: &mut RebuildMessage) {
+    fn rebuild_markdown(&mut self, draft: &mut RebuildMessage<'_>) {
         if self.streaming && draft.end == self.source.len() {
-            draft.parser.set_stream(&draft.text);
+            draft.parser.set_stream(draft.text);
         } else {
-            draft.parser.set_text(&draft.text);
+            draft.parser.set_text(draft.text);
         }
         draft.stable_prose =
             append_markdown(&mut self.rows, &draft.parser, draft.at, draft.message, 0, 0);
     }
 
-    fn rebuild_plain(&mut self, draft: &RebuildMessage) {
-        let text_rows = if draft.display_text.is_some() || draft.assignment.is_some() {
-            let mut transcript = vorkspace_core::transcript::Transcript::default();
+    fn rebuild_plain(&mut self, draft: &RebuildMessage<'_>) {
+        let mut transcript = vorkspace_core::transcript::Transcript::default();
+        let rows = if draft.display_text.is_some() || draft.assignment.is_some() {
             // The disclosure follows the title. The brief uses the normal
             // bounded, selectable rows so long instructions can scroll.
             if let Some(assignment) = &draft.assignment {
@@ -867,32 +870,24 @@ impl TranscriptView {
                 transcript.begin("user");
                 transcript.append(text);
             }
-            transcript
-                .rows
-                .into_iter()
-                .map(|row| row.text)
-                .collect::<Vec<_>>()
+            &transcript.rows[..]
         } else {
-            self.source[draft.at..draft.end]
-                .iter()
-                .filter(|r| r.role != "bot-system")
-                .map(|row| row.text.clone())
-                .collect()
+            &self.source[draft.at..draft.end]
         };
-        // `line-clamp-4`: a collapsed message shows its first lines only.
+        let text_rows = rows.iter().filter(|r| r.role != "bot-system");
         let clamped = (draft.role == "user" || draft.main_request)
             && !self.expanded_prompts.contains(&draft.at)
-            && text_rows.len() > 1;
+            && text_rows.clone().nth(1).is_some();
         if clamped {
             self.clamped_prompts.insert(draft.at);
         } else {
             self.clamped_prompts.remove(&draft.at);
         }
-        let shown = if clamped { 1 } else { text_rows.len() };
-        for text in text_rows.into_iter().take(shown) {
+        let shown = if clamped { 1 } else { rows.len() };
+        for row in text_rows.take(shown) {
             self.rows.push(UiRow {
                 key: (0, 0),
-                body: Body::Plain(text.into()),
+                body: Body::Plain(row.text.as_str().into()),
                 message: draft.message,
                 first: false,
                 last: false,
@@ -902,8 +897,8 @@ impl TranscriptView {
         }
     }
 
-    fn rebuild_message_body(&mut self, draft: &mut RebuildMessage, building: &Rebuilding) {
-        if draft.role == "bot-system" && vorkspace_core::bot::tasks::is_result(&draft.text) {
+    fn rebuild_message_body(&mut self, draft: &mut RebuildMessage<'_>, building: &Rebuilding) {
+        if draft.role == "bot-system" && vorkspace_core::bot::tasks::is_result(draft.text) {
             // The task's own card shows its result.
         } else if draft.role == "interjection" {
             self.rebuild_interjection(draft);
@@ -934,7 +929,7 @@ impl TranscriptView {
         {
             // WorkFoldLine puts earlier commentary and work behind its receipt.
         } else if draft.role == "tool"
-            && let Ok(tool) = serde_json::from_str::<ToolCall>(&draft.text)
+            && let Ok(tool) = serde_json::from_str::<ToolCall>(draft.text)
         {
             self.rows.push(UiRow {
                 key: (0, 0),
@@ -952,7 +947,7 @@ impl TranscriptView {
         }
     }
 
-    fn index_rebuild_message(&mut self, draft: &RebuildMessage, building: &Rebuilding) {
+    fn index_rebuild_message(&mut self, draft: &RebuildMessage<'_>, building: &Rebuilding) {
         let mut prose_ordinal = 16;
         for row in &mut self.rows[draft.first..] {
             let ordinal = match row.body {
@@ -989,7 +984,7 @@ impl TranscriptView {
         }
     }
 
-    fn finish_rebuild_message(&mut self, message: RebuildMessage, building: &Rebuilding) -> usize {
+    fn finish_rebuild_message(&mut self, message: RebuildMessage<'_>, building: &Rebuilding) {
         self.index_rebuild_message(&message, building);
         let RebuildMessage {
             at,
@@ -1057,8 +1052,6 @@ impl TranscriptView {
                 joined: Joined::default(),
             });
         }
-
-        end
     }
 
     fn reconcile_rebuilt_rows(&mut self, building: &mut Rebuilding) -> Vec<UiRow> {
