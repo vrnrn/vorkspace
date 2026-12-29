@@ -415,6 +415,13 @@ impl Bots {
             .and_then(|id| self.chats.get(id))
             .cloned()
     }
+    /// Look up the conversation shown in a pane without opening a new chat.
+    pub(crate) fn pane_chat(&self, bot: &str) -> Option<&Entity<Conversation>> {
+        if self.active.as_deref() == Some(bot) && self.settings.is_some() {
+            return None;
+        }
+        self.chats.get(bot)
+    }
     /// Open a Bot's chat in the background for an application action.
     pub(crate) fn chat_for_action(
         &mut self,

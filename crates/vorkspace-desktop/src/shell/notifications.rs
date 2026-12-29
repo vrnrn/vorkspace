@@ -409,19 +409,8 @@ impl Shell {
                         return false;
                     }
                 }
-                let pane = leaf.id;
-                if self.workspace.session_for_pane(pane) == Some(id)
-                    && !self.workspace.file_owners.contains_key(&pane)
-                {
-                    return !self.file_covers_chat(pane, cx);
-                }
-                let Some(crate::workspace::AppPane::Bot(bot)) = self.workspace.app_panes.get(&pane)
-                else {
-                    return false;
-                };
-                self.bots.as_ref().is_some_and(|manager| {
-                    manager.read(cx).pane_notification_session(bot, cx) == Some(id)
-                })
+                self.chat_in_pane(leaf.id, cx)
+                    .is_some_and(|chat| chat.read(cx).summary.id == id)
             })
         })
     }
@@ -595,9 +584,27 @@ impl Shell {
         cx.notify();
     }
 
+    fn visible_find_bar(&self, cx: &App) -> bool {
+        if self.pages.settings.is_some() || self.pages.search.is_some() {
+            return false;
+        }
+        let finding = |pane| {
+            self.chat_in_pane(pane, cx)
+                .is_some_and(|chat| chat.read(cx).finding())
+        };
+        self.workspace
+            .active_tab()
+            .is_some_and(|tab| match self.workspace.layouts.get(&tab) {
+                Some(layout) if layout.is_split() => {
+                    layout.leaves().iter().any(|leaf| finding(leaf.id))
+                }
+                _ => self.workspace.active.is_some_and(finding),
+            })
+    }
+
     pub(super) fn notices_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let floating = self.task_panel_floating();
-        let state = &mut self.notification_state;
+        let state = &self.notification_state;
         let bot_error = self.bots.as_ref().and_then(|bots| {
             bots.read(cx)
                 .error
@@ -609,11 +616,19 @@ impl Shell {
         let approvals = !state.approvals.read(cx).is_empty() && !floating;
         let visible =
             self.error.is_some() || bot_error.is_some() || file_error || cli_update || approvals;
+        // An unanswered request can stay here while the user searches a different chat.
+        let inset = if visible && self.visible_find_bar(cx) {
+            Conversation::FIND_BAR_BOTTOM
+        } else {
+            0.
+        };
+        let state = &mut self.notification_state;
         let was_visible = std::mem::replace(&mut state.html_notice_visible, visible);
         let stack = div()
             .id("notification-stack")
+            .debug_selector(|| "notification-stack".into())
             .absolute()
-            .top(px(TITLE_BAR_HEIGHT + 12.))
+            .top(px(TITLE_BAR_HEIGHT + 12. + inset))
             // Keep the Sessions and Teammates panel clickable.
             .right(px(12. + self.task_panel.painted))
             .w(px(360.))

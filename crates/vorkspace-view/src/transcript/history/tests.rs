@@ -1,19 +1,27 @@
 use super::*;
 
-#[test]
-fn indexed_bot_pages_reveal_saved_global_rows_and_keep_scroll_anchor() {
-    let cx = &mut vorkui::TestAppContext::new();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("history.db");
-    let store = vorkspace_core::store::Store::open_vorkspace(&path).unwrap();
+fn indexed_conversation(
+    dir: &tempfile::TempDir,
+    rows: usize,
+) -> (vorkspace_core::store::Store, i64) {
+    let store =
+        vorkspace_core::store::Store::open_vorkspace(&dir.path().join("history.db")).unwrap();
     let id = store.create("codex", "/project").unwrap().id;
-    let blocks: Vec<_> = (0..70)
+    let blocks: Vec<_> = (0..rows)
         .map(|i| {
             let role = if i % 2 == 0 { "user" } else { "assistant" };
             serde_json::json!({"id":format!("block-{i}"),"role":role,"text":format!("needle {i}")})
         })
         .collect();
     store.seed_blocks(id, &blocks).unwrap();
+    (store, id)
+}
+
+#[test]
+fn indexed_bot_pages_reveal_saved_global_rows_and_keep_scroll_anchor() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = indexed_conversation(&dir, 70);
     let mut page = store.indexed_history_page(id, None, 10).unwrap();
     assert_eq!(page.global_start, 50);
     let prepared = PreparedHistory::new(std::mem::take(&mut page.rows));
@@ -66,7 +74,11 @@ fn indexed_bot_pages_reveal_saved_global_rows_and_keep_scroll_anchor() {
     cx.run_until_parked();
     view.update(cx, |view, _| {
         assert_eq!(view.storage_origin(), Some(0));
-        assert_eq!(view.search_match, Some((1, "needle".into())));
+        let hit = view.search_match.as_ref().unwrap();
+        assert_eq!(
+            (hit.start, hit.pattern.as_ref().unwrap().as_str()),
+            (1, "needle")
+        );
         assert_eq!(view.source.len(), 70);
     });
 }
@@ -281,7 +293,11 @@ fn older_bot_pages_preserve_the_reading_anchor_and_search_reaches_archived_rows(
     });
     cx.run_until_parked();
     view.update(cx, |view, _| {
-        assert_eq!(view.search_match, Some((1, "Answer".into())));
+        let hit = view.search_match.as_ref().unwrap();
+        assert_eq!(
+            (hit.start, hit.pattern.as_ref().unwrap().as_str()),
+            (1, "Answer")
+        );
         assert!(view.messages.iter().any(|message| message.start == 1));
         assert_eq!(view.source.len(), 70);
     });
@@ -350,7 +366,11 @@ fn suspended_history_releases_payload_and_restores_search_folds_and_scroll() {
         view.restore_history(original.clone(), cx);
         assert_eq!(view.source.len(), original.len());
         assert_eq!(view.source[0].sent_at, Some(7));
-        assert_eq!(view.search_match, Some((1, "needle".into())));
+        let hit = view.search_match.as_ref().unwrap();
+        assert_eq!(
+            (hit.start, hit.pattern.as_ref().unwrap().as_str()),
+            (1, "needle")
+        );
         assert!(view.expanded.contains(&1));
         assert_eq!(view.work_folds.get(&1), Some(&false));
         assert!(!view.list.is_following_tail());
@@ -472,7 +492,7 @@ fn a_search_match_stays_on_its_message_after_the_window_is_released() {
         let prepared = PreparedHistory::new(std::mem::take(&mut page.rows));
         view.install_storage_history(page, prepared, store.clone(), id, cx);
         view.reveal_storage_search(41, "text", cx);
-        let at = view.search_match.as_ref().unwrap().0;
+        let at = view.search_match.as_ref().unwrap().start;
         assert_eq!(view.source[at].text, "text 41");
         view.visible = false;
         assert!(view.suspend_history(cx));
@@ -480,7 +500,43 @@ fn a_search_match_stays_on_its_message_after_the_window_is_released() {
         assert!(anchor.is_some());
         let rows = store.lock().unwrap().load(id).unwrap().rows;
         view.restore_prepared_history(PreparedHistory::for_restore(rows, anchor), cx);
-        let at = view.search_match.as_ref().unwrap().0;
+        let at = view.search_match.as_ref().unwrap().start;
         assert_eq!(view.source[at].text, "text 41");
     });
+}
+
+#[test]
+fn a_slow_page_cannot_restore_a_dismissed_or_superseded_search() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = indexed_conversation(&dir, 80);
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+    for dismiss in [true, false] {
+        let mut page = store
+            .lock()
+            .unwrap()
+            .indexed_history_page(id, None, 10)
+            .unwrap();
+        let prepared = PreparedHistory::new(std::mem::take(&mut page.rows));
+        let view = cx.new_entity(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.install_storage_history(page, prepared, store.clone(), id, cx);
+            assert_eq!(view.storage_origin(), Some(60));
+            view.reveal_storage_search(1, "needle 1", cx);
+            if dismiss {
+                view.clear_search_match(cx);
+            } else {
+                view.reveal_storage_search(79, "needle 79", cx);
+            }
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            let origin = view.storage_origin().unwrap();
+            assert_eq!(
+                view.search_match_row().map(|at| at + origin),
+                (!dismiss).then_some(79)
+            );
+            assert_eq!(origin, 40, "finish only the page already in progress");
+        });
+    }
 }

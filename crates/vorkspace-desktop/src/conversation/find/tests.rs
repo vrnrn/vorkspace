@@ -85,11 +85,7 @@ fn find_refreshes_when_a_message_changes_without_adding_rows() {
 fn find_steps_back_through_a_whole_chat_and_returns_to_the_composer() {
     let cx = &mut TestAppContext::new();
     vorkspace_ui::clock::use_test_clock(cx);
-    cx.update(|cx| {
-        crate::input::bind(cx);
-        crate::shell::bind_keys(cx);
-        crate::file_tools::file_viewer::bind(cx);
-    });
+    bind_find(cx);
     let (window, _, id) = fixture(cx);
     // 25 turns: only the last ten are loaded.
     let mut rows = Vec::new();
@@ -167,4 +163,76 @@ fn find_steps_back_through_a_whole_chat_and_returns_to_the_composer() {
             );
         })
         .unwrap();
+}
+
+fn bind_find(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::input::bind(cx);
+        crate::shell::bind_keys(cx);
+        crate::file_tools::file_viewer::bind(cx);
+    });
+}
+
+#[test]
+fn find_in_a_bot_chat_leaves_the_draft_untouched() {
+    use vorkui::Focusable;
+    let cx = &mut TestAppContext::new();
+    bind_find(cx);
+    let (window, _, _) = fixture(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.bot_manager().update(cx, |bots, cx| {
+                bots.create_named(w, cx);
+                bots.dismiss_settings(w, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let chat = window
+        .update(cx, |shell, w, cx| {
+            let chat = shell.bot_manager().read(cx).chat().unwrap();
+            chat.update(cx, |view, cx| {
+                view.summary.has_messages = true;
+                view.transcript.update(cx, |t, cx| {
+                    t.patch(
+                        0,
+                        vec![
+                            row("user", "Check the release".into()),
+                            row("assistant", "The release passes".into()),
+                        ],
+                        cx,
+                    )
+                });
+                view.input
+                    .update(cx, |input, cx| input.set_text("Keep this".into(), cx));
+                w.focus(&view.input.focus_handle(cx), cx);
+                cx.notify();
+            });
+            chat
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_keystrokes("cmd-f");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("chat-find").is_some());
+    visual.simulate_input("release");
+    visual.run_until_parked();
+    visual.advance_clock(super::PAUSE);
+    visual.run_until_parked();
+    chat.update(visual, |chat, _| {
+        assert_eq!(chat.find.as_ref().unwrap().hits, [1, 0])
+    });
+    visual.simulate_keystrokes("cmd-g");
+    visual.run_until_parked();
+    chat.update(visual, |chat, _| {
+        assert_eq!(chat.find.as_ref().unwrap().index, 1)
+    });
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("chat-find").is_none());
+    visual.update(|w, cx| {
+        let input = &chat.read(cx).input;
+        assert_eq!(input.read(cx).content, "Keep this");
+        assert!(input.focus_handle(cx).is_focused(w));
+    });
 }

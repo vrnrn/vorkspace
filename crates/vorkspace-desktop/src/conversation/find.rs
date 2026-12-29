@@ -76,6 +76,7 @@ impl Conversation {
             cx.propagate();
             return;
         }
+        self.pending_search = None;
         self.transcript
             .update(cx, |view, cx| view.clear_search_match(cx));
         window.focus(&self.input.focus_handle(cx), cx);
@@ -109,12 +110,14 @@ impl Conversation {
         find.cancel.store(true, Ordering::Release);
         find.cancel = Default::default();
         let query = find.input.read(cx).content.clone();
+        // Dismiss any previous jump, even if it is waiting on a history read.
+        self.pending_search = None;
+        self.transcript
+            .update(cx, |view, cx| view.clear_search_match(cx));
         let Some(pattern) = search::literal(&query) else {
             find.task = None;
             find.hits.clear();
             find.results = Results::Idle;
-            self.transcript
-                .update(cx, |view, cx| view.clear_search_match(cx));
             cx.notify();
             return;
         };
@@ -172,8 +175,6 @@ impl Conversation {
                 find.hits = hits;
                 find.results = Results::Ready;
                 if find.hits.is_empty() {
-                    this.transcript
-                        .update(cx, |view, cx| view.clear_search_match(cx));
                     cx.notify();
                     return;
                 }
@@ -205,7 +206,25 @@ impl Conversation {
         cx.notify();
     }
 
-    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    const FIND_TOP: f32 = 8.;
+    const FIND_HEIGHT: f32 = 36.;
+    pub(crate) const FIND_BAR_BOTTOM: f32 = Self::FIND_TOP + Self::FIND_HEIGHT;
+
+    pub(super) fn searchable_transcript(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                self.transcript
+                    .clone()
+                    .cached(StyleRefinement::default().size_full()),
+            )
+            .children(self.find_bar(cx))
+            .into_any_element()
+    }
+
+    fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let (status, bad) = match find.results {
             Results::Idle => (String::new(), false),
@@ -226,7 +245,7 @@ impl Conversation {
                     }),
                 )
                 .absolute()
-                .top(px(8.))
+                .top(px(Self::FIND_TOP))
                 .left(px(12.))
                 .right(px(12.))
                 .flex()
@@ -236,7 +255,7 @@ impl Conversation {
                         .occlude()
                         .w_full()
                         .max_w(px(340.))
-                        .h(px(36.))
+                        .h(px(Self::FIND_HEIGHT))
                         .pl_3()
                         .pr_1()
                         .flex()

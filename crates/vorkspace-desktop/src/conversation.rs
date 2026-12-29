@@ -607,18 +607,7 @@ impl Render for Conversation {
                         .fold(panel, |panel, region| panel.ignore(region.clone())),
                 )
             })
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        self.transcript
-                            .clone()
-                            .cached(StyleRefinement::default().size_full()),
-                    )
-                    .children(self.find_bar(cx)),
-            )
+            .child(self.searchable_transcript(cx))
             .child(
                 div()
                     .w_full()

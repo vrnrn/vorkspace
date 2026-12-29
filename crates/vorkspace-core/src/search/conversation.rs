@@ -1,9 +1,8 @@
 //! Match visible conversation roles. For tool calls, search the summary, input and output.
 use super::{recency, Hit, Target};
-use crate::{session::Session, transcript::Row};
+use crate::{session::Session, tool::ToolCall, transcript::Row};
 use regex::Regex;
 use std::{
-    borrow::Cow,
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -59,11 +58,31 @@ fn json_snippet(text: &str, pattern: &Regex, nested: bool) -> Option<String> {
     Some(snippet(field, pattern.find(field)?.range()))
 }
 
-fn matching_text<'a>(
-    role: &str,
-    text: &'a str,
+fn match_tool<T>(
+    tool: &ToolCall,
     pattern: &Regex,
-) -> Option<(Cow<'a, str>, Range<usize>)> {
+    found: impl FnOnce(&str, Range<usize>) -> T,
+) -> Option<T> {
+    let (action, target) = tool.summary();
+    let label = format!("{action}\n{target}");
+    if pattern.as_str().contains('\n') {
+        let all = format!("{label}\n{}\n{}", tool.input, tool.output);
+        return Some(found(&all, pattern.find(&all)?.range()));
+    }
+    for part in [&label, &tool.input, &tool.output] {
+        if let Some(at) = pattern.find(part) {
+            return Some(found(part, at.range()));
+        }
+    }
+    None
+}
+
+fn match_message<T>(
+    role: &str,
+    text: &str,
+    pattern: &Regex,
+    found: impl FnOnce(&str, Range<usize>) -> T,
+) -> Option<T> {
     if !matches!(
         role,
         "user" | "assistant" | "tool" | "tasks" | "plan" | "image"
@@ -71,24 +90,21 @@ fn matching_text<'a>(
         return None;
     }
     if role == "tool" {
-        let Ok(tool) = serde_json::from_str::<crate::tool::ToolCall>(text) else {
-            return Some((Cow::Borrowed(text), pattern.find(text)?.range()));
-        };
-        let (action, target) = tool.summary();
-        let label = format!("{action}\n{target}");
-        if pattern.as_str().contains('\n') {
-            let combined = format!("{label}\n{}\n{}", tool.input, tool.output);
-            let at = pattern.find(&combined)?.range();
-            return Some((Cow::Owned(combined), at));
+        if let Ok(tool) = serde_json::from_str::<ToolCall>(text) {
+            return match_tool(&tool, pattern, found);
         }
-        for part in [label, tool.input, tool.output] {
-            if let Some(at) = pattern.find(&part).map(|m| m.range()) {
-                return Some((Cow::Owned(part), at));
-            }
-        }
-        return None;
     }
-    Some((Cow::Borrowed(text), pattern.find(text)?.range()))
+    Some(found(text, pattern.find(text)?.range()))
+}
+
+fn tool_snippet(text: &str, at: Range<usize>, pattern: &Regex) -> String {
+    json_snippet(text, pattern, false).unwrap_or_else(|| snippet(text, at))
+}
+
+/// Use the same excerpt in a collapsed tool row and in workspace search.
+/// The transcript already has the decoded call, including its full output.
+pub fn tool_excerpt(tool: &ToolCall, pattern: &Regex) -> Option<String> {
+    match_tool(tool, pattern, |part, at| tool_snippet(part, at, pattern))
 }
 
 pub fn message_hit(
@@ -99,12 +115,13 @@ pub fn message_hit(
     pattern: &Regex,
     live: bool,
 ) -> Option<Hit> {
-    let (text, found) = matching_text(role, text, pattern)?;
-    let title = if role == "tool" {
-        json_snippet(&text, pattern, false).unwrap_or_else(|| snippet(&text, found))
-    } else {
-        snippet(&text, found)
-    };
+    let title = match_message(role, text, pattern, |text, at| {
+        if role == "tool" {
+            tool_snippet(text, at, pattern)
+        } else {
+            snippet(text, at)
+        }
+    })?;
     // Repeated tool calls should not crowd out a recent question or reply.
     let score = if role == "tool" { 8 } else { 16 } + if live { 4 } else { 0 };
     Some(Hit {
@@ -140,7 +157,7 @@ pub fn matching_rows(rows: &[Row], pattern: &Regex, cancel: &AtomicBool) -> Vec<
 }
 
 pub(crate) fn matches_message(role: &str, text: &str, pattern: &Regex) -> bool {
-    matching_text(role, text, pattern).is_some()
+    match_message(role, text, pattern, |_, _| ()).is_some()
 }
 
 fn scan<T>(

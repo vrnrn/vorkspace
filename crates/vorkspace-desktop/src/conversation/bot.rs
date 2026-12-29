@@ -490,22 +490,9 @@ impl Conversation {
                 .child(greeting)
                 .into_any_element()
         } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    self.transcript
-                        .clone()
-                        .cached(vorkui::StyleRefinement::default().size_full()),
-                )
-                .into_any_element()
+            self.searchable_transcript(cx)
         };
         target
-            .capture_action(cx.listener(|this, _: &input::Paste, _, cx| {
-                if this.paste_attachments(cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .size_full()
             .min_w_0()
             .flex()
@@ -525,7 +512,7 @@ impl Conversation {
                     &bot.name,
                     self.bot_ui.look.unwrap(),
                     self.bot_status(),
-                    self.bot_ui.show_header,
+                    self.bot_ui.show_header && !self.finding(),
                     self.bot_ui.header_action.clone(),
                 )
             })

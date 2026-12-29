@@ -18,48 +18,76 @@ pub(crate) fn row_text(row: &MarkdownRow) -> String {
             .flatten()
             .map(|r| r.text.as_str())
             .collect(),
-        Part::Code { fence, lines } => lines
-            .clone()
-            .map(|ix| fence.code[fence.lines[ix].clone()].to_owned())
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Part::Code { fence, lines } => fence.line_text(lines.clone()),
         Part::Math(text) => text.clone(),
         Part::Diagram { source, .. } => source.to_string(),
         Part::Rule => String::new(),
     }
 }
-pub(crate) fn mark_row(row: &mut MarkdownRow, query: &str, current: bool) {
-    let mark = |runs: &mut Vec<InlineRun>| {
-        let text = runs.iter().map(|r| r.text.as_str()).collect::<String>();
-        let matches = vorkspace_core::search::literal_ranges(&text, query);
-        if matches.is_empty() {
+/// Text runs and literal matches are both ordered and non-overlapping.
+/// Advance once over both, keeping a match that continues into the next style.
+fn split_marks(
+    span: Range<usize>,
+    hits: &mut std::iter::Peekable<impl Iterator<Item = Range<usize>>>,
+    mut visit: impl FnMut(Range<usize>, bool),
+) {
+    let mut cursor = span.start;
+    while let Some(hit) = hits.peek() {
+        if hit.start >= span.end {
+            break;
+        }
+        if cursor < hit.start {
+            visit(cursor..hit.start, false);
+            cursor = hit.start;
+        }
+        let end = hit.end.min(span.end);
+        if cursor < end {
+            visit(cursor..end, true);
+            cursor = end;
+        }
+        if hit.end > span.end {
             return;
         }
-        let mut marked = Vec::new();
+        hits.next();
+    }
+    if cursor < span.end {
+        visit(cursor..span.end, false);
+    }
+}
+
+pub(crate) fn mark_row(row: &mut MarkdownRow, pattern: &regex::Regex, current: bool) {
+    let mark = |runs: &mut Vec<InlineRun>| {
+        let text = runs.iter().map(|r| r.text.as_str()).collect::<String>();
+        let mut hits = pattern.find_iter(&text).map(|m| m.range()).peekable();
+        if hits.peek().is_none() {
+            return;
+        }
+        let mut marked = Vec::with_capacity(runs.len());
         let mut offset = 0;
-        for run in runs.drain(..) {
+        for mut run in runs.drain(..) {
             let end = offset + run.text.len();
-            let mut cuts = vec![offset, end];
-            for m in &matches {
-                if m.start > offset && m.start < end {
-                    cuts.push(m.start);
-                }
-                if m.end > offset && m.end < end {
-                    cuts.push(m.end);
-                }
+            // A code chip is one clickable unit. Splitting its label would
+            // also split the path that opens when the reader clicks it.
+            if run.style.code {
+                split_marks(offset..end, &mut hits, |_, matched| {
+                    if matched {
+                        run.style.search = Some(current);
+                    }
+                });
+                marked.push(run);
+                offset = end;
+                continue;
             }
-            cuts.sort_unstable();
-            cuts.dedup();
-            for span in cuts.windows(2) {
+            split_marks(offset..end, &mut hits, |span, matched| {
                 let mut style = run.style.clone();
-                if matches.iter().any(|m| m.start < span[1] && m.end > span[0]) {
+                if matched {
                     style.search = Some(current);
                 }
                 marked.push(InlineRun {
-                    text: run.text[span[0] - offset..span[1] - offset].to_owned(),
+                    text: run.text[span.start - offset..span.end - offset].to_owned(),
                     style,
                 });
-            }
+            });
             offset = end;
         }
         *runs = marked;
@@ -74,43 +102,41 @@ pub(crate) fn mark_row(row: &mut MarkdownRow, query: &str, current: bool) {
         _ => (),
     }
 }
-/// Compose matches with syntax colours without overlapping shaped text runs.
+
+/// Compose matches with syntax colours, preserving gaps between syntax runs.
 pub(crate) fn mark_styles(
     text: &str,
     styles: Vec<(Range<usize>, HighlightStyle)>,
-    query: &str,
-    current: bool,
+    search: Option<(&regex::Regex, bool)>,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let matches = vorkspace_core::search::literal_ranges(text, query);
-    if matches.is_empty() {
+    let Some((pattern, current)) = search else {
+        return styles;
+    };
+    let mut hits = pattern.find_iter(text).map(|m| m.range()).peekable();
+    if hits.peek().is_none() {
         return styles;
     }
-    let mut cuts = vec![0, text.len()];
-    for (r, _) in &styles {
-        cuts.extend([r.start, r.end]);
-    }
-    for r in &matches {
-        cuts.extend([r.start, r.end]);
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    cuts.windows(2)
-        .map(|span| {
-            let range = span[0]..span[1];
-            let mut style = styles
-                .iter()
-                .find(|(r, _)| r.start <= range.start && r.end >= range.end)
-                .map(|(_, s)| *s)
-                .unwrap_or_default();
-            if matches
-                .iter()
-                .any(|m| m.start < range.end && m.end > range.start)
-            {
-                style.background_color = Some(search_background(current));
+    let background = search_background(current);
+    let mut result = Vec::with_capacity(styles.len() + 2);
+    let mut append = |span, style: HighlightStyle| {
+        split_marks(span, &mut hits, |range, matched| {
+            let mut style = style;
+            if matched {
+                style.background_color = Some(background);
             }
-            (range, style)
-        })
-        .collect()
+            result.push((range, style));
+        });
+    };
+    let mut offset = 0;
+    for (range, style) in styles {
+        if offset < range.start {
+            append(offset..range.start, HighlightStyle::default());
+        }
+        offset = range.end;
+        append(range, style);
+    }
+    append(offset..text.len(), HighlightStyle::default());
+    result
 }
 
 #[cfg(test)]
@@ -141,7 +167,11 @@ mod tests {
             gap: 0.,
             infer_file_links: true,
         };
-        mark_row(&mut row, "café", true);
+        mark_row(
+            &mut row,
+            &vorkspace_core::search::literal("café").unwrap(),
+            true,
+        );
         assert_eq!(row_text(&row), "Find café here");
         let Part::Text { runs, .. } = row.part else {
             unreachable!()
@@ -162,10 +192,69 @@ mod tests {
                     ..Default::default()
                 },
             )],
-            "needle",
-            true,
+            Some((&vorkspace_core::search::literal("needle").unwrap(), true)),
         );
         assert_eq!(styles.last().unwrap().0, 3..9);
         assert!(styles.last().unwrap().1.background_color.is_some());
+    }
+
+    #[test]
+    fn adjacent_matches_cross_syntax_boundaries_without_losing_colour() {
+        let text = "xéAéay";
+        let pattern = vorkspace_core::search::literal("éa").unwrap();
+        let color = Some(rgb(0xffffff).into());
+        let styles = vec![(
+            3..6,
+            HighlightStyle {
+                color,
+                ..Default::default()
+            },
+        )];
+        let marked = mark_styles(text, styles, Some((&pattern, false)));
+        let mut cursor = 0;
+        for (span, style) in marked {
+            assert_eq!(span.start, cursor);
+            assert!(text.is_char_boundary(span.end));
+            assert!(span.end > cursor);
+            assert_eq!(style.color.is_some(), span.start >= 3 && span.end <= 6);
+            assert_eq!(
+                style.background_color.is_some(),
+                span.start >= 1 && span.end <= 7
+            );
+            cursor = span.end;
+        }
+        assert_eq!(cursor, text.len());
+    }
+
+    #[test]
+    fn matching_part_of_a_file_keeps_one_openable_filename() {
+        let mut row = MarkdownRow {
+            part: Part::Text {
+                runs: vec![InlineRun {
+                    text: "signal.txt".into(),
+                    style: vorkspace_model::markdown_model::InlineStyle {
+                        code: true,
+                        ..Default::default()
+                    },
+                }],
+                heading: 0,
+            },
+            indent: 0,
+            quote: 0,
+            marker: None,
+            gap: 0.,
+            infer_file_links: true,
+        };
+        mark_row(
+            &mut row,
+            &vorkspace_core::search::literal("signal").unwrap(),
+            true,
+        );
+        let Part::Text { runs, .. } = row.part else {
+            unreachable!()
+        };
+        assert_eq!(runs.len(), 1);
+        assert_eq!(code_link(&runs[0], true), Some("signal.txt"));
+        assert_eq!(runs[0].style.search, Some(true));
     }
 }

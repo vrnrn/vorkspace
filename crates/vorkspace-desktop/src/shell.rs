@@ -2161,12 +2161,24 @@ impl Shell {
         ))
     }
 
+    fn chat_in_pane<'a>(&'a self, pane: i64, cx: &'a App) -> Option<&'a Entity<Conversation>> {
+        match self.workspace.app_panes.get(&pane) {
+            Some(crate::workspace::AppPane::Bot(id)) => self.bots.as_ref()?.read(cx).pane_chat(id),
+            None if !self.workspace.file_owners.contains_key(&pane)
+                && !self.file_covers_chat(pane, cx) =>
+            {
+                self.sessions.get(&pane)
+            }
+            _ => None,
+        }
+    }
+
     /// The chat in front, unless a page or a file covers it.
     fn chat_to_search(&self, cx: &App) -> Option<Entity<Conversation>> {
         if self.pages.settings.is_some() || self.pages.search.is_some() || self.files.focused {
             return None;
         }
-        let chat = self.sessions.get(&self.workspace.active?)?;
+        let chat = self.chat_in_pane(self.workspace.active?, cx)?;
         chat.read(cx).summary.has_messages.then(|| chat.clone())
     }
 
@@ -2361,6 +2373,41 @@ mod app_menu_tests {
     use crate::{app_menu::build, settings::Preferences};
     use vorkui::MenuItem;
     use vorkui::VisualTestContext;
+
+    #[test]
+    fn a_declined_find_command_stops_at_the_workspace() {
+        use std::{cell::Cell, rc::Rc};
+        use vorkui::timing::{Event, Work};
+
+        let cx = &mut vorkui::TestAppContext::new();
+        cx.update(crate::app_menu::init);
+        let (window, _, _) = super::tests::window(cx);
+        window
+            .update(cx, |shell, w, cx| shell.show_home(w, cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        // Home has no chat to search. Bound the count inside the observer
+        // so a regression fails immediately instead of hanging the test.
+        let seen = Rc::new(Cell::new(0));
+        let actions = seen.clone();
+        cx.update(|cx| {
+            cx.observe_foreground(move |event| {
+                if let Event::Start(Work::Action("file_viewer::Find"), _) = event {
+                    actions.set(actions.get() + 1);
+                    assert!(actions.get() <= 2, "Find returned to the menu");
+                }
+            });
+            cx.dispatch_action(&super::file_viewer::Find);
+        });
+        cx.run_until_parked();
+        assert_eq!(seen.get(), 2, "one application and one workspace dispatch");
+        cx.update(|cx| cx.dispatch_action(&super::FocusSearch));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.pages.search.is_some()))
+            .unwrap();
+    }
 
     #[test]
     fn menus_restore_native_commands_and_share_live_workspace_owners() {

@@ -188,6 +188,23 @@ impl Fence {
     pub(crate) fn extends(&self, old: &Fence) -> bool {
         old.growing && self.language == old.language && self.code.starts_with(old.code.as_str())
     }
+    /// The displayed lines share one source. Selection and Find normalize
+    /// their separators, including CRLF, without allocating a string per line.
+    fn line_text(&self, lines: Range<usize>) -> String {
+        let spans = &self.lines[lines];
+        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+            return String::new();
+        };
+        let mut text = String::with_capacity(last.end - first.start);
+        for (i, span) in spans.iter().enumerate() {
+            if i > 0 {
+                text.push('\n');
+            }
+            text.push_str(&self.code[span.clone()]);
+        }
+        text
+    }
+
     pub(crate) fn highlight_source(&self) -> &str {
         &self.code[..self.lines.last().unwrap().end]
     }
@@ -898,32 +915,15 @@ pub fn body_selected(
     }
 }
 
-pub(crate) fn code_lines(
-    fence: &Fence,
-    range: Range<usize>,
-    highlighted: Option<&HighlightedDocument>,
-    query: &str,
-) -> Div {
-    code_lines_selected(fence, range, highlighted, query, false, None)
-}
 pub(crate) fn code_lines_selected(
     fence: &Fence,
     range: Range<usize>,
     highlighted: Option<&HighlightedDocument>,
-    query: &str,
-    current: bool,
+    search: Option<(&regex::Regex, bool)>,
     selection: Option<Selection>,
 ) -> Div {
-    let selection = selection.map(|selection| {
-        selection.with_text(
-            range
-                .clone()
-                .map(|ix| fence.code[fence.lines[ix].clone()].to_owned())
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into(),
-        )
-    });
+    let selection =
+        selection.map(|selection| selection.with_text(fence.line_text(range.clone()).into()));
     let mut offset = 0;
     div()
         .relative()
@@ -938,7 +938,7 @@ pub(crate) fn code_lines_selected(
         .children(range.map(|ix| {
             let line = &fence.code[fence.lines[ix].clone()];
             let styles = highlighted.map(|doc| doc.styles(ix)).unwrap_or_default();
-            let styles = mark_styles(line, styles, query, current);
+            let styles = mark_styles(line, styles, search);
             let text: SharedString = if line.is_empty() {
                 " ".into()
             } else {
@@ -1037,7 +1037,13 @@ fn svg_source_preview(source: &str) -> AnyElement {
                 .pr_2()
                 .border_t_1()
                 .border_color(content(0.1))
-                .child(code_lines(&fence, 0..fence.lines.len(), None, "")),
+                .child(code_lines_selected(
+                    &fence,
+                    0..fence.lines.len(),
+                    None,
+                    None,
+                    None,
+                )),
         )
         .into_any_element()
 }
@@ -1359,6 +1365,13 @@ mod diagram_tests {
             .flat_map(|block| rows(&block.block))
             .map(|row| row.part)
             .collect()
+    }
+
+    #[test]
+    fn selected_code_keeps_empty_lines_and_normalizes_line_endings() {
+        let fence = Fence::new("rust", "skip\r\ncafé\r\n\r\nlast\r\n", false, false);
+        assert_eq!(fence.line_text(1..4), "café\n\nlast");
+        assert_eq!(fence.line_text(2..2), "");
     }
 
     #[test]

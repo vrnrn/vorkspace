@@ -85,6 +85,26 @@ fn state_label(state: &ToolState) -> &'static str {
 }
 
 impl TranscriptView {
+    fn search_preview(&self, start: usize) -> Option<vorkui::Div> {
+        let hit = self
+            .search_match
+            .as_ref()
+            .filter(|hit| hit.start == start)?;
+        let text = hit.tool_preview.as_ref()?;
+        let styles =
+            crate::markdown::mark_styles(text, vec![], Some((hit.pattern.as_ref()?, true)));
+        Some(
+            div()
+                .debug_selector(|| "tool-search-match".into())
+                .ml(px(GUTTER))
+                .mb_1()
+                .text_size(px(13.))
+                .line_height(px(19.))
+                .text_color(content(0.8))
+                .child(vorkui::StyledText::new(text.clone()).with_highlights(styles)),
+        )
+    }
+
     pub(super) fn tool(
         &mut self,
         call: &Arc<ToolCall>,
@@ -177,6 +197,7 @@ impl TranscriptView {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.search_preview(start))
             .when(expandable && open, |d| {
                 d.child(
                     div()

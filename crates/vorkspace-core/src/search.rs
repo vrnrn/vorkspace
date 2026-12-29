@@ -4,7 +4,7 @@ mod conversation;
 pub mod project;
 use crate::{files::ProjectFile, session::Session};
 pub(crate) use conversation::matches_message;
-pub use conversation::{matching_rows, message_hit, messages};
+pub use conversation::{matching_rows, message_hit, messages, tool_excerpt};
 use std::{collections::HashMap, ops::Range};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -441,12 +441,6 @@ pub fn literal(query: &str) -> Option<regex::Regex> {
         .case_insensitive(true)
         .build()
         .ok()
-}
-
-pub fn literal_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    literal(query)
-        .map(|pattern| pattern.find_iter(text).map(|m| m.range()).collect())
-        .unwrap_or_default()
 }
 
 pub fn content(matches: Vec<project::SearchMatch>) -> Vec<Hit> {

@@ -20,6 +20,7 @@ mod rebuilding;
 mod response_bar;
 mod row_bodies;
 mod row_render;
+mod search;
 mod streaming_frames;
 pub use history::PreparedHistory;
 mod links;
@@ -413,6 +414,13 @@ pub(crate) fn is_emoji_only(text: &str) -> bool {
     count > 0
 }
 
+struct SearchMatch {
+    start: usize,
+    // Execution links target an exact row without highlighting any words.
+    pattern: Option<regex::Regex>,
+    tool_preview: Option<SharedString>,
+}
+
 pub struct TranscriptView {
     selection: selection::Selection,
     selection_focus: Option<vorkui::FocusHandle>,
@@ -465,7 +473,7 @@ pub struct TranscriptView {
     full_width: bool,
     /// Whether finished work stays open until the reader folds it.
     expand_work: bool,
-    search_match: Option<(usize, String)>,
+    search_match: Option<SearchMatch>,
     highlights: highlights::Highlights,
     source_revision: u64,
     copied: Option<u64>,
@@ -582,61 +590,6 @@ impl TranscriptView {
         self.list = ListState::new(self.rows.len() + 1, ListAlignment::Bottom, px(320.));
         self.list.follow_tail();
         self.scroll_bound = false;
-    }
-    pub fn reveal_search(&mut self, row: usize, query: &str, cx: &mut Context<Self>) {
-        self.pending_search = None;
-        if row < self.history_start {
-            self.pending_search = Some((row, query.into()));
-            self.load_older_history(cx);
-            return;
-        }
-        let end = self.messages.partition_point(|m| m.start <= row);
-        let (start, turn) = self.messages[..end]
-            .last()
-            .map_or((row, 0), |m| (m.start, m.run));
-        self.search_match = Some((start, query.to_owned()));
-        self.expanded.insert(start);
-        self.expanded_prompts.insert(start);
-        self.work_folds.insert(turn, true);
-        self.list.pause_following_tail();
-        self.rebuild(0, cx);
-        let candidates = || {
-            self.rows.iter().enumerate().filter(|(_, r)| {
-                r.key.0 == start
-                    && !matches!(r.body, Body::WorkLine { .. } | Body::BotHeader { .. })
-            })
-        };
-        let matching = candidates()
-            .find(|(_, r)| {
-                let text = match &r.body {
-                    Body::Markdown(md) => markdown::row_text(md),
-                    Body::Plain(text) => text.to_string(),
-                    Body::Interjection(note) => note.text.clone(),
-                    Body::Tool { .. } => query.to_owned(),
-                    _ => String::new(),
-                };
-                !vorkspace_core::search::literal_ranges(&text, query).is_empty()
-            })
-            .map(|(ix, _)| ix);
-        if let Some(item_ix) = matching.or_else(|| candidates().next().map(|(ix, _)| ix)) {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
-            // Clear the Find bar, and show a little of what came before.
-            self.list.scroll_by(px(-56.));
-        }
-        cx.notify();
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn search_match_row(&self) -> Option<usize> {
-        self.search_match.as_ref().map(|(row, _)| *row)
-    }
-    pub fn clear_search_match(&mut self, cx: &mut Context<Self>) {
-        self.pending_search = None;
-        if self.search_match.take().is_some() {
-            cx.notify();
-        }
     }
     /// Reuse the parsed tool rows. Inspecting the context meter must not
     /// deserialize the transcript or cause a read of earlier history.

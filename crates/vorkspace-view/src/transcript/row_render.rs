@@ -144,10 +144,7 @@ impl TranscriptView {
                         &fence,
                         lines,
                         self.highlights.get(&fence),
-                        self.search_match.as_ref().map_or("", |(_, q)| q.as_str()),
-                        self.search_match
-                            .as_ref()
-                            .is_some_and(|(start, _)| *start == self.rows[ix].key.0),
+                        self.search_highlight(self.rows[ix].key.0),
                         self.markdown_selection(
                             self.rows[ix].key,
                             self.messages[self.rows[ix].message].start,
@@ -177,7 +174,7 @@ impl TranscriptView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> vorkui::AnyElement {
-        let row = self.rows[ix].clone();
+        let mut row = self.rows[ix].clone();
         let message = &self.messages[row.message];
         if message.role == "session-boundary" {
             let line = || div().flex_1().h(px(1.)).bg(content(0.1));
@@ -235,6 +232,12 @@ impl TranscriptView {
             after_receipt,
             first_prose,
         };
+        // Mark this frame's copy, leaving the stored message untouched.
+        if let Body::Markdown(md) = &mut row.body
+            && let Some((pattern, current)) = self.search_highlight(message_start)
+        {
+            markdown::mark_row(md, pattern, current);
+        }
         let body = match row.body {
             Body::Visual(document) => self.visual_row(message_start, document, cx),
             Body::Interjection(ref note) => self.interjection_row(note, message_start, cx),

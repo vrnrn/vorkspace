@@ -129,3 +129,41 @@ fn releasing_one_chat_updates_pending_notices_without_waiting_for_render() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_waiting_approval_leaves_the_find_controls_visible() {
+    use vorkui::Focusable;
+    let cx = &mut vorkui::TestAppContext::new();
+    cx.update(|cx| {
+        crate::input::bind(cx);
+        crate::shell::bind_keys(cx);
+        crate::file_tools::file_viewer::bind(cx);
+    });
+    let (window, history, other) = crate::shell::tests::window(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.sessions[&other].update(cx, |chat, _| {
+                chat.request_approval_for_test("review", "Run checks?");
+            });
+            shell.notification_session_changed(other, cx);
+            shell.open(history, w, cx);
+            w.focus(
+                &shell.sessions[&history].read(cx).input.focus_handle(cx),
+                cx,
+            );
+            shell.sync_notices(cx);
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_keystrokes("cmd-f");
+    visual.run_until_parked();
+    let find = visual.debug_bounds("chat-find").unwrap();
+    let notices = visual.debug_bounds("notification-stack").unwrap();
+    assert!(!notices.is_empty(), "the approval remains reachable");
+    assert!(find.bottom() <= notices.top(), "{find:?} vs {notices:?}");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    let restored = visual.debug_bounds("notification-stack").unwrap();
+    assert!(restored.top() < find.bottom());
+}

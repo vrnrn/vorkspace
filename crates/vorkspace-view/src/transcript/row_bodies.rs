@@ -583,12 +583,6 @@ impl TranscriptView {
             first_prose,
             ..
         } = look;
-        let resolved = self.search_match.as_ref().map(|(current, query)| {
-            let mut md = md.clone();
-            markdown::mark_row(&mut md, query, *current == message_start);
-            md
-        });
-        let md = resolved.as_ref().unwrap_or(md);
         let body = if let Part::Code { fence, lines } = &md.part {
             self.code(fence.clone(), lines.clone(), ix, cx)
         } else {
@@ -718,10 +712,7 @@ impl TranscriptView {
                                 markdown::mark_styles(
                                     &text,
                                     vec![],
-                                    self.search_match.as_ref().map_or("", |(_, q)| q.as_str()),
-                                    self.search_match
-                                        .as_ref()
-                                        .is_some_and(|(start, _)| *start == message_start),
+                                    self.search_highlight(message_start),
                                 ),
                             );
                             let layout = styled.layout().clone();

@@ -74,7 +74,7 @@ struct RowState {
     work_folds: HashMap<usize, bool>,
     fold_targets: HashMap<usize, Option<usize>>,
     elapsed: HashMap<usize, std::time::Duration>,
-    search_match: Option<(usize, String)>,
+    search_match: Option<SearchMatch>,
 }
 
 impl RowState {
@@ -105,9 +105,10 @@ impl RowState {
                 .map(|(at, target)| (at, target.and_then(|at| at.checked_add_signed(by))))
                 .collect(),
             elapsed: map(self.elapsed, by),
-            search_match: self
-                .search_match
-                .and_then(|(at, query)| Some((at.checked_add_signed(by)?, query))),
+            search_match: self.search_match.and_then(|mut hit| {
+                hit.start = hit.start.checked_add_signed(by)?;
+                Some(hit)
+            }),
         }
     }
 }

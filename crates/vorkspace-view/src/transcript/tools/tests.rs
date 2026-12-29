@@ -464,3 +464,52 @@ fn a_task_result_message_adds_nothing_beside_its_card() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_folded_tool_search_shows_the_match_and_keeps_details_closed() {
+    let cx = &mut TestAppContext::new();
+    let window = open(
+        cx,
+        vec![
+            row("user", "Review recovery"),
+            call(
+                "Read",
+                json!({"file_path":"test-log.txt"}),
+                r#"{"result":"Recovery passes on restart"}"#,
+                ToolState::Completed,
+            ),
+            row("assistant", "The tests pass."),
+        ],
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let preview = |visual: &mut VisualTestContext, at, query: &str, expected: Option<&str>| {
+        window
+            .update(visual, |view, _, cx| {
+                view.reveal_search(at, query, cx);
+                let hit = view.search_match.as_ref().unwrap();
+                assert_eq!(hit.tool_preview.as_deref(), expected);
+                assert!(view.tool_details.is_empty() && view.tool_outputs.is_empty());
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(
+            visual.debug_bounds("tool-search-match").is_some(),
+            expected.is_some()
+        );
+    };
+    preview(visual, 1, "recovery", Some("Recovery passes on restart"));
+    preview(visual, 1, "", None);
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.search_match_row(), Some(1));
+            assert!(view.search_highlight(1).is_none());
+        })
+        .unwrap();
+    preview(visual, 0, "recovery", None);
+    preview(visual, 1, "recovery", Some("Recovery passes on restart"));
+    window
+        .update(visual, |view, _, cx| view.clear_search_match(cx))
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("tool-search-match").is_none());
+}
