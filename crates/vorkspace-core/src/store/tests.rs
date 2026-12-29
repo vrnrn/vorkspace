@@ -41,7 +41,7 @@ fn related_settings_roll_back_together_if_one_write_fails() {
 }
 
 #[test]
-fn activity_time_survives_restart_and_archived_sessions_from_older_versions_stay_listed() {
+fn activity_time_provider_thread_and_messages_survive_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("native.db");
     let mut store = Store::test(&path).unwrap();
@@ -61,11 +61,6 @@ fn activity_time_survives_restart_and_archived_sessions_from_older_versions_stay
     store.provider_id(session.id, "resume-this-thread").unwrap();
     let updated_at = store.sessions().unwrap()[0].updated_at;
     assert!(updated_at > 1);
-    // Older versions could archive a session.
-    store
-        .conn
-        .execute("UPDATE sessions SET archived=1 WHERE id=?1", [session.id])
-        .unwrap();
     drop(store);
     let store = Store::test(&path).unwrap();
     let saved = &store.sessions().unwrap()[0];

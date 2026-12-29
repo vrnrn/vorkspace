@@ -3,7 +3,7 @@ use super::{ToolCall, ToolState};
 use serde_json::Value;
 mod vorkspace;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolPresentation {
     pub action: String,
     pub target: String,
@@ -31,44 +31,6 @@ pub struct CommandStep {
     pub start_line: Option<u64>,
 }
 
-impl ToolPresentation {
-    /// Only separate simple regex alternatives; preserve literal and complex queries.
-    pub fn search_patterns(&self) -> Vec<&str> {
-        let query = self.target.as_str();
-        let single = || vec![query];
-        if self.action != "Find" || query.contains(['\\', '[', ']', '(', ')']) {
-            return single();
-        }
-        if let Some(command) = &self.command {
-            let Some(args) = shlex::split(command) else {
-                return single();
-            };
-            let binary = args.first().and_then(|arg| arg.rsplit('/').next());
-            let extended = matches!(binary, Some("rg" | "ag" | "ack" | "egrep"))
-                || (binary == Some("grep")
-                    && args.iter().any(|arg| {
-                        arg == "--extended-regexp"
-                            || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('E'))
-                    }));
-            let literal_or_basic = args.iter().any(|arg| {
-                matches!(arg.as_str(), "--fixed-strings" | "--basic-regexp")
-                    || (arg.starts_with('-')
-                        && !arg.starts_with("--")
-                        && (arg.contains('F') || arg.contains('G')))
-            });
-            if !extended || literal_or_basic {
-                return single();
-            }
-        }
-        let patterns: Vec<_> = query.split('|').collect();
-        if patterns.iter().any(|pattern| pattern.is_empty()) {
-            single()
-        } else {
-            patterns
-        }
-    }
-}
-
 pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresentation {
     if call.is_compaction() {
         return ToolPresentation {
@@ -79,23 +41,13 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
                 ToolState::Cancelled => "Context compaction cancelled",
             }
             .into(),
-            target: String::new(),
-            file_path: None,
-            start_line: None,
-            command: None,
-            description: None,
-            steps: Vec::new(),
+            ..Default::default()
         };
     }
     if call.is_todo_list() {
         return ToolPresentation {
             action: "Updated the to-do list".into(),
-            target: String::new(),
-            file_path: None,
-            start_line: None,
-            command: None,
-            description: None,
-            steps: Vec::new(),
+            ..Default::default()
         };
     }
     let mut input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
@@ -125,7 +77,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
     ])
     .or_else(|| string(preview, &["path", "fileName"]))
     .or_else(|| location(metadata).and_then(|v| string(v, &["path", "filePath", "uri", "file"])));
-    let query = field(&[
+    let mut query = field(&[
         "pattern",
         "query",
         "glob",
@@ -173,12 +125,10 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             _ => "",
         }
         .into(),
-        target: String::new(),
         file_path: path.clone(),
         start_line,
         command,
-        description: None,
-        steps: Vec::new(),
+        ..Default::default()
     };
     if execute {
         shown.description = field(&["description"]).map(|d| d.lines().next().unwrap_or("").into());
@@ -266,7 +216,9 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             shown.file_path = Some(shown.target.clone());
         }
     } else if matches!(shown.action.as_str(), "Find" | "Search") {
-        shown.target = query.clone().unwrap_or_else(|| shown.target.clone());
+        if let Some(query) = query.take() {
+            shown.target = query;
+        }
         if shown.target.is_empty() && !input.is_object() {
             shown.target = call.input.clone();
         }
@@ -282,7 +234,9 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             }
         });
     }
-    shown.target = shown.target.lines().next().unwrap_or("").into();
+    shown
+        .target
+        .truncate(shown.target.lines().next().unwrap_or_default().len());
     shown
 }
 fn location(value: &Value) -> Option<&Value> {
@@ -292,16 +246,26 @@ fn location(value: &Value) -> Option<&Value> {
         .and_then(|items| items.iter().find(|item| item.is_object()))
         .or_else(|| locations.is_object().then_some(locations))
 }
+const ARGUMENT_KEYS: [&str; 6] = [
+    "arguments",
+    "args",
+    "params",
+    "input",
+    "rawInput",
+    "raw_input",
+];
+
 // Normalize only the display copy. Callers still need the original arguments.
 fn normalize_inputs(value: &mut Value, depth: usize) {
     if depth > 5 {
         return;
     }
-    if let Some(text) = value.as_str() {
+    if let Some(text) = value
+        .as_str()
+        .filter(|s| s.trim_start().starts_with(['{', '[']))
+    {
         if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-            if parsed.is_object() || parsed.is_array() {
-                *value = parsed;
-            }
+            *value = parsed;
         }
     }
     if let Some(items) = value.as_array_mut() {
@@ -309,14 +273,7 @@ fn normalize_inputs(value: &mut Value, depth: usize) {
             normalize_inputs(item, depth + 1);
         }
     } else if let Some(object) = value.as_object_mut() {
-        for key in [
-            "arguments",
-            "args",
-            "params",
-            "input",
-            "rawInput",
-            "raw_input",
-        ] {
+        for key in ARGUMENT_KEYS {
             if let Some(nested) = object.get_mut(key) {
                 normalize_inputs(nested, depth + 1);
             }
@@ -337,14 +294,7 @@ fn inputs<'a>(value: &'a Value, depth: usize, out: &mut Vec<&'a Value>) {
         return;
     }
     out.push(value);
-    for key in [
-        "arguments",
-        "args",
-        "params",
-        "input",
-        "rawInput",
-        "raw_input",
-    ] {
+    for key in ARGUMENT_KEYS {
         inputs(&value[key], depth + 1, out);
     }
 }
@@ -451,9 +401,8 @@ pub(super) fn shell_command(command: &str) -> String {
 }
 /// The directory a preceding `cd` moved later steps into. Relative file
 /// targets belong to that directory, not to the tool's starting directory.
-fn cd_target(part: &str) -> Option<String> {
-    let args = shlex::split(part)?;
-    match args.as_slice() {
+fn cd_target(args: &[String]) -> Option<String> {
+    match args {
         [cd, dir] if cd == "cd" && dir != "-" && !dir.starts_with('-') => Some(dir.clone()),
         _ => None,
     }
@@ -498,9 +447,6 @@ fn cd_effect(dir: &mut Dir, requested: Option<String>, before: Option<&str>, aft
         }
         _ => Dir::Unknown,
     };
-}
-fn is_cd(part: &str) -> bool {
-    shlex::split(part).is_some_and(|args| args.first().is_some_and(|bin| bin == "cd"))
 }
 /// Anchor a freshly produced intent. False when its directory is unknowable.
 fn place(intent: &mut Intent, dir: &Dir) -> bool {
@@ -595,16 +541,16 @@ fn command_steps(command: &str, cwd: Option<&str>) -> Vec<CommandStep> {
         return Vec::new();
     }
     let mut dir = Dir::Known(None);
-    let ops: Vec<_> = parts.iter().map(|(op, _)| *op).collect();
     parts
-        .into_iter()
+        .iter()
+        .copied()
         .enumerate()
         .map(|(index, (op, part))| {
             let mut intent = shell_intent(part);
-            if is_cd(part) {
-                let before = (index > 0).then_some(op.unwrap_or(";"));
-                let after = ops.get(index + 1).map(|op| op.unwrap_or(";"));
-                cd_effect(&mut dir, cd_target(part), before, after);
+            let args = shlex::split(part).unwrap_or_default();
+            if args.first().is_some_and(|bin| bin == "cd") {
+                let after = parts.get(index + 1).and_then(|(op, _)| *op);
+                cd_effect(&mut dir, cd_target(&args), op, after);
             } else if intent.as_mut().is_some_and(|intent| !place(intent, &dir)) {
                 intent = None;
             }
@@ -684,10 +630,10 @@ fn shell_intent(command: &str) -> Option<Intent> {
     for (index, (before, stage)) in stages.iter().enumerate() {
         let before = (index > 0).then_some(before.as_str());
         let after = stages.get(index + 1).map(|(op, _)| op.as_str());
-        if is_cd(stage) {
-            cd_effect(&mut dir, cd_target(stage), before, after);
-        }
         let args = shlex::split(stage)?;
+        if args.first().is_some_and(|bin| bin == "cd") {
+            cd_effect(&mut dir, cd_target(&args), before, after);
+        }
         let bin = args.first()?.rsplit('/').next()?;
         let value_flags: &[&str] = match bin {
             "head" | "tail" => &["-n", "-c", "--lines", "--bytes"],

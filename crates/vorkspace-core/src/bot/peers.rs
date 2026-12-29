@@ -260,12 +260,13 @@ impl PeerAsk {
 }
 
 impl Bot {
-    /// Live messages from the same sender in one turn share one answer.
-    /// A new turn, even from that sender, gets a new request.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn owe_answer(&mut self, id: String, from: &str, hop: u8) {
         self.owe_answer_for(id, from, hop, None);
     }
 
+    /// Live messages from the same sender in one turn share one answer.
+    /// A new turn, even from that sender, gets a new request.
     pub fn owe_answer_for(
         &mut self,
         id: String,

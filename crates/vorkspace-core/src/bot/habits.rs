@@ -540,15 +540,11 @@ pub fn check_schedule(
     })
 }
 
-pub fn claim_due(root: &Path, id: &str, now: u64) -> Result<Option<Habit>, String> {
-    claim_due_with_projects(root, id, now, || Ok(Vec::new()))
-}
-
-pub fn claim_due_with_projects(
+pub fn claim_due(
     root: &Path,
     id: &str,
     now: u64,
-    mut projects: impl FnMut() -> Result<Vec<String>, String>,
+    mut folders: impl FnMut() -> Result<Vec<String>, String>,
 ) -> Result<Option<Habit>, String> {
     update(root, id, |all| {
         if all.iter().any(|habit| habit.running_since.is_some()) {
@@ -557,8 +553,8 @@ pub fn claim_due_with_projects(
         for habit in all.iter_mut().filter(|habit| habit.due(now)) {
             let manual = habit.run_requested;
             if let Some(condition) = habit.only_when_changed.as_mut().filter(|_| !manual) {
-                let run = match projects() {
-                    Ok(projects) => condition.observe(&projects, now),
+                let run = match folders() {
+                    Ok(folders) => condition.observe(&folders, now),
                     Err(error) => {
                         condition.checks = condition.checks.saturating_add(1);
                         condition.last_check_at = Some(now);
@@ -717,8 +713,7 @@ mod tests {
         let now = 1_792_411_200_000;
         std::fs::write(project.path().join("status.txt"), "A").unwrap();
         let (habit, projects) = conditional(root.path(), project.path(), now);
-        let claim =
-            |at| claim_due_with_projects(root.path(), "bot", at, || Ok(projects.clone())).unwrap();
+        let claim = |at| claim_due(root.path(), "bot", at, || Ok(projects.clone())).unwrap();
         assert!(claim(now).is_none());
         let stale_form = load(root.path(), "bot").unwrap()[0]
             .only_when_changed
@@ -815,9 +810,7 @@ mod tests {
         let now = 1_792_411_200_000;
         std::fs::write(project.path().join("status.txt"), "A").unwrap();
         let (_, projects) = conditional(root.path(), project.path(), now);
-        let claim = |now| {
-            claim_due_with_projects(root.path(), "bot", now, || Ok(projects.clone())).unwrap()
-        };
+        let claim = |now| claim_due(root.path(), "bot", now, || Ok(projects.clone())).unwrap();
         assert!(
             claim(now).is_none(),
             "first read is a baseline, not a provider turn"
@@ -879,9 +872,8 @@ mod tests {
                     .unwrap();
             };
             let (habit, projects) = conditional(root.path(), project.path(), now);
-            let claim = |time| {
-                claim_due_with_projects(root.path(), "bot", time, || Ok(projects.clone())).unwrap()
-            };
+            let claim =
+                |time| claim_due(root.path(), "bot", time, || Ok(projects.clone())).unwrap();
             write("A", now - 100);
             assert!(claim(now).is_none());
             write("B", now + 500);
@@ -935,9 +927,7 @@ mod tests {
             let now = 1_792_411_200_000;
             std::fs::write(project.path().join("status.txt"), "A").unwrap();
             let (habit, projects) = conditional(root.path(), project.path(), now);
-            let claim = |now| {
-                claim_due_with_projects(root.path(), "bot", now, || Ok(projects.clone())).unwrap()
-            };
+            let claim = |now| claim_due(root.path(), "bot", now, || Ok(projects.clone())).unwrap();
             assert!(claim(now).is_none());
             std::fs::write(project.path().join("status.txt"), "B").unwrap();
             force_due(root.path(), now + 1000);
@@ -1006,9 +996,7 @@ mod tests {
         let now = 1_792_411_200_000;
         std::fs::write(project.path().join("status.txt"), "A").unwrap();
         let (_, projects) = conditional(root.path(), project.path(), now);
-        let claim = |now| {
-            claim_due_with_projects(root.path(), "bot", now, || Ok(projects.clone())).unwrap()
-        };
+        let claim = |now| claim_due(root.path(), "bot", now, || Ok(projects.clone())).unwrap();
         assert!(claim(now).is_none());
         let baseline = load(root.path(), "bot").unwrap()[0]
             .only_when_changed
@@ -1046,7 +1034,7 @@ mod tests {
         assert!(!text.contains("onlyWhenChanged"));
         let legacy = parse(Some(&text)).unwrap();
         assert!(legacy[0].only_when_changed.is_none());
-        assert!(claim_due_with_projects(root.path(), "bot", now, || panic!(
+        assert!(claim_due(root.path(), "bot", now, || panic!(
             "ordinary schedules do not need a file permission read"
         ))
         .unwrap()
@@ -1206,7 +1194,7 @@ mod tests {
             saved.metadata().unwrap().ino(),
             before.metadata().unwrap().ino()
         );
-        let claimed = claim_due(root.path(), id, habit.next_run_at)
+        let claimed = claim_due(root.path(), id, habit.next_run_at, || Ok(Vec::new()))
             .unwrap()
             .unwrap();
         assert_eq!(claimed.id, habit.id);

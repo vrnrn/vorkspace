@@ -561,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_launches_share_only_the_same_database_and_first_chat() {
+    fn concurrent_launches_share_one_database_and_one_chief_without_starting_a_chat() {
         let root = tempfile::tempdir().unwrap();
         let barrier = std::sync::Barrier::new(4);
         let results = std::thread::scope(|scope| {
@@ -571,9 +571,16 @@ mod tests {
                 scope.spawn(move || {
                     gate.wait();
                     open_app_store(&path).map(|db| {
-                        let sessions = db.initial_sessions("/project").unwrap();
-                        assert_eq!(sessions.len(), 1);
-                        (name, sessions[0].id)
+                        db.initialize_main_bot(None).unwrap();
+                        let roster = vorkspace_core::bot::Roster::load(&db).unwrap();
+                        let [chief] = roster.bots.as_slice() else {
+                            panic!("expected one Chief across both launches");
+                        };
+                        assert!(chief.session_id.is_none());
+                        let state: serde_json::Value =
+                            serde_json::from_str(&db.ui_state().unwrap().unwrap()).unwrap();
+                        assert_eq!(state["main_bot"], chief.id);
+                        (name, chief.id.clone())
                     })
                 })
             });
@@ -589,7 +596,7 @@ mod tests {
                 .all(|e| e.contains("empty Vorkspace"))
         );
         let db = Store::read_vorkspace(&root.path().join(opened[0].0)).unwrap();
-        assert_eq!(db.check_data().unwrap(), 1);
+        assert_eq!(db.check_data().unwrap(), 0);
     }
 
     #[test]

@@ -182,28 +182,6 @@ impl ListState {
     pub fn bounds_for_item(&self, index: usize) -> Option<Bounds<Pixels>> {
         self.0.borrow().bounds_for(index)
     }
-    pub fn item_is_above_viewport(&self, index: usize) -> Option<bool> {
-        let v = self.0.borrow();
-        if index >= v.count {
-            return None;
-        }
-        Some(
-            v.bounds_for(index)
-                .map_or(index < v.first, |b| b.bottom() <= v.bounds.top()),
-        )
-    }
-    pub fn item_is_below_viewport(&self, index: usize) -> Option<bool> {
-        let v = self.0.borrow();
-        if index >= v.count {
-            return None;
-        }
-        Some(
-            v.bounds_for(index)
-                .map_or(index >= v.first + v.rows.len(), |b| {
-                    b.top() >= v.bounds.bottom()
-                }),
-        )
-    }
     pub fn scroll_offset(&self) -> Pixels {
         self.0.borrow().offset()
     }

@@ -189,7 +189,7 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
     let mut claim = None;
     let mut waiting = due.into_iter();
     for id in waiting.by_ref() {
-        match habits::claim_due_with_projects(root, &id, now, || {
+        match habits::claim_due(root, &id, now, || {
             let db = locked(store)?;
             let roster = crate::bot::Roster::load(&db)?;
             Ok(roster
@@ -706,9 +706,11 @@ mod tests {
         assert!(!recovered.running && !recovered.due);
         assert_eq!(recovered.recovered[0].1.outcome, "interrupted");
         assert!(check().recovered.is_empty());
-        assert!(habits::claim_due(root.path(), id, now + 1000)
-            .unwrap()
-            .is_none());
+        assert!(
+            habits::claim_due(root.path(), id, now + 1000, || Ok(Vec::new()))
+                .unwrap()
+                .is_none()
+        );
         let (receipt, _) = locked(&store)
             .unwrap()
             .local_submission_by_message(session, &attempt)

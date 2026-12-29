@@ -9,7 +9,6 @@ struct Scroll {
     limit: Point<Pixels>,
     children: Vec<Bounds<Pixels>>,
     reveal: Option<usize>,
-    follow_once: bool,
     axes: (bool, bool),
 }
 
@@ -25,7 +24,6 @@ impl ScrollHandle {
     pub fn set_offset(&self, value: Point<Pixels>) {
         let mut state = self.0.borrow_mut();
         state.reveal = None;
-        state.follow_once = false;
         state.offset = value;
     }
     pub fn max_offset(&self) -> Point<Pixels> {
@@ -43,9 +41,6 @@ impl ScrollHandle {
         let mut bounds = *scroll.children.get(i)?;
         bounds.origin += scroll.offset;
         Some(bounds)
-    }
-    pub fn scroll_to_bottom(&self) {
-        self.0.borrow_mut().follow_once = true;
     }
     pub fn scroll_to_item(&self, i: usize) {
         self.0.borrow_mut().reveal = Some(i);
@@ -70,9 +65,6 @@ impl ScrollHandle {
             if s.axes.0 { extent.width } else { px(0.) },
             if s.axes.1 { extent.height } else { px(0.) },
         );
-        if std::mem::take(&mut s.follow_once) {
-            s.offset.y = -s.limit.y;
-        }
         if let Some(i) = s.reveal.take()
             && let Some(item) = s.children.get(i).copied()
         {
@@ -138,7 +130,6 @@ impl ScrollHandle {
             return false;
         }
         s.reveal = None;
-        s.follow_once = false;
         s.offset = next;
         true
     }

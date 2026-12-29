@@ -129,6 +129,7 @@ impl Store {
         Ok(board)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn edit_work(&self, action: &str, input: &Value) -> Result<Board, String> {
         self.edit_work_item(action, input).map(|(board, _)| board)
     }

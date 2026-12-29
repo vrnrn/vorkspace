@@ -164,35 +164,22 @@ impl Window {
         }
     }
     pub fn focus_next(&mut self, cx: &mut App) {
-        self.navigate(None, false, cx)
+        self.navigate(false, cx)
     }
     pub fn focus_prev(&mut self, cx: &mut App) {
-        self.navigate(None, true, cx)
+        self.navigate(true, cx)
     }
-    pub fn focus_tab_within(&mut self, root: &FocusHandle, rev: bool, cx: &mut App) {
-        self.navigate(Some(root), rev, cx)
-    }
-    fn navigate(&mut self, root: Option<&FocusHandle>, rev: bool, cx: &mut App) {
-        let mut targets = vec![];
-        for (i, r) in self.frame.regions.iter().enumerate() {
-            let Some(h) = r.rules.focus.as_ref() else {
+    fn navigate(&mut self, rev: bool, cx: &mut App) {
+        // Keep the current focus as the starting point even when it is
+        // reachable by a click only. Tab stops sharing an order follow layout.
+        let mut targets = Vec::new();
+        for region in &self.frame.regions {
+            let Some(handle) = &region.rules.focus else {
                 continue;
             };
-            if let Some(scope) = root {
-                let mut cursor = Some(i);
-                while let Some(j) = cursor {
-                    let parent = &self.frame.regions[j];
-                    if parent.rules.focus.as_ref() == Some(scope) {
-                        break;
-                    }
-                    cursor = parent.parent;
-                }
-                if cursor.is_none() {
-                    continue;
-                }
-            }
-            if r.rules.tab.unwrap_or(h.tab) || h.is_focused(self) {
-                targets.push((r.rules.order, h.clone(), r.rules.tab.unwrap_or(h.tab)));
+            let stop = region.rules.tab.unwrap_or(handle.tab);
+            if stop || handle.is_focused(self) {
+                targets.push((region.rules.order, handle.clone(), stop));
             }
         }
         targets.sort_by_key(|t| t.0);

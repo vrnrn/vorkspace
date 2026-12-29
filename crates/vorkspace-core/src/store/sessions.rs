@@ -48,7 +48,6 @@ pub(super) fn encode<T: serde::Serialize>(value: &T) -> Result<String, String> {
     HISTORY_ENCODE_BYTES.with(|count| count.set(count.get() + encoded.len()));
     Ok(encoded)
 }
-/// `sessions.archived` is left alone: older versions wrote it and still read it.
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
         id: row.get(0)?,
@@ -117,18 +116,6 @@ impl Store {
         };
         Ok(store)
     }
-    /// Recheck after acquiring the writer, since another launch may have
-    /// opened the same fresh database since the initial workspace read.
-    pub fn initial_sessions(&self, cwd: &str) -> Result<Vec<Session>, String> {
-        let tx = self.write_transaction()?;
-        let mut sessions = self.sessions()?;
-        if sessions.is_empty() {
-            sessions.push(self.create("codex", cwd)?);
-        }
-        sql(tx.commit())?;
-        Ok(sessions)
-    }
-
     /// Reserve database-wide checks for the explicit diagnostic command.
     pub fn check_data(&self) -> Result<usize, String> {
         let tx = sql(self.conn.unchecked_transaction())?;
