@@ -120,7 +120,10 @@ fn claude_prices_use_the_resolved_model_and_only_known_request_tiers() {
     assert!((turn.usd() - 0.0010001).abs() < 1e-10);
 }
 
-fn claude_result(previous: &mut Vec<Meter>, frame: serde_json::Value) -> crate::agent::TurnInfo {
+fn claude_result(
+    previous: &mut Option<Vec<Meter>>,
+    frame: serde_json::Value,
+) -> crate::agent::TurnInfo {
     let (totals, turn) = Meter::claude(&frame);
     let mut info = crate::agent::TurnInfo::default();
     info.record_claude_usage(previous, totals, turn);
@@ -133,7 +136,7 @@ fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
         "cache_creation_input_tokens":40,"cache_creation":{"ephemeral_1h_input_tokens":30}},"modelUsage":{
         "claude-sonnet-5-6":{"inputTokens":6,"cacheReadInputTokens":50,"outputTokens":10},
         "claude-opus-5-6":{"inputTokens":4,"cacheCreationInputTokens":40,"outputTokens":5}}});
-    let first = claude_result(&mut Vec::new(), frame.clone());
+    let first = claude_result(&mut Some(Vec::new()), frame.clone());
     let mut total = Total::default();
     let book = Book::bundled();
     for p in first.billing {
@@ -147,7 +150,7 @@ fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
     changed["usage"]["cache_creation"]["ephemeral_1h_input_tokens"] = json!(40);
     changed["modelUsage"]["claude-sonnet-5-6"]["cacheCreationInputTokens"] = json!(12);
     changed["modelUsage"]["claude-opus-5-6"]["cacheCreationInputTokens"] = json!(28);
-    let split = claude_result(&mut Vec::new(), changed).billing;
+    let split = claude_result(&mut Some(Vec::new()), changed).billing;
     assert_eq!(split.len(), 2);
     assert!(split.iter().all(|m| m.extended_writes == m.tokens[WRITE]));
     assert_eq!(split.iter().map(|m| m.extended_writes).sum::<u64>(), 40);
@@ -155,7 +158,7 @@ fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
 
 #[test]
 fn claude_counts_helpers_on_the_same_model_and_only_new_work_after_switching_models() {
-    let mut previous = Vec::new();
+    let mut previous = Some(Vec::new());
     let book = Book::bundled();
     let first = claude_result(
         &mut previous,
@@ -176,7 +179,11 @@ fn claude_counts_helpers_on_the_same_model_and_only_new_work_after_switching_mod
             "claude-haiku-5-5":{"inputTokens":300,"outputTokens":20}
         }
     });
-    let next = claude_result(&mut previous, mixed.clone());
+    let mut next = claude_result(&mut previous, mixed.clone());
+    let before = next.clone();
+    let (snapshot, reply) = Meter::claude(&mixed);
+    next.record_claude_usage(&mut previous, snapshot, reply);
+    assert_eq!(next, before, "replaying a result during the same run");
     assert_eq!(next.billing.len(), 2);
     let mut total = Total::default();
     for m in next.billing {
@@ -184,8 +191,6 @@ fn claude_counts_helpers_on_the_same_model_and_only_new_work_after_switching_mod
     }
     assert_eq!(total.count(), 2320);
     assert_eq!(total.unpriced, 0);
-    let repeated = claude_result(&mut previous, mixed);
-    assert!(repeated.billing.is_empty() && repeated.metrics.is_none());
     let switched = claude_result(
         &mut previous,
         json!({"modelUsage":{
@@ -200,7 +205,7 @@ fn claude_counts_helpers_on_the_same_model_and_only_new_work_after_switching_mod
 
 #[test]
 fn claude_differences_cache_lifetimes_and_restarts_after_a_counter_reset() {
-    let mut previous = Vec::new();
+    let mut previous = Some(Vec::new());
     let report = |input, writes, long| {
         json!({"modelUsage":{"claude-opus-5-6":{
             "inputTokens":input,"cacheCreationInputTokens":writes,"cacheCreationEphemeral1hInputTokens":long
@@ -221,8 +226,23 @@ fn claude_differences_cache_lifetimes_and_restarts_after_a_counter_reset() {
 }
 
 #[test]
+fn claude_missing_history_stays_unknown_until_the_first_snapshot() {
+    let mut previous = None;
+    let main = claude_result(&mut previous, json!({"usage":{"input_tokens":10}}));
+    assert_eq!(main.metrics.unwrap().input_tokens, 10);
+    assert!(previous.is_none());
+    let report = |input| json!({"modelUsage":{"claude-opus-5-6":{"inputTokens":input}}});
+    let snapshot = claude_result(&mut previous, report(1_010));
+    assert!(snapshot.billing.is_empty() && snapshot.metrics.is_none());
+    let next = claude_result(&mut previous, report(1_025));
+    assert_eq!(next.metrics.unwrap().input_tokens, 15);
+    let repeated = claude_result(&mut previous, report(1_025));
+    assert!(repeated.billing.is_empty() && repeated.metrics.is_none());
+}
+
+#[test]
 fn claude_fallback_results_and_unrestored_counters_do_not_drop_or_repeat_usage() {
-    let mut previous = Vec::new();
+    let mut previous = Some(Vec::new());
     let report = |turn, snapshot| {
         json!({
             "usage":{"input_tokens":turn},

@@ -26,7 +26,7 @@ You can also ask Chief directly, “Put ‘Review the index recovery tests’ on
 
 The app counts recorded usage in saved conversations. Cache hits are reads divided by all input tokens. When Codex reopens a session, its last reading restores the context indicator. Only requests for the current turn add to the cost.
 
-Claude reports running token counts by model. Vorkspace saves the latest counts with the turn and charges only the increase for that Claude session. This includes subagents and follow-up replies from background work. A counter reset starts a fresh count. If Claude supplies only the main reply’s usage, the estimate for that result covers only that reply.
+Claude reports running token counts by model. Vorkspace saves the latest counts with the turn and charges only the increase for that Claude session. This includes subagents and follow-up replies from background work. A counter reset starts a fresh count. If Claude only supplies the main reply’s usage, or Vorkspace resumes a thread without a saved count, the estimate covers only that reply. The first per-model totals establish a starting point for later replies.
 
 Working sessions link to tickets by ID. A message in a Bot’s own chat counts toward a task only when its saved origin identifies a single ticket. Other activity stays in **No linked task**. **Cost per task** averages spending in the period on linked tickets currently marked done. It is unavailable if those tickets include unpriced tokens.
 

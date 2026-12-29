@@ -101,9 +101,12 @@ impl RunningTurn {
                             .provider_id
                             .as_deref());
                         // A rejected binding must never change another thread’s counters.
-                        let mut unbound = Vec::new();
+                        let mut unbound = None;
                         let previous = match thread {
-                            Some(id) => locked(&self.store)?.claude_totals(writer, id)?,
+                            Some(id) => {
+                                let resumed = self.input.summary.provider_id.as_deref() == Some(id);
+                                locked(&self.store)?.claude_totals(writer, id, resumed)?
+                            }
                             None => &mut unbound,
                         };
                         info.record_claude_usage(previous, totals, turn);

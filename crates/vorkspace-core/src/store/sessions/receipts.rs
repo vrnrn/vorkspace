@@ -102,19 +102,19 @@ impl Store {
         &self,
         writer: &'a mut TurnHistory,
         thread: &str,
-    ) -> Result<&'a mut Vec<Meter>, String> {
+        resumed: bool,
+    ) -> Result<&'a mut Option<Vec<Meter>>, String> {
         let key = format!("claude-usage/{}/{thread}", writer.session);
         if writer
             .claude_totals
             .as_ref()
             .is_none_or(|(saved, _)| *saved != key)
         {
-            let totals = self
-                .setting(&key)?
-                .as_deref()
-                .map(parse)
-                .transpose()?
-                .unwrap_or_default();
+            let totals = if resumed {
+                self.setting(&key)?.as_deref().map(parse).transpose()?
+            } else {
+                Some(Vec::new())
+            };
             writer.claude_totals = Some((key, totals));
         }
         Ok(&mut writer.claude_totals.as_mut().unwrap().1)
@@ -157,7 +157,7 @@ impl Store {
             // A failed save must never advance the session counter past a
             // missing charge. Retrying a settled turn must not roll it back.
             if stored.completed_at.is_none() {
-                if let Some((key, totals)) = &writer.claude_totals {
+                if let Some((key, Some(totals))) = &writer.claude_totals {
                     self.save_setting(key, &encode(totals)?)?;
                 }
             }

@@ -136,14 +136,23 @@ impl Meter {
         old.is_empty().then_some(increments)
     }
 
-    fn claude_delta(previous: &mut Vec<Self>, totals: Vec<Self>, turn: &Self) -> Vec<Self> {
-        if *previous == totals {
+    fn claude_delta(
+        previous: &mut Vec<Self>,
+        totals: Vec<Self>,
+        turn: &Self,
+        first: bool,
+    ) -> Vec<Self> {
+        // A repeated snapshot in one run is a replay. A new process can
+        // instead start at zero and spend exactly as much as its predecessor.
+        let same = *previous == totals;
+        if same && (!first || turn.tokens == [0; 4]) {
             return Vec::new();
         }
         // A CLI that exited abruptly can resume the text without restoring
         // counters. Its next result may exceed the previous one yet still
         // contain just this turn.
-        let mut parts = if previous.is_empty()
+        let mut parts = if same
+            || previous.is_empty()
             || matches!(totals.as_slice(), [only] if only.tokens == turn.tokens)
         {
             totals.clone()
@@ -203,14 +212,30 @@ impl super::TurnInfo {
     /// Derive both the displayed token count and pricing from the same increments.
     pub fn record_claude_usage(
         &mut self,
-        previous: &mut Vec<Meter>,
+        previous: &mut Option<Vec<Meter>>,
         totals: Option<Vec<Meter>>,
-        turn: Meter,
+        mut turn: Meter,
     ) {
-        let parts = match totals {
-            Some(totals) => Meter::claude_delta(previous, totals, &turn),
-            None => {
-                turn.advance_model(previous, self.model_id.as_deref());
+        let parts = match (previous.as_mut(), totals) {
+            (Some(known), Some(totals)) => {
+                Meter::claude_delta(known, totals, &turn, self.billing.is_empty())
+            }
+            (None, Some(totals)) => {
+                // Without an earlier snapshot we can't separate old work
+                // from helpers. Count this reply and remember the snapshot.
+                if let [only] = totals.as_slice() {
+                    turn.model.clone_from(&only.model);
+                }
+                *previous = Some(totals);
+                if turn.tokens == [0; 4] {
+                    return;
+                }
+                vec![turn]
+            }
+            (known, None) => {
+                if let Some(known) = known {
+                    turn.advance_model(known, self.model_id.as_deref());
+                }
                 vec![turn]
             }
         };

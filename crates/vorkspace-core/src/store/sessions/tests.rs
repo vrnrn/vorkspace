@@ -775,7 +775,7 @@ fn claude_totals_commit_with_the_charge_and_are_scoped_to_the_saved_thread() {
         extended_writes: 1,
     }];
     info.record_claude_usage(
-        store.claude_totals(&mut writer, "one").unwrap(),
+        store.claude_totals(&mut writer, "one", false).unwrap(),
         Some(totals.clone()),
         Meter::default(),
     );
@@ -786,17 +786,26 @@ fn claude_totals_commit_with_the_charge_and_are_scoped_to_the_saved_thread() {
     );
     assert!(store.turn_receipts(id).unwrap().is_empty());
     let mut check = store.start_turn_history(id).unwrap();
-    assert!(store.claude_totals(&mut check, "one").unwrap().is_empty());
+    assert!(store
+        .claude_totals(&mut check, "one", true)
+        .unwrap()
+        .is_none());
     store.fail_setting_for_test(None);
     store.save_turn_info(id, 1, &info, &mut writer).unwrap();
     assert_eq!(store.turn_receipts(id).unwrap()[&1].billing, totals);
-    assert!(store.claude_totals(&mut check, "two").unwrap().is_empty());
-    assert_eq!(store.claude_totals(&mut check, "one").unwrap(), &totals);
+    assert!(store
+        .claude_totals(&mut check, "two", true)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store.claude_totals(&mut check, "one", true).unwrap(),
+        &Some(totals)
+    );
     let other = store.create("claude", "/repo").unwrap().id;
     assert!(store
-        .claude_totals(&mut store.start_turn_history(other).unwrap(), "one")
+        .claude_totals(&mut store.start_turn_history(other).unwrap(), "one", true)
         .unwrap()
-        .is_empty());
+        .is_none());
     store.delete(id).unwrap();
     assert!(store
         .setting(&format!("claude-usage/{id}/one"))
@@ -813,7 +822,7 @@ fn a_deferred_prompt_save_cannot_freeze_the_first_background_result() {
         provider: "claude".into(),
         ..Default::default()
     };
-    let mut totals = Vec::new();
+    let mut totals = Some(Vec::new());
     let reading = || Meter {
         tokens: [10, 0, 0, 3],
         ..Default::default()
