@@ -71,7 +71,7 @@ impl Conversation {
         self.find.is_some()
     }
 
-    fn dismiss_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_none() {
             cx.propagate();
             return;

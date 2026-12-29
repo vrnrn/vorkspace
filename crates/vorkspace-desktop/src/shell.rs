@@ -2145,11 +2145,18 @@ impl Shell {
                 if this.menu.is_none() && this.showing_home() && this.dismiss_home_controls(cx) {
                     return;
                 }
-                // `Session: Stop` when no menu is open to close.
+                // Returning to a split can focus the composer while Find is open.
+                // Give Find the first Escape, and never stop a chat behind a file.
                 if this.menu.is_none()
-                    && let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id))
+                    && let Some(chat) = this.foreground_chat(cx)
                 {
-                    view.update(cx, |v, cx| v.stop_if_busy(cx));
+                    if chat.read(cx).finding() {
+                        chat.update(cx, |chat, cx| chat.dismiss_find(window, cx));
+                        return;
+                    }
+                    if !this.bot_active() {
+                        chat.update(cx, |chat, cx| chat.stop_if_busy(cx));
+                    }
                 }
                 this.close_menu(cx);
                 this.tabs.drag = None;
@@ -2174,18 +2181,16 @@ impl Shell {
     }
 
     /// The chat in front, unless a page or a file covers it.
-    fn chat_to_search(&self, cx: &App) -> Option<Entity<Conversation>> {
+    fn foreground_chat(&self, cx: &App) -> Option<Entity<Conversation>> {
         if self.pages.settings.is_some() || self.pages.search.is_some() || self.files.focused {
             return None;
         }
-        // A first draft is editable too. Capture the query in Find even
-        // before a chat has any messages to search.
         self.chat_in_pane(self.workspace.active?, cx).cloned()
     }
 
     fn step_chat_search(&mut self, step: isize, cx: &mut Context<Self>) {
         match self
-            .chat_to_search(cx)
+            .foreground_chat(cx)
             .filter(|chat| chat.read(cx).finding())
         {
             Some(chat) => chat.update(cx, |chat, cx| chat.step_find(step, cx)),
@@ -2208,8 +2213,9 @@ impl Shell {
             .on_action(
                 cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
             )
+            // Capture the query in Find even before the first message is sent.
             .on_action(cx.listener(|this, _: &file_viewer::Find, window, cx| {
-                match this.chat_to_search(cx) {
+                match this.foreground_chat(cx) {
                     Some(chat) => chat.update(cx, |chat, cx| chat.open_find(window, cx)),
                     None => cx.propagate(),
                 }

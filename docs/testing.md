@@ -18,7 +18,7 @@ With a signed-in provider, send a prompt and quit during the reply. Type **r** t
 
 ## Check Find, Home and Analytics
 
-In both a new Bot chat and an empty session, type a draft, press **⌘F**, enter a query and press **Escape**. Check the draft and caret. Repeat with a match in folded command output, then use **⌘G** to reach the next match. The native menu and keyboard paths need a window for this check.
+In both a new Bot chat and an empty session, type a draft, press **⌘F**, enter a query and press **Escape**. Check the draft and caret. Repeat with a match in folded command output, then use **⌘G** to reach the next match. Leave Find open on a running session, switch panes, return and press **Escape**. Find should close while the session keeps running. Check the native menu and shortcuts in a window.
 
 On [Home](home.md), add a timed item and ask Chief to add a second one. Check that neither starts work. With an unsent draft in a Bot chat, choose **Send to Bot** for one item. Check that only the selected item and its deadline arrive and the draft remains.
 

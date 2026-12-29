@@ -174,6 +174,39 @@ fn bind_find(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn escape_after_refocusing_a_chat_closes_find_before_stopping_work() {
+    let cx = &mut TestAppContext::new();
+    bind_find(cx);
+    let (window, _, id) = fixture(cx);
+    let chat = window
+        .update(cx, |shell, w, cx| {
+            let chat = shell.seed_chat_for_test(id, &[row("user", "Check this".into())], cx);
+            chat.update(cx, |chat, cx| {
+                chat.set_running_for_test(true);
+                chat.open_find(w, cx);
+            });
+            chat
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // Switching back to this pane puts focus on the composer.
+    window
+        .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+        .unwrap();
+    let v = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(v.debug_bounds("chat-find").is_some());
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    v.update(|_, cx| {
+        assert!(chat.read(cx).responding(), "Escape stopped the active turn");
+        assert!(!chat.read(cx).finding());
+    });
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    v.update(|_, cx| assert!(chat.read(cx).is_stopping()));
+}
+
+#[test]
 fn find_before_the_first_message_keeps_search_text_out_of_the_draft() {
     use vorkui::Focusable;
     for bot in [false, true] {

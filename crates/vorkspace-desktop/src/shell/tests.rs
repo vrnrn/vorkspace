@@ -2415,6 +2415,10 @@ fn skill_rows_accept_pointer_clicks_in_a_scaled_window_and_keep_the_draft_focuse
 #[test]
 fn compact_file_switches_surfaces_without_changing_the_draft_or_split() {
     let cx = &mut vorkui::TestAppContext::new();
+    cx.update(|cx| {
+        bind_keys(cx);
+        file_viewer::bind(cx);
+    });
     let (window, other, id) = window(cx);
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(vorkui::size(px(1500.), px(850.)));
@@ -2425,6 +2429,7 @@ fn compact_file_switches_surfaces_without_changing_the_draft_or_split() {
             shell.open(id, w, cx);
             let input = shell.sessions[&id].read(cx).input.clone();
             input.update(cx, |input, cx| input.set_text("Keep my draft".into(), cx));
+            shell.sessions[&id].update(cx, |chat, _| chat.set_running_for_test(true));
             shell.open_file(
                 crate::file_tools::file_pane::FileTab {
                     cwd: "/work/vorkspace".into(),
@@ -2439,6 +2444,8 @@ fn compact_file_switches_surfaces_without_changing_the_draft_or_split() {
     vorkspace_ui::clock::settle_animations(window, visual);
     visual.simulate_resize(vorkui::size(px(600.), px(680.)));
     vorkspace_ui::clock::settle_animations(window, visual);
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
     let chat = visual.debug_bounds("compact-file-Chat").unwrap().center();
     visual.simulate_click(chat, Default::default());
     visual.run_until_parked();
@@ -2446,6 +2453,7 @@ fn compact_file_switches_surfaces_without_changing_the_draft_or_split() {
     window
         .update(visual, |shell, w, cx| {
             assert!(!shell.files.focused);
+            assert!(shell.sessions[&id].read(cx).responding());
             let input = shell.sessions[&id].read(cx).input.read(cx);
             assert_eq!(input.content, "Keep my draft");
             assert!(input.focus_handle(cx).is_focused(w));
