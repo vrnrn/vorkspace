@@ -1,10 +1,11 @@
 //! What a tool did, beyond its one-line caption: the edit, the new file or the
 //! command and its output. Providers reduce their own shapes to one patch form.
-use super::{ToolCall, OUTPUT_OMISSION};
+use super::{ToolCall, ToolPresentation, OUTPUT_OMISSION};
 use serde_json::{json, Value};
 
 /// A transcript keeps changes, never a copy of every edited file.
 const PATCH_LIMIT: usize = 64 * 1024;
+const PATCH_GAP: &str = "@@ @@";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -37,6 +38,7 @@ pub struct FileChange {
 pub struct CommandRun {
     pub command: String,
     pub output: String,
+    pub truncated: bool,
     pub exit: Option<i64>,
     pub duration_ms: Option<u64>,
 }
@@ -52,23 +54,60 @@ pub enum ToolDetail {
     },
 }
 
-/// Providers attach patches in this form when a call finishes.
-pub(crate) fn file_patches(files: impl IntoIterator<Item = (String, String, bool)>) -> Value {
-    let mut room = PATCH_LIMIT;
-    json!({"files": files
-        .into_iter()
-        .map(|(path, mut patch, created)| {
-            if patch.len() > room {
-                let end = patch[..patch.floor_char_boundary(room)]
-                    .rfind('\n')
-                    .unwrap_or(0);
-                patch.truncate(end);
-                patch.push_str("\n@@ @@");
-            }
-            room = room.saturating_sub(patch.len());
-            json!({"path": path, "patch": patch, "created": created})
-        })
-        .collect::<Vec<_>>()})
+/// All files in one tool call share a preview budget. Stop the producer on
+/// overflow, before it builds a second copy of a large file or a whole patch.
+#[derive(Default)]
+pub(crate) struct FilePatches {
+    files: Vec<Value>,
+    used: usize,
+}
+
+impl FilePatches {
+    pub(crate) fn add(
+        &mut self,
+        path: &str,
+        created: bool,
+        render: impl FnOnce(&mut dyn std::fmt::Write) -> std::fmt::Result,
+    ) {
+        let room = PATCH_LIMIT.saturating_sub(self.used);
+        let mut patch = PatchBuffer {
+            text: String::new(),
+            room,
+        };
+        // The budget limits preview text, never the list of affected files.
+        if room == 0 || render(&mut patch).is_err() {
+            let end = patch.text.rfind('\n').map_or(0, |at| at + 1);
+            patch.text.truncate(end);
+            patch.text.push_str(PATCH_GAP);
+            self.used = PATCH_LIMIT;
+        } else {
+            self.used += patch.text.len();
+        }
+        self.files
+            .push(json!({"path": path, "patch": patch.text, "created": created}));
+    }
+
+    pub(crate) fn finish(self) -> Option<Value> {
+        (!self.files.is_empty()).then(|| json!({"files": self.files}))
+    }
+}
+
+struct PatchBuffer {
+    text: String,
+    room: usize,
+}
+
+impl std::fmt::Write for PatchBuffer {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        if text.len() > self.room {
+            self.text
+                .push_str(&text[..text.floor_char_boundary(self.room)]);
+            return Err(std::fmt::Error);
+        }
+        self.text.push_str(text);
+        self.room -= text.len();
+        Ok(())
+    }
 }
 
 /// Arguments as `name: value` lines, with text left as it was written.
@@ -115,13 +154,19 @@ fn parse_patch(path: &str, patch: &str, created: bool) -> FileChange {
     for line in patch.lines() {
         if line.starts_with("@@") {
             numbers = hunk_start(line);
-            // Only a gap between shown lines needs a mark.
-            if !change.lines.is_empty() || numbers.is_some_and(|(_, new)| new > 1) {
+            // The omission marker can be the whole preview.
+            if line == PATCH_GAP
+                || !change.lines.is_empty()
+                || numbers.is_some_and(|(_, new)| new > 1)
+            {
                 change.push(LineKind::Gap, None, "");
             }
             continue;
         }
-        if line.starts_with("--- ") || line.starts_with("+++ ") || line.starts_with('\\') {
+        // Inside a hunk, "+++ " can be an added line whose content starts with "++ ".
+        if line.starts_with('\\')
+            || (numbers.is_none() && (line.starts_with("--- ") || line.starts_with("+++ ")))
+        {
             continue;
         }
         let (kind, text) = match line.split_at_checked(1) {
@@ -136,8 +181,8 @@ fn parse_patch(path: &str, patch: &str, created: bool) -> FileChange {
             } else {
                 *new
             };
-            *old += u32::from(kind != LineKind::Added);
-            *new += u32::from(kind != LineKind::Removed);
+            *old = old.saturating_add(u32::from(kind != LineKind::Added));
+            *new = new.saturating_add(u32::from(kind != LineKind::Removed));
             number
         });
         change.push(kind, number, text);
@@ -164,9 +209,12 @@ impl FileChange {
             removed: 0,
             created: true,
         };
-        let content = &content[..content.floor_char_boundary(PATCH_LIMIT)];
-        for (index, line) in content.lines().enumerate() {
+        let end = content.floor_char_boundary(PATCH_LIMIT);
+        for (index, line) in content[..end].lines().enumerate() {
             change.push(LineKind::Added, u32::try_from(index + 1).ok(), line);
+        }
+        if end < content.len() {
+            change.push(LineKind::Gap, None, "");
         }
         change
     }
@@ -209,8 +257,7 @@ impl FileChange {
 
 impl ToolCall {
     /// `None` when the caption already says everything.
-    pub fn detail(&self) -> Option<ToolDetail> {
-        let input: Value = serde_json::from_str(&self.input).unwrap_or(Value::Null);
+    pub fn detail(&self, shown: &ToolPresentation) -> Option<ToolDetail> {
         if let Some(files) = self
             .display
             .as_ref()
@@ -231,26 +278,20 @@ impl ToolCall {
                 return Some(ToolDetail::Changes(changes));
             }
         }
+        let input: Value = serde_json::from_str(&self.input).unwrap_or(Value::Null);
         let path = ["file_path", "path", "filePath"]
             .iter()
             .find_map(|key| input[*key].as_str());
         let name = self.name.to_lowercase();
         if let (true, Some(path)) = (matches!(name.as_str(), "edit" | "multiedit"), path) {
-            let pair = |edit: &'_ Value| -> Option<(String, String)> {
-                Some((
-                    edit["old_string"].as_str()?.to_owned(),
-                    edit["new_string"].as_str()?.to_owned(),
-                ))
-            };
+            fn pair(edit: &Value) -> Option<(&str, &str)> {
+                Some((edit["old_string"].as_str()?, edit["new_string"].as_str()?))
+            }
             let edits: Vec<_> = match input["edits"].as_array() {
                 Some(edits) => edits.iter().filter_map(pair).collect(),
                 None => pair(&input).into_iter().collect(),
             };
             if !edits.is_empty() {
-                let edits: Vec<_> = edits
-                    .iter()
-                    .map(|(old, new)| (old.as_str(), new.as_str()))
-                    .collect();
                 return Some(ToolDetail::Changes(vec![FileChange::replaced(
                     path, &edits,
                 )]));
@@ -265,7 +306,7 @@ impl ToolCall {
                 )]));
             }
         }
-        if let Some(command) = self.presentation().command {
+        if let Some(command) = shown.command.clone() {
             return Some(ToolDetail::Command(self.command_run(command, &input)));
         }
         let output = match self.output.trim_end() {
@@ -302,10 +343,12 @@ impl ToolCall {
                 .strip_suffix(&format!("[exit code {code}]"))
                 .unwrap_or(output);
         }
+        let retained = output.strip_prefix(OUTPUT_OMISSION);
         CommandRun {
             command,
-            output: output
-                .trim_start_matches(OUTPUT_OMISSION)
+            truncated: retained.is_some(),
+            output: retained
+                .unwrap_or(output)
                 .trim_matches('\n')
                 .trim_end()
                 .into(),
@@ -339,12 +382,12 @@ mod tests {
     fn a_patch_numbers_each_side_and_marks_what_it_skips() {
         use LineKind::*;
         let mut edit = call("Edit", json!({"file_path":"/p/a.rs"}));
-        edit.display = Some(file_patches([(
-            "/p/a.rs".into(),
-            "@@ -36,3 +36,3 @@\n keep\n-old\n+new\n last\n@@ -90 +90 @@\n+end".into(),
-            false,
-        )]));
-        let Some(ToolDetail::Changes(changes)) = edit.detail() else {
+        let mut patches = FilePatches::default();
+        patches.add("/p/a.rs", false, |out| {
+            out.write_str("@@ -36,3 +36,3 @@\n keep\n-old\n+new\n last\n@@ -90 +90 @@\n+end")
+        });
+        edit.display = patches.finish();
+        let Some(ToolDetail::Changes(changes)) = edit.detail(&edit.presentation()) else {
             panic!("expected changes");
         };
         assert_eq!((changes[0].added, changes[0].removed), (2, 1));
@@ -369,7 +412,7 @@ mod tests {
             "Edit",
             json!({"file_path":"a.txt","old_string":"a\nb\nc","new_string":"a\nB\nc"}),
         );
-        let Some(ToolDetail::Changes(changes)) = edit.detail() else {
+        let Some(ToolDetail::Changes(changes)) = edit.detail(&edit.presentation()) else {
             panic!("expected changes");
         };
         assert_eq!(
@@ -382,7 +425,7 @@ mod tests {
             ]
         );
         let write = call("Write", json!({"file_path":"n.txt","content":"one\ntwo\n"}));
-        let Some(ToolDetail::Changes(changes)) = write.detail() else {
+        let Some(ToolDetail::Changes(changes)) = write.detail(&write.presentation()) else {
             panic!("expected content");
         };
         assert!(changes[0].created && changes[0].added == 2);
@@ -401,7 +444,7 @@ mod tests {
         );
         codex.output = "ls: nope: No such file\n".into();
         for call in [claude, omp, codex] {
-            let Some(ToolDetail::Command(run)) = call.detail() else {
+            let Some(ToolDetail::Command(run)) = call.detail(&call.presentation()) else {
                 panic!("expected a command");
             };
             assert_eq!(run.command, "ls nope");
@@ -412,26 +455,63 @@ mod tests {
     }
 
     #[test]
+    fn omitted_command_output_is_visible_to_the_viewer() {
+        let mut call = call("Bash", json!({"command":"cargo test"}));
+        call.set_output("line\n".repeat(20_000));
+        let Some(ToolDetail::Command(run)) = call.detail(&call.presentation()) else {
+            panic!("expected command");
+        };
+        assert!(run.truncated);
+        assert!(run.output.ends_with("line"));
+        assert!(!run.output.starts_with(OUTPUT_OMISSION));
+    }
+
+    #[test]
     fn any_other_tool_shows_its_arguments_apart_from_its_result() {
         let mut search = call(
             "mcp__docs__search",
             json!({"query":"two\nlines","limit":5,"cursor":null}),
         );
         search.output = "found\n".into();
-        let Some(ToolDetail::Call { input, output }) = search.detail() else {
+        let Some(ToolDetail::Call { input, output }) = search.detail(&search.presentation()) else {
             panic!("expected a call");
         };
         let mut lines: Vec<_> = input.lines().collect();
         lines.sort();
         assert_eq!(lines, ["limit: 5", "lines", "query: two"]);
         assert_eq!(output, "found");
-        assert_eq!(call("tool", Value::Null).detail(), None);
+        let empty = call("tool", Value::Null);
+        assert_eq!(empty.detail(&empty.presentation()), None);
+    }
+
+    #[test]
+    fn files_share_a_budget_and_stop_producing_after_the_last_complete_line() {
+        let mut patches = FilePatches::default();
+        patches.add("one", false, |out| {
+            out.write_str(&"x".repeat(PATCH_LIMIT - 8))
+        });
+        patches.add("two", true, |out| {
+            out.write_str("+ok\n")?;
+            out.write_str("+🙂🙂")?;
+            panic!("rendered beyond the budget")
+        });
+        patches.add("three", true, |_| panic!("no space left"));
+        let value = patches.finish().unwrap();
+        let files = value["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[1]["patch"], "+ok\n@@ @@");
+        assert_eq!(
+            files[2],
+            json!({"path":"three","patch":"@@ @@","created":true})
+        );
     }
 
     #[test]
     fn a_huge_patch_is_cut_at_a_line() {
         let patch = format!("@@ -1 +1 @@\n{}", "+line of text\n".repeat(20_000));
-        let value = file_patches([("big".into(), patch, false)]);
+        let mut patches = FilePatches::default();
+        patches.add("big", false, |out| out.write_str(&patch));
+        let value = patches.finish().unwrap();
         let kept = value["files"][0]["patch"].as_str().unwrap();
         assert!(kept.len() <= PATCH_LIMIT + 8);
         assert!(kept.ends_with("+line of text\n@@ @@"));

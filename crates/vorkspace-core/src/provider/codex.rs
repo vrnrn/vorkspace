@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::usage::Meter;
 
 pub(super) mod context;
 mod skills;
@@ -277,7 +278,7 @@ impl Protocol {
 
     fn codex_message(
         &mut self,
-        v: Value,
+        mut v: Value,
         mut events: Vec<Event>,
         stdin: &mut impl Write,
     ) -> Result<DecodedFrame, String> {
@@ -290,8 +291,7 @@ impl Protocol {
                     .unwrap_or("turn");
                 let mut plan = ToolCall::new(&format!("plan:{turn}"), "update_plan");
                 plan.state = ToolState::Completed;
-                plan.output = p["plan"].to_string();
-                plan.bound_output();
+                plan.set_output(p["plan"].to_string());
                 events.push(Event::Tool(Box::new(plan)));
             }
             "thread/tokenUsage/updated" => {
@@ -333,6 +333,13 @@ impl Protocol {
                 }
             }
             "item/started" if p["item"]["type"] == "agentMessage" => {}
+            // A single item can contain several Markdown summaries. Preserve
+            // the paragraph boundary without adding space between text deltas.
+            "item/reasoning/summaryPartAdded"
+                if p["summaryIndex"].as_u64().is_some_and(|index| index > 0) =>
+            {
+                events.push(Event::Reasoning("\n\n".into()));
+            }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 events.push(Event::Reasoning(p["delta"].as_str().unwrap_or("").into()));
                 events.push(Event::Status("Thinking…".into()));
@@ -344,7 +351,7 @@ impl Protocol {
                 self.compaction(None, ToolState::Completed, &mut events);
             }
             "item/commandExecution/outputDelta" => {
-                return Ok(self.codex_output(p));
+                return Ok(self.codex_output(&mut v["params"]));
             }
             "turn/completed" | "turn/aborted" => {
                 self.codex_completed(&v, p, &mut events)?;
@@ -396,49 +403,99 @@ impl Protocol {
         Ok(events.into())
     }
 
-    fn codex_usage(&mut self, p: &Value, events: &mut Vec<Event>) {
-        let usage = &p["tokenUsage"];
-        events.push(Event::Context {
-            used: usage["last"]["totalTokens"].as_u64(),
-            window: usage["modelContextWindow"].as_u64().filter(|w| *w > 0),
-        });
-        let total = usage["total"]["totalTokens"].as_u64().unwrap_or(0);
-        if usage["last"].is_object() && (total == 0 || total != self.usage_total) {
-            self.usage_total = total;
-            let last = &usage["last"];
-            self.metrics.input_tokens += last["inputTokens"].as_u64().unwrap_or(0);
-            self.metrics.output_tokens += last["outputTokens"].as_u64().unwrap_or(0);
-            self.metrics.cache_read_tokens += last["cachedInputTokens"].as_u64().unwrap_or(0);
-            self.metrics.cache_write_tokens += last["cacheWriteInputTokens"].as_u64().unwrap_or(0);
-            if (last.get("cachedInputTokens").is_some()
-                || last.get("cacheWriteInputTokens").is_some())
-                && self.metrics.input_tokens > 0
-            {
-                self.metrics.cache_hit_percent = Some(
-                    self.metrics.cache_read_tokens as f64
-                        / (self.metrics.input_tokens + self.metrics.cache_write_tokens) as f64
-                        * 100.,
-                );
-            }
-            if self.metrics.reported() {
-                events.push(Event::Metrics(self.metrics));
-            }
-        }
+    fn codex_breakdown(last: &Value, meter: &Meter) -> Option<Box<crate::context::Breakdown>> {
+        let total = last["totalTokens"].as_u64()?;
+        // A partial update can supply the context total without the details.
+        last["inputTokens"].as_u64()?;
+        last["outputTokens"].as_u64()?;
+        let reasoning = last["reasoningOutputTokens"].as_u64().unwrap_or(0);
+        let [fresh, cached, written, output] = meter.tokens;
+        crate::context::Breakdown::from_counts(
+            total,
+            &[
+                (
+                    if cached > 0 {
+                        "Uncached input"
+                    } else {
+                        "Input"
+                    },
+                    fresh,
+                ),
+                ("Cached input", cached),
+                ("Cache writes", written),
+                ("Output", output.checked_sub(reasoning)?),
+                ("Reasoning", reasoning),
+            ],
+        )
     }
 
-    fn codex_output(&mut self, p: &Value) -> DecodedFrame {
-        let id = p["itemId"].as_str().unwrap_or("");
-        let tool = self
-            .tools
-            .entry(id.into())
-            .or_insert_with(|| ToolCall::new(id, "commandExecution"));
+    fn codex_usage(&mut self, p: &Value, events: &mut Vec<Event>) {
+        // Resuming a thread replays its previous turn's last request. Until
+        // the new turn starts this restores context only. A late replay
+        // must not overwrite the new reading or add to the bill.
+        if self
+            .active_turn
+            .as_deref()
+            .is_some_and(|turn| p["turnId"] != turn)
+        {
+            return;
+        }
+        let usage = &p["tokenUsage"];
+        let last = &usage["last"];
+        let meter = Meter::codex(last);
+        events.push(Event::Context {
+            breakdown: meter.as_ref().and_then(|m| Self::codex_breakdown(last, m)),
+            used: last["totalTokens"].as_u64(),
+            window: usage["modelContextWindow"].as_u64().filter(|w| *w > 0),
+        });
+        let (Some(_), Some(meter)) = (&self.active_turn, meter) else {
+            return;
+        };
+        let total = usage["total"]["totalTokens"].as_u64().unwrap_or(0);
+        if total != 0 && total == self.usage_total {
+            return;
+        }
+        self.usage_total = total;
+
+        // Codex includes reads in its input metric. Use the same disjoint
+        // buckets as pricing so writes count once in the cache hit rate.
+        let [fresh, read, write, output] = meter.tokens;
+        let metrics = &mut self.metrics;
+        metrics.input_tokens = metrics.input_tokens.saturating_add(fresh + read);
+        metrics.output_tokens = metrics.output_tokens.saturating_add(output);
+        metrics.cache_read_tokens = metrics.cache_read_tokens.saturating_add(read);
+        metrics.cache_write_tokens = metrics.cache_write_tokens.saturating_add(write);
+        let prompt = metrics.input_tokens as f64 + metrics.cache_write_tokens as f64;
+        if prompt > 0.
+            && (metrics.cache_hit_percent.is_some()
+                || last.get("cachedInputTokens").is_some()
+                || last.get("cacheWriteInputTokens").is_some())
+        {
+            metrics.cache_hit_percent = Some(metrics.cache_read_tokens as f64 / prompt * 100.);
+        }
+        events.push(Event::RequestUsage(meter));
+        events.push(Event::Metrics(*metrics));
+    }
+
+    fn codex_output(&mut self, p: &mut Value) -> DecodedFrame {
+        let id = match p.get_mut("itemId") {
+            Some(Value::String(id)) => std::mem::take(id),
+            _ => String::new(),
+        };
         let delta = p["delta"].as_str().unwrap_or("");
-        self.tool_output
-            .entry(id.into())
-            .or_insert_with(|| output::OutputTail::from_output(std::mem::take(&mut tool.output)))
-            .append(delta);
+        if let Some(tail) = self.tool_output.get_mut(&id) {
+            tail.append(delta);
+        } else {
+            let tool = self
+                .tools
+                .entry(id.clone())
+                .or_insert_with(|| ToolCall::new(&id, "commandExecution"));
+            let mut tail = output::OutputTail::from_output(std::mem::take(&mut tool.output));
+            tail.append(delta);
+            self.tool_output.insert(id.clone(), tail);
+        }
         DecodedFrame::ToolOutput {
-            id: id.into(),
+            id,
             bytes: delta.len(),
         }
     }
@@ -541,19 +598,18 @@ impl Protocol {
         if name == "mcpToolCall" {
             tool.name = format!("{}:{}", item["server"].as_str().unwrap_or("mcp"), tool.name);
         }
-        if let Some(output) = self.tool_output.remove(id) {
-            tool.output = output.snapshot();
-        }
+        let streamed = self.tool_output.remove(id);
         Self::codex_tool_input(tool, item, name);
         if let Some(output) = item["aggregatedOutput"]
             .as_str()
             .or_else(|| item["output"].as_str())
         {
-            tool.output = output.to_owned();
+            tool.set_output(output);
         } else if let Some(result) = item.get("result").or_else(|| item.get("agentsStates")) {
-            tool.output = serde_json::to_string_pretty(result).unwrap_or_default();
+            tool.set_output(serde_json::to_string_pretty(result).unwrap_or_default());
+        } else if let Some(output) = streamed {
+            tool.output = output.snapshot();
         }
-        tool.bound_output();
         tool.state = match item["status"].as_str().unwrap_or(if completed {
             "completed"
         } else {
@@ -595,36 +651,34 @@ impl Protocol {
         } else if name == "fileChange" {
             // The arguments keep only the affected paths. Their patches are
             // bounded, unlike the provider's copy of every edited file.
-            let patches: Vec<_> = item["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|change| {
-                    let kind = change["kind"]["type"].as_str().or(change["kind"].as_str());
-                    let diff = change["diff"].as_str()?;
-                    let created = kind == Some("add");
-                    // A new or deleted file arrives as its plain content.
-                    let patch = if diff.contains("@@ ") {
-                        diff.to_owned()
-                    } else {
-                        let sign = if kind == Some("delete") { '-' } else { '+' };
-                        diff.lines()
-                            .fold("@@ -1 +1 @@\n".to_owned(), |patch, line| {
-                                format!("{patch}{sign}{line}\n")
-                            })
-                    };
-                    Some((change["path"].as_str()?.to_owned(), patch, created))
-                })
-                .collect();
-            if !patches.is_empty() {
-                tool.display = Some(crate::tool::file_patches(patches));
+            let mut patches = crate::tool::FilePatches::default();
+            let mut paths = Vec::new();
+            for change in item["changes"].as_array().into_iter().flatten() {
+                let Some(path) = change["path"].as_str() else {
+                    continue;
+                };
+                paths.push(path);
+                let Some(diff) = change["diff"].as_str() else {
+                    continue;
+                };
+                let kind = change["kind"]["type"].as_str().or(change["kind"].as_str());
+                patches.add(path, kind == Some("add"), |out| {
+                    // Added and deleted files carry plain content, which can
+                    // itself be a patch or contain a hunk marker.
+                    if !matches!(kind, Some("add" | "delete")) && diff.contains("@@ ") {
+                        return out.write_str(diff);
+                    }
+                    let sign = if kind == Some("delete") { '-' } else { '+' };
+                    out.write_str("@@ -1 +1 @@\n")?;
+                    for line in diff.lines() {
+                        writeln!(out, "{sign}{line}")?;
+                    }
+                    Ok(())
+                });
             }
-            let paths: Vec<_> = item["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|change| change["path"].as_str())
-                .collect();
+            if let Some(display) = patches.finish() {
+                tool.display = Some(display);
+            }
             let mut input = json!({"path": paths.first().copied().unwrap_or("Files")});
             if paths.len() > 1 {
                 input["paths"] = json!(paths);

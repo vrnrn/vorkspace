@@ -1155,3 +1155,48 @@ fn empty_replacements_do_not_reopen_previous_work() {
         })
         .unwrap();
 }
+
+#[test]
+fn opening_a_long_fold_for_find_keeps_the_selected_tool_in_view() {
+    let cx = &mut TestAppContext::new();
+    vorkspace_ui::clock::use_test_clock(cx);
+    let window = chat_mode(cx, false);
+    let mut rows = vec![row("user", "Check the build")];
+    for i in 1..=55 {
+        let mut call = ToolCall::new(&i.to_string(), "Read");
+        call.state = ToolState::Completed;
+        call.output = format!("File {i} checked");
+        rows.push(row("tool", &serde_json::to_string(&call).unwrap()));
+    }
+    rows.push(row("assistant", "All checks passed."));
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(0, rows, cx);
+            view.reveal_search(56, "checks", cx);
+        })
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, cx| view.reveal_search(55, "File 55", cx))
+        .unwrap();
+    render(window, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    window
+        .update(cx, |view, _, cx| view.animate_frame(cx))
+        .unwrap();
+    render(window, cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    let hit = visual
+        .debug_bounds("tool-search-match")
+        .expect("the match is still on screen");
+    window
+        .update(visual, |view, _, _| {
+            let viewport = view.list.viewport_bounds();
+            assert!(
+                hit.top() >= viewport.top() && hit.bottom() <= viewport.bottom(),
+                "{hit:?} in {viewport:?}"
+            );
+        })
+        .unwrap();
+}

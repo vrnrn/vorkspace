@@ -86,8 +86,39 @@ impl RunningTurn {
                     custom_type,
                     severity,
                 } => self.interjection(text, custom_type, severity)?,
+                Event::RequestUsage(usage) => {
+                    if let Some((_, info)) = &mut self.turn_info {
+                        info.billing.push(usage);
+                    }
+                }
+                Event::ClaudeUsage { totals, turn } => {
+                    if let (Some((_, info)), Some(writer)) =
+                        (&mut self.turn_info, &mut self.pending.writer)
+                    {
+                        let thread = self.unsaved_session.as_deref().or(self
+                            .submissions
+                            .source
+                            .provider_id
+                            .as_deref());
+                        // A rejected binding must never change another thread’s counters.
+                        let mut unbound = None;
+                        let previous = match thread {
+                            Some(id) => {
+                                let resumed = self.input.summary.provider_id.as_deref() == Some(id);
+                                locked(&self.store)?.claude_totals(writer, id, resumed)?
+                            }
+                            None => &mut unbound,
+                        };
+                        info.record_claude_usage(previous, totals, turn);
+                        self.update.metrics = info.metrics;
+                    }
+                }
                 Event::Metrics(reading) => self.metrics(reading),
-                Event::Context { used, window } => self.context(used, window),
+                Event::Context {
+                    used,
+                    window,
+                    breakdown,
+                } => self.context(used, window, breakdown),
                 Event::Approval(approval) => self.approval(approval),
                 Event::ApprovalResolved(id) => self.approval_resolved(id),
                 Event::Question(question) => self.question(question),
@@ -282,6 +313,15 @@ impl RunningTurn {
         }
     }
     fn model(&mut self, id: String) {
+        if !id.trim().is_empty() {
+            if let Some((_, info)) = &mut self.turn_info {
+                if info.model_id.is_none() {
+                    info.model_id = Some(id.clone());
+                }
+            } else {
+                self.reported_model = Some(id.clone());
+            }
+        }
         self.update.model = Some(id);
     }
     fn config_changed(&mut self, patch: ConfigurationPatch) -> Result<(), String> {
@@ -325,8 +365,22 @@ impl RunningTurn {
         }
         self.update.metrics = Some(reading);
     }
-    fn context(&mut self, used: Option<u64>, window: Option<u64>) {
+    fn context(
+        &mut self,
+        used: Option<u64>,
+        window: Option<u64>,
+        breakdown: Option<Box<vorkspace_core::context::Breakdown>>,
+    ) {
         self.context.merge(used, window);
+        if let Some((_, info)) = &mut self.turn_info {
+            // A window-only event completes the preceding message reading.
+            if used.is_some() {
+                info.context_breakdown = breakdown;
+            }
+            self.update
+                .context_breakdown
+                .clone_from(&info.context_breakdown);
+        }
         self.context_changed = true;
         self.pending.context_changed();
     }

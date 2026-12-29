@@ -8,7 +8,27 @@ pub(super) struct Browser {
     pub(super) filters: filters::Filters,
     pub(super) page: usize,
     pub(super) scroll: ScrollHandle,
-    pub(super) chats: Vec<Session>,
+    pub(super) chats: Option<Chats>,
+}
+
+#[derive(Default)]
+pub(super) struct Chats {
+    rows: Vec<Session>,
+    error: Option<String>,
+}
+
+impl Chats {
+    pub(super) fn read(reader: &vorkspace_core::store::Store, ids: Vec<i64>) -> Self {
+        let mut chats = Self::default();
+        for id in ids {
+            match reader.session(id) {
+                Ok(Some(row)) => chats.rows.push(row),
+                Ok(None) => {}
+                Err(error) => chats.error = Some(error),
+            }
+        }
+        chats
+    }
 }
 
 impl Shell {
@@ -40,19 +60,24 @@ impl Shell {
             ),
         );
         if let Some(error) = &work.read_error {
-            page = page.child(self.read_failure(error, cx));
+            page = page.child(self.read_failure("tasks", error, cx));
+        } else if let Some(error) = sessions.chats.as_ref().and_then(|c| c.error.as_ref()) {
+            page = page.child(self.read_failure("Bot chats", error, cx));
         }
-        if work.data.is_some() || work.read_error.is_some() {
+        let scroll = if sessions.chats.is_some() || work.read_error.is_some() {
             // A damaged ticket must not hide independent conversations.
             let empty = Board::default();
             let data = work.data.as_ref().unwrap_or(&empty);
             page = page
                 .child(self.work_filters(data, true, cx))
                 .child(self.session_index(data, cx));
+            sessions.scroll.clone()
         } else {
+            // A short loading frame must not clamp the saved list position.
             page = page.child(quiet("Loading sessions…"));
-        }
-        surface("all-sessions", "Sessions", width, &sessions.scroll)
+            ScrollHandle::new()
+        };
+        surface("all-sessions", "Sessions", width, &scroll)
             .child(page_frame(width).child(page))
             .into_any_element()
     }
@@ -66,14 +91,9 @@ impl Shell {
             .iter()
             .flat_map(|t| t.sessions.iter().map(move |s| (s.id, (t, s))))
             .collect::<HashMap<_, _>>();
-        let mut owners = HashMap::new();
-        for bot in roster.into_iter().flat_map(|roster| &roster.bots) {
-            for id in bot
-                .session_id
-                .into_iter()
-                .chain(bot.tasks.iter().map(|t| t.session))
-                .chain(bot.past_tasks.iter().map(|t| t.session))
-            {
+        let mut owners = roster.map(|r| r.task_owners()).unwrap_or_default();
+        for bot in roster.into_iter().flat_map(|r| &r.bots) {
+            if let Some(id) = bot.session_id {
                 owners.insert(id, bot.id.as_str());
             }
         }
@@ -84,12 +104,15 @@ impl Shell {
         });
         // A primary chat can receive its first message in a split pane
         // without changing any tickets. Prefer the open chat's header.
-        let views: Vec<_> = sessions
+        let chats = sessions
             .chats
+            .as_ref()
+            .map_or(&[][..], |c| c.rows.as_slice());
+        let views: Vec<_> = chats
             .iter()
             .map(|s| self.notification_chat(s.id, cx))
             .collect();
-        let bots = sessions.chats.iter().zip(&views).map(|(summary, view)| {
+        let bots = chats.iter().zip(&views).map(|(summary, view)| {
             let chat = view.as_ref().map(|v| v.peek(cx));
             (
                 chat.map_or(summary, |v| &v.summary),
@@ -132,7 +155,8 @@ impl Shell {
                 "Start a conversation or adjust your filters.",
             );
         }
-        rows.sort_by_key(|(s, busy, waiting, _, _)| {
+        // The unique session ID breaks ties, so no stable-sort buffer is needed.
+        rows.sort_unstable_by_key(|(s, busy, waiting, _, _)| {
             std::cmp::Reverse((*waiting, *busy, s.updated_at, s.id))
         });
         let (skip, controls) = self.work_page_controls(rows.len(), true, cx);
@@ -191,10 +215,7 @@ impl Shell {
                             chip(format!("sessions-task-{id}"), target.clone(), true)
                                 .aria_label(format!("Open task {target}"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.pages.board.edit.is_none() && !this.pages.board.saving {
-                                        this.pages.board.visit(Detail::Ticket(target.clone()));
-                                    }
-                                    this.open_work_page(AppPane::Board, window, cx);
+                                    this.show_work_ticket(target.clone(), window, cx);
                                 })),
                         )
                     })

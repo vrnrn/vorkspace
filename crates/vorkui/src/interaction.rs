@@ -241,6 +241,25 @@ impl Window {
         focus: Option<&FocusHandle>,
         cx: &mut App,
     ) -> bool {
+        if self.dispatch_local_action(a, focus, cx) {
+            return true;
+        }
+        if !cx.has_action(a) {
+            return false;
+        }
+        let action = a.boxed_clone();
+        cx.defer(move |app| app.dispatch_action(action.as_ref()));
+        true
+    }
+
+    /// Dispatch only along this window's responder chain. A menu fallback has
+    /// already visited the application and must stop if every view declines.
+    pub fn dispatch_local_action(
+        &mut self,
+        a: &dyn Action,
+        focus: Option<&FocusHandle>,
+        cx: &mut App,
+    ) -> bool {
         cx.executor
             .1
             .clone()
@@ -269,13 +288,7 @@ impl Window {
                     }
                 }
                 cx.bubble = old;
-                if cx.has_action(a) {
-                    let action = a.boxed_clone();
-                    cx.defer(move |app| app.dispatch_action(action.as_ref()));
-                    true
-                } else {
-                    false
-                }
+                false
             })
     }
     fn key_event(&mut self, event: &dyn Any, route: &[usize], capture: bool, cx: &mut App) {

@@ -1,5 +1,6 @@
-use super::{sql, Store};
+use super::{sql, text_column, IndexedHistoryCursor, Store};
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(serde::Deserialize)]
 struct Message<'a> {
@@ -12,13 +13,44 @@ struct Message<'a> {
 }
 
 impl Store {
+    /// Stream the part of this conversation older than the loaded window. The
+    /// caller searches the live window itself, which can be ahead of disk.
+    pub fn find_before(
+        &self,
+        id: i64,
+        cursor: &IndexedHistoryCursor,
+        pattern: &regex::Regex,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<usize>, String> {
+        let tx = sql(self.conn.unchecked_transaction())?;
+        let end = cursor.position(&tx, id)?;
+        let mut statement = sql(tx.prepare(
+            "SELECT row_start,block_json FROM session_blocks
+             WHERE session_id=?1 AND position<?2 AND row_count>0 ORDER BY position DESC",
+        ))?;
+        let mut records = sql(statement.query([id, end]))?;
+        let mut rows = Vec::new();
+        while !cancel.load(Ordering::Acquire) {
+            let Some(row) = sql(records.next())? else {
+                break;
+            };
+            let message: Message =
+                serde_json::from_str(text_column(row, 1)?).map_err(|e| e.to_string())?;
+            if !message.internal
+                && crate::search::matches_message(&message.role, &message.text, pattern)
+            {
+                rows.push(sql(row.get(0))?);
+            }
+        }
+        Ok(rows)
+    }
+
     /// Stream saved message bodies without loading conversations into the UI.
     pub fn search_sessions(
         &self,
         query: &str,
-        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cancel: std::sync::Arc<AtomicBool>,
     ) -> Result<(Vec<crate::search::Hit>, bool), String> {
-        use std::sync::atomic::Ordering;
         if query.trim().is_empty() || cancel.load(Ordering::Acquire) {
             return Ok((Vec::new(), false));
         }
@@ -38,14 +70,14 @@ impl Store {
                 "SELECT row_start,block_json FROM session_blocks
                  WHERE session_id=?1 AND row_count>0 ORDER BY position",
             ))?;
-            if let Some(pattern) = crate::search::literal(query) {
+            if let Some(pattern) = crate::search::message_pattern(query) {
                 'sessions: for summary in summaries.iter().filter(|s| s.has_messages) {
                     let mut records = sql(statement.query([summary.id]))?;
                     while let Some(row) = sql(records.next())? {
                         if cancel.load(Ordering::Acquire) {
                             return Ok((Vec::new(), false));
                         }
-                        let raw = sql(row.get_ref(1))?.as_str().map_err(|e| e.to_string())?;
+                        let raw = text_column(row, 1)?;
                         let message: Message =
                             serde_json::from_str(raw).map_err(|e| e.to_string())?;
                         if message.internal {

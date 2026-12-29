@@ -1,12 +1,14 @@
 //! Markdown rendering for agent messages.
 use vorkspace_ui::radius;
 mod accessibility;
+mod report;
+pub use report::{report_preview, report_text};
 mod search;
 mod table;
 use crate::file_link::Origin;
 use crate::syntax::HighlightedDocument;
 pub(crate) use search::{mark_row, mark_styles, row_text};
-use vorkspace_model::markdown_model::{Block, InlineRun, TableAlign};
+use vorkspace_model::markdown_model::{Block, InlineRun, InlineStyle, TableAlign};
 use vorkspace_ui::theme::*;
 use vorkui::Window;
 use vorkui::{
@@ -188,6 +190,23 @@ impl Fence {
     pub(crate) fn extends(&self, old: &Fence) -> bool {
         old.growing && self.language == old.language && self.code.starts_with(old.code.as_str())
     }
+    /// The displayed lines share one source. Selection and Find normalize
+    /// their separators, including CRLF, without allocating a string per line.
+    fn line_text(&self, lines: Range<usize>) -> String {
+        let spans = &self.lines[lines];
+        let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+            return String::new();
+        };
+        let mut text = String::with_capacity(last.end - first.start);
+        for (i, span) in spans.iter().enumerate() {
+            if i > 0 {
+                text.push('\n');
+            }
+            text.push_str(&self.code[span.clone()]);
+        }
+        text
+    }
+
     pub(crate) fn highlight_source(&self) -> &str {
         &self.code[..self.lines.last().unwrap().end]
     }
@@ -323,13 +342,17 @@ fn flatten(block: &Block, indent: usize, quote: usize, out: &mut Vec<MarkdownRow
         } => {
             for (ix, children) in items.iter().enumerate() {
                 let start = out.len();
-                let bullet =
-                    ordered_start.map_or_else(|| "•".into(), |n| format!("{}.", n + ix as u64));
                 for child in children {
                     flatten(child, indent + 1, quote, out);
                 }
                 if let Some(row) = out.get_mut(start) {
-                    row.marker = Some(bullet);
+                    let checkbox = matches!(&row.part, Part::Text { runs, .. }
+                        if runs.first().is_some_and(|r| r.style.checkbox));
+                    row.marker = match ordered_start {
+                        Some(n) => Some(format!("{}.", n + ix as u64)),
+                        None if checkbox => None,
+                        None => Some("•".into()),
+                    };
                     row.gap = if ix == 0 { 8. } else { 4. };
                 }
             }
@@ -424,6 +447,31 @@ fn split_runs(runs: &[InlineRun]) -> Vec<Vec<InlineRun>> {
     parts
 }
 
+fn inline_highlight(style: &InlineStyle, tone: Tone) -> HighlightStyle {
+    let color = if style.link.is_some() {
+        vorkspace_ui::theme::accent_color()
+    } else if style.bold || style.italic {
+        content(tone.strong())
+    } else {
+        content(tone.prose())
+    };
+    let base_opacity = color.a;
+    let mut opaque_color = color;
+    opaque_color.a = 1.;
+    HighlightStyle {
+        color: Some(opaque_color),
+        background_color: style.search.map(search::search_background),
+        fade_out: Some(1. - base_opacity),
+        font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
+        font_style: style.italic.then_some(FontStyle::Italic),
+        strikethrough: style.strikethrough.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: None,
+        }),
+        ..Default::default()
+    }
+}
+
 fn inline_selected(
     runs: &[InlineRun],
     id: SharedString,
@@ -451,35 +499,11 @@ fn inline_selected(
     for run in runs {
         let start = text.len();
         let style = &run.style;
-        if let Some(task) = &style.task {
-            text.push_str(if task.checked { "☑ " } else { "☐ " });
-        }
         text.push_str(&run.text);
         let range = start..text.len();
-        let color = if style.link.is_some() {
-            vorkspace_ui::theme::accent_color()
-        } else if style.bold || style.italic || style.code {
-            content(tone.strong())
-        } else {
-            content(tone.prose())
-        };
-        let base_opacity = color.a;
-        let mut opaque_color = color;
-        opaque_color.a = 1.;
-        let highlight = HighlightStyle {
-            color: Some(opaque_color),
-            background_color: style.search.map(search::search_background),
-            fade_out: Some(1. - base_opacity),
-            font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
-            font_style: style.italic.then_some(FontStyle::Italic),
-            strikethrough: style.strikethrough.then_some(StrikethroughStyle {
-                thickness: px(1.),
-                color: None,
-            }),
-            ..Default::default()
-        };
+        let highlight = inline_highlight(style, tone);
         highlights.push((range.clone(), highlight));
-        if style.code || style.math {
+        if style.math {
             fonts.push((range.clone(), vorkspace_ui::fonts::MONO.into()));
         }
         if let Some(url) = &style.link {
@@ -580,35 +604,38 @@ fn rich_inline(
     });
     let mut links = Vec::new();
     let mut fragments = Vec::new();
+    // Each word and code chip has its own layout, but selection and accessible
+    // links use byte offsets in the same row.
+    let mut fragment = |text: &str, offset, linked, highlight: Option<HighlightStyle>| {
+        let text = SharedString::from(text);
+        let mut styled = StyledText::new(text.clone());
+        if let Some(highlight) = highlight {
+            styled = styled.with_highlights([(0..text.len(), highlight)]);
+        }
+        let layout = styled.layout().clone();
+        if has_links {
+            fragments.push((offset, layout.clone()));
+        }
+        let child = styled.into_any_element();
+        let Some(selection) = &selection else {
+            return (child, None);
+        };
+        let mut selected = selection.offset(offset);
+        if linked {
+            selected = selected.with_cursor(vorkui::CursorStyle::PointingHand);
+        }
+        let child = selected.wrap(text, layout, child);
+        (child, linked.then_some(selected))
+    };
     let mut offset = 0;
     for (run_ix, run) in runs.iter().enumerate() {
         let style = &run.style;
         if style.code {
-            let text = run.text.clone();
-            let file = code_link(run, infer_file_links).is_some();
-            let styled = StyledText::new(text.clone());
-            let layout = styled.layout().clone();
-            if let Some(url) = code_link(run, infer_file_links) {
-                append_link(&mut links, offset..offset + text.len(), url);
+            let link = code_link(run, infer_file_links);
+            if let Some(url) = link {
+                append_link(&mut links, offset..offset + run.text.len(), url);
             }
-            if has_links {
-                fragments.push((offset, layout.clone()));
-            }
-            let selected = selection.as_ref().map(|s| {
-                let selected = s.offset(offset);
-                if file {
-                    selected.with_cursor(vorkui::CursorStyle::PointingHand)
-                } else {
-                    selected
-                }
-            });
-            let clicked_selection = selected.clone();
-            let child = styled.into_any_element();
-            let child = if let Some(selected) = selected {
-                selected.wrap(text.clone().into(), layout, child)
-            } else {
-                child
-            };
+            let (child, clicked_selection) = fragment(&run.text, offset, link.is_some(), None);
             children.push(
                 div()
                     .id(SharedString::from(format!("{id}-code-{run_ix}")))
@@ -627,8 +654,8 @@ fn rich_inline(
                     .text_size(px(font_size * 0.8))
                     .line_height(px(24.))
                     .text_color(content(1.))
-                    .when(file, |d| {
-                        let path = code_link(run, infer_file_links).unwrap().to_owned();
+                    .when_some(link, |d, url| {
+                        let path = SharedString::from(url);
                         let menu_path = path.clone();
                         let clicked_origin = origin.clone();
                         d.cursor(vorkui::CursorStyle::PointingHand)
@@ -642,7 +669,7 @@ fn rich_inline(
                                 link_menu(&menu_path, event.position, window, cx);
                                 cx.stop_propagation();
                             })
-                            .child(crate::activity::file_icon(&text, 14.))
+                            .child(crate::activity::file_icon(&run.text, 14.))
                     })
                     .child(child)
                     .into_any_element(),
@@ -654,54 +681,14 @@ fn rich_inline(
         if let Some(url) = &style.link {
             append_link(&mut links, offset..offset + run.text.len(), url);
         }
+        let highlight = inline_highlight(style, tone);
         for (part_ix, part) in run.text.split_inclusive(char::is_whitespace).enumerate() {
             let text = part.trim_end_matches(char::is_whitespace);
             let spaced = part.len() > text.len() && !part.ends_with('\n');
             if !text.is_empty() {
-                let color = if style.link.is_some() {
-                    vorkspace_ui::theme::accent_color()
-                } else if style.bold || style.italic {
-                    content(tone.strong())
-                } else {
-                    content(tone.prose())
-                };
-                let base_opacity = color.a;
-                let mut opaque_color = color;
-                opaque_color.a = 1.;
-                let highlight = HighlightStyle {
-                    color: Some(opaque_color),
-                    background_color: style.search.map(search::search_background),
-                    fade_out: Some(1. - base_opacity),
-                    font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
-                    font_style: style.italic.then_some(FontStyle::Italic),
-                    strikethrough: style.strikethrough.then_some(StrikethroughStyle {
-                        thickness: px(1.),
-                        color: None,
-                    }),
-                    ..Default::default()
-                };
                 let link = style.link.clone();
-                let styled =
-                    StyledText::new(text.to_owned()).with_highlights([(0..text.len(), highlight)]);
-                let layout = styled.layout().clone();
-                if has_links {
-                    fragments.push((offset, layout.clone()));
-                }
-                let child = styled.into_any_element();
-                let selected = selection.as_ref().map(|s| {
-                    let selected = s.offset(offset);
-                    if link.is_some() {
-                        selected.with_cursor(vorkui::CursorStyle::PointingHand)
-                    } else {
-                        selected
-                    }
-                });
-                let clicked_selection = selected.clone();
-                let child = if let Some(selected) = selected {
-                    selected.wrap(text.to_owned().into(), layout, child)
-                } else {
-                    child
-                };
+                let (child, clicked_selection) =
+                    fragment(text, offset, link.is_some(), Some(highlight));
                 children.push(
                     div()
                         .id(SharedString::from(format!("{id}-{run_ix}-{part_ix}")))
@@ -898,32 +885,15 @@ pub fn body_selected(
     }
 }
 
-pub(crate) fn code_lines(
-    fence: &Fence,
-    range: Range<usize>,
-    highlighted: Option<&HighlightedDocument>,
-    query: &str,
-) -> Div {
-    code_lines_selected(fence, range, highlighted, query, false, None)
-}
 pub(crate) fn code_lines_selected(
     fence: &Fence,
     range: Range<usize>,
     highlighted: Option<&HighlightedDocument>,
-    query: &str,
-    current: bool,
+    search: Option<(&regex::Regex, bool)>,
     selection: Option<Selection>,
 ) -> Div {
-    let selection = selection.map(|selection| {
-        selection.with_text(
-            range
-                .clone()
-                .map(|ix| fence.code[fence.lines[ix].clone()].to_owned())
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into(),
-        )
-    });
+    let selection =
+        selection.map(|selection| selection.with_text(fence.line_text(range.clone()).into()));
     let mut offset = 0;
     div()
         .relative()
@@ -938,7 +908,7 @@ pub(crate) fn code_lines_selected(
         .children(range.map(|ix| {
             let line = &fence.code[fence.lines[ix].clone()];
             let styles = highlighted.map(|doc| doc.styles(ix)).unwrap_or_default();
-            let styles = mark_styles(line, styles, query, current);
+            let styles = mark_styles(line, styles, search);
             let text: SharedString = if line.is_empty() {
                 " ".into()
             } else {
@@ -1037,65 +1007,52 @@ fn svg_source_preview(source: &str) -> AnyElement {
                 .pr_2()
                 .border_t_1()
                 .border_color(content(0.1))
-                .child(code_lines(&fence, 0..fence.lines.len(), None, "")),
+                .child(code_lines_selected(
+                    &fence,
+                    0..fence.lines.len(),
+                    None,
+                    None,
+                    None,
+                )),
         )
         .into_any_element()
 }
 
-fn table_offset(part: &Part, row: usize, col: usize) -> usize {
-    let Part::Table { cells, .. } = part else {
-        return 0;
-    };
-    cells
-        .iter()
-        .take(row)
-        .map(|row| {
-            row.iter().map(|cell| runs_text(cell).len()).sum::<usize>()
-                + row.len().saturating_sub(1)
-                + 1
-        })
-        .sum::<usize>()
-        + cells[row]
-            .iter()
-            .take(col)
-            .map(|cell| runs_text(cell).len() + 1)
-            .sum::<usize>()
+fn runs_text(runs: &[InlineRun]) -> Cow<'_, str> {
+    match runs {
+        [] => return Cow::Borrowed(""),
+        [run] => return Cow::Borrowed(&run.text),
+        _ => {}
+    }
+    let mut text = String::new();
+    append_runs(&mut text, runs);
+    Cow::Owned(text)
 }
-fn runs_text(runs: &[InlineRun]) -> String {
-    let rich = runs.iter().any(|run| run.style.code);
-    runs.iter()
-        .map(|run| {
-            format!(
-                "{}{}",
-                if rich {
-                    String::new()
-                } else {
-                    run.style.task.as_ref().map_or(String::new(), |task| {
-                        if task.checked {
-                            "☑ ".into()
-                        } else {
-                            "☐ ".into()
-                        }
-                    })
-                },
-                run.text
-            )
-        })
-        .collect()
+
+fn append_runs(text: &mut String, runs: &[InlineRun]) {
+    for run in runs {
+        text.push_str(&run.text);
+    }
 }
+
 pub(crate) fn selection_text(row: &MarkdownRow) -> String {
     match &row.part {
-        Part::Text { runs, .. } => runs_text(runs),
-        Part::Table { cells, .. } => cells
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|cell| runs_text(cell))
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Part::Text { runs, .. } => runs_text(runs).into_owned(),
+        Part::Table { cells, .. } => {
+            let mut text = String::new();
+            for (i, row) in cells.iter().enumerate() {
+                if i != 0 {
+                    text.push('\n');
+                }
+                for (j, cell) in row.iter().enumerate() {
+                    if j != 0 {
+                        text.push('\t');
+                    }
+                    append_runs(&mut text, cell);
+                }
+            }
+            text
+        }
         _ => row_text(row),
     }
 }
@@ -1103,7 +1060,6 @@ pub(crate) fn selection_text(row: &MarkdownRow) -> String {
 #[cfg(test)]
 mod file_link_tests {
     use super::*;
-    use vorkspace_model::markdown_model::InlineStyle;
 
     #[test]
     fn wrapped_links_keep_one_accessible_target_and_text_order_after_resize() {
@@ -1362,6 +1318,13 @@ mod diagram_tests {
     }
 
     #[test]
+    fn selected_code_keeps_empty_lines_and_normalizes_line_endings() {
+        let fence = Fence::new("rust", "skip\r\ncafé\r\n\r\nlast\r\n", false, false);
+        assert_eq!(fence.line_text(1..4), "café\n\nlast");
+        assert_eq!(fence.line_text(2..2), "");
+    }
+
+    #[test]
     fn growing_svg_previews_keep_five_lines_and_all_source() {
         let first = "<svg>\n<title>café</title>\n<desc>Drawing</desc>\n<defs>\n<linearGradient>\n";
         let short = parts(&format!("```SVG title=drawing.svg\n{first}"));
@@ -1440,6 +1403,15 @@ mod diagram_tests {
         // Still streaming: no closing fence yet.
         let open = parts("```mermaid\nflowchart LR\n  A -->");
         assert!(matches!(&open[0], Part::Code { .. }));
+        // Marker-like text in the diagram belongs to its source. Only the
+        // Markdown parser's actual closing delimiter can end a stream here.
+        for text in [
+            "~~~~mermaid\nflowchart LR\n~~~",
+            "~~~mermaid\nflowchart LR\n```",
+            "~~~mermaid\nflowchart LR\n    ~~~",
+        ] {
+            assert!(matches!(&parts(text)[0], Part::Code { .. }), "{text:?}");
+        }
         // A closed fence followed by more text is complete.
         let later = parts("```mermaid\nflowchart LR\n  A --> B\n```\n\nAfter");
         assert!(matches!(&later[0], Part::Diagram { .. }));

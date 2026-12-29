@@ -34,6 +34,8 @@ pub(crate) struct Workspace {
     /// Last focused open session in each project, independent of tab order.
     pub project_focus: HashMap<String, i64>,
     pub recent_files: HashMap<String, Vec<String>>,
+    /// The file explorer opens on demand for the lifetime of this window.
+    #[serde(skip)]
     pub sidebar_visible: bool,
     pub project_rail_open: bool,
     pub task_panel_open: bool,
@@ -64,7 +66,7 @@ impl Default for Workspace {
             main_bot: None,
             project_focus: HashMap::new(),
             recent_files: HashMap::new(),
-            sidebar_visible: true,
+            sidebar_visible: false,
             project_rail_open: true,
             task_panel_open: true,
             project_rail_width: 200.,

@@ -20,7 +20,7 @@ impl SettingsView {
 
     fn general_workspace_rows(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
-            self.row(
+            self.switch_row(
                 Some("file-word-wrap"),
                 true,
                 "Word wrap",
@@ -38,7 +38,7 @@ impl SettingsView {
                 Some("working-agents"),
                 false,
                 "Working agents",
-                Some("Show running sessions and unseen replies in the sidebar.".into()),
+                Some("Show a shortcut to running sessions in the compact sidebar.".into()),
                 vec![self.toggle(
                     "working-agents",
                     "Working agents",

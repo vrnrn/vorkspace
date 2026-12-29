@@ -16,6 +16,8 @@ Bots have built-in tools for looking up work and making changes. A Bot that can 
 
 A **task** describes a result you want. For example, Chief might create a task to add offline search, assign it to a teammate and record what needs to pass before it is done. An **epic** groups related tasks, such as offline search, syncing and conflict handling.
 
+When you click **Start** on the task, Vorkspace asks its owner to begin. You can follow along in that Bot’s chat. The message only names the task. Your unsent text and files stay put.
+
 A **session** is a conversation with a coding tool. The owner might use one session to build the search index and another to test it. Both belong to the same task. Their results return automatically. The owner checks the work and records the outcome on the task. A teammate then puts the task up for review, and you or Chief mark it done. You can open the task later to see who did what and which checks passed. If the Bot goes back to the same session for another check, you still have one conversation and you can see both runs. A long work log opens with the most recent entries.
 
 **Settings → Execution** lets you choose how many working sessions can run at once. The starting limits are six for the team and three for each Bot. Extra work waits for a free place. Urgent tasks go first. Changing the limit leaves current work running. You can always talk to Chief directly.
@@ -30,6 +32,10 @@ Each teammate has a name, a conversation and its own memory. You can open that c
 
 Reply directly to Chief in chat. You can also find every conversation waiting for you under **Needs you** on Home. Answer before changing that task’s status or owner. A teammate who still owes a report can finish it before the work changes hands. Your coding tool may also ask you to approve an action.
 
+## Add something to your personal list
+
+You can ask Chief to add one action item, with a date and time if you like. Chief can’t browse the list or change an item once it’s there. You can choose **Send to Bot** to share a single item yourself.
+
 ## Send a message to another Bot
 
 You can ask one Bot to check something with another. Their replies return automatically. When a teammate starts a session on a task Chief assigned, the progress note stays on the task. Chief gets the report when the work comes back, or hears sooner about a blocker. For other questions you may see a first reply and a later report. Each request keeps its own results. When a Bot is busy, messages wait or join its current conversation if the coding tool supports it.
@@ -38,11 +44,13 @@ If delivery is uncertain, check the recipient’s conversation before sending th
 
 ## Come back to ongoing work
 
-Each Bot keeps its instructions, memory and conversation. The folder named after a Bot points to its own files. Vorkspace checks that shortcut before using it. A scheduled habit gets a separate session. Accepted work can continue after you quit. Vorkspace reconnects or shows the saved result when you return. New habit runs start while the app is open. If the app was closed or your Mac was asleep for too long, the run shows as **Missed**.
+Each Bot keeps its instructions, memory and conversation. The folder named after a Bot points to its own files. Vorkspace checks that shortcut before using it. A scheduled habit gets a separate session. Your chat gets the final report and stays quiet when the Bot has nothing to report. Accepted work can continue after you quit. Vorkspace reconnects or shows the saved result when you return. New habit runs start while the app is open. If the app was closed or your Mac was asleep for too long, the run shows as **Missed**.
 
 ## Run a Habit when a file changes
 
 Turn on **Only when changed** in the Habit’s settings and choose a text file in a shared folder. The first scheduled check remembers the file. Later checks start work when its contents change. Use a file no larger than 256 KiB. Hidden files and linked files or folders are unsupported.
+
+When a Habit edits the file it watches, Vorkspace remembers edits it can identify so the Habit skips its own work. If a script keeps changing the file and Vorkspace can’t tell who did it, the Habit pauses for review after two consecutive runs. Check the script and choose **Retry change** when you’re ready.
 
 If a run fails or its result is unclear, inspect what happened before choosing **Retry change**. Vorkspace checks the file again. **Run now** ignores the file check and leaves the saved comparison alone. A different file starts with a fresh comparison.
 

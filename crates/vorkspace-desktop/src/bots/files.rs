@@ -331,8 +331,13 @@ impl Bots {
         };
         let name = bot.name.clone();
         let session = bot.session_id;
+        let tasks = if self.main_bot.as_deref().is_some_and(|main| main != id) {
+            "Open tasks go to your main Bot."
+        } else {
+            "If this Bot has open tasks, choose another main Bot first."
+        };
         let detail = format!(
-            "{}’s open tasks return to your main Bot. Scheduled habits stop. Restore the saved chat, memory and documents in Home → Activity → Team.",
+            "{}’s scheduled habits will stop. {tasks} You can restore the chat, memory and documents from Team history at the top of Home.",
             bot.label()
         );
         let prompt = window.prompt(

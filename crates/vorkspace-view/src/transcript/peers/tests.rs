@@ -1,12 +1,12 @@
 use super::*;
 use vorkspace_core::{
-    bot::{Bot, peers::prompt},
+    bot::{Bot, peers::request},
     store::Store,
     transcript::Transcript,
 };
 
 fn peer_prompt(body: &str) -> String {
-    prompt(
+    request(
         &Bot {
             id: "alpha".into(),
             name: "Alpha".into(),
@@ -14,6 +14,7 @@ fn peer_prompt(body: &str) -> String {
         },
         body,
         0,
+        "visible-message".into(),
     )
     .unwrap()
     .0

@@ -307,10 +307,7 @@ impl TranscriptView {
 }
 
 impl TranscriptView {
-    pub(super) fn assignment_at(
-        &self,
-        start: usize,
-    ) -> Option<&vorkspace_core::bot::tasks::AssignmentPresentation> {
+    fn assignment_at(&self, start: usize) -> Option<&Assignment> {
         let message = self.messages.get(
             self.messages
                 .partition_point(|message| message.start < start),

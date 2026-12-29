@@ -44,7 +44,11 @@ fn overflow_reports_error_and_drop_reaps_provider() {
 #[test]
 fn dropping_wire_cancels_a_reader_blocked_on_byte_admission() {
     let budget = frames::Budget::with_limits(1024, 2048);
-    let wire = scripted_wire("import os,time; os.write(1,b'x'*511+b'\\n'+b'y'*511+b'\\n'+b'z'*511+b'\\n'); time.sleep(60)", budget.clone());
+    // Two full lines consume the budget. The third must wait for a release.
+    let wire = scripted_wire(
+        "import os,time; os.write(1,(b'x'*1023+b'\\n')*3); time.sleep(60)",
+        budget.clone(),
+    );
     let pid = wire.child.id();
     budget.await_waiter();
     let (done, completed) = mpsc::channel();

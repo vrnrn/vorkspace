@@ -1,4 +1,4 @@
-//! Filtered, virtualized task cards in the right panel, and their interactions.
+//! Filtered, virtualized session cards in the right panel, and their interactions.
 use super::*;
 use vorkspace_ui::radius;
 
@@ -16,14 +16,6 @@ struct RailSession {
 }
 
 impl Shell {
-    /// Working and blocked tasks first, then the latest, within the Bot in view.
-    pub(super) fn rail_session_ids(&self, cx: &App) -> Vec<i64> {
-        let scope = self.task_scope(cx);
-        let mut sessions = self.filtered_rail_sessions(cx);
-        sessions.retain(|id| self.task_owner(*id, cx) == scope);
-        sessions
-    }
-
     pub(super) fn close_rail_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rail.search_open = false;
         self.sidebar.query.clear();
@@ -243,9 +235,7 @@ impl Shell {
             return;
         }
         let task = cx.spawn(async move |shell, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(at - now))
-                .await;
+            crate::wait_until(at, cx).await;
             let _ = shell.update(cx, |shell, cx| {
                 shell.rail.time_refresh = None;
                 shell.refresh_rail_times(cx);

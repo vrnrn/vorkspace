@@ -112,14 +112,13 @@ impl Conversation {
             self.close_response_menu(cx);
             return;
         };
-        let (_, through) = transcript.response_slices(row);
         let transfer = Transfer {
             target,
             from,
             session: self.summary.id,
             origin,
             history: transcript.source_snapshot(),
-            end: through.len(),
+            end: transcript.response_end(row),
             cwd: self.summary.cwd.clone(),
             title: self.summary.title.clone(),
             access: self.settings.access,

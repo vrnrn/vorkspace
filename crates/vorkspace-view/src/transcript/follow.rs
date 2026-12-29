@@ -54,6 +54,12 @@ impl TranscriptView {
             self.follow = Follow::default();
             return;
         }
+        if !animated && self.follow.offset.abs() < 0.25 {
+            // No spring needs a prediction. The list will lay out these rows
+            // in this frame and record_initial_tail will keep the actual heights.
+            self.follow = Follow::default();
+            return;
+        }
         if self.viewport.size.width <= px(0.) {
             return;
         }

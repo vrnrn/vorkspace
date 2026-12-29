@@ -93,10 +93,7 @@ fn topics(dir: &Path) -> Vec<String> {
 }
 
 pub fn content_hash(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 /// Write beside the target and rename over it, so a crash mid-write leaves

@@ -20,6 +20,7 @@ mod rebuilding;
 mod response_bar;
 mod row_bodies;
 mod row_render;
+mod search;
 mod streaming_frames;
 pub use history::PreparedHistory;
 mod links;
@@ -43,7 +44,7 @@ use std::{
     sync::Arc,
 };
 use vorkspace_core::tool::{ToolCall, ToolState};
-use vorkspace_core::transcript::Row;
+use vorkspace_core::transcript::{Row, SESSION_BOUNDARY};
 use vorkspace_model::markdown_model::MarkdownParser;
 use vorkspace_ui::clock::Instant;
 use vorkspace_ui::{
@@ -54,6 +55,15 @@ use vorkui::{
     AvailableSpace, Bounds, ClipboardItem, Context, ListAlignment, ListOffset, ListState, Pixels,
     Role, SharedString, Window, canvas, div, list, prelude::*, px, rgb, size,
 };
+vorkui::action_type!(transcript, OpenTicket);
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenTicket(pub String);
+
+struct Assignment {
+    title: String,
+    ticket: Option<SharedString>,
+}
+
 pub struct QuoteBotResponse {
     pub text: String,
     pub window: vorkui::AnyWindowHandle,
@@ -102,7 +112,7 @@ struct Message {
     turn: usize,
     attachments: Arc<[attachments::Attachment]>,
     peer: Option<vorkspace_core::bot::peers::Origin>,
-    assignment: Option<vorkspace_core::bot::tasks::AssignmentPresentation>,
+    assignment: Option<Assignment>,
     main_report: bool,
     main_request: bool,
 }
@@ -365,26 +375,9 @@ fn main_request_copy(prompt: &str) -> Option<String> {
 
 fn main_report_summary(body: &str) -> String {
     let summary = vorkspace_core::bot::tasks::summary(body);
-    let line = summary.lines().next().unwrap_or("Report received");
-    // Use the same link labels as rendered Markdown. A file's absolute
-    // destination can otherwise consume the whole collapsed summary.
-    let plain = line
-        .contains("](")
-        .then(|| {
-            use vorkspace_model::markdown_model::{Block, parse_full};
-            let tree = parse_full(line);
-            let Block::Paragraph { runs } = &tree.blocks.first()?.block else {
-                return None;
-            };
-            Some(runs.iter().map(|r| r.text.as_str()).collect::<String>())
-        })
-        .flatten();
-    let line = plain.as_deref().unwrap_or(line);
-    match line.char_indices().nth(180) {
-        Some((end, _)) => format!("{}…", line[..end].trim_end()),
-        None => line.to_owned(),
-    }
+    crate::markdown::report_preview(&summary, 180).unwrap_or_else(|| "Report received".into())
 }
+
 /// isEmojiOnlyMessage: up to three emoji, which read as a reaction.
 pub(crate) fn is_emoji_only(text: &str) -> bool {
     use unicode_segmentation::UnicodeSegmentation;
@@ -402,6 +395,13 @@ pub(crate) fn is_emoji_only(text: &str) -> bool {
         }
     }
     count > 0
+}
+
+struct SearchMatch {
+    start: usize,
+    // Execution links target an exact row without highlighting any words.
+    pattern: Option<regex::Regex>,
+    tool_preview: Option<SharedString>,
 }
 
 pub struct TranscriptView {
@@ -456,7 +456,7 @@ pub struct TranscriptView {
     full_width: bool,
     /// Whether finished work stays open until the reader folds it.
     expand_work: bool,
-    search_match: Option<(usize, String)>,
+    search_match: Option<SearchMatch>,
     highlights: highlights::Highlights,
     source_revision: u64,
     copied: Option<u64>,
@@ -465,6 +465,8 @@ pub struct TranscriptView {
     hovered_action: Option<(usize, &'static str)>,
     pub target_action: Option<usize>,
     document: bool,
+    /// Display name of the Bot that started this working session.
+    pub assignment_owner: Option<SharedString>,
     pub file_source: crate::file_link::Origin,
     expanded: HashSet<usize>,
     todo_lists: Vec<vorkspace_core::tool::Todos>,
@@ -474,7 +476,7 @@ pub struct TranscriptView {
     tool_details: HashSet<usize>,
     /// Opened steps whose output is open too.
     tool_outputs: HashSet<usize>,
-    /// User messages opened past their four-line clamp, by start.
+    /// Expanded prompts, reports and assignments by message start.
     expanded_prompts: HashSet<usize>,
     /// Collapsed user messages whose later chunks are hidden, by start.
     clamped_prompts: HashSet<usize>,
@@ -561,6 +563,21 @@ impl TranscriptView {
             name,
         );
     }
+    // A reader at the very top needs to see the first message below the
+    // fixed Bot name. The inset scrolls away with the conversation.
+    fn top_inset(&self) -> Pixels {
+        if !self.bot {
+            return px(TOP_INSET);
+        }
+        let clearance = px(crate::bot_header::HEIGHT + TOP_INSET);
+        let height = self.viewport.size.height;
+        if height > px(0.) {
+            clearance.min(height * 0.5)
+        } else {
+            clearance
+        }
+    }
+
     pub fn bot_mode_with_look(&mut self, look: crate::avatar::BotLookConfig, name: &str) {
         self.bot_look = Some((look, name.to_owned().into()));
         if self.bot {
@@ -572,61 +589,22 @@ impl TranscriptView {
         self.list.follow_tail();
         self.scroll_bound = false;
     }
-    pub fn reveal_search(&mut self, row: usize, query: &str, cx: &mut Context<Self>) {
-        self.pending_search = None;
-        if row < self.history_start {
-            self.pending_search = Some((row, query.into()));
-            self.load_older_history(cx);
-            return;
-        }
-        let end = self.messages.partition_point(|m| m.start <= row);
-        let (start, turn) = self.messages[..end]
-            .last()
-            .map_or((row, 0), |m| (m.start, m.run));
-        self.search_match = Some((start, query.to_owned()));
-        self.expanded.insert(start);
-        self.expanded_prompts.insert(start);
-        self.work_folds.insert(turn, true);
-        self.list.pause_following_tail();
-        self.rebuild(0, cx);
-        let candidates = || {
-            self.rows.iter().enumerate().filter(|(_, r)| {
-                r.key.0 == start
-                    && !matches!(r.body, Body::WorkLine { .. } | Body::BotHeader { .. })
-            })
-        };
-        let matching = candidates()
-            .find(|(_, r)| {
-                let text = match &r.body {
-                    Body::Markdown(md) => markdown::row_text(md),
-                    Body::Plain(text) => text.to_string(),
-                    Body::Interjection(note) => note.text.clone(),
-                    Body::Tool { .. } => query.to_owned(),
-                    _ => String::new(),
-                };
-                !vorkspace_core::search::literal_ranges(&text, query).is_empty()
-            })
-            .map(|(ix, _)| ix);
-        if let Some(item_ix) = matching.or_else(|| candidates().next().map(|(ix, _)| ix)) {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
-            // Clear the Find bar, and show a little of what came before.
-            self.list.scroll_by(px(-56.));
-        }
-        cx.notify();
+    /// Reuse the parsed tool rows. Inspecting the context meter must not
+    /// deserialize the transcript or cause a read of earlier history.
+    pub fn last_compaction(&self) -> Option<u64> {
+        self.rows.iter().rev().find_map(|row| {
+            let Body::Tool(tool) = &row.body else {
+                return None;
+            };
+            if !tool.is_compaction() || tool.state != vorkspace_core::tool::ToolState::Completed {
+                return None;
+            }
+            self.source
+                .get(self.messages.get(row.message)?.start)?
+                .sent_at
+        })
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn search_match_row(&self) -> Option<usize> {
-        self.search_match.as_ref().map(|(row, _)| *row)
-    }
-    pub fn clear_search_match(&mut self, cx: &mut Context<Self>) {
-        self.pending_search = None;
-        if self.search_match.take().is_some() {
-            cx.notify();
-        }
-    }
+
     pub fn source_rows(&self) -> &[Row] {
         &self.source
     }
@@ -680,21 +658,14 @@ impl TranscriptView {
         self.turns.entry(turn).or_default().provider_turn_id = Some(id);
     }
 
-    // Rendering needs only a borrowed response. Own history only when an
-    // explicit transfer leaves this view, never for each action-strip repaint.
-    pub fn response_slices(&self, turn: usize) -> (&[Row], &[Row]) {
-        let end = (turn..self.source.len())
-            .find(|&i| self.source[i].is_prompt())
-            .unwrap_or(self.source.len());
-        let mut start = self.source[..turn.min(self.source.len())]
-            .iter()
-            .rposition(|r| r.is_prompt())
-            .unwrap_or(turn);
-        while start > 0 && !self.source[start].first {
-            start -= 1;
-        }
-        (&self.source[start..end], &self.source[..end])
+    /// The action strip already knows which row starts the reply. Export
+    /// through its last row, excluding any following prompt or divider.
+    pub fn response_end(&self, run: usize) -> usize {
+        (run..self.source.len())
+            .find(|&i| self.source[i].ends_response())
+            .unwrap_or(self.source.len())
     }
+
     fn footer_ix(&self) -> usize {
         self.rows.len()
     }
@@ -763,6 +734,7 @@ impl TranscriptView {
             hovered_action: None,
             target_action: None,
             document: false,
+            assignment_owner: None,
             file_source: None,
             expanded: HashSet::new(),
             todo_lists: Vec::new(),
@@ -857,6 +829,7 @@ impl TranscriptView {
         }
         self.visible = visible;
         if !visible {
+            self.tool_bodies.clear();
             self.highlights.pause();
         }
         self.sync_streaming_clock(cx);
@@ -875,30 +848,8 @@ impl TranscriptView {
             info.model = model.into();
         }
     }
-    /// Latest assistant message, including its virtualized continuation rows.
     pub fn notification_reply_body(&self) -> String {
-        let Some(end) = self
-            .source
-            .iter()
-            .rposition(|row| row.role == "assistant" && !row.text.trim().is_empty())
-        else {
-            return String::new();
-        };
-        let mut start = end;
-        while start > 0 && !self.source[start].first && self.source[start - 1].role == "assistant" {
-            start -= 1;
-        }
-        let mut text = String::new();
-        for row in &self.source[start..=end] {
-            text.push_str(&row.text);
-            // A notification needs only the first paragraph and 240 code units.
-            // Retain enough extra text to distinguish a 240-unit body from one
-            // requiring the ellipsis, without cloning a giant reply.
-            if text.encode_utf16().count() > 480 {
-                break;
-            }
-        }
-        vorkspace_core::response::clip_body(&text)
+        vorkspace_core::response::reply_preview(&self.source)
     }
 
     /// The list to pin: the current request's, until it is finished and answered.
@@ -1029,6 +980,7 @@ impl Render for TranscriptView {
         }
         self.update_follow(window, cx);
         self.rendered = 0;
+        self.retain_visible_tools();
         self.render_passes += 1;
         let view = cx.entity().downgrade();
         let after = cx.entity().downgrade();
@@ -1118,7 +1070,7 @@ impl Render for TranscriptView {
                         }
                     }),
                 )
-                .pt(px(TOP_INSET))
+                .pt(self.top_inset())
                 .size_full(),
             )
             .child(
@@ -1220,7 +1172,25 @@ mod response_render_tests {
     }
 
     #[test]
-    fn response_slices_follow_mutations_and_continuations() {
+    fn a_notification_uses_the_current_reply_even_when_the_first_chunk_is_blank() {
+        let mut view = TranscriptView::new();
+        view.source = Arc::new(vec![row("assistant", "Prior reply", true)]);
+        for boundary in ["user", "bot-system", "session-boundary"] {
+            let rows = Arc::make_mut(&mut view.source);
+            rows.truncate(1);
+            rows.push(row(boundary, "New request", true));
+            rows.push(row("tool", "Pending", true));
+            assert!(view.notification_reply_body().is_empty(), "{boundary}");
+        }
+        let rows = Arc::make_mut(&mut view.source);
+        rows.push(row("assistant", &" ".repeat(2048), true));
+        rows.push(row("assistant", "Tests pass.\n", false));
+        rows.push(row("assistant", "\nDetails", false));
+        assert_eq!(view.notification_reply_body(), "Tests pass.");
+    }
+
+    #[test]
+    fn response_end_follows_mutations_and_continuations() {
         let mut view = TranscriptView::new();
         view.source = Arc::new(vec![
             row("user", "prompt", true),
@@ -1234,11 +1204,15 @@ mod response_render_tests {
         ]);
         for replacement in ["latest", "streamed replacement", ""] {
             Arc::make_mut(&mut view.source)[7].text = replacement.into();
-            for (turn, start, end) in [(2, 0, 4), (5, 4, 6), (7, 6, 8)] {
-                let (rows, through) = view.response_slices(turn);
-                assert_eq!(rows, &view.source[start..end]);
-                assert_eq!(through, &view.source[..end]);
-                assert!(std::ptr::eq(rows.as_ptr(), view.source[start..].as_ptr()));
+            for (turn, end, expected) in
+                [(2, 4, "answer"), (5, 6, "continued"), (7, 8, replacement)]
+            {
+                let end_row = view.response_end(turn);
+                assert_eq!(end_row, end);
+                assert_eq!(
+                    view.response_text(turn, end_row).as_deref(),
+                    (!expected.is_empty()).then_some(expected)
+                );
             }
         }
     }
@@ -1260,15 +1234,15 @@ mod response_render_tests {
         for _ in 0..5 {
             let start = Instant::now();
             for _ in 0..30 {
-                let (rows, history) = view.response_slices(257);
-                let owned = (rows.to_vec(), history.to_vec());
+                let end = view.response_end(257);
+                let owned = (view.source[257..end].to_vec(), view.source[..end].to_vec());
                 black_box(vorkspace_core::response::prose(&owned.0));
             }
             let baseline = start.elapsed();
             let start = Instant::now();
             for _ in 0..30 {
-                let (rows, _) = view.response_slices(257);
-                black_box(vorkspace_core::response::prose(rows));
+                let end = view.response_end(257);
+                black_box(vorkspace_core::response::prose(&view.source[257..end]));
             }
             eprintln!(
                 "response history_bytes={} samples=30 baseline_us={} borrowed_us={}",

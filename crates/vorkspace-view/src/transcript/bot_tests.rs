@@ -37,6 +37,46 @@ fn projection(view: &TranscriptView) -> Vec<(usize, String, bool)> {
 }
 
 #[test]
+fn missing_session_divider_has_no_own_receipt_or_actions() {
+    let cx = &mut vorkui::TestAppContext::new();
+    vorkspace_ui::clock::use_test_clock(cx);
+    for bot in [false, true] {
+        let transcript = cx.new_entity(|_| {
+            let mut view = TranscriptView::new();
+            if bot {
+                view.bot_mode("squircle", 0xe86b5f, "Chief");
+            }
+            view
+        });
+        transcript.update(cx, |view, cx| {
+            let divider = row("session-boundary", "Previous session ended");
+            view.install_rows(vec![divider.clone()], cx);
+            assert_eq!(view.rows.len(), 1);
+            let mut rows = vec![row("user", "Question"), row("assistant", "Answer")];
+            view.install_rows(rows.clone(), cx);
+            view.patch(2, vec![divider.clone()], cx);
+            rows.push(divider);
+            for reload in [false, true] {
+                if reload {
+                    view.install_rows(rows.clone(), cx);
+                }
+                assert_eq!(view.rows.iter().filter(|r| r.key.0 == 2).count(), 1);
+                let end = &view.rows[view.rows.len() - 2..];
+                assert!(matches!(
+                    end[0].body,
+                    Body::Actions {
+                        turn: 1,
+                        complete: true
+                    }
+                ));
+                assert!(matches!(end[1].body, Body::Plain(_)));
+                assert_eq!(&view.source_rows()[..view.response_end(1)], &rows[..2]);
+            }
+        });
+    }
+}
+
+#[test]
 fn bot_work_matches_sessions_while_streaming_settled_and_reloaded() {
     let cx = &mut vorkui::TestAppContext::new();
     vorkspace_ui::clock::use_test_clock(cx);

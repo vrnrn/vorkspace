@@ -149,14 +149,21 @@ mod tests {
             })
             .unwrap();
         visual.run_until_parked();
-        let search = visual.debug_bounds("sidebar-search-field").unwrap();
+        let search = visual.debug_bounds("titlebar-search").unwrap();
         visual.simulate_click(search.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |shell, w, cx| {
                 assert!(shell.pages.search.is_some());
                 assert!(shell.quick_open.is_none());
+                assert!(shell.workspace.active.is_none());
+                assert!(
+                    shell
+                        .app_pane_id(&crate::workspace::AppPane::Search)
+                        .is_none()
+                );
                 shell.close_app_search(w, cx);
+                assert_eq!(shell.workspace.active, Some(active));
             })
             .unwrap();
         visual.run_until_parked();

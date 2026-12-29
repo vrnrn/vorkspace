@@ -3,6 +3,7 @@ mod appearance;
 mod chat;
 mod general;
 mod keybindings;
+mod profile;
 mod providers;
 mod workspace;
 
@@ -13,6 +14,7 @@ impl SettingsView {
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::General => self.general_page(cx),
+            Section::Profile => self.profile_page(),
             Section::Filesystem => self.filesystem_page(cx),
             Section::Execution => self.execution_page(cx),
             Section::Appearance => self.appearance_page(cx),

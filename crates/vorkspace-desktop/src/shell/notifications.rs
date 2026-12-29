@@ -109,7 +109,7 @@ impl Shell {
         }
         self.process_notification_inputs(cx);
         self.project_rail_frame.update(cx, |_, cx| cx.notify());
-        if self.workspace.active.is_none() {
+        if self.showing_home() {
             cx.notify();
         }
     }
@@ -134,6 +134,10 @@ impl Shell {
         self.observations.push(cx.subscribe(
             &self.notification_state.approvals,
             |this, _, event, cx| match event {
+                approvals::Action::Hide(requests) => {
+                    this.notification_state.announcements.hide_cards(requests);
+                    cx.notify();
+                }
                 approvals::Action::OpenHome => {
                     cx.spawn(async move |this, cx| {
                         let _ = this.update_in(cx, |shell, window, cx| {
@@ -150,15 +154,19 @@ impl Shell {
                     }
                 }
                 approvals::Action::Decide {
-                    session_id,
-                    request_id,
+                    request: (key, turn),
                     decision,
                 } => {
-                    if let Ok(id) = session_id.parse()
+                    if let Ok(id) = key.session_id.parse()
                         && let Some(view) = this.notification_chat(id, cx)
+                        && view.read(cx).decision_turn().as_ref() == turn.as_ref()
                     {
                         view.update(cx, |view, cx| {
-                            view.decide_notification_request(request_id, (**decision).clone(), cx);
+                            view.decide_notification_request(
+                                &key.request_id,
+                                (**decision).clone(),
+                                cx,
+                            );
                         });
                     }
                     cx.notify();
@@ -198,15 +206,13 @@ impl Shell {
             self.observations.push(cx.subscribe(
                 &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
-                    if !event.was_cancelled && !event.habit {
-                        this.deliver_session_notice(
-                            &event.summary,
-                            "agentFinished",
-                            &event.body,
-                            Some(crate::sound::Cue::Finished),
-                            cx,
-                        );
-                    }
+                    this.deliver_session_notice(
+                        &event.summary,
+                        "agentFinished",
+                        &event.body,
+                        Some(crate::sound::Cue::Finished),
+                        cx,
+                    );
                 },
             ));
         }
@@ -291,6 +297,7 @@ impl Shell {
                 .entry(decision.session)
                 .or_default()
                 .push(PendingInput {
+                    turn: None,
                     request_id: decision.id,
                     kind: approvals::InputKind::Question,
                     label: decision.label,
@@ -400,19 +407,8 @@ impl Shell {
                         return false;
                     }
                 }
-                let pane = leaf.id;
-                if self.workspace.session_for_pane(pane) == Some(id)
-                    && !self.workspace.file_owners.contains_key(&pane)
-                {
-                    return !self.file_covers_chat(pane, cx);
-                }
-                let Some(crate::workspace::AppPane::Bot(bot)) = self.workspace.app_panes.get(&pane)
-                else {
-                    return false;
-                };
-                self.bots.as_ref().is_some_and(|manager| {
-                    manager.read(cx).pane_notification_session(bot, cx) == Some(id)
-                })
+                self.chat_in_pane(leaf.id, cx)
+                    .is_some_and(|chat| chat.read(cx).summary.id == id)
             })
         })
     }
@@ -426,13 +422,22 @@ impl Shell {
                 self.notification_state.sounds_enabled_at = now;
             }
         }
-        let snapshots = self.input_snapshots(self.window.active, cx);
+        let mut snapshots = self.input_snapshots(self.window.active, cx);
         self.publish_pending_inputs(&snapshots, cx);
+        self.notification_state
+            .announcements
+            .filter_cards(&mut snapshots);
         self.notification_state.approvals.update(cx, |notices, cx| {
-            // Home already lists each waiting conversation. Keep native
-            // announcements and Dock badge independent of this overlay.
-            let inbox = self.workspace.active.is_none() && self.pages.settings.is_none();
-            notices.sync(if inbox { &[] } else { &snapshots }, cx);
+            // These pages already link to waiting requests in the rail or
+            // header. A persistent card would obscure search and page actions.
+            let inline = self.showing_home()
+                || self.showing_analytics()
+                || self.pages.settings.is_some()
+                || (self.classic_rail_width() > 0.
+                    && (self.pages.search.is_some()
+                        || self.on_work_page(crate::workspace::AppPane::Board)
+                        || self.on_work_page(crate::workspace::AppPane::Sessions)));
+            notices.sync(if inline { &[] } else { &snapshots }, cx);
         });
     }
 
@@ -577,8 +582,27 @@ impl Shell {
         cx.notify();
     }
 
+    fn visible_find_bar(&self, cx: &App) -> bool {
+        if self.pages.settings.is_some() || self.pages.search.is_some() {
+            return false;
+        }
+        let finding = |pane| {
+            self.chat_in_pane(pane, cx)
+                .is_some_and(|chat| chat.read(cx).finding())
+        };
+        self.workspace
+            .active_tab()
+            .is_some_and(|tab| match self.workspace.layouts.get(&tab) {
+                Some(layout) if layout.is_split() => {
+                    layout.leaves().iter().any(|leaf| finding(leaf.id))
+                }
+                _ => self.workspace.active.is_some_and(finding),
+            })
+    }
+
     pub(super) fn notices_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let state = &mut self.notification_state;
+        let floating = self.task_panel_floating();
+        let state = &self.notification_state;
         let bot_error = self.bots.as_ref().and_then(|bots| {
             bots.read(cx)
                 .error
@@ -587,17 +611,29 @@ impl Shell {
         });
         let file_error = state.file_error.read(cx).is_visible();
         let cli_update = state.harness.read(cx).is_visible();
-        let approvals = !state.approvals.read(cx).is_empty();
+        let approvals = !state.approvals.read(cx).is_empty() && !floating;
         let visible =
             self.error.is_some() || bot_error.is_some() || file_error || cli_update || approvals;
+        // An unanswered request can stay here while the user searches a different chat.
+        let inset = if visible && self.visible_find_bar(cx) {
+            Conversation::FIND_BAR_BOTTOM
+        } else {
+            0.
+        };
+        let state = &mut self.notification_state;
         let was_visible = std::mem::replace(&mut state.html_notice_visible, visible);
         let stack = div()
             .id("notification-stack")
+            .debug_selector(|| "notification-stack".into())
             .absolute()
-            .top(px(12.))
-            .right(px(12.))
+            .top(px(TITLE_BAR_HEIGHT + 12. + inset))
+            // Keep the Sessions and Teammates panel clickable.
+            .right(px(12. + self.task_panel.painted))
             .w(px(360.))
-            .max_w(px((self.window.viewport_width - 24.).max(0.)))
+            .max_w(px((self.window.viewport_width
+                - self.task_panel.painted
+                - 24.)
+                .max(0.)))
             .flex()
             .flex_col()
             .items_end()

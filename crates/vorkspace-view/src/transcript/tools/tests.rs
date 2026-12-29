@@ -119,6 +119,37 @@ fn every_step_is_one_line_that_opens_to_its_call_and_then_its_output() {
 }
 
 #[test]
+fn open_output_updates_in_place_even_when_the_byte_count_stays_the_same() {
+    let cx = &mut TestAppContext::new();
+    let result = |text: &str| {
+        call(
+            "Bash",
+            json!({"command":"cargo test"}),
+            text,
+            ToolState::Running,
+        )
+    };
+    let window = open(cx, vec![row("user", "Go"), result("abcdefghij")]);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(900.), px(800.)));
+    visual.run_until_parked();
+    click(visual, "tool-toggle-1");
+    click(visual, "tool-output-toggle-1");
+    let before = visual.debug_bounds("tool-output-1").unwrap().size.height;
+    window
+        .update(visual, |view, _, cx| {
+            view.patch_live(1, [result("a\nb\nc\nd\nef")].into_iter(), cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let after = visual.debug_bounds("tool-output-1").unwrap().size.height;
+    assert!(
+        after >= before + px(75.),
+        "expected five lines instead of one, {before:?} -> {after:?}"
+    );
+}
+
+#[test]
 fn only_a_deep_absolute_folder_is_shortened() {
     assert_eq!(
         short_folder("src/transcript/tools/body"),
@@ -432,4 +463,53 @@ fn a_task_result_message_adds_nothing_beside_its_card() {
             assert!(view.rows.iter().any(|row| row.key.0 == 3));
         })
         .unwrap();
+}
+
+#[test]
+fn a_folded_tool_search_shows_the_match_and_keeps_details_closed() {
+    let cx = &mut TestAppContext::new();
+    let window = open(
+        cx,
+        vec![
+            row("user", "Review recovery"),
+            call(
+                "Read",
+                json!({"file_path":"test-log.txt"}),
+                r#"{"result":"Recovery passes on restart"}"#,
+                ToolState::Completed,
+            ),
+            row("assistant", "The tests pass."),
+        ],
+    );
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let preview = |visual: &mut VisualTestContext, at, query: &str, expected: Option<&str>| {
+        window
+            .update(visual, |view, _, cx| {
+                view.reveal_search(at, query, cx);
+                let hit = view.search_match.as_ref().unwrap();
+                assert_eq!(hit.tool_preview.as_deref(), expected);
+                assert!(view.tool_details.is_empty() && view.tool_outputs.is_empty());
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(
+            visual.debug_bounds("tool-search-match").is_some(),
+            expected.is_some()
+        );
+    };
+    preview(visual, 1, "recovery", Some("Recovery passes on restart"));
+    preview(visual, 1, "", None);
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.search_match_row(), Some(1));
+            assert!(view.search_highlight(1).is_none());
+        })
+        .unwrap();
+    preview(visual, 0, "recovery", None);
+    preview(visual, 1, "recovery", Some("Recovery passes on restart"));
+    window
+        .update(visual, |view, _, cx| view.clear_search_match(cx))
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("tool-search-match").is_none());
 }

@@ -115,6 +115,77 @@ fn finish(db: &Store, owner: &str, session: i64, outcome: TaskOutcome) {
 }
 
 #[test]
+fn start_checks_the_saved_owner_requirements_and_dependencies() {
+    let f = setup();
+    let db = &f.db;
+    let chief = caller(db, &f.chief);
+    let river = caller(db, &f.river);
+    let first = create(db, "Prepare the build", &f.chief);
+    let id = create(db, "Verify the build", &f.chief);
+    let revision = db.ticket(&id).unwrap().revision;
+    db.check_task_start(&id, revision, &f.chief, chief).unwrap();
+    db.edit_work(
+        "tasks.update",
+        &json!({"id":id,"owner":f.river,"dependencies":[first]}),
+    )
+    .unwrap();
+    let new = db.ticket(&id).unwrap().revision;
+    let error = db.check_task_start(&id, new, &f.river, river).unwrap_err();
+    assert!(error.contains(&first));
+    db.edit_work("tasks.update", &json!({"id":first,"status":"done"}))
+        .unwrap();
+    assert!(db.check_task_start(&id, new, &f.chief, chief).is_err());
+    assert!(db.check_task_start(&id, new, &f.river, chief).is_err());
+    assert!(db.check_task_start(&id, revision, &f.river, river).is_err());
+    db.check_task_start(&id, new, &f.river, river).unwrap();
+    db.edit_work(
+        "tasks.update",
+        &json!({"id":id,"criteria":["Verify rollback"]}),
+    )
+    .unwrap();
+    assert!(db.check_task_start(&id, new, &f.river, river).is_err());
+}
+
+#[test]
+fn start_rechecks_activity_even_when_a_queued_session_did_not_change_the_revision() {
+    let f = setup();
+    let db = &f.db;
+    let chat = caller(db, &f.chief);
+    let id = create(db, "Exercise offline mode", &f.chief);
+    let revision = db.ticket(&id).unwrap().revision;
+    queue(&f, &f.chief, &id, "codex").unwrap();
+    let queued = db.ticket(&id).unwrap();
+    assert_eq!(queued.revision, revision);
+    assert!(!queued.can_start());
+    assert!(db.check_task_start(&id, revision, &f.chief, chat).is_err());
+    db.take_waiting_sessions().unwrap();
+    let running = db.ticket(&id).unwrap();
+    assert_eq!(running.status, Status::InProgress);
+    assert!(!running.can_start());
+    assert!(db
+        .check_task_start(&id, running.revision, &f.chief, chat)
+        .is_err());
+    let mut ticket = running;
+    for state in ["Stopped", "Failed", "Removed"] {
+        ticket.sessions[0].state = state.into();
+        assert!(ticket.can_start());
+    }
+    ticket.sessions[0].state = "Completed".into();
+    assert!(!ticket.can_start());
+    ticket.sessions.clear();
+    for status in [
+        Status::Blocked,
+        Status::NeedsInput,
+        Status::InReview,
+        Status::Done,
+        Status::Cancelled,
+    ] {
+        ticket.status = status;
+        assert!(!ticket.can_start());
+    }
+}
+
+#[test]
 fn tickets_outlive_chats_and_reassignment_preserves_each_contribution() {
     let mut f = setup();
     let db = &f.db;
@@ -1227,6 +1298,13 @@ fn old_finished_sessions_leave_the_roster_but_keep_their_owner_and_ticket() {
     assert_eq!(chief.past_tasks[0].session, sessions[0]);
     assert_eq!(chief.past_tasks[0].outcome, TaskOutcome::Done);
     assert_eq!(roster.of_task(sessions[0]).unwrap().id, f.chief);
+    let owners = roster.task_owners();
+    for session in sessions {
+        assert_eq!(owners[&session], roster.of_task(session).unwrap().id);
+    }
+    if let Some(chat) = chief.session_id {
+        assert!(!owners.contains_key(&chat));
+    }
     let ticket = db.ticket(&id).unwrap();
     assert!(ticket.sessions.iter().all(|s| s.state == "Completed"));
     assert!(!ticket

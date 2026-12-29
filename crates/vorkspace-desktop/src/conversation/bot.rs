@@ -101,12 +101,14 @@ impl Conversation {
     }
 
     pub(crate) fn peer_configuration_status(&self) -> Option<Result<(), String>> {
-        if self.turn_in_flight() || self.loaded {
-            Some(Ok(()))
-        } else if !self.history_loading() {
-            Some(Err(self.status.clone()))
-        } else {
+        // An unread conversation can still be loading older messages after
+        // the first page has set `loaded`. Wait until it can accept a send.
+        if !self.turn_in_flight() && self.history_loading() {
             None
+        } else if self.turn_in_flight() || self.loaded {
+            Some(Ok(()))
+        } else {
+            Some(Err(self.status.clone()))
         }
     }
 
@@ -485,25 +487,14 @@ impl Conversation {
                 .flex()
                 .items_center()
                 .justify_center()
+                .relative()
                 .child(greeting)
+                .children(self.find_bar(cx))
                 .into_any_element()
         } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    self.transcript
-                        .clone()
-                        .cached(vorkui::StyleRefinement::default().size_full()),
-                )
-                .into_any_element()
+            self.searchable_transcript(cx)
         };
         target
-            .capture_action(cx.listener(|this, _: &input::Paste, _, cx| {
-                if this.paste_attachments(cx) {
-                    cx.stop_propagation();
-                }
-            }))
             .size_full()
             .min_w_0()
             .flex()
@@ -523,7 +514,7 @@ impl Conversation {
                     &bot.name,
                     self.bot_ui.look.unwrap(),
                     self.bot_status(),
-                    self.bot_ui.show_header,
+                    self.bot_ui.show_header && !self.finding(),
                     self.bot_ui.header_action.clone(),
                 )
             })

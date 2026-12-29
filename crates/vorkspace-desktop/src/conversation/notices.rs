@@ -86,25 +86,20 @@ impl Conversation {
         self.limit_reset = self
             .settings
             .usage_limit
-            .clone()
-            .filter(|limit| limit.resets_at.is_some())
-            .map(|limit| {
+            .as_ref()
+            .and_then(|limit| limit.resets_at)
+            .map(|at| {
                 cx.spawn(async move |this, cx| {
-                    loop {
-                        let left = limit.resets_at.unwrap_or_default()
-                            - chrono::Utc::now().timestamp_millis();
-                        if left <= 0 {
-                            break;
-                        }
-                        // Timers stop while the Mac sleeps. Check the clock
-                        // again instead of trusting one long wait.
-                        let wait = left.clamp(1, 5 * 60 * 1000).unsigned_abs();
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(wait))
-                            .await;
-                    }
+                    // Use the same calendar deadline as scheduled work. A Mac can
+                    // sleep through the reset without the chat polling every five minutes.
+                    crate::wait_until(at.max(0) as u64, cx).await;
                     let _ = this.update(cx, |this, cx| {
-                        if this.settings.usage_limit.as_ref() == Some(&limit) {
+                        if this
+                            .settings
+                            .usage_limit
+                            .as_ref()
+                            .is_some_and(|limit| limit.resets_at == Some(at))
+                        {
                             this.clear_usage_limit(cx);
                         }
                     });
@@ -113,6 +108,7 @@ impl Conversation {
     }
 
     fn clear_usage_limit(&mut self, cx: &mut Context<Self>) {
+        self.limit_reset = None;
         self.settings.usage_limit = None;
         self.save_settings(cx);
         cx.emit(SessionChanged::Available);

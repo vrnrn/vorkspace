@@ -132,7 +132,7 @@ fn tail_saves_skip_rich_prefix_and_match_full_merge_across_appends_and_earlier_e
             assert_eq!(actual, expected);
         }
         assert_eq!(stored.len(), reference.len());
-        assert_eq!(blocks::project(&stored).unwrap(), transcript.rows);
+        assert_eq!(blocks::project(&stored), transcript.rows);
         assert_eq!(
             stored[1],
             rich_source()[1],
@@ -186,10 +186,7 @@ fn scalar_guards_reject_external_edits_but_allow_metadata() {
         drop(external);
         let reopened = Store::read_vorkspace(&path).unwrap();
         assert_eq!(reopened.read_blocks(id).unwrap(), saved);
-        assert_eq!(
-            reopened.load(id).unwrap().rows,
-            blocks::project(&saved).unwrap()
-        );
+        assert_eq!(reopened.load(id).unwrap().rows, blocks::project(&saved));
     }
 }
 

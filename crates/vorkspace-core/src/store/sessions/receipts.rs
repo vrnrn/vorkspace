@@ -1,7 +1,7 @@
 //! A receipt belongs to the last chunk of its prompt. Attachments have their
 //! own rows after the prompt and never change the receipt key.
 use super::*;
-use crate::agent::TurnInfo;
+use crate::agent::{usage::Meter, TurnInfo};
 
 pub(super) fn turn_key(rows: &[Row], offset: usize) -> Option<usize> {
     rows.iter()
@@ -18,7 +18,7 @@ pub(super) fn record_projected_turn(
     if let Some(key) = turn_key(rows, offset) {
         if !block["turn"].is_null() {
             let receipt =
-                serde_json::from_value(block["turn"].clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(&block["turn"]).map_err(|e| e.to_string())?;
             turns.insert(key, receipt);
         }
     }
@@ -30,7 +30,7 @@ pub(super) fn project_turns(blocks: &[Value]) -> Result<HashMap<usize, TurnInfo>
     let mut turns = HashMap::new();
     let mut offset = 0;
     for block in blocks {
-        let rows = blocks::project_block(block)?;
+        let rows = blocks::project_block(block);
         record_projected_turn(block, &rows, offset, &mut turns)?;
         offset += rows.len();
     }
@@ -52,12 +52,31 @@ fn complete(saved: &mut TurnInfo, info: &TurnInfo) {
     if saved.provider_turn_id.is_none() {
         saved.provider_turn_id.clone_from(&info.provider_turn_id);
     }
+    // Retrying a busy opening save can capture just the first background
+    // result. Only the same unfinished prompt can extend that prefix.
+    let partial = saved.completed_at.is_none()
+        && info.completed_at.is_some()
+        && !saved.billing.is_empty()
+        && info.billing.len() > saved.billing.len()
+        && info.billing.starts_with(&saved.billing);
     saved.started_at = saved.started_at.or(info.started_at);
     saved.completed_at = saved.completed_at.or(info.completed_at);
     saved.duration_ms = saved.duration_ms.or(info.duration_ms);
-    saved.metrics = saved
-        .metrics
-        .or(info.metrics.filter(|metrics| metrics.reported()));
+    if saved.context_breakdown.is_none() {
+        saved.context_breakdown.clone_from(&info.context_breakdown);
+    }
+    if saved.habit_output.is_none() {
+        saved.habit_output.clone_from(&info.habit_output);
+    }
+    if partial || (saved.billing.is_empty() && saved.metrics.is_none()) {
+        saved.billing.clone_from(&info.billing);
+    }
+    let reading = info.metrics.filter(|metrics| metrics.reported());
+    saved.metrics = if partial {
+        reading.or(saved.metrics)
+    } else {
+        saved.metrics.or(reading)
+    };
 }
 
 impl Store {
@@ -75,6 +94,30 @@ impl Store {
             }
         }
         Ok(turns)
+    }
+
+    /// Bind usage to the actual CLI thread. A Bot can start a new thread
+    /// without replacing its local conversation or removing earlier charges.
+    pub fn claude_totals<'a>(
+        &self,
+        writer: &'a mut TurnHistory,
+        thread: &str,
+        resumed: bool,
+    ) -> Result<&'a mut Option<Vec<Meter>>, String> {
+        let key = format!("claude-usage/{}/{thread}", writer.session);
+        if writer
+            .claude_totals
+            .as_ref()
+            .is_none_or(|(saved, _)| *saved != key)
+        {
+            let totals = if resumed {
+                self.setting(&key)?.as_deref().map(parse).transpose()?
+            } else {
+                Some(Vec::new())
+            };
+            writer.claude_totals = Some((key, totals));
+        }
+        Ok(&mut writer.claude_totals.as_mut().unwrap().1)
     }
 
     /// Merge one late receipt against the same history that accepted its prompt.
@@ -111,6 +154,13 @@ impl Store {
         let mut next = stored.clone();
         complete(&mut next, info);
         if next != stored {
+            // A failed save must never advance the session counter past a
+            // missing charge. Retrying a settled turn must not roll it back.
+            if stored.completed_at.is_none() {
+                if let Some((key, Some(totals))) = &writer.claude_totals {
+                    self.save_setting(key, &encode(totals)?)?;
+                }
+            }
             sql(tx.execute(
                 "UPDATE session_blocks SET block_json=json_set(block_json,'$.turn',json(?3))
                  WHERE session_id=?1 AND turn_key=?2",

@@ -31,6 +31,7 @@ When the tools are unavailable, run the executable supplied in the Bot context w
 | Find models | `models.list` returns available providers and models. |
 | Coordinate teammates | `bots.list` reports specialties, availability and headcount. `bots.send` takes `to` and a conversational `message`. Include the assigned `ticket` when handing off work. Put technical context in `details`. |
 | Ask for a decision | Only the main Bot can use `bots.create` to propose a hire or `user.ask` to ask a question in the main Bot’s chat. |
+| Add a personal action item | The main Bot can use `home.add_item` on direct request. Existing items stay under the user’s control. |
 | Manage work | `tasks.create`, `tasks.update`, `tasks.log`, `tasks.list` and `tasks.read` operate on tickets. `epics.create`, `epics.update` and `epics.list` manage groups of tasks. |
 | Run a working session | `sessions.start` takes a `ticket`, `title` and `instructions`, with optional `cwd`, `harness` and `model`. `sessions.list`, `sessions.read`, `sessions.send` and `sessions.stop` operate on the Bot’s own sessions. |
 | Organize conversations | `folders.list` and `folders.move` organize saved conversations. Only Settings can grant filesystem access. |
@@ -41,6 +42,8 @@ When the tools are unavailable, run the executable supplied in the Bot context w
 ## Tasks
 
 Each task has one owner, a status, a priority and a dated work log. It can include acceptance criteria, dependencies, linked artifacts and an epic. The owner or Chief can log progress and update the task. You and Chief can reassign work and manage epics. A handoff waits for its sessions to finish, stop or be cancelled. Closing a task cancels its queued sessions, while running ones must finish or stop first. An assignment still waiting for its owner’s report cannot change hands. Answer a linked question in its original chat before changing the status, changing owners or archiving that teammate. A dependency must be complete before dependent work can proceed, and circular dependencies are rejected. If a dependency is cancelled, remove it to let the work continue. Only an open question from the main Bot marks a task **Needs input**. A teammate that is stuck uses **Blocked**.
+
+**Start** on a task sends a direct request to the saved owner’s primary conversation. Vorkspace checks the current owner, revision, dependencies and session activity before sending. A pending question must be answered separately. The request identifies the ticket by ID. The owner reads the requirements and coordinates work through the same controls available in chat. The person’s draft and attachments stay in the composer.
 
 Bots are instructed to keep the primary conversation available for discussion and coordination. Each owner starts one or more working sessions for implementation and verification. A session inherits its Bot’s access ceiling. It can use a different provider or model, and it has no independent Operator credentials. Each dispatch includes the current ticket title, description and acceptance criteria alongside the owner’s instructions. The work log and other conversations stay out of that snapshot. A habit does its work in its own session. It cannot use tasks or spawn working sessions, and its instructions say so. Each start, result and interruption is recorded separately from the task’s status. The owner checks the result and logs the outcome. Only you or the main Bot can mark a task done. A teammate sets its task to in review with the evidence, and the main Bot accepts it or sends it back.
 
@@ -53,6 +56,12 @@ The app records the claim before sending a working session’s first message. Re
 ## To-do lists
 
 A provider can maintain its own to-do list for the steps in a session. The chat pins the current list above the message box, in Bot chats and working sessions. It is read from the saved tool calls of Claude Code, Codex and omp. Cancelled or deleted steps drop out of the count and the next action. When every remaining step is done and the reply is complete, the list moves into the chat at the point where it was finished. An unfinished list moves there when you send the next request.
+
+## Personal action items
+
+Only the current main Bot can add an item in response to a direct request in its own chat. The Bot uses `app_action` with action `home.add_item` and an input such as `{"title":"Review release notes","date":"tomorrow","time":"14:30"}`. The title is required and limited to 240 characters on one line. The date and time are optional and local. The date accepts `today`, `tomorrow` or `YYYY-MM-DD`. A time alone means today.
+
+The app rechecks the main Bot, the current confirmed user request and write access before saving. A peer request, automatic report, planning turn or read-only turn cannot add an item. The response only confirms the addition. There is no checklist read, edit, completion, deletion or forwarding command. **Send to Bot** is a separate user action that shares only the selected item and its deadline.
 
 ## Working with the main Bot
 
@@ -72,11 +81,15 @@ If a recipient cannot accept input or the app cannot confirm delivery, the sende
 
 ## Habits and saved context
 
-Each habit occurrence has its own provider conversation. The app schedules new occurrences while it is running. A runner can continue an accepted occurrence after Quit. On reopening, Vorkspace reconnects to active work or reconciles the saved outcome. An unconfirmed occurrence is recorded as interrupted. An occurrence more than two hours late is skipped and appears as **Missed** in the Habit’s history. Each Bot runs one Habit at a time, and a run waiting for approval does not hold up other Bots. A later scheduled occurrence follows its own deadline.
+Each habit occurrence has its own provider conversation. Only its final reply becomes a report. A final `NOTHING_TO_REPORT` keeps the chat quiet even if the Bot posted progress along the way. The app schedules new occurrences while it is running. A runner can continue an accepted occurrence after Quit. On reopening, Vorkspace reconnects to active work or reconciles the saved outcome. An unconfirmed occurrence is recorded as interrupted. An occurrence more than two hours late is skipped and appears as **Missed** in the Habit’s history. Each Bot runs one Habit at a time, and a run waiting for approval does not hold up other Bots. A later scheduled occurrence follows its own deadline.
 
 In Bot settings, **Only when changed** can make a Habit check one file in a shared folder before starting a provider turn. The first successful scheduled check establishes a baseline. Later checks skip unchanged contents. The file must be UTF-8 text at a relative path within that folder of at most 256 KiB, without hidden path components or symlinked files or folders. Missing, oversized or unreadable files leave the baseline unchanged and wait for the next scheduled check.
 
-A successful run advances the baseline to the snapshot that admitted it. A newer file change remains eligible for a later check. Failed or interrupted runs retain the pending snapshot and require **Retry change** after review, because their actions may already have happened. Retry samples the current file again. **Run now** bypasses the condition and leaves the baseline and any blocked change unchanged. Change the source after active work finishes. The new source starts with a fresh baseline.
+A successful scheduled run normally records the contents that triggered it. If the Habit writes the watched file, the runner can recognize a direct edit or a shell command with an explicit output path. When the file’s modification time matches that write, the new contents become the baseline. A later edit, including a revert, can trigger the next run.
+
+A script can hide the destination of a write. The next check still processes an unexplained change. If the file changes during two consecutive runs and Vorkspace cannot identify the writer, it holds the change for review to prevent a loop. Inspect the Habit and use **Retry change** to check the file again. An outside edit during the same tool operation as a confirmed write can be indistinguishable from the Habit’s own edit.
+
+Failed or interrupted runs retain the pending snapshot and require **Retry change** after review, because their actions may already have happened. Retry samples the current file again. **Run now** bypasses the condition and leaves the baseline and any blocked change unchanged. Change the source after active work finishes. The new source starts with a fresh baseline.
 
 Within the [selected data folder](data-storage.md), `bot-workspaces/<name>` points to the Bot’s files under `bots/<id>`. Codex uses the verified `bots/<id>` directory when starting or resuming that conversation. This keeps its writable root free of symbolic links. A missing or redirected shortcut stops the launch. The shared folder list and saved conversation identity stay the same. `SOUL.md` stores standing instructions, `MEMORY.md` holds brief facts and `memory/` holds topic notes. `SESSION.md` records shared folders and the provider session reference, with a resume command when available. Finish your current turn before moving between Vorkspace and an external CLI. Vorkspace’s transcript records activity handled in the app.
 

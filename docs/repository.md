@@ -18,12 +18,15 @@ One executable serves both the desktop and the on-demand turn runner. A new Send
 | `scripts/desktop/` | Build, package, sign, and run development bundles |
 | `scripts/release/` | Version preparation and signed update packaging |
 | `scripts/checks/`, `scripts/benchmarks/`, `scripts/assets/` | Tooling checks, synthetic benchmarks, and icon generation |
+| `pricing/models.json` | [Standard API prices](home.md#analytics) included in the app and checked for updates on GitHub |
 | `licenses/` | Third-party notices |
 | `docs/`, `docs/eli5/` | Technical guides and plain-English companions |
 
 ## Startup, turns, and views
 
 In the desktop, `launch.rs` selects the data source and loads saved state before opening the window. `workspace.rs` and `workspace/` own tab identities and split trees. The `shell` modules route navigation and layout changes. `session_directory.rs` owns the ordered session index. `SessionHistory` in `session_loading.rs` limits inactive histories to four chats and 16 MiB of estimated memory. `conversation/` and `composer/` connect chat and input to the runtime. In the view crate, `transcript/history.rs` loads recent turns and expands older history on demand. That crate knows nothing about the Shell, conversations or Bots, so editing them leaves it compiled. `file_tools/` owns Explorer, Quick Open, and the [read-only file viewer](file-viewer.md).
+
+The desktop’s `shell/home/` and `shell/analytics/` draw Home and Analytics. In the core, `store/action_items.rs` handles checklist changes and `store/bot_main.rs` checks requests from Chief. For costs, follow the provider counts in `agent/usage.rs` to saved turns, then `store/usage.rs` and `analytics/` for calendar totals, task attribution and pricing. The composer’s context indicator shows the latest context reading, which can fall when a provider summarizes a conversation.
 
 The task board and session browser live under `crates/vorkspace-desktop/src/shell/board`. In the core, `work.rs` defines the work records, `store/work.rs` applies edits and `store/work/sessions.rs` connects ticket activity to the execution queue. The desktop’s `bots/tasks.rs` dispatches those sessions and returns their results.
 

@@ -31,7 +31,7 @@ fn workspace_fallback<A: Action>(cx: &mut App) {
                 cx.activate(true);
                 window.activate_window();
                 window.focus(&focus, cx);
-                focus.dispatch_action(action.as_ref(), window, cx);
+                window.dispatch_local_action(action.as_ref(), Some(&focus), cx);
             });
         });
     });

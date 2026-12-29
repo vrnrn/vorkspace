@@ -6,6 +6,10 @@ Database tests and local stand-ins for provider programs use disposable data. Th
 
 To try the live process path with a signed-in provider, send a prompt and quit while it is replying. Type **r** then Enter in the shell running npm to reopen with the same practice data. Check that you can see the reply again. Try **Stop** on a separate active request. Provider sign-in and native CLI history are stored separately from the practice database.
 
+Start typing in an empty chat. Press **⌘F**, search for a word and press **Escape**. Your draft should still be there. Try the same thing while a session is working. Switch to another pane and back before pressing **Escape**. Find should close and the work should continue.
+
+Add a reminder on Home and ask Chief to add another. Both should stay on your list until you check them off. Share one with a Bot and check that the Bot gets just that item. Compare Home and Analytics with the same dates and prices. Reopening a chat should leave the total unchanged.
+
 Try a build in a fresh practice folder. Ask Chief a question first, then ask for working software. Follow the task under **Tasks**, open a linked session and send Chief a separate message while it runs. After reopening the app, check the work log and the final result.
 
 Screenshots use a Metal-capable Mac and an output folder you choose. `npm run benchmark:native` measures a large pretend conversation in an invisible window. It measures how much CPU work a frame takes. The separate Metal measurement also includes drawing and reading back the pixels.

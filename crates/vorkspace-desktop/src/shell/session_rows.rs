@@ -2,12 +2,60 @@
 use super::*;
 
 impl Shell {
-    pub(super) fn sidebar_session_ids(&self, cx: &App) -> Vec<i64> {
-        self.filtered_rail_sessions(cx)
+    /// Both sidebar sizes use the same filters as the list. A count doesn't
+    /// need a sorted copy of the full directory on each frame.
+    pub(super) fn sidebar_activity(&self, cx: &App) -> (usize, usize) {
+        self.matching_sessions(cx, |id| {
+            self.sessions.contains_key(&id) || self.unseen_finished.contains(&id)
+        })
+        .fold((0, 0), |(working, unread), (id, s)| {
+            (
+                working + usize::from(s.responding() || s.needs_approval()),
+                unread + usize::from(self.unseen_finished.contains(&id)),
+            )
+        })
     }
 
-    /// Resolve scope and filters once before projecting the visible cards.
-    pub(super) fn filtered_rail_sessions(&self, cx: &App) -> Vec<i64> {
+    pub(super) fn sidebar_session_ids(&self, cx: &App) -> Vec<i64> {
+        self.sorted_sessions(cx, |_| true)
+    }
+
+    /// Limit the right panel to sessions belonging to the Bot in view, or
+    /// personal sessions when no Bot is selected.
+    pub(super) fn rail_session_ids(&self, cx: &App) -> Vec<i64> {
+        let scope = self.task_scope(cx);
+        let owners = self
+            .app_core
+            .read(cx)
+            .bot_roster
+            .read(cx)
+            .committed()
+            .map(|roster| roster.task_owners())
+            .unwrap_or_default();
+        self.sorted_sessions(cx, |id| owners.get(&id).copied() == scope.as_deref())
+    }
+
+    fn sorted_sessions(&self, cx: &App, include: impl Fn(i64) -> bool) -> Vec<i64> {
+        let mut entries: Vec<_> = self
+            .matching_sessions(cx, include)
+            .map(|(id, s)| {
+                (
+                    s.responding() || s.needs_approval(),
+                    s.summary.pinned,
+                    s.summary.updated_at,
+                    id,
+                )
+            })
+            .collect();
+        entries.sort_unstable();
+        entries.into_iter().rev().map(|(_, _, _, id)| id).collect()
+    }
+
+    fn matching_sessions<'a>(
+        &'a self,
+        cx: &'a App,
+        include: impl Fn(i64) -> bool + 'a,
+    ) -> impl Iterator<Item = (i64, session_loading::Metadata<'a>)> + 'a {
         let filters = self.effective_session_filters();
         let start = filters.time.start(vorkspace_core::time::now_ms());
         let bots = self.bots.as_ref().map(|bots| bots.read(cx));
@@ -17,15 +65,16 @@ impl Shell {
             .collect();
         // Folder access controls new work. History from nested folders and
         // removed roots remains readable, without adding a folder back.
-        let mut ids: Vec<_> = self
-            .directory
+        self.directory
             .ordered()
             .iter()
             .copied()
-            .filter(|&id| {
+            .filter_map(move |id| {
+                if !include(id) || bot_sessions.contains(&id) {
+                    return None;
+                }
                 let s = self.session_metadata(id, cx);
-                (s.summary.has_messages || s.busy || self.directory.assignment(id).is_some())
-                    && !bot_sessions.contains(&id)
+                ((s.summary.has_messages || s.busy || self.directory.assignment(id).is_some())
                     && filters.matches(
                         s.summary,
                         vorkspace_core::session_filters::Status {
@@ -43,19 +92,9 @@ impl Shell {
                             .sidebar
                             .groups
                             .get(&s.summary.cwd)
-                            .is_some_and(|folders| folders.matches(id, &self.sidebar.query)))
+                            .is_some_and(|folders| folders.matches(id, &self.sidebar.query))))
+                .then_some((id, s))
             })
-            .collect();
-        ids.sort_by_cached_key(|id| {
-            let s = self.session_metadata(*id, cx);
-            std::cmp::Reverse((
-                s.responding() || s.needs_approval(),
-                s.summary.pinned,
-                s.summary.updated_at,
-                *id,
-            ))
-        });
-        ids
     }
     /// `Session: Previous/Next` opens the sidebar's neighbour of the active
     /// session; `in_tab` swaps it into the current tab instead.

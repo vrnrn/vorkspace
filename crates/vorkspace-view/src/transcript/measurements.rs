@@ -1,4 +1,4 @@
-//! Retain unchanged text-row heights and share probes within each frame.
+//! Reuse stable text and collapsed tool heights across frames.
 use super::*;
 
 #[derive(PartialEq)]
@@ -79,6 +79,27 @@ impl TranscriptView {
         }
     }
 
+    fn stable_height(&self, row: &UiRow) -> bool {
+        if self.motions.contains_key(&row.key) || !self.messages[row.message].attachments.is_empty()
+        {
+            return false;
+        }
+        match &row.body {
+            Body::Plain(_) | Body::Markdown(_) => true,
+            // A settled, collapsed command is one line. Its expanded content
+            // and search preview resize independently of the source text.
+            Body::Tool(call) => {
+                call.state != ToolState::Running
+                    && !self.tool_details.contains(&row.key.0)
+                    && self
+                        .search_match
+                        .as_ref()
+                        .is_none_or(|hit| hit.start != row.key.0)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn measure_row_height(
         &mut self,
         ix: usize,
@@ -94,7 +115,7 @@ impl TranscriptView {
             return *height;
         }
         let key = self.rows[ix].key;
-        let stable = stable_height(&self.rows[ix], &self.messages, &self.motions);
+        let stable = self.stable_height(&self.rows[ix]);
         if stable && let Some(&height) = self.measurements.retained.get(&key) {
             self.measurements.rows.insert(ix, height);
             return height;
@@ -167,18 +188,6 @@ fn same_markdown_height(old: &UiRow, new: &UiRow) -> bool {
         }
         _ => false,
     }
-}
-
-fn stable_height(
-    row: &UiRow,
-    messages: &[Message],
-    motions: &HashMap<(usize, usize), Motion>,
-) -> bool {
-    // Independent child views, attachments and disclosures can resize without
-    // a source patch. Retain only text geometry that rebuild invalidates.
-    matches!(row.body, Body::Plain(_) | Body::Markdown(_))
-        && !motions.contains_key(&row.key)
-        && messages[row.message].attachments.is_empty()
 }
 
 #[cfg(test)]

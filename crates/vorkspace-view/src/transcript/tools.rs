@@ -1,6 +1,7 @@
 //! One step of work: a caption that opens to the edit, command or arguments.
 use super::row_bodies::{GUTTER, GUTTER_LINE};
 use super::{TranscriptView, tool_body};
+use std::sync::Arc;
 use vorkspace_core::tool::{CommandStep, ToolCall, ToolDetail, ToolPresentation, ToolState};
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
@@ -84,22 +85,42 @@ fn state_label(state: &ToolState) -> &'static str {
 }
 
 impl TranscriptView {
+    fn search_preview(&self, start: usize) -> Option<vorkui::Div> {
+        let hit = self
+            .search_match
+            .as_ref()
+            .filter(|hit| hit.start == start)?;
+        let text = hit.tool_preview.as_ref()?;
+        let styles =
+            crate::markdown::mark_styles(text, vec![], Some((hit.pattern.as_ref()?, true)));
+        Some(
+            div()
+                .debug_selector(|| "tool-search-match".into())
+                .ml(px(GUTTER))
+                .mb_1()
+                .text_size(px(13.))
+                .line_height(px(19.))
+                .text_color(content(0.8))
+                .child(vorkui::StyledText::new(text.clone()).with_highlights(styles)),
+        )
+    }
+
     pub(super) fn tool(
         &mut self,
-        call: &ToolCall,
+        call: &Arc<ToolCall>,
         start: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if call.is_compaction() {
             return self.compaction_tool(call, start);
         }
-        let shown = call.presentation_in(self.file_link_base());
         let failed = matches!(call.state, ToolState::Failed | ToolState::Cancelled);
         let open = self.tool_details.contains(&start);
         let body = self.tool_body(call, start);
+        let shown = &body.shown;
         let expandable = body.detail().is_some();
         let ink = if failed { danger() } else { content(0.5) };
-        let title = self.tool_title(&shown, &body, start);
+        let title = self.tool_title(shown, &body, start);
         let caption = format!("{} {}", shown.action, title.1);
         let header = div()
             .id(("tool", start))
@@ -176,6 +197,7 @@ impl TranscriptView {
             .flex()
             .flex_col()
             .child(header)
+            .children(self.search_preview(start))
             .when(expandable && open, |d| {
                 d.child(
                     div()

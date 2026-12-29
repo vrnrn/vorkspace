@@ -8,7 +8,7 @@ pub struct ProgressDots;
 vorkui::component!(ProgressDots);
 impl RenderOnce for ProgressDots {
     fn render(self, window: &mut Window, cx: &mut vorkui::App) -> impl IntoElement {
-        spinner_dots(window.pulse(cx))
+        dots(None, Some(window.pulse(cx)))
     }
 }
 /// One wave across the grid.
@@ -16,15 +16,8 @@ const CYCLE_SECS: f32 = 1.2;
 /// Slate, peach and pink, top row to bottom.
 const ROWS: [u32; 3] = [0x6f84a3, 0xe8b583, 0xe47fa6];
 
-/// The 12px 3×3 grid at `elapsed_ms` into its animation: a soft
-/// wave washes from the top-left corner to the bottom-right, and dots off the
-/// center diagonal peak dimmer.
-pub fn spinner_dots(elapsed_ms: u64) -> vorkui::Div {
-    dots(None, Some(elapsed_ms))
-}
-
-/// The grid in `color`, or the spinner's rows; still and solid without
-/// `elapsed_ms`.
+/// The 12px grid uses a diagonal traveling wave for working sessions.
+/// Without elapsed time the dots are solid and still.
 fn dots(color: Option<u32>, elapsed_ms: Option<u64>) -> vorkui::Div {
     let phase = elapsed_ms.map(|ms| (ms % 1_200) as f32 / 1000. / CYCLE_SECS * TAU);
     div()
@@ -54,7 +47,7 @@ fn dots(color: Option<u32>, elapsed_ms: Option<u64>) -> vorkui::Div {
         }))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Idle,
     Working,

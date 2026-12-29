@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 /// Bot ID, committed session and the prompt taken from its queue.
 pub type ReadySession = (String, crate::bot_model::BotTask, String);
 
+/// The Start button sends only the generated ID. The Bot reads the saved
+/// requirements from the ticket, so edits do not leave a stale prompt.
+pub fn start_request(id: &str) -> String {
+    format!("Please start {id}. Work from the requirements on that ticket and let me know what you tested.")
+}
+
 /// The confirmed source of a teammate's reply. Recovery and interrupted
 /// turns never claim an ordinary startup acknowledgement.
 #[derive(Clone, Copy, Debug, Default)]
@@ -157,6 +163,19 @@ impl WorkSession {
 }
 
 impl Ticket {
+    /// The board asks the owner to begin work. Additional sessions on a
+    /// running task are coordinated by the owner in the original conversation.
+    pub fn can_start(&self) -> bool {
+        match self.status {
+            Status::Todo => !self.sessions.iter().any(WorkSession::active),
+            Status::InProgress => self
+                .sessions
+                .iter()
+                .all(|s| matches!(s.state.as_str(), "Failed" | "Stopped" | "Removed")),
+            _ => false,
+        }
+    }
+
     /// Why a queued session on this ticket cannot start yet.
     pub fn waiting_on(&self, tickets: &[Ticket]) -> Option<String> {
         match self.status {
@@ -164,6 +183,11 @@ impl Ticket {
             Status::NeedsInput => return Some("Waiting for your reply".into()),
             _ => {}
         }
+        self.waiting_on_dependency(tickets)
+    }
+
+    /// A dependency must be complete before a task can start or close.
+    pub fn waiting_on_dependency(&self, tickets: &[Ticket]) -> Option<String> {
         self.dependencies.iter().find_map(|id| {
             match tickets.iter().find(|t| t.id == *id).map(|t| t.status) {
                 Some(Status::Done) => None,

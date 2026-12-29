@@ -2,6 +2,7 @@ use super::*;
 use std::collections::HashSet;
 
 mod commands;
+pub(super) mod context;
 
 pub(super) fn missing_resume(result: &Value, resumed_id: &str) -> bool {
     result["type"] == "result"
@@ -21,19 +22,17 @@ fn claude_changes(result: &Value) -> Option<Value> {
     let hunks = result["structuredPatch"]
         .as_array()
         .filter(|hunks| !hunks.is_empty())?;
-    let mut patch = String::new();
-    for hunk in hunks {
-        patch += &format!("@@ -{} +{} @@\n", hunk["oldStart"], hunk["newStart"]);
-        for line in hunk["lines"].as_array().into_iter().flatten() {
-            patch += line.as_str().unwrap_or_default();
-            patch.push('\n');
+    let mut patches = crate::tool::FilePatches::default();
+    patches.add(result["filePath"].as_str()?, false, |out| {
+        for hunk in hunks {
+            writeln!(out, "@@ -{} +{} @@", hunk["oldStart"], hunk["newStart"])?;
+            for line in hunk["lines"].as_array().into_iter().flatten() {
+                writeln!(out, "{}", line.as_str().unwrap_or_default())?;
+            }
         }
-    }
-    Some(crate::tool::file_patches([(
-        result["filePath"].as_str()?.to_owned(),
-        patch,
-        false,
-    )]))
+        Ok(())
+    });
+    patches.finish()
 }
 
 impl attachments::Content<'_> {
@@ -169,14 +168,7 @@ impl Protocol {
                 if let Some(error) = v["error"].as_str() {
                     return Err(self.claude_error(error, &v));
                 }
-                if v["parent_tool_use_id"].is_null() {
-                    if let Some(used) = crate::context::claude_used(&v["message"]["usage"]) {
-                        events.push(Event::Context {
-                            used: Some(used),
-                            window: None,
-                        });
-                    }
-                }
+                events.extend(context::reading(&v["message"]["usage"], None));
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_use" {
                         let id = block["id"].as_str().unwrap_or("");
@@ -243,50 +235,63 @@ impl Protocol {
     }
 
     fn claude_stream(&mut self, v: &Value, events: &mut Vec<Event>) {
-        let e = &v["event"];
-        if e["type"] == "message_start" {
-            self.claude_message += 1;
-            self.claude_tools.clear();
-        }
-        if e["type"] == "content_block_start" && e["content_block"]["type"] == "tool_use" {
-            let block = &e["content_block"];
-            let id = block["id"].as_str().unwrap_or("");
-            let tool = ToolCall::new(id, block["name"].as_str().unwrap_or("Tool"));
-
-            self.claude_tools
-                .insert(e["index"].as_u64().unwrap_or(0), (id.into(), String::new()));
-            self.tools.insert(id.into(), tool.clone());
-            events.push(Event::Tool(Box::new(tool)));
-        }
-        if e["type"] == "content_block_delta" && e["delta"]["type"] == "input_json_delta" {
-            // Publish only complete argument objects.
-            if let Some((id, partial)) =
-                self.claude_tools.get_mut(&e["index"].as_u64().unwrap_or(0))
-            {
-                partial.push_str(e["delta"]["partial_json"].as_str().unwrap_or(""));
-                if let (Some(tool), Ok(Value::Object(_))) = (
-                    self.tools.get_mut(id.as_str()),
-                    serde_json::from_str::<Value>(partial),
-                ) {
-                    tool.input.clone_from(partial);
-
-                    events.push(Event::Tool(Box::new(tool.clone())));
-                }
+        let event = &v["event"];
+        let index = event["index"].as_u64().unwrap_or(0);
+        let block = &event["content_block"];
+        let delta = &event["delta"];
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.claude_message += 1;
+                self.claude_tools.clear();
             }
+            Some("content_block_start") if block["type"] == "tool_use" => {
+                let id = block["id"].as_str().unwrap_or("");
+                let tool = ToolCall::new(id, block["name"].as_str().unwrap_or("Tool"));
+                self.claude_tools.insert(index, (id.into(), String::new()));
+                self.tools.insert(id.into(), tool.clone());
+                events.push(Event::Tool(Box::new(tool)));
+            }
+            Some("content_block_stop") => {
+                self.claude_tools.remove(&index);
+            }
+            Some("content_block_delta") => match delta["type"].as_str() {
+                Some("input_json_delta") => {
+                    let part = delta["partial_json"].as_str().unwrap_or_default();
+                    self.claude_tool_delta(index, part, events);
+                }
+                Some("thinking_delta") => events.push(Event::Reasoning(
+                    delta["thinking"].as_str().unwrap_or_default().into(),
+                )),
+                Some("text_delta") => self.text(
+                    &self.claude_message.to_string(),
+                    delta["text"].as_str().unwrap_or_default(),
+                    false,
+                    events,
+                ),
+                _ => {}
+            },
+            _ => {}
         }
-        if e["type"] == "content_block_delta" && e["delta"]["type"] == "thinking_delta" {
-            events.push(Event::Reasoning(
-                e["delta"]["thinking"].as_str().unwrap_or("").into(),
-            ));
+    }
+
+    fn claude_tool_delta(&mut self, index: u64, part: &str, events: &mut Vec<Event>) {
+        let Some((id, partial)) = self.claude_tools.get_mut(&index) else {
+            return;
+        };
+        partial.push_str(part);
+        // A large edit can arrive in thousands of fragments. Only a closing
+        // brace can finish the outer object. Validate nested braces and strings
+        // with the JSON parser before publishing the arguments.
+        if !part.trim_end().ends_with('}')
+            || !matches!(serde_json::from_str::<Value>(partial), Ok(Value::Object(_)))
+        {
+            return;
         }
-        if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
-            self.text(
-                &self.claude_message.to_string(),
-                e["delta"]["text"].as_str().unwrap_or(""),
-                false,
-                events,
-            );
+        if let Some(tool) = self.tools.get_mut(id.as_str()) {
+            tool.input = std::mem::take(partial);
+            events.push(Event::Tool(Box::new(tool.clone())));
         }
+        self.claude_tools.remove(&index);
     }
 
     fn claude_background_lifecycle(&mut self, frame: &Value, events: &mut Vec<Event>) {
@@ -325,8 +330,7 @@ impl Protocol {
             self.claude_pending.remove(id);
             if let Some(summary) = frame["summary"].as_str() {
                 let mut tool = ToolCall::new(&format!("native:{id}"), "Background task");
-                tool.output = summary.to_owned();
-                tool.bound_output();
+                tool.set_output(summary);
                 tool.state = match frame["status"].as_str() {
                     Some("failed" | "error") => ToolState::Failed,
                     Some("stopped" | "cancelled" | "canceled") => ToolState::Cancelled,
@@ -344,20 +348,17 @@ impl Protocol {
                     .as_str()
                     .and_then(|id| self.tools.get_mut(id))
                 {
-                    tool.output =
-                        block["content"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                block["content"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|b| b["text"].as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            });
-                    tool.bound_output();
+                    if let Some(text) = block["content"].as_str() {
+                        tool.set_output(text);
+                    } else {
+                        tool.output = output::join_lines(
+                            block["content"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|b| b["text"].as_str()),
+                        );
+                    }
                     if let Some(display) = claude_changes(&v["tool_use_result"]) {
                         tool.display = Some(display);
                     }
@@ -385,28 +386,15 @@ impl Protocol {
             }
         }
         let usage = &v["usage"];
-        let input = usage["input_tokens"].as_u64().unwrap_or(0);
-        let output = usage["output_tokens"].as_u64().unwrap_or(0);
-        let read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
-        let write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-        let metrics = TurnMetrics {
-            input_tokens: input,
-            output_tokens: output,
-            cache_read_tokens: read,
-            cache_write_tokens: write,
-            cache_hit_percent: ((usage.get("cache_read_input_tokens").is_some()
-                || usage.get("cache_creation_input_tokens").is_some())
-                && input + read + write > 0)
-                .then(|| read as f64 / (input + read + write) as f64 * 100.),
-        };
-        if metrics.reported() {
-            events.push(Event::Metrics(metrics));
+        let (totals, turn) = crate::agent::usage::Meter::claude(v);
+        if totals.is_some() || turn.tokens != [0; 4] {
+            events.push(Event::ClaudeUsage { totals, turn });
         }
-        let last = v["usage"]["iterations"]
+        let last = usage["iterations"]
             .as_array()
             .and_then(|iterations| iterations.last())
-            .unwrap_or(&v["usage"]);
-        let used = crate::context::claude_used(last);
+            .or_else(|| (v["num_turns"].as_u64().unwrap_or(1) <= 1).then_some(usage))
+            .unwrap_or(&Value::Null);
         let window = v["modelUsage"]
             .as_object()
             .into_iter()
@@ -414,9 +402,7 @@ impl Protocol {
             .filter_map(|model| model["contextWindow"].as_u64())
             .filter(|w| *w > 0)
             .max();
-        if used.is_some() || window.is_some() {
-            events.push(Event::Context { used, window });
-        }
+        events.extend(context::reading(last, window));
         if v["is_error"] == true {
             let error = v["result"]
                 .as_str()

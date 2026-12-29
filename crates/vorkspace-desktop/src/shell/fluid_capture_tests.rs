@@ -334,10 +334,10 @@ fn fluid_capture() {
                 .unwrap();
             cx.run_until_parked();
             if matches!(*name, "home-work" | "home-evidence") {
-                super::home::tests::click(
-                    &mut vorkui::VisualTestContext::from_window(window.into(), &mut cx),
-                    "home-activity",
-                );
+                window
+                    .update(&mut cx, |shell, w, cx| shell.show_running_work(w, cx))
+                    .unwrap();
+                cx.run_until_parked();
                 window
                     .update(&mut cx, |shell, _, cx| {
                         shell.inspect_home_work_fixture(false, cx)
@@ -599,7 +599,9 @@ fn fluid_capture() {
                         use vorkspace_core::bot::peers;
                         let manager = shell.bot_manager();
                         let sender = manager.read(cx).roster.bots[0].clone();
-                        let asked = peers::prompt(&sender, "Draw a coffee mug.", 0).unwrap().0;
+                        let asked = peers::request(&sender, "Draw a coffee mug.", 0, "mug".into())
+                            .unwrap()
+                            .0;
                         let answered = peers::answer(&sender, "The mug is done.", 1).unwrap().0;
                         let chat = manager.read(cx).chat().unwrap();
                         chat.update(cx, |chat, cx| {
@@ -687,6 +689,7 @@ fn fluid_capture() {
                         provider: "codex".into(),
                         harness: "Codex".into(),
                         pending: vec![PendingInput {
+                            turn: None,
                             request_id: "capture".into(),
                             kind: InputKind::Approval,
                             label: "Run a command".into(),

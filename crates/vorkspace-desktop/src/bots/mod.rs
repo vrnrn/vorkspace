@@ -99,6 +99,11 @@ pub(crate) enum Changed {
     Display,
     Conversation(i64),
 }
+pub(crate) enum DashboardChanged {
+    Home,
+    Usage,
+}
+impl EventEmitter<DashboardChanged> for SharedRoster {}
 pub(crate) struct WorkChanged;
 impl EventEmitter<WorkChanged> for SharedRoster {}
 
@@ -409,6 +414,13 @@ impl Bots {
             .as_ref()
             .and_then(|id| self.chats.get(id))
             .cloned()
+    }
+    /// Look up the conversation shown in a pane without opening a new chat.
+    pub(crate) fn pane_chat(&self, bot: &str) -> Option<&Entity<Conversation>> {
+        if self.active.as_deref() == Some(bot) && self.settings.is_some() {
+            return None;
+        }
+        self.chats.get(bot)
     }
     /// Open a Bot's chat in the background for an application action.
     pub(crate) fn chat_for_action(
@@ -804,16 +816,15 @@ impl Bots {
         let row_count = view.bot_row_count(cx);
         let finished = view.bot_settled() && matches!(event, SessionChanged::Settled);
         let completion = (finished
-            && !self.quiet_completion(id, view, cx)
+            && !view.notification_was_cancelled()
             && matches!(
                 view.turn_state(),
                 crate::conversation::TurnState::Settled(_)
-            ))
+            )
+            && !self.quiet_completion(id, view, cx))
         .then(|| NotificationFinished {
             summary: view.summary.clone(),
             body: view.notification_reply_body(cx),
-            habit: false,
-            was_cancelled: view.notification_was_cancelled(),
         });
         let session = view.summary.id;
         if event.affects_attention() {
@@ -832,6 +843,10 @@ impl Bots {
             if self.report_reloads.remove(id) {
                 self.refresh_report_chat(id, cx);
             }
+        }
+        if matches!(event, SessionChanged::Settled) {
+            self.shared_roster
+                .update(cx, |_, cx| cx.emit(DashboardChanged::Usage));
         }
         if matches!(
             event,

@@ -1,8 +1,26 @@
 # Home and decisions
 
-Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab.
+Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab. On your first visit, choose **Set up providers**, then **Add folder**. Chief is already on your team. You can ask Chief for help without creating another Bot.
 
-**Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. **Activity** holds earlier work and team history.
+Put your name in **Settings → Profile** if you’d like Home to greet you by name. Clear it to go back to a greeting without your name.
+
+**Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. If a notice is in the way, close it. The question stays on Home. **Active tasks** shows work already under way. Click a ticket to read it.
+
+## Keep a personal list
+
+Choose **Add item** on Home. You can add a date, a time, both or neither. A time like **2:30 pm** by itself means today. Overdue dates stand out. They won’t send an alert or start a Bot.
+
+Scroll inside **Action items** to see a long list. Click an item to change or delete it. Check it off when you finish. **Show completed** lets you bring it back.
+
+Choose **Send to Bot** and pick a name to share just that item and its deadline. You still decide when to check it off.
+
+Try “Chief, put ‘Review the release notes’ on my list for tomorrow at 2:30 pm.” Chief can add that entry and gets a confirmation. Vorkspace doesn’t show Chief the rest of your list. You decide what to edit, check off, delete or send to a Bot.
+
+## What did the work cost?
+
+Hover over the little squares on Home to see how many tokens you used. In **API cost**, choose **Today** to compare today so far with yesterday. Click the **API cost** total or **Analytics** above Settings. In **Usage**, pick a time range and see which Bots, tasks or models used the most. **Execution** shows what’s running and who reported back.
+
+The dollar amount estimates what the saved work would cost at today’s standard API rates. Your actual bill can differ. Opening a conversation again doesn’t add to the total. Claude’s totals include its helpers and background replies when it shares the numbers for each model. When Claude only reports the main reply, or a chat reopens without a previous count, Vorkspace counts just that reply. This keeps old work out of the new total. A dash means a price is missing. You still see the tokens. Open **Model pricing** to check the rates or refresh them. Vorkspace checks GitHub daily when you use these pages and keeps working offline with the prices it has.
 
 ## Can I mostly talk to one Bot?
 
@@ -22,9 +40,9 @@ Choose **Tasks** to see progress or **Sessions** to read the conversations. By d
 
 You do. Chief starts with room for five teammates. If Chief thinks you’ll need someone regularly, you’ll see the suggestion in Chief’s chat. Read why Chief wants to hire them. Choose **Hire** or **Keep current team**. Chief can keep working while you decide. Adding someone beyond the budget requires an explanation and a separate choice to **Add a seat and hire**.
 
-Choose **Archive Bot…** in a Bot’s settings to remove it from the active team. Once you confirm, open Tasks go back to your main Bot. Check **Home → Activity → Team** to review recent changes or restore a Bot with its memory, chat and documents. Restoring can start its scheduled habits again.
+Choose **Archive Bot…** in a Bot’s settings to remove it from the active team. Open tasks go to your main Bot. If you want to archive the main Bot and it has open tasks, pick a new main Bot first. Check **Home → … → Team history** to review recent changes or restore a Bot with its memory, chat and documents. Restoring can start its scheduled habits again.
 
-Under **Activity**, you can pick another main Bot in the menu on Chief’s card. Changing your main Bot or resetting its chat clears its old hiring suggestions. You can see what expired under **Team**.
+On **Home**, you can pick another main Bot in the **…** menu at the top. When no main Bot is selected, look for **Choose main Bot**, **Main Bot and team history** or **Team history** at the top of Home. Changing your main Bot or resetting its chat clears its old hiring suggestions. You can see what expired in **Team history**.
 
 ## What needs an answer?
 
@@ -42,10 +60,10 @@ If a table is too wide for the chat, look just below it. The arrows show where m
 
 ## What happened to my request?
 
-In **Home → Activity → Bot requests**, you might see **Session failed** and **Report received** together. That means the Bot got the failure report. If the app can’t tell whether a report arrived, it asks you in that chat. Choose **Mark received** or **Send again**. When a Bot stops its own session, it already knows what happened. Choose your original message to see who picked up each part and read their results. For long requests, page through the work to see each result. Open a result to see it in the chat. If the original has changed or disappeared, Home leaves that link out.
+In **Analytics → Execution → Bot requests**, you might see **Session failed** and **Report received** together. That means the Bot got the failure report. If the app can’t tell whether a report arrived, it asks you in that chat. Choose **Mark received** or **Send again**. When a Bot stops its own session, it already knows what happened. Choose your original message to see who picked up each part and read their results. For long requests, page through the work to see each result. Open a result to see it in the chat. If the original has changed or disappeared, the app leaves that link out.
 
 ## Check a file on a schedule
 
-To have a Bot check a file regularly, open its [Habit settings](agent-access.md) and choose **Only when changed**. The first check remembers the file. Later checks can run the Habit when its contents change.
+To have a Bot check a file regularly, open its [Habit settings](agent-access.md) and choose **Only when changed**. The first check remembers the file. Later checks can run the Habit when its contents change. If Vorkspace recognizes the Habit’s own edit, it skips that repeat.
 
 [Technical guide](../home.md) · [Shared folders and Bots](folders.md)

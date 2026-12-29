@@ -8,14 +8,10 @@ pub struct InlineStyle {
     pub italic: bool,
     pub code: bool,
     pub strikethrough: bool,
-    pub link: Option<String>,
-    pub task: Option<TaskMarker>,
+    pub link: Option<Arc<str>>,
+    pub checkbox: bool,
     pub math: bool,
     pub search: Option<bool>,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct TaskMarker {
-    pub checked: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineRun {
@@ -327,12 +323,9 @@ fn mend_prose(source: &str) -> String {
     }
     text
 }
-type Events<'a> = Peekable<std::vec::IntoIter<Event<'a>>>;
+type Events<'a> = Peekable<pulldown_cmark::OffsetIter<'a>>;
+
 pub fn parse_full(text: &str) -> BlockTree {
-    // Whether each code block, in document order, is complete. Nesting
-    // mirrors `blocks`, which skips blocks 32 containers deep.
-    let mut complete = Vec::new();
-    let mut depth = 0usize;
     let mut events = Parser::new_ext(
         text,
         Options::ENABLE_TABLES
@@ -341,69 +334,46 @@ pub fn parse_full(text: &str) -> BlockTree {
             | Options::ENABLE_MATH,
     )
     .into_offset_iter()
-    .map(|(event, range)| {
-        match &event {
-            Event::Start(Tag::BlockQuote(_) | Tag::Item) => depth += 1,
-            Event::End(TagEnd::BlockQuote(_) | TagEnd::Item) => depth = depth.saturating_sub(1),
-            Event::Start(Tag::CodeBlock(kind)) if depth < 32 => complete.push(match kind {
-                CodeBlockKind::Fenced(_) => fence_complete(text, range),
-                CodeBlockKind::Indented => true,
-            }),
-            _ => {}
-        }
-        event
-    })
-    .collect::<Vec<_>>()
-    .into_iter()
     .peekable();
-    let mut blocks = blocks(&mut events, None, 0);
-    mark_complete(&mut blocks, &mut complete.into_iter());
     BlockTree {
-        blocks: blocks
+        blocks: blocks(&mut events, text.trim_end(), None, 0)
             .into_iter()
             .map(|block| Arc::new(TopBlock { block }))
             .collect(),
     }
 }
-/// pulldown-cmark closes a fence at the end of the text, so a fence that
-/// reaches the end may still be arriving: only its closing fence line proves
-/// it complete. One that ends earlier, closed by its fence or by the end of
-/// its list item or quote, can't grow.
-fn fence_complete(text: &str, range: std::ops::Range<usize>) -> bool {
-    let end = text.trim_end().len();
-    if range.end < end {
-        return true;
-    }
-    let source = text[range.start..end.max(range.start)].trim_end();
-    let mut lines = source.lines();
-    lines.next();
-    lines.last().is_some_and(|last| {
-        // Inside a quote, the line carries its markers.
-        let last = last.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
-        last.len() >= 3 && (last.chars().all(|c| c == '`') || last.chars().all(|c| c == '~'))
-    })
+
+/// At the end of a stream the parser emits an end event even for an open
+/// fence. A real closing line falls outside the range of the code itself.
+/// Shorter, mismatched or indented markers are included in the code.
+fn fence_complete(source: &str, range: std::ops::Range<usize>, content_end: usize) -> bool {
+    range.end < source.len()
+        || (content_end < source.len()
+            && (source.ends_with("```") || source.ends_with("~~~"))
+            && source[range.start..].contains(['\r', '\n']))
 }
 
-fn mark_complete(blocks: &mut [Block], complete: &mut impl Iterator<Item = bool>) {
-    for block in blocks {
-        match block {
-            Block::CodeBlock { closed, .. } => *closed = complete.next().unwrap_or(true),
-            Block::BlockQuote { children } => mark_complete(children, complete),
-            Block::List { items, .. } => {
-                for item in items {
-                    mark_complete(item, complete);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<Block> {
+fn blocks(
+    events: &mut Events<'_>,
+    source: &str,
+    until: Option<TagEnd>,
+    depth: usize,
+) -> Vec<Block> {
     let mut out = Vec::new();
-    while let Some(event) = events.next() {
+    while let Some((event, range)) = events.next() {
         match event {
             Event::End(end) if until == Some(end) => break,
+            Event::Start(
+                tag @ (Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. }),
+            ) => {
+                let mut runs = vec![];
+                inline_span(events, tag, &mut runs);
+                if let Some(Block::Paragraph { runs: previous }) = out.last_mut() {
+                    previous.extend(runs);
+                } else {
+                    out.push(Block::Paragraph { runs });
+                }
+            }
             Event::Start(tag) if depth < 32 => match tag {
                 Tag::Paragraph => out.push(Block::Paragraph {
                     runs: inlines(events, TagEnd::Paragraph),
@@ -423,34 +393,41 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
                     });
                 }
                 Tag::CodeBlock(kind) => {
-                    let language = match kind {
-                        CodeBlockKind::Fenced(info) if !info.is_empty() => Some(info.into_string()),
-                        _ => None,
-                    };
                     let mut code = String::new();
-                    for event in events.by_ref() {
+                    let mut content_end = range.start;
+                    for (event, span) in events.by_ref() {
                         match event {
                             Event::End(TagEnd::CodeBlock) => break,
-                            Event::Text(text) => code.push_str(&text),
+                            Event::Text(text) => {
+                                code.push_str(&text);
+                                content_end = span.end;
+                            }
                             _ => {}
                         }
                     }
+                    let (language, closed) = match kind {
+                        CodeBlockKind::Fenced(info) => (
+                            (!info.is_empty()).then(|| info.into_string()),
+                            fence_complete(source, range, content_end),
+                        ),
+                        CodeBlockKind::Indented => (None, true),
+                    };
                     out.push(Block::CodeBlock {
                         language,
                         code,
-                        closed: true,
+                        closed,
                     });
                 }
                 Tag::BlockQuote(kind) => out.push(Block::BlockQuote {
-                    children: blocks(events, Some(TagEnd::BlockQuote(kind)), depth + 1),
+                    children: blocks(events, source, Some(TagEnd::BlockQuote(kind)), depth + 1),
                 }),
                 Tag::List(start) => {
                     let mut items = Vec::new();
-                    while let Some(event) = events.next() {
+                    while let Some((event, _)) = events.next() {
                         match event {
                             Event::End(TagEnd::List(_)) => break,
                             Event::Start(Tag::Item) => {
-                                items.push(blocks(events, Some(TagEnd::Item), depth + 1))
+                                items.push(blocks(events, source, Some(TagEnd::Item), depth + 1))
                             }
                             _ => {}
                         }
@@ -473,7 +450,7 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
                     let mut row = Vec::new();
                     let mut header = Vec::new();
                     let mut head = false;
-                    while let Some(event) = events.next() {
+                    while let Some((event, _)) = events.next() {
                         match event {
                             Event::End(TagEnd::Table) => break,
                             Event::Start(Tag::TableHead) => head = true,
@@ -496,15 +473,6 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
                         align,
                     });
                 }
-                tag @ (Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. }) => {
-                    let mut runs = Vec::new();
-                    inline_span(events, tag, InlineStyle::default(), &mut runs);
-                    if let Some(Block::Paragraph { runs: previous }) = out.last_mut() {
-                        previous.extend(runs);
-                    } else {
-                        out.push(Block::Paragraph { runs });
-                    }
-                }
                 _ => {}
             },
             Event::Rule => out.push(Block::Rule),
@@ -520,7 +488,7 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
             | Event::InlineMath(_)) => {
                 let mut runs = vec![];
                 append_run(&mut runs, event, InlineStyle::default());
-                while let Some(next) = events.peek() {
+                while let Some((next, _)) = events.peek() {
                     if matches!(
                         next,
                         Event::Start(
@@ -532,25 +500,12 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
                     if matches!(next, Event::End(_)) {
                         break;
                     }
-                    let next = events.next().unwrap();
+                    let (next, _) = events.next().unwrap();
                     match next {
-                        Event::Start(tag) => {
-                            inline_span(events, tag, InlineStyle::default(), &mut runs)
-                        }
+                        Event::Start(tag) => inline_span(events, tag, &mut runs),
                         event => append_run(&mut runs, event, InlineStyle::default()),
                     }
                 }
-                if let Some(Block::Paragraph { runs: previous }) = out.last_mut() {
-                    previous.extend(runs);
-                } else {
-                    out.push(Block::Paragraph { runs });
-                }
-            }
-            Event::Start(
-                tag @ (Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. }),
-            ) => {
-                let mut runs = vec![];
-                inline_span(events, tag, InlineStyle::default(), &mut runs);
                 if let Some(Block::Paragraph { runs: previous }) = out.last_mut() {
                     previous.extend(runs);
                 } else {
@@ -564,64 +519,126 @@ fn blocks(events: &mut Events<'_>, until: Option<TagEnd>, depth: usize) -> Vec<B
 }
 fn inlines(events: &mut Events<'_>, end: TagEnd) -> Vec<InlineRun> {
     let mut out = Vec::new();
-    while let Some(event) = events.next() {
+    while let Some((event, _)) = events.next() {
         match event {
             Event::End(tag) if tag == end => break,
-            Event::Start(tag) => inline_span(events, tag, InlineStyle::default(), &mut out),
+            Event::Start(tag) => inline_span(events, tag, &mut out),
             event => append_run(&mut out, event, InlineStyle::default()),
         }
     }
     out
 }
-fn inline_span(
-    events: &mut Events<'_>,
-    tag: Tag<'_>,
-    mut style: InlineStyle,
-    out: &mut Vec<InlineRun>,
-) {
-    let end = tag.to_end();
-    match tag {
-        Tag::Strong => style.bold = true,
-        Tag::Emphasis => style.italic = true,
-        Tag::Strikethrough => style.strikethrough = true,
-        Tag::Link { dest_url, .. } if dest_url.as_ref() != "streamdown:incomplete-link" => {
-            style.link = Some(dest_url.into_string());
+impl InlineStyle {
+    fn enter(&mut self, tag: Tag<'_>) {
+        match tag {
+            Tag::Strong => self.bold = true,
+            Tag::Emphasis => self.italic = true,
+            Tag::Strikethrough => self.strikethrough = true,
+            Tag::Link { dest_url, .. } if dest_url.as_ref() != "streamdown:incomplete-link" => {
+                self.link = Some(Arc::from(dest_url.as_ref()));
+            }
+            _ => {}
         }
-        _ => {}
     }
-    while let Some(event) = events.next() {
+}
+
+// A single line of emphasis markers can nest thousands of times. Keep
+// ancestors on the heap and share link targets across nested styles.
+fn inline_span(events: &mut Events<'_>, tag: Tag<'_>, out: &mut Vec<InlineRun>) {
+    let mut parents = Vec::new();
+    let mut end = tag.to_end();
+    let mut style = InlineStyle::default();
+    style.enter(tag);
+    for (event, _) in events.by_ref() {
         match event {
-            Event::End(tag) if tag == end => break,
-            Event::Start(tag) => inline_span(events, tag, style.clone(), out),
+            Event::End(tag) if tag == end => {
+                let Some(parent) = parents.pop() else { break };
+                (end, style) = parent;
+            }
+            Event::Start(tag) => {
+                parents.push((end, style.clone()));
+                end = tag.to_end();
+                style.enter(tag);
+            }
             event => append_run(out, event, style.clone()),
         }
     }
 }
+
 fn append_run(out: &mut Vec<InlineRun>, event: Event<'_>, mut style: InlineStyle) {
     let text = match event {
-        Event::Text(text) => text.into_string(),
+        Event::Text(text) => text,
         Event::Code(text) => {
             style.code = true;
-            text.into_string()
+            text
         }
         Event::SoftBreak => " ".into(),
         Event::HardBreak => "\n".into(),
         Event::TaskListMarker(checked) => {
-            style.task = Some(TaskMarker { checked });
-            "\u{200b}".into()
+            // Keep one text representation for display, search and selection.
+            style.checkbox = true;
+            if checked {
+                "☑ ".into()
+            } else {
+                "☐ ".into()
+            }
         }
         Event::InlineMath(text) => {
             style.math = true;
-            text.into_string()
+            text
         }
         _ => return,
     };
-    out.push(InlineRun { text, style });
+    // Markdown punctuation can split one word into many parser events.
+    // Coalesce prose before allocating text and laying out a run per event.
+    // Code chips, math and checkboxes keep their own boundaries.
+    if !style.code
+        && !style.math
+        && !style.checkbox
+        && let Some(last) = out.last_mut()
+        && last.style == style
+    {
+        last.text.push_str(&text);
+    } else {
+        out.push(InlineRun {
+            text: text.into_string(),
+            style,
+        });
+    }
 }
 
 #[cfg(test)]
 mod repair_tests {
     use super::*;
+
+    #[test]
+    fn deep_emphasis_restores_the_surrounding_link_and_plain_text() {
+        let stars = "*".repeat(16384);
+        let tree = parse_full(&format!("[{stars}deep{stars} here](file.rs) after"));
+        let Block::Paragraph { runs } = &tree.blocks[0].block else {
+            panic!()
+        };
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].text, "deep");
+        assert!(runs[0].style.bold);
+        assert!(!runs[1].style.bold);
+        assert_eq!(runs[1].style.link.as_deref(), Some("file.rs"));
+        assert_eq!(runs[2].style, InlineStyle::default());
+    }
+
+    #[test]
+    fn punctuation_and_breaks_do_not_fragment_plain_prose() {
+        let tree = parse_full("log[0][n] &amp; **a[b]**\nline  \nend");
+        let Block::Paragraph { runs } = &tree.blocks[0].block else {
+            panic!()
+        };
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].text, "log[0][n] & ");
+        assert_eq!(runs[1].text, "a[b]");
+        assert!(runs[1].style.bold);
+        assert_eq!(runs[2].text, " line\nend");
+        assert_eq!(runs[2].style, InlineStyle::default());
+    }
 
     #[test]
     fn incremental_prose_matches_whole_stream_across_character_boundaries_and_replacements() {

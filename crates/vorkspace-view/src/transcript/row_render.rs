@@ -144,10 +144,7 @@ impl TranscriptView {
                         &fence,
                         lines,
                         self.highlights.get(&fence),
-                        self.search_match.as_ref().map_or("", |(_, q)| q.as_str()),
-                        self.search_match
-                            .as_ref()
-                            .is_some_and(|(start, _)| *start == self.rows[ix].key.0),
+                        self.search_highlight(self.rows[ix].key.0),
                         self.markdown_selection(
                             self.rows[ix].key,
                             self.messages[self.rows[ix].message].start,
@@ -177,9 +174,11 @@ impl TranscriptView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> vorkui::AnyElement {
-        let row = self.rows[ix].clone();
+        let mut row = self.rows[ix].clone();
         let message = &self.messages[row.message];
-        if message.role == "session-boundary" {
+        if message.role == SESSION_BOUNDARY
+            && let Body::Plain(text) = &row.body
+        {
             let line = || div().flex_1().h(px(1.)).bg(content(0.1));
             return div()
                 .flex()
@@ -192,7 +191,7 @@ impl TranscriptView {
                     div()
                         .text_size(px(11.))
                         .text_color(content(0.58))
-                        .child(self.source[message.start].text.clone()),
+                        .child(text.clone()),
                 )
                 .child(line())
                 .into_any_element();
@@ -213,7 +212,11 @@ impl TranscriptView {
         let first_prose = row.key.1 == 16;
         let attachments = message.attachments.clone();
         let peer = message.peer.clone();
-        let assignment = message.assignment.clone();
+        let assignment = message
+            .assignment
+            .as_ref()
+            .filter(|_| first)
+            .map(|a| a.ticket.clone());
         let main_report = message.main_report;
         let main_request = message.main_request;
         let attachment_body = (user && first && !attachments.is_empty())
@@ -231,6 +234,12 @@ impl TranscriptView {
             after_receipt,
             first_prose,
         };
+        // Mark this frame's copy, leaving the stored message untouched.
+        if let Body::Markdown(md) = &mut row.body
+            && let Some((pattern, current)) = self.search_highlight(message_start)
+        {
+            markdown::mark_row(md, pattern, current);
+        }
         let body = match row.body {
             Body::Visual(document) => self.visual_row(message_start, document, cx),
             Body::Interjection(ref note) => self.interjection_row(note, message_start, cx),
@@ -270,8 +279,8 @@ impl TranscriptView {
                     body
                 }
             }
-        } else if assignment.is_some() {
-            self.assignment_message_body(message_start, first, body, cx)
+        } else if let Some(ticket) = assignment {
+            self.assignment_message_body(message_start, ticket, body, cx)
         } else {
             body
         };

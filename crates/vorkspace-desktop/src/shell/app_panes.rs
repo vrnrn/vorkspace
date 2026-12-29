@@ -38,6 +38,7 @@ impl Shell {
         self.sidebar.selection_anchor = None;
         self.sidebar.target = None;
         self.sidebar.context_selection = false;
+        self.pages.analytics.open = false;
         self.leave_app_search(cx);
         self.close_menu(cx);
         self.navigation_revision += 1;
@@ -143,8 +144,14 @@ impl Shell {
         };
         let board = visible(&AppPane::Board);
         let sessions = visible(&AppPane::Sessions);
-        self.sync_search_visibility(visible(&AppPane::Search), cx);
+        self.sync_search_visibility(
+            self.pages.settings.is_none()
+                && (visible(&AppPane::Search)
+                    || (self.workspace.active.is_none() && self.pages.search.is_some())),
+            cx,
+        );
         self.sync_board_visibility(board, sessions, cx);
+        self.sync_dashboard_visibility(cx);
         for (id, view) in &self.pages.bot_document_tabs {
             view.update(cx, |v, cx| {
                 v.set_active(self.window.visible && shown.contains(id), cx)

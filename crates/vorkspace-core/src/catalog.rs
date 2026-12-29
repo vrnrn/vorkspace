@@ -1,6 +1,8 @@
 //! Discover the models a local provider offers without starting an inference turn.
 mod claude;
 use crate::{kind::Kind, process, provider};
+pub use claude::fallback_name as claude_name;
+pub(crate) use claude::split_context;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -16,6 +18,13 @@ pub use crate::model_cache::{
 };
 
 const CATALOG_BYTES: usize = 2 * 1024 * 1024;
+
+/// A dated provider snapshot may use the base model's name and prices.
+/// Exact IDs, including any snapshot-specific rates, take precedence.
+pub(crate) fn dated_model_base(id: &str) -> Option<&str> {
+    let (base, suffix) = id.rsplit_once('-')?;
+    (suffix.len() == 8 && suffix.bytes().all(|c| c.is_ascii_digit())).then_some(base)
+}
 
 pub fn models(kind: Kind) -> Result<ModelRows, String> {
     if !kind.is_supported() {
@@ -126,9 +135,7 @@ fn omp_models(value: &Value) -> Vec<Model> {
 }
 
 fn send(out: &mut impl Write, v: Value) -> Result<(), String> {
-    writeln!(out, "{v}")
-        .and_then(|_| out.flush())
-        .map_err(|e| e.to_string())
+    crate::json_line::write(out, &v)
 }
 fn query_models(kind: Kind) -> Result<Value, String> {
     let binary =

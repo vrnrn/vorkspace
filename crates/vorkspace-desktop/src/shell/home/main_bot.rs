@@ -140,93 +140,102 @@ impl Shell {
 
     pub(super) fn main_bot_controls(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         self.reconcile_main_bot(cx);
-        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
-        let current = selected(self.workspace.main_bot.as_deref(), roster);
-        // Keep roster entries borrowed. Even a collapsed picker can have Bots
-        // with a long task history behind it.
-        let mut bots = roster?
-            .bots
-            .iter()
-            .filter(|bot| !bot.name.trim().is_empty())
-            .peekable();
-        if current.is_none() && bots.peek().is_none() {
-            return None;
-        }
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        let roster = shared.committed()?;
+        let current = selected(self.workspace.main_bot.as_deref(), Some(roster));
+        let team = shared.team();
+        let history = !team.archived.is_empty() || !team.history.is_empty();
         let picker = self.pages.home.main_bot_picker;
-        let choose = button(
-            "home-main-bot-choose",
-            if current.is_some() {
-                "Change main Bot"
-            } else {
-                "Choose main Bot"
-            },
-            true,
-        )
-        .debug_selector(|| "home-main-bot-choose".into())
+        let id = "home-main-bot-choose";
+        let choose = if current.is_some() {
+            crate::controls::icon_button(id, "Main Bot and team history", true)
+                .when(picker, |d| d.bg(content(0.1)))
+                .child(icon("more-horizontal", 16.))
+        } else {
+            let choices = roster.bots.iter().any(|bot| !bot.name.trim().is_empty());
+            let label = match (choices, history) {
+                (false, false) => return None,
+                (false, true) => "Team history…",
+                (true, false) => "Choose main Bot…",
+                (true, true) => "Main Bot and team history…",
+            };
+            button(id, label, true).text_size(px(12.)).child(label)
+        }
+        .debug_selector(move || id.into())
         .aria_expanded(picker)
         .flex_shrink_0()
-        .text_size(px(12.))
         .text_color(content(0.65))
         .cursor_pointer()
         .hover(|s| s.text_color(content(1.)))
-        .when(current.is_some(), |d| {
-            d.px_1().py_1().child(icon("more-horizontal", 16.))
-        })
-        .when(current.is_none(), |d| d.child("Choose main Bot…"))
         .on_click(cx.listener(|this, _, _, cx| {
             this.pages.home.main_bot_picker = !this.pages.home.main_bot_picker;
             cx.notify();
         }));
-        let mut row = div().flex().flex_wrap().items_center().gap_3().min_w_0();
+        if self.pending_home_count() > 0 {
+            return Some(choose);
+        }
+        let mut controls = div().min_w_0().flex().flex_wrap().items_center().gap_2();
         if let Some(bot) = current {
             let label = format!("Ask {}", bot.label());
-            let activity = self
-                .bots
-                .as_ref()
-                .map_or("idle", |manager| manager.read(cx).activity(&bot.id, cx));
-            let detail = main_detail(bot, roster?, activity);
-            row = row
-                .mt_2()
-                .p_3()
-                .rounded(px(radius::CONTROL))
-                .bg(content(0.04))
-                .child(
-                    div().flex_1().min_w(px(155.)).flex().items_center().gap_3()
-                    .child(crate::avatar::bot_avatar(bot, activity, 34.))
-                    .child(
-                        div().flex_1().min_w_0().flex().flex_col().gap_0p5()
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(bot.label()))
-                            .child(quiet(detail))
-                    ),
-                )
-                .child(div().flex().flex_wrap().items_center().gap_2()
-                .when(bot.projects.is_empty(), |row| {
-                    row.child(secondary_button("home-main-folders", "Choose shared folders", false, false)
-                        .debug_selector(|| "home-main-folders".into())
-                        .child(icon("folder", 13.))
-                        .child("Add folder…")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_settings(crate::settings::Section::Filesystem, window, cx);
-                        })))
+            controls = controls
+                .when(bot.projects.is_empty(), |d| {
+                    d.child(
+                        secondary_button("home-main-folders", "Choose shared folders", false, false)
+                            .debug_selector(|| "home-main-folders".into())
+                            .child(icon("folder", 13.))
+                            .child("Add folder…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(crate::settings::Section::Filesystem, window, cx)
+                            })),
+                    )
                 })
                 .child(
                     primary_button("home-main-bot-open", label.clone(), false)
                         .debug_selector(|| "home-main-bot-open".into())
                         .aria_description("Describe what you need. Your main Bot can bring in help and check the results.")
-                        .min_w_0()
-                        .cursor_pointer()
-                        .child(div().min_w_0().max_w(px(164.)).truncate().child(label))
+                        .child(crate::avatar::bot_avatar(bot, "idle", 17.))
+                        .child(div().max_w(px(150.)).truncate().child(label))
                         .on_click(cx.listener(|this, _, window, cx| this.ask_main_bot(window, cx))),
-                )
-                .child(choose));
-        } else {
-            row = row.child(choose);
+                );
         }
-        let mut panel = div().flex().flex_col().gap_2().child(row);
-        if picker {
-            let choices = bots
-                .map(|bot| {
+        Some(controls.child(choose))
+    }
+
+    pub(super) fn main_bot_picker(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.pages.home.main_bot_picker {
+            return None;
+        }
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed()?;
+        let current = self.workspace.main_bot.as_deref();
+        let mut choices = roster
+            .bots
+            .iter()
+            .filter(|bot| !bot.name.trim().is_empty())
+            .peekable();
+        let empty = choices.peek().is_none();
+        let header = page::card_header()
+            .child(page::title(if empty { "Team" } else { "Main Bot" }))
+            .child(
+                page::link("home-main-bot-cancel", "Close main Bot selection")
+                    .debug_selector(|| "home-main-bot-cancel".into())
+                    .child("Close")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pages.home.main_bot_picker = false;
+                        cx.notify();
+                    })),
+            );
+        Some(
+            page::card()
+                .debug_selector(|| "home-main-bot-picker".into())
+                .gap_2()
+                .child(header)
+                .children(choices.map(|bot| {
                     let id = bot.id.clone();
+                    let chosen = current == Some(&id);
+                    let activity = self
+                        .bots
+                        .as_ref()
+                        .map_or("idle", |manager| manager.read(cx).activity(&id, cx));
                     let selector = format!("home-main-bot-select-{id}");
                     button(
                         SharedString::from(selector.clone()),
@@ -234,55 +243,33 @@ impl Shell {
                         true,
                     )
                     .debug_selector(move || selector.clone())
-                    .aria_selected(self.workspace.main_bot.as_deref() == Some(&id))
+                    .aria_selected(chosen)
                     .map(list_row)
                     .py_1()
-                    .child(crate::avatar::bot_avatar(bot, "idle", 20.))
-                    .child(div().flex_1().min_w_0().truncate().child(bot.label()))
+                    .child(crate::avatar::bot_avatar(bot, activity, 20.))
+                    .child(
+                        page::stack(2.)
+                            .flex_1()
+                            .child(div().min_w_0().truncate().child(bot.label()))
+                            .when(chosen, |d| {
+                                d.child(quiet(main_detail(bot, roster, activity)))
+                            }),
+                    )
+                    .when(chosen, |d| d.child(icon("check", 16.)))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.choose_main_bot(Some(&id), cx)),
                     )
+                }))
+                .when(current.is_some(), |d| {
+                    d.child(
+                        page::link("home-main-bot-clear", "Clear main Bot")
+                            .debug_selector(|| "home-main-bot-clear".into())
+                            .child("Clear main Bot")
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_main_bot(None, cx))),
+                    )
                 })
-                .collect::<Vec<_>>();
-            panel = panel.child(
-                div()
-                    .debug_selector(|| "home-main-bot-picker".into())
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded(px(radius::CONTROL))
-                    .bg(content(0.04))
-                    .child(quiet("Main Bot"))
-                    .children(choices)
-                    .when(current.is_some(), |d| {
-                        d.child(
-                            button("home-main-bot-clear", "Clear main Bot", true)
-                                .debug_selector(|| "home-main-bot-clear".into())
-                                .map(list_row)
-                                .py_1()
-                                .text_size(px(12.))
-                                .text_color(content(0.7))
-                                .child("Clear main Bot")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.choose_main_bot(None, cx)),
-                                ),
-                        )
-                    })
-                    .child(
-                        button("home-main-bot-cancel", "Cancel main Bot selection", true)
-                            .debug_selector(|| "home-main-bot-cancel".into())
-                            .text_size(px(12.))
-                            .text_color(content(0.6))
-                            .child("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pages.home.main_bot_picker = false;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        Some(panel)
+                .children(self.team_history(cx)),
+        )
     }
 }
 
@@ -368,10 +355,9 @@ mod tests {
     }
 
     #[test]
-    fn main_bot_choice_round_trips_and_old_workspaces_remain_optional() {
-        let legacy = Workspace::restore(Some("{}"), &[], "/work/team");
-        assert!(legacy.main_bot.is_none());
-        let mut workspace = legacy;
+    fn main_bot_choice_round_trips() {
+        let mut workspace = Workspace::restore(None, &[], "/work/team");
+        assert!(workspace.main_bot.is_none());
         workspace.main_bot = Some("stable-bot-id".into());
         let saved = serde_json::to_string(&workspace).unwrap();
         let reopened = Workspace::restore(Some(&saved), &[], "/work/team");
@@ -409,6 +395,11 @@ mod tests {
         let visual = &mut VisualTestContext::from_window(win.into(), cx);
         assert!(visual.debug_bounds("home-main-folders").is_some());
         assert!(visual.debug_bounds("home-start").is_some());
+        assert!(
+            visual.debug_bounds("home-new-task").is_none(),
+            "Only one folder setup control"
+        );
+        assert!(visual.debug_bounds("home-providers").is_some());
         win.update(visual, |shell, _, cx| {
             assert!(shell.workspace.projects.is_empty());
             shell.change_folders(vec![project.clone().into()], None, cx);

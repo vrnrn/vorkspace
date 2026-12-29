@@ -6,14 +6,14 @@ use vorkui::{AnyElement, App, FontWeight, canvas, div, prelude::*, px};
 const FACE: f32 = 64.;
 const BACKDROP: f32 = 256.;
 /// Clear of the window's top edge: the Bot page has no title bar.
-pub(crate) const TOP: f32 = 24.;
-pub(crate) const HEIGHT: f32 = TOP + FACE + 2. + 22.;
+pub const TOP: f32 = 24.;
+pub const HEIGHT: f32 = TOP + FACE + 2. + 22.;
 
-pub(crate) type Activate = std::rc::Rc<dyn Fn(&mut vorkui::Window, &mut App)>;
+pub type Activate = std::rc::Rc<dyn Fn(&mut vorkui::Window, &mut App)>;
 
 /// The chat owner supplies only its transcript body, never composer/attention
 /// controls. This is the shared clipping and pass-through contract for identity.
-pub(crate) fn chat_surface(
+pub fn chat_surface(
     body: AnyElement,
     name: &str,
     look: avatar::BotLookConfig,
@@ -74,8 +74,8 @@ fn heading(
     status: &str,
     activate: Option<Activate>,
 ) -> AnyElement {
-    // The transcript host clips this decoration before the composer. Absolute
-    // layout reserves no chat space. Only an interactive face owns a hitbox.
+    // The list can scroll behind the identity. Only the start of the
+    // conversation has a top inset, and only the face owns a hitbox.
     div()
         .debug_selector(|| "bot-chat-header".into())
         .absolute()

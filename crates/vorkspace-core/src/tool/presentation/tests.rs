@@ -7,7 +7,7 @@ fn call(name: &str, input: Value) -> ToolCall {
 }
 
 #[test]
-fn search_pills_separate_simple_regex_alternatives() {
+fn search_captions_preserve_the_full_pattern_from_native_and_shell_calls() {
     for (name, input) in [
         (
             "Grep",
@@ -19,20 +19,16 @@ fn search_pills_separate_simple_regex_alternatives() {
         ),
     ] {
         let shown = call(name, input).presentation();
+        assert_eq!(shown.action, "Find");
         assert_eq!(
-            shown.search_patterns(),
-            [
-                "model_settings_menu",
-                "render_model_settings",
-                "self.models",
-                "models.clone"
-            ]
+            shown.target,
+            "model_settings_menu|render_model_settings|self.models|models.clone"
         );
     }
 }
 
 #[test]
-fn search_pills_preserve_regex_structure_and_literal_searches() {
+fn search_captions_preserve_regex_structure_and_literal_searches() {
     for query in [
         r"foo\|bar",
         "[a|b]",
@@ -43,7 +39,7 @@ fn search_pills_preserve_regex_structure_and_literal_searches() {
         "foo|",
     ] {
         let shown = call("Grep", json!({"pattern":query})).presentation();
-        assert_eq!(shown.search_patterns(), [query]);
+        assert_eq!(shown.target, query);
     }
     for command in [
         "rg -F 'foo|bar' src",
@@ -53,10 +49,10 @@ fn search_pills_preserve_regex_structure_and_literal_searches() {
         "fgrep 'foo|bar' src/a.rs",
     ] {
         let shown = call("Bash", json!({"command":command})).presentation();
-        assert_eq!(shown.search_patterns(), ["foo|bar"], "{command}");
+        assert_eq!(shown.target, "foo|bar", "{command}");
     }
     let shown = call("WebSearch", json!({"query":"foo|bar"})).presentation();
-    assert_eq!(shown.search_patterns(), ["foo|bar"]);
+    assert_eq!(shown.target, "foo|bar");
 }
 #[test]
 fn cd_only_moves_later_stages_when_execution_establishes_it() {

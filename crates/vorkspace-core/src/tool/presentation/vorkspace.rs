@@ -42,6 +42,7 @@ fn app_tool(name: &str) -> Option<AppTool> {
 // The original arguments and reply remain available in the expanded call.
 fn app_caption(action: Option<&str>) -> (&'static str, &'static str) {
     match action {
+        Some("home.add_item") => ("Add", "Action item"),
         Some("models.list") => ("List", "Models"),
         Some("workspace.list") => ("List", "Open panes"),
         Some("workspace.open") => ("Open", "Pane"),
@@ -74,28 +75,31 @@ fn app_caption(action: Option<&str>) -> (&'static str, &'static str) {
 }
 
 fn caption(text: &str, limit: usize) -> Option<String> {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
-        return None;
+    let mut words = text.split_whitespace();
+    let first = words.next()?;
+    let mut chars = first
+        .chars()
+        .chain(words.flat_map(|word| std::iter::once(' ').chain(word.chars())));
+    let mut line: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        line.truncate(line.trim_end().len());
+        line.push('…');
     }
-    Some(match line.char_indices().nth(limit) {
-        Some((end, _)) => format!("{}…", line[..end].trim_end()),
-        None => line,
-    })
+    Some(line)
 }
 
 /// The MCP transport may wrap the app response in text content or expose it
 /// directly. Only a successful app result can improve a recipient's caption.
-fn result(value: &Value, depth: usize) -> Option<Value> {
+fn result(mut value: Value, depth: usize) -> Option<Value> {
     if depth > 3 || value["isError"] == true || value["ok"] == false {
         return None;
     }
     if value["ok"] == true && value["result"].is_object() {
-        return Some(value["result"].clone());
+        return Some(value["result"].take());
     }
     if let Some(found) = value
-        .get("structuredContent")
-        .and_then(|value| result(value, depth + 1))
+        .get_mut("structuredContent")
+        .and_then(|value| result(value.take(), depth + 1))
     {
         return Some(found);
     }
@@ -108,7 +112,7 @@ fn result(value: &Value, depth: usize) -> Option<Value> {
             return None;
         }
         let decoded = serde_json::from_str::<Value>(text).ok()?;
-        result(&decoded, depth + 1)
+        result(decoded, depth + 1)
     })
 }
 
@@ -117,41 +121,32 @@ pub(super) fn present(call: &ToolCall, input: &Value) -> Option<ToolPresentation
     let mut records = Vec::new();
     inputs(input, 0, &mut records);
     let field = |key: &str| records.iter().find_map(|value| string(value, &[key]));
-    let completed =
-        if call.state == ToolState::Completed && call.output.len() <= crate::tool::OUTPUT_LIMIT {
-            serde_json::from_str::<Value>(&call.output)
-                .ok()
-                .and_then(|value| result(&value, 0))
-        } else {
-            None
-        };
+    // Only recipient and team captions need a successful reply. Task reads
+    // and other tools can return entire documents that never affect the line.
+    let completed = || {
+        if call.state != ToolState::Completed || call.output.len() > crate::tool::OUTPUT_LIMIT {
+            return None;
+        }
+        result(serde_json::from_str(&call.output).ok()?, 0)
+    };
     let (action, target) = match tool {
         AppTool::List => (
             "List",
-            completed
+            completed()
                 .as_ref()
                 .and_then(|value| value["bots"].as_array())
                 .map(|bots| format!("Bots · {} found", bots.len()))
                 .unwrap_or_else(|| "Bots".into()),
         ),
         AppTool::Create => (
-            if completed.as_ref().is_some_and(|result| {
-                result["id"].is_string() && !result["pending"].as_bool().unwrap_or(false)
-            }) {
-                "Create Bot"
-            } else {
-                "Propose hire"
-            },
-            completed
-                .as_ref()
-                .and_then(|value| string(value, &["name"]))
-                .or_else(|| field("name"))
+            "Propose hire",
+            field("name")
                 .and_then(|name| caption(&name, 80))
                 .unwrap_or_else(|| "…".into()),
         ),
         AppTool::Send => (
             "Message",
-            completed
+            completed()
                 .as_ref()
                 .and_then(|value| string(&value["to"], &["name"]))
                 .or_else(|| field("to"))
@@ -186,11 +181,7 @@ pub(super) fn present(call: &ToolCall, input: &Value) -> Option<ToolPresentation
     Some(ToolPresentation {
         action: action.into(),
         target,
-        file_path: None,
-        start_line: None,
-        command: None,
-        description: None,
-        steps: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -223,7 +214,7 @@ mod tests {
         let original = create.clone();
         assert_eq!(create.summary(), ("Propose hire".into(), "Patch".into()));
         assert_eq!(create, original);
-        let Some(ToolDetail::Call { input, output }) = create.detail() else {
+        let Some(ToolDetail::Call { input, output }) = create.detail(&create.presentation()) else {
             panic!("full call details must remain expandable")
         };
         assert_eq!(
@@ -231,9 +222,6 @@ mod tests {
             "name: Patch\nreason: Ongoing reviews\nspecialty: Python diff parsing"
         );
         assert_eq!(output, original.output);
-        // Preserve the meaning of already-completed legacy calls.
-        create.output = mcp_result(json!({"ok":true,"result":{"id":"existing","name":"Patch"}}));
-        assert_eq!(create.summary(), ("Create Bot".into(), "Patch".into()));
         let mut send = call(
             "vorkspace_visual:bots_send",
             json!({"to":"005532437779b0c76a70e1537f500422","message":"The full delegated assignment stays in the details."}),

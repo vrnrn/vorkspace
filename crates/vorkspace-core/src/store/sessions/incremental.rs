@@ -94,9 +94,7 @@ impl Store {
         let mut cursor = sql(query.query(params![id, from]))?;
         let mut blocks = Vec::new();
         while let Some(row) = sql(cursor.next())? {
-            blocks.push(parse(
-                sql(row.get_ref(0))?.as_str().map_err(|e| e.to_string())?,
-            )?);
+            blocks.push(parse(text_column(row, 0)?)?);
         }
         Ok(blocks)
     }
@@ -116,27 +114,27 @@ impl Store {
             .then(|| self.conn.unchecked_transaction())
             .transpose())?;
         let revision = self.session_history_revision(id)?;
-        let mut rows = Vec::new();
+        let mut transcript = Transcript::default();
         {
             let mut query = sql(self.conn.prepare(
                 "SELECT block_json FROM session_blocks WHERE session_id=?1 ORDER BY position",
             ))?;
             let mut cursor = sql(query.query([id]))?;
             while let Some(row) = sql(cursor.next())? {
-                let block: Value =
-                    parse(sql(row.get_ref(0))?.as_str().map_err(|e| e.to_string())?)?;
-                let projected = blocks::project_block(&block)?;
-                if let Some(turns) = turns.as_deref_mut() {
-                    record_projected_turn(&block, &projected, rows.len(), turns)?;
-                }
-                rows.extend(projected);
+                let offset = transcript.rows.len();
+                blocks::append_saved(
+                    text_column(row, 0)?,
+                    &mut transcript,
+                    offset,
+                    turns.as_deref_mut(),
+                )?;
             }
         }
         if let Some(tx) = tx {
             sql(tx.commit())?;
         }
         self.loaded_revisions.borrow_mut().insert(id, revision);
-        Ok(Transcript { rows })
+        Ok(transcript)
     }
 
     // Only the suffix beginning at a block boundary is replaced. A pure
@@ -160,7 +158,7 @@ impl Store {
         ))?;
         let mut shifted = false;
         for (n, block) in next.iter().enumerate() {
-            let projected = blocks::project_block(block)?;
+            let projected = blocks::project_block(block);
             let changed = previous.get(n) != Some(block);
             if changed || shifted {
                 let key = block["id"]
@@ -198,7 +196,7 @@ impl Store {
         let mut displaced = Vec::new();
         while let Some(row) = sql(records.next())? {
             let pos: usize = sql(row.get(0))?;
-            let key = sql(row.get_ref(1))?.as_str().map_err(|e| e.to_string())?;
+            let key = text_column(row, 1)?;
             if blocks.get(pos).and_then(|b| b["id"].as_str()) != Some(key) {
                 displaced.push(pos);
             }
@@ -278,7 +276,7 @@ impl Store {
                 from,
                 to: self.session_history_revision(session)?,
                 start: offset,
-                rows: blocks::project(&blocks)?,
+                rows: blocks::project(&blocks),
             })
         };
         sql(tx.execute(
@@ -404,6 +402,7 @@ impl Store {
             offset,
             ids: Vec::new(),
             rows: Vec::new(),
+            claude_totals: None,
             refresh: false,
         })
     }
@@ -442,7 +441,7 @@ impl Store {
                 other.push(block.clone());
                 continue;
             }
-            let projected = blocks::project_block(block)?;
+            let projected = blocks::project_block(block);
             // Follow-up prompts can move down when the preceding reply
             // grows. Only the CLI can start answering a later prompt.
             if block["role"] == "user" {
@@ -485,7 +484,7 @@ impl Store {
                 "turn rows",
                 writer,
                 version,
-                &blocks::project(&previous)?,
+                &blocks::project(&previous),
             );
         }
         // Unique position and block ID indexes prevent moving a suffix in

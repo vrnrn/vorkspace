@@ -275,6 +275,44 @@ fn resizing_a_long_paragraph_keeps_the_reading_glyph_at_the_same_height() {
 }
 
 #[test]
+fn table_selection_uses_display_bytes_across_styles_and_empty_cells() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new_entity(|_| TranscriptView::new())
+        })
+        .unwrap()
+    });
+    window.update(cx, |view, _, cx| {
+        view.patch(0, vec![Row {
+            role: "assistant".into(),
+            text: "| Name | Test | Count |\n|---|---|---|\n| **café** | | 7 |\n| 東京 | `build` | [last](https://example.com) |".into(),
+            first: true,
+            sent_at: None,
+        }], cx);
+    }).unwrap();
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            let expected = "Name\tTest\tCount\ncafé\t\t7\n東京\tbuild\tlast";
+            let state = view.selection.0.borrow();
+            let cells = state
+                .layouts
+                .values()
+                .filter(|f| f.row_text.as_str() == expected);
+            for value in ["Name", "café", "7", "東京", "build", "last"] {
+                let cell = cells
+                    .clone()
+                    .find(|f| f.text.as_str() == value)
+                    .unwrap_or_else(|| panic!("missing cell {value}"));
+                assert_eq!(cell.offset, expected.find(value).unwrap(), "{value}");
+            }
+        })
+        .unwrap();
+}
+
+#[test]
 fn resizing_a_transcript_keeps_the_selected_text_identity() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = cx.update(|cx| {

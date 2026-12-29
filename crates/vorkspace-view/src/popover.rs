@@ -330,7 +330,7 @@ pub fn popover(id: impl Into<ElementId>, anchor: Anchor) -> Popover {
 impl Popover {
     /// Dismiss without swallowing the next click. Text-selection toolbars and
     /// link menus let that press select text or open another link's menu.
-    pub(crate) fn allow_outside_press(mut self) -> Self {
+    pub fn allow_outside_press(mut self) -> Self {
         self.consume_outside_press = false;
         self
     }

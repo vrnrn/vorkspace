@@ -11,8 +11,7 @@ use vorkui::{
     div, prelude::*, px, relative,
 };
 
-/// `text-[12px] leading-relaxed` and `text-[13px]` line boxes.
-const RELAXED_12: f32 = 19.5;
+const RELAXED_12: f32 = 18.;
 const SELECT_ROW_HEIGHT: f32 = 28.;
 
 pub(super) fn accent(alpha: f32) -> Hsla {
@@ -28,8 +27,8 @@ pub(super) fn page_header(title: &'static str, description: &'static str) -> Div
         .pb_4()
         .child(
             div()
-                .text_size(px(20.))
-                .line_height(px(25.))
+                .text_size(px(24.))
+                .line_height(px(32.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(content(1.))
                 .child(title),
@@ -39,8 +38,8 @@ pub(super) fn page_header(title: &'static str, description: &'static str) -> Div
                 .mt(px(6.))
                 .max_w(px(576.))
                 .text_size(px(13.))
-                .line_height(px(21.125))
-                .text_color(content(0.45))
+                .line_height(px(20.))
+                .text_color(content(0.62))
                 .child(description),
         )
 }
@@ -52,7 +51,7 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
         .py(px(14.))
         .text_size(px(12.))
         .line_height(px(16.))
-        .text_color(content(0.45))
+        .text_color(content(0.62))
         .child(text.into())
         .into_any_element()
 }
@@ -122,7 +121,7 @@ impl SettingsView {
                             .child(
                                 div()
                                     .text_size(px(13.))
-                                    .line_height(px(19.5))
+                                    .line_height(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(content(1.))
                                     .child(title),
@@ -133,7 +132,7 @@ impl SettingsView {
                                         .mt_1()
                                         .text_size(px(12.))
                                         .line_height(px(RELAXED_12))
-                                        .text_color(content(0.45))
+                                        .text_color(content(0.62))
                                         .child(text),
                                 )
                             }),
@@ -219,7 +218,7 @@ impl SettingsView {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .line_height(px(19.5))
+                            .line_height(px(20.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(content(1.))
                             .child(label),
@@ -230,7 +229,7 @@ impl SettingsView {
                                 .mt_1()
                                 .text_size(px(12.))
                                 .line_height(px(RELAXED_12))
-                                .text_color(content(0.45))
+                                .text_color(content(0.62))
                                 .child(text),
                         )
                     }),

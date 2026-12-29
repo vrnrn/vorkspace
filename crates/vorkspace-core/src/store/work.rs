@@ -1,7 +1,7 @@
 //! One settings row per ticket, epic and log entry, alongside the request index.
 //! All edits read the current row under the database writer transaction. A
 //! transcript may be pruned independently of these human-readable records.
-use super::Store;
+use super::{sql, text_column, Store};
 use crate::{
     bot::{bridge::Call, RequestOrigin, Roster},
     time::now_ms,
@@ -110,17 +110,16 @@ impl Store {
 
     pub fn work_board(&self) -> Result<Board, String> {
         let mut board = Board::default();
-        let mut query = self.conn.prepare(
+        let mut query = sql(self.conn.prepare(
             "SELECT key, value FROM settings WHERE key GLOB 'work/ticket/*' OR key GLOB 'work/epic/*'"
-        ).map_err(|e| e.to_string())?;
-        let mut rows = query.query([]).map_err(|e| e.to_string())?;
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-            let k: String = row.get(0).map_err(|e| e.to_string())?;
-            let v: String = row.get(1).map_err(|e| e.to_string())?;
-            if k.starts_with(TICKET) {
-                board.tickets.push(decode(&v)?);
+        ))?;
+        let mut rows = sql(query.query([]))?;
+        while let Some(row) = sql(rows.next())? {
+            let value = text_column(row, 1)?;
+            if text_column(row, 0)?.starts_with(TICKET) {
+                board.tickets.push(decode(value)?);
             } else {
-                board.epics.push(decode(&v)?);
+                board.epics.push(decode(value)?);
             }
         }
         board
@@ -130,6 +129,7 @@ impl Store {
         Ok(board)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn edit_work(&self, action: &str, input: &Value) -> Result<Board, String> {
         self.edit_work_item(action, input).map(|(board, _)| board)
     }
@@ -158,17 +158,15 @@ impl Store {
 
     /// Entries numbered `from` up to but not including `to`, oldest first.
     pub fn ticket_log(&self, id: &str, from: u64, to: u64) -> Result<Vec<Entry>, String> {
-        let mut query = self
+        let mut query = sql(self
             .conn
-            .prepare("SELECT value FROM settings WHERE key>=?1 AND key<?2 ORDER BY key")
-            .map_err(|e| e.to_string())?;
-        let rows = query
-            .query_map([log_key(id, from), log_key(id, to)], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|e| e.to_string())?;
-        rows.map(|raw| decode(&raw.map_err(|e| e.to_string())?))
-            .collect()
+            .prepare("SELECT value FROM settings WHERE key>=?1 AND key<?2 ORDER BY key"))?;
+        let mut rows = sql(query.query([log_key(id, from), log_key(id, to)]))?;
+        let mut entries = Vec::new();
+        while let Some(row) = sql(rows.next())? {
+            entries.push(decode(text_column(row, 0)?)?);
+        }
+        Ok(entries)
     }
 
     pub(super) fn put_ticket(&self, ticket: &Ticket) -> Result<(), String> {
@@ -178,6 +176,52 @@ impl Store {
             self.save_setting(&log_key(&ticket.id, number), &encode(entry)?)?;
         }
         self.save_setting(&format!("{TICKET}{}", ticket.id), &encode(ticket)?)
+    }
+
+    /// Check the human action against the saved owner and the exact work the
+    /// person saw. Queued sessions don't necessarily change a ticket's revision.
+    /// The owner will check the ticket again when its working session starts.
+    pub fn check_task_start(
+        &self,
+        id: &str,
+        revision: u64,
+        owner: &str,
+        session: i64,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let ticket = self.ticket_header(id)?;
+        if ticket.id != id || ticket.revision != revision || ticket.owner != owner {
+            return Err("This task changed. Review it before starting.".into());
+        }
+        if !ticket.can_start() {
+            return Err("This task is no longer waiting to start.".into());
+        }
+        self.dependencies_ready(&ticket)?;
+        let roster = Roster::load(self)?;
+        let bot = roster
+            .of_session(session)
+            .filter(|b| b.id == owner)
+            .ok_or("The owner’s chat changed. Reopen this task and try again.")?;
+        if self.bot_question(session)?.is_some() {
+            return Err(format!(
+                "Answer {}’s open question before starting another task.",
+                bot.label()
+            ));
+        }
+        if bot.asks.iter().any(|ask| {
+            ask.ticket.as_deref() == Some(id) && ask.state != crate::bot::AskState::Finished
+        }) || bot.tasks.iter().any(|s| {
+            s.ticket.as_deref() == Some(id) && s.result.as_ref().is_none_or(|r| !r.delivered)
+        }) {
+            return Err(format!(
+                "{} is already handling {id}. Check their chat for progress.",
+                bot.label()
+            ));
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     /// The person's way out of a session that is still waiting to start.

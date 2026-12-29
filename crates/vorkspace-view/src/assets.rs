@@ -77,6 +77,11 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "fold-vertical" => include_bytes!("../assets/hugeicons/fold-vertical.svg"),
         "folder" => include_bytes!("../assets/folder.svg"),
         "folder-open" => include_bytes!("../assets/hugeicons/folder-open.svg"),
+        "chart-bar" => glyph!("<path d='M3 3v16a2 2 0 0 0 2 2h16M8 16v-5m5 5V4m5 12V8'/>"),
+        "calendar-day" => glyph!(
+            "<rect x='3' y='5' width='18' height='16' rx='4'/><path d='M7 3v4m10-4v4M3 10h18'/>"
+        ),
+        "paper-plane" => glyph!("<path d='m3 10 17-6-6 17-3-8-8-3zm8 3 9-9'/>"),
         "gauge" => include_bytes!("../assets/hugeicons/gauge.svg"),
         "ghost" => include_bytes!("../assets/hugeicons/ghost.svg"),
         "grip-vertical" => glyph!(
@@ -107,6 +112,9 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "rotate-ccw" => include_bytes!("../assets/hugeicons/rotate-ccw.svg"),
         "search" => include_bytes!("../assets/search.svg"),
         "search-01" => include_bytes!("../assets/hugeicons/search-01.svg"),
+        "microphone" => glyph!(
+            "<rect x='8.5' y='2' width='7' height='13' rx='3.5'/><path d='M5 11.5a7 7 0 0 0 14 0M12 18.5V22'/>"
+        ),
         "send" => glyph!("<path d='M18 15s-4.42-6-6-6-6 6-6 6' stroke-width='2.25'/>"),
         "settings" => include_bytes!("../assets/settings.svg"),
         "shield-alert" => include_bytes!("../assets/hugeicons/shield-alert.svg"),
@@ -159,6 +167,7 @@ mod tests {
             "file",
             "terminal",
             "search",
+            "microphone",
             "message-multiple",
             "pencil-line",
             "wrench",

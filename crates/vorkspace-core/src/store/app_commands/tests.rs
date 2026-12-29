@@ -259,33 +259,46 @@ fn cold_hidden_and_habit_targets_are_protected_at_the_mutation_owner() {
     let caller = store.create("codex", "/project").unwrap().id;
     let target = store.create("codex", "/project").unwrap().id;
     let outside = store.create("codex", "/outside").unwrap().id;
-    assert!(store.check_app_target(caller, caller, "/project").is_err());
-    assert!(store.check_app_target(caller, outside, "/project").is_err());
     let mut roster = Roster {
         hidden_sessions: vec![target],
         filesystem: vec!["/project".into()],
         ..Default::default()
     };
-    roster.save(&store).unwrap();
-    drop(store);
-    store = Store::open_vorkspace(&path).unwrap();
-    assert!(store.check_app_target(caller, target, "/project").is_err());
-    roster.hidden_sessions.clear();
     let bot = roster
         .create(crate::bot::Bot {
             name: "Test bot".into(),
+            session_id: Some(caller),
             ..roster.draft()
         })
         .unwrap()
         .id
         .clone();
-    roster.get_mut(&bot).unwrap().session_id = Some(caller);
+    roster.save(&store).unwrap();
+    drop(store);
+    store = Store::open_vorkspace(&path).unwrap();
+    assert!(store
+        .check_app_target(&bot, caller, caller, "/project")
+        .is_err());
+    assert!(store
+        .check_app_target(&bot, caller, outside, "/project")
+        .is_err());
+    assert!(store
+        .check_app_target(&bot, caller, target, "/project")
+        .is_err());
+    roster.hidden_sessions.clear();
     roster.get_mut(&bot).unwrap().habit_sessions.push(target);
     roster.save(&store).unwrap();
-    assert!(store.check_app_target(caller, target, "/project").is_err());
+    assert!(store
+        .check_app_target(&bot, caller, target, "/project")
+        .is_err());
     roster.get_mut(&bot).unwrap().habit_sessions.clear();
     roster.save(&store).unwrap();
-    assert!(store.check_app_target(caller, target, "/project").is_ok());
+    assert!(store
+        .check_app_target(&bot, caller, target, "/project")
+        .is_ok());
+    assert!(store
+        .check_app_target("other", caller, target, "/project")
+        .is_err());
     assert!(store.session(caller).unwrap().is_some());
 }
 #[test]
@@ -314,7 +327,9 @@ fn bot_assignments_and_session_ownership_guard_folder_commands() {
     ] {
         let target = store.create("codex", project).unwrap().id;
         assert_eq!(
-            store.check_app_target(caller, target, project).is_ok(),
+            store
+                .check_app_target(&bot, caller, target, project)
+                .is_ok(),
             allowed
         );
     }
@@ -331,29 +346,61 @@ fn bot_assignments_and_session_ownership_guard_folder_commands() {
     roster.save(&store).unwrap();
     assert!(
         store
-            .check_app_target(caller, internal, "/project")
+            .check_app_target(&bot, caller, internal, "/project")
             .is_err(),
         "Bot ownership protects the target inside an assigned project"
     );
-    assert!(store.check_app_target(caller, caller, "/project").is_err());
+    assert!(store
+        .check_app_target(&bot, caller, caller, "/project")
+        .is_err());
 }
 #[test]
 fn admission_does_not_commit_a_post_insert_corrupted_receipt() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let caller = store.create("codex", "/project").unwrap().id;
-    store.conn.execute_batch("CREATE TRIGGER corrupt_receipt AFTER INSERT ON app_command_receipts BEGIN UPDATE app_command_receipts SET fingerprint='different' WHERE caller_session_id=NEW.caller_session_id AND request_id=NEW.request_id; END").unwrap();
-    assert!(store
-        .admit_app_command(caller, "corrupt", "habits.add", &json!({}))
-        .is_err());
-    assert_eq!(
+    for change in [
+        "fingerprint='different'",
+        "phase='settled'",
+        "result_json='{}'",
+        "card_json='{}'",
+    ] {
         store
             .conn
-            .query_row("SELECT count(*) FROM app_command_receipts", [], |r| r
-                .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER corrupt_receipt AFTER INSERT ON app_command_receipts
+             BEGIN
+                UPDATE app_command_receipts SET {change}
+                WHERE caller_session_id=NEW.caller_session_id AND request_id=NEW.request_id;
+             END;"
+            ))
+            .unwrap();
+        assert!(
+            store
+                .admit_app_command(caller, "corrupt", "habits.add", &json!({}))
+                .is_err(),
+            "{change} should prevent dispatch"
+        );
+        assert!(!store.app_command_known(caller, "corrupt").unwrap());
+        store
+            .conn
+            .execute_batch("DROP TRIGGER corrupt_receipt")
+            .unwrap();
+    }
 }
+
+#[test]
+fn input_limit_counts_encoded_bytes_including_escapes_and_utf8() {
+    let mut input = json!({"text":"🙂\n\""});
+    let remaining = 1024 * 1024 - input.to_string().len();
+    let mut text = input["text"].as_str().unwrap().to_owned();
+    text.push_str(&"a".repeat(remaining));
+    input["text"] = json!(text);
+    assert!(validate("command", "action", &input).is_ok());
+    text.push('!');
+    input["text"] = json!(text);
+    assert!(validate("command", "action", &input).is_err());
+}
+
 #[test]
 fn canonical_object_order_reuses_the_same_fingerprint() {
     let a: Value = serde_json::from_str(r#"{"x":1,"nested":{"a":1,"b":2}}"#).unwrap();

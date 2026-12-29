@@ -682,6 +682,43 @@ fn row(role: &str, text: &str) -> crate::transcript::Row {
 }
 
 #[test]
+fn start_buttons_show_the_ticket_title_only_for_the_exact_linked_request() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (mut roster, origin, worker) = setup(&store);
+    let (_, ticket) = store
+        .edit_work_item(
+            "tasks.create",
+            &serde_json::json!({"owner":roster.bots[0].id,"title":"Verify index recovery"}),
+        )
+        .unwrap();
+    let prompt = crate::work::start_request(&ticket);
+    store
+        .deliver_test_prompt(origin.session, 0, &origin.message_id, &prompt)
+        .unwrap();
+    let mut run = task(Some(origin.clone()), worker, "first");
+    run.ticket = Some(ticket.clone());
+    roster.bots[0].tasks.push(run);
+    roster.save(&store).unwrap();
+    let page = store.bot_request_history(None, 1).unwrap();
+    assert_eq!(
+        page.requests[0].title,
+        format!("{ticket} · Verify index recovery")
+    );
+    assert_eq!(
+        store
+            .bot_request_prompt(&origin, 160)
+            .unwrap()
+            .unwrap()
+            .text,
+        prompt
+    );
+    let records = store.bot_request_work(&origin, None, 1).unwrap().work;
+    let manual = format!("{prompt} Use staging only.");
+    assert_eq!(store.request_title(manual.clone(), &records), manual);
+    assert_eq!(store.request_title(prompt.clone(), &[]), prompt);
+}
+
+#[test]
 fn exact_prompt_and_result_evidence_survive_continuation_and_reject_edits() {
     let mut store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let (mut roster, origin, worker) = setup(&store);
@@ -796,9 +833,13 @@ fn changed_revision_missing_locator_and_internal_prompt_never_offer_guessed_evid
             serde_json::json!({"id":origin.message_id,"role":"user","text":"private internal machinery","internal":true}),
         ),
     };
-    let input = store
-        .begin_live_input(&store.test_source(origin.session).unwrap(), input)
+    store
+        .reserve_local_submission(origin.session, input)
         .unwrap();
+    let input = store
+        .dispatch_local_submission("internal-attempt")
+        .unwrap()
+        .receipt;
     store
         .write_history_rows(
             store.write_transaction().unwrap(),
@@ -901,6 +942,25 @@ fn accepted_task_receipt_projects_delivery_before_roster_acknowledgement() {
     assert!(!roster.bots[0].tasks[0].result.as_ref().unwrap().delivered);
 }
 
+fn message_input(
+    attempt: &str,
+    message: &str,
+    text: &str,
+    internal: bool,
+) -> crate::store::SubmissionInput {
+    crate::store::SubmissionInput {
+        attempt_id: attempt.into(),
+        user_turn_id: message.into(),
+        payload_json: "{}".into(),
+        user_turn: Some(serde_json::json!({
+            "id": message,
+            "role": "user",
+            "text": text,
+            "internal": internal,
+        })),
+    }
+}
+
 fn complete_initial(
     store: &Store,
     session: i64,
@@ -911,7 +971,9 @@ fn complete_initial(
 ) {
     let attempt = format!("attempt-{message}");
     let source = store.test_source(session).unwrap();
-    store.reserve_local_submission(session,crate::store::SubmissionInput {attempt_id:attempt.clone(),user_turn_id:message.into(),payload_json:"{}".into(),user_turn:Some(serde_json::json!({"id":message,"role":"user","text":prompt,"internal":internal}))}).unwrap();
+    store
+        .reserve_local_submission(session, message_input(&attempt, message, prompt, internal))
+        .unwrap();
     store.dispatch_submission(&source, &attempt).unwrap();
     let mut writer = store.start_turn_history(session).unwrap();
     let rows = [
@@ -1169,7 +1231,12 @@ fn a_confirmed_live_peer_input_keeps_its_exact_result_at_initial_turn_settlement
     .unwrap()
     .0;
     let source = store.test_source(session).unwrap();
-    store.reserve_local_submission(session,crate::store::SubmissionInput {attempt_id:"initial-peer-attempt".into(),user_turn_id:"live-request".into(),payload_json:"{}".into(),user_turn:Some(serde_json::json!({"id":"live-request","role":"user","text":initial,"internal":true}))}).unwrap();
+    store
+        .reserve_local_submission(
+            session,
+            message_input("initial-peer-attempt", "live-request", &initial, true),
+        )
+        .unwrap();
     store
         .dispatch_submission(&source, "initial-peer-attempt")
         .unwrap();
@@ -1199,7 +1266,13 @@ fn a_confirmed_live_peer_input_keeps_its_exact_result_at_initial_turn_settlement
     )
     .unwrap()
     .0;
-    let input=store.begin_live_input(&store.test_source(session).unwrap(),crate::store::SubmissionInput {attempt_id:"live-peer-attempt".into(),user_turn_id:"live-peer-input".into(),payload_json:"{}".into(),user_turn:Some(serde_json::json!({"id":"live-peer-input","role":"user","text":followup,"internal":true}))}).unwrap();
+    let input = store
+        .begin_live_input(
+            &source,
+            "initial-peer-attempt",
+            message_input("live-peer-attempt", "live-peer-input", &followup, true),
+        )
+        .unwrap();
     rows.push(row("bot-system", &followup));
     store
         .write_turn_rows(
@@ -1213,6 +1286,14 @@ fn a_confirmed_live_peer_input_keeps_its_exact_result_at_initial_turn_settlement
             &mut writer,
         )
         .unwrap();
+    let enclosing = || {
+        store
+            .bot_peer_request_submission(session, "live-request")
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(enclosing().attempt_id, "initial-peer-attempt");
+    assert_eq!(enclosing().phase, "accepted");
     rows.push(row("assistant", "Exact answer to the confirmed live input"));
     store
         .write_turn_rows(session, 2, &rows, None, &mut writer)
@@ -1220,6 +1301,8 @@ fn a_confirmed_live_peer_input_keeps_its_exact_result_at_initial_turn_settlement
     store
         .settle_local_submission("initial-peer-attempt", "completed", None)
         .unwrap();
+    assert_eq!(enclosing().attempt_id, "initial-peer-attempt");
+    assert_eq!(enclosing().outcome.as_deref(), Some("completed"));
     roster.bots[1].answer_ask(
         "live-request",
         None,
@@ -1248,7 +1331,17 @@ fn a_task_continued_while_running_keeps_its_latest_exact_result_without_ui_revis
         .push(task(Some(origin.clone()), session, "initial-task"));
     roster.save(&store).unwrap();
     let source = store.test_source(session).unwrap();
-    store.reserve_local_submission(session,crate::store::SubmissionInput {attempt_id:"task-attempt".into(),user_turn_id:"initial-task".into(),payload_json:"{}".into(),user_turn:Some(serde_json::json!({"id":"initial-task","role":"user","text":"Initial instructions"}))}).unwrap();
+    store
+        .reserve_local_submission(
+            session,
+            message_input(
+                "task-attempt",
+                "initial-task",
+                "Initial instructions",
+                false,
+            ),
+        )
+        .unwrap();
     store.dispatch_submission(&source, "task-attempt").unwrap();
     let mut writer = store.start_turn_history(session).unwrap();
     let mut rows = vec![row("user", "Initial instructions")];
@@ -1269,7 +1362,18 @@ fn a_task_continued_while_running_keeps_its_latest_exact_result_without_ui_revis
         .unwrap();
     roster.bots[0].tasks[0].message_id = Some("task-followup".into());
     roster.save(&store).unwrap();
-    let input=store.begin_live_input(&store.test_source(session).unwrap(),crate::store::SubmissionInput {attempt_id:"task-live-attempt".into(),user_turn_id:"task-followup".into(),payload_json:"{}".into(),user_turn:Some(serde_json::json!({"id":"task-followup","role":"user","text":"Updated instructions"}))}).unwrap();
+    let input = store
+        .begin_live_input(
+            &source,
+            "task-attempt",
+            message_input(
+                "task-live-attempt",
+                "task-followup",
+                "Updated instructions",
+                false,
+            ),
+        )
+        .unwrap();
     rows.push(row("user", "Updated instructions"));
     store
         .write_turn_rows(

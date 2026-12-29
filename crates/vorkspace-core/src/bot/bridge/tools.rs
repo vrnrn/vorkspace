@@ -36,6 +36,7 @@ fn work_action(tool: &str) -> Option<&'static str> {
 // Only the public non-work actions belong here. Never infer permission from
 // a prefix.
 const APP_ACTIONS: &[&str] = &[
+    "home.add_item",
     "models.list",
     "workspace.list",
     "workspace.open",

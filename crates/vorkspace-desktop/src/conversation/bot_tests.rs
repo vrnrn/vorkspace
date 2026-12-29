@@ -504,7 +504,28 @@ fn held_back_reports_can_go_out_once_the_usage_limit_resets() {
         cx.run_until_parked();
         view.read_with(cx, |view, _| {
             assert_eq!(view.settings.usage_limit.is_some(), limited);
+            assert_eq!(view.limit_reset.is_some(), limited && resets_at.is_some());
         });
     }
     assert_eq!(ended.get(), 1);
+
+    // A new deadline supersedes the old one, even if the old timer was armed.
+    for hours in [1, 2] {
+        view.update(cx, |view, cx| {
+            view.settings.usage_limit = Some(vorkspace_core::limit::Limit {
+                resets_at: Some(now + hours * 60 * 60 * 1000),
+            });
+            view.arm_limit_reset(cx);
+        });
+        cx.run_until_parked();
+    }
+    for (seconds, count) in [(3700, 1), (3600, 2)] {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(seconds));
+        cx.run_until_parked();
+        assert_eq!(ended.get(), count);
+    }
+    view.read_with(cx, |view, _| {
+        assert!(view.settings.usage_limit.is_none() && view.limit_reset.is_none());
+    });
 }

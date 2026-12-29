@@ -6,12 +6,15 @@ pub(super) struct Open {
     project: String,
     cwd: String,
     bot: Option<String>,
+    return_tab: Option<i64>,
     pub(super) view: Entity<SearchView>,
     _events: Subscription,
 }
 
 enum SearchRequest {
-    Global(String),
+    Global,
+    // Only an explicit workspace layout request places Search in a pane.
+    Placed,
     Files { cwd: String, bot: Option<String> },
     Restore,
 }
@@ -26,14 +29,26 @@ impl Shell {
         }
     }
     pub(super) fn close_app_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_app_resource(crate::workspace::AppPane::Search, window, cx);
+        if self.workspace.active.is_some() {
+            self.close_app_resource(crate::workspace::AppPane::Search, window, cx);
+            return;
+        }
+        let previous = self.pages.search.as_ref().and_then(|s| s.return_tab);
+        self.leave_app_search(cx);
+        if let Some(tab) = previous.filter(|id| self.workspace.tabs.contains(id)) {
+            self.open_title_tab(&tab, window, cx);
+        }
+        if self.workspace.active.is_none() {
+            self.show_home(window, cx);
+        }
     }
+
+    pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(SearchRequest::Global, window, cx);
+    }
+
     pub(super) fn open_app_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_search(
-            SearchRequest::Global(self.workspace.project.clone()),
-            window,
-            cx,
-        );
+        self.open_search(SearchRequest::Placed, window, cx);
     }
 
     pub(super) fn restore_app_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -74,18 +89,21 @@ impl Shell {
             .and_then(|id| self.workspace.app_panes.get(&id));
         let (cwd, bot) = match (selected, active) {
             (Some(project), _) => (project.to_owned(), None),
-            (None, Some(AppPane::Search)) => self
-                .pages
-                .search
-                .as_ref()
-                .or(self.pages.parked_search.as_ref())
-                .filter(|search| {
-                    self.search_scope_available(&search.cwd, search.bot.as_deref(), cx)
-                })
-                .map_or_else(
-                    || (self.focused_folder(cx).to_owned(), None),
-                    |search| (search.cwd.clone(), search.bot.clone()),
-                ),
+            (None, current)
+                if matches!(current, Some(AppPane::Search)) || self.pages.search.is_some() =>
+            {
+                self.pages
+                    .search
+                    .as_ref()
+                    .or(self.pages.parked_search.as_ref())
+                    .filter(|search| {
+                        self.search_scope_available(&search.cwd, search.bot.as_deref(), cx)
+                    })
+                    .map_or_else(
+                        || (self.focused_folder(cx).to_owned(), None),
+                        |search| (search.cwd.clone(), search.bot.clone()),
+                    )
+            }
             (
                 None,
                 Some(
@@ -126,19 +144,28 @@ impl Shell {
     }
 
     fn open_search(&mut self, request: SearchRequest, window: &mut Window, cx: &mut Context<Self>) {
-        self.prepare_app_view(
-            self.app_pane_id(&crate::workspace::AppPane::Search),
-            window,
-            cx,
-        );
+        let placed = matches!(request, SearchRequest::Placed | SearchRequest::Restore);
+        let return_tab = self
+            .workspace
+            .active_tab()
+            .or_else(|| self.pages.search.as_ref().and_then(|s| s.return_tab));
+        if placed {
+            self.prepare_app_view(
+                self.app_pane_id(&crate::workspace::AppPane::Search),
+                window,
+                cx,
+            );
+        } else {
+            self.prepare_static_page(window, cx);
+        }
         let project = self.workspace.project.clone();
         let file_contents = matches!(request, SearchRequest::Files { .. });
         let target = match request {
-            SearchRequest::Global(cwd) => Some((cwd, None)),
+            SearchRequest::Global | SearchRequest::Placed => Some((project.clone(), None)),
             SearchRequest::Files { cwd, bot } => Some((cwd, bot)),
             SearchRequest::Restore => None,
         };
-        if let Some(search) = self.pages.parked_search.take() {
+        if let Some(mut search) = self.pages.parked_search.take() {
             if self.search_available(&search, &project, cx)
                 && target.as_ref().is_none_or(|(cwd, bot)| {
                     vorkspace_core::files::path_key(&search.cwd)
@@ -151,8 +178,11 @@ impl Shell {
                         .view
                         .update(cx, |view, cx| view.select_scope(Scope::FileContents, cx));
                 }
+                search.return_tab = return_tab;
                 self.pages.search = Some(search);
-                self.admit_app_pane(crate::workspace::AppPane::Search);
+                if placed {
+                    self.admit_app_pane(crate::workspace::AppPane::Search);
+                }
                 self.finish_navigation(window, cx);
                 return;
             }
@@ -230,18 +260,18 @@ impl Shell {
                     }
                 },
             );
-        window.focus(&view.focus_handle(cx), cx);
         self.pages.search = Some(Open {
+            return_tab,
             project,
             cwd,
             bot,
             view,
             _events: events,
         });
-        self.admit_app_pane(crate::workspace::AppPane::Search);
-        self.reveal_active_tab(cx);
-        self.publish_layout(cx);
-        cx.notify();
+        if placed {
+            self.admit_app_pane(crate::workspace::AppPane::Search);
+        }
+        self.finish_navigation(window, cx);
     }
     fn search_transcript(
         session: &Conversation,
@@ -880,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn search_tab_restores_bot_scope_but_global_search_uses_the_current_project() {
+    fn file_search_preserves_bot_scope_but_global_search_uses_the_current_project() {
         let cx = &mut TestAppContext::new();
         let project = tempfile::tempdir().unwrap();
         let root = project.path().to_str().unwrap();
@@ -900,8 +930,11 @@ mod tests {
         window
             .update(cx, |shell, w, cx| {
                 let bot = shell.workspace_bot_context().unwrap();
-                shell.open_project_file_search(None, w, cx);
                 let pane = shell.workspace.active.unwrap();
+                let tabs = shell.workspace.tabs.clone();
+                shell.open_project_file_search(None, w, cx);
+                assert!(shell.workspace.active.is_none());
+                assert_eq!(shell.workspace.tabs, tabs);
                 let search = shell.pages.search.as_ref().unwrap();
                 assert_eq!(search.cwd, root);
                 assert_eq!(search.bot.as_deref(), Some(bot.as_str()));
@@ -909,8 +942,9 @@ mod tests {
                     view.restore_draft(("needle".into(), Scope::FileContents), cx);
                 });
 
-                shell.open(conversation, w, cx);
-                shell.open(pane, w, cx);
+                shell.close_app_search(w, cx);
+                assert_eq!(shell.workspace.active, Some(pane));
+                shell.open_project_file_search(None, w, cx);
                 let search = shell.pages.search.as_ref().unwrap();
                 assert_eq!(search.cwd, root);
                 assert_eq!(search.bot.as_deref(), Some(bot.as_str()));
@@ -963,6 +997,52 @@ mod tests {
                 assert_ne!(rebuilt.view, previous);
                 assert_eq!(rebuilt.cwd, cwd);
                 assert_eq!(rebuilt.view.read(cx).draft(cx).0, "keep this");
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn fixed_search_is_not_home_and_survives_settings_without_a_tab() {
+        let cx = &mut TestAppContext::new();
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::input::bind(cx);
+        });
+        let (window, _, _) = crate::shell::tests::window(cx);
+        let before = window
+            .update(cx, |shell, w, cx| {
+                shell.show_home(w, cx);
+                assert!(shell.showing_home());
+                shell.workspace.tabs.clone()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "cmd-k");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(!shell.showing_home());
+                assert!(shell.pages.search.is_some());
+                assert_eq!(shell.workspace.tabs, before);
+                shell.open_settings(crate::settings::Section::General, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(shell.pages.settings.is_none());
+                let search = shell.pages.search.as_ref().unwrap();
+                assert!(search.view.focus_handle(cx).is_focused(w));
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.showing_home());
+                assert_eq!(shell.workspace.tabs, before);
             })
             .unwrap();
     }

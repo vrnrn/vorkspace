@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn file_explorer_visibility_is_local_to_the_open_window() {
+    let mut state = Workspace::restore(None, &[], "/work");
+    assert!(!state.sidebar_visible);
+    assert!(state.project_rail_open);
+    assert!(state.task_panel_open);
+
+    state.sidebar_visible = true;
+    state.project_rail_open = false;
+    state.task_panel_open = false;
+    state.right_panel_width = 340.;
+    let mut saved = serde_json::to_value(&state).unwrap();
+    assert!(saved.get("sidebar_visible").is_none());
+    saved["sidebar_visible"] = true.into();
+    let restored = Workspace::restore(Some(&saved.to_string()), &[], "/work");
+    assert!(!restored.sidebar_visible);
+    assert!(!restored.project_rail_open);
+    assert!(!restored.task_panel_open);
+    assert_eq!(restored.right_panel_width, 340.);
+}
+
+#[test]
 fn navigation_prunes_closed_tabs_and_a_new_visit_discards_forward() {
     let mut h = VisitHistory::default();
     h.record(1);

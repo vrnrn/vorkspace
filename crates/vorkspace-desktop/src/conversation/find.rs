@@ -4,8 +4,9 @@
 use super::*;
 use crate::file_tools::file_viewer::DismissSearch;
 use crate::panel_kit::icon_action;
+use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vorkspace_core::search::{self, Target};
+use vorkspace_core::{search, transcript::Row};
 
 /// Let a word finish before reading a long history.
 const PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
@@ -25,8 +26,9 @@ pub(super) struct Find {
     /// First rows of matching messages in the whole conversation, newest first.
     hits: Vec<usize>,
     index: usize,
-    /// What the results describe. New output or another query makes them stale.
-    searched: (SharedString, usize),
+    /// A streamed reply can change without adding rows. Remember the exact
+    /// source without keeping it alive or forcing a copy on the next patch.
+    searched: (SharedString, Weak<Vec<Row>>),
     cancel: Arc<AtomicBool>,
     task: Option<vorkui::Task<()>>,
     _events: [Subscription; 2],
@@ -69,31 +71,28 @@ impl Conversation {
         self.find.is_some()
     }
 
-    fn dismiss_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_none() {
             cx.propagate();
             return;
         }
+        self.pending_search = None;
         self.transcript
             .update(cx, |view, cx| view.clear_search_match(cx));
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
     }
 
-    fn find_subject(&self, cx: &vorkui::App) -> (SharedString, usize) {
-        let view = self.transcript.read(cx);
-        let rows = view.storage_origin().unwrap_or(0) + view.source_rows().len();
-        let query = self.find.as_ref().map(|find| find.input.read(cx));
-        (query.map(|i| i.content.clone()).unwrap_or_default(), rows)
-    }
-
     /// Positive steps go back in time.
     pub(crate) fn step_find(&mut self, step: isize, cx: &mut Context<Self>) {
-        let subject = self.find_subject(cx);
         let Some(find) = &mut self.find else {
             return;
         };
-        if !matches!(find.results, Results::Ready) || find.searched != subject {
+        let source = self.transcript.read(cx).source_snapshot();
+        if !matches!(find.results, Results::Ready)
+            || find.searched.0 != find.input.read(cx).content
+            || !find.searched.1.ptr_eq(&Arc::downgrade(&source))
+        {
             self.find_matches(step, cx);
             return;
         }
@@ -105,44 +104,57 @@ impl Conversation {
     }
 
     fn find_matches(&mut self, step: isize, cx: &mut Context<Self>) {
-        let subject = self.find_subject(cx);
         let Some(find) = &mut self.find else {
             return;
         };
         find.cancel.store(true, Ordering::Release);
         find.cancel = Default::default();
-        let Some(pattern) = search::literal(&subject.0) else {
+        let query = find.input.read(cx).content.clone();
+        // Dismiss any previous jump, even if it is waiting on a history read.
+        self.pending_search = None;
+        self.transcript
+            .update(cx, |view, cx| view.clear_search_match(cx));
+        let Some(pattern) = search::message_pattern(&query) else {
             find.task = None;
             find.hits.clear();
             find.results = Results::Idle;
-            self.transcript
-                .update(cx, |view, cx| view.clear_search_match(cx));
             cx.notify();
             return;
         };
         find.results = Results::Searching;
         let cancel = find.cancel.clone();
         let stale = cancel.clone();
-        let summary = self.summary.clone();
+        let id = self.summary.id;
         let store = self.store.clone();
-        let view = self.transcript.read(cx);
-        let origin = view.storage_origin().unwrap_or(0);
-        let shown = view.source_snapshot();
         let pause = cx.background_executor().timer(PAUSE);
         let task = cx.spawn(async move |this, cx| {
             pause.await;
+            // Take the snapshot after typing has settled, and release it before I/O.
+            let Ok((shown, origin, cursor)) = this.update(cx, |this, cx| {
+                let view = this.transcript.read(cx);
+                (
+                    view.source_snapshot(),
+                    view.storage_origin().unwrap_or(0),
+                    view.storage_cursor().cloned(),
+                )
+            }) else {
+                return;
+            };
+            let source = Arc::downgrade(&shown);
             let work = cx.background_executor().spawn(async move {
-                let hits = if origin == 0 {
-                    search::messages(&summary, &shown, &pattern, &cancel)
-                } else {
-                    // The window can be ahead of storage during a turn.
-                    let mut rows = vorkspace_core::store::locked(&store)?
-                        .load(summary.id)?
-                        .rows;
-                    rows.truncate(origin);
-                    rows.extend_from_slice(&shown);
-                    search::messages(&summary, &rows, &pattern, &cancel)
-                };
+                let mut hits = search::matching_rows(&shown, &pattern, &cancel);
+                drop(shown);
+                for row in &mut hits {
+                    *row += origin;
+                }
+                hits.reverse();
+                if let Some(cursor) = cursor
+                    && !cancel.load(Ordering::Acquire)
+                {
+                    hits.extend(vorkspace_core::store::with_reader(&store, |db| {
+                        db.find_before(id, &cursor, &pattern, &cancel)
+                    })?);
+                }
                 Ok::<_, String>(hits)
             });
             let result = work.await;
@@ -154,35 +166,30 @@ impl Conversation {
                     return;
                 };
                 let kept = find.hits.get(find.index).copied();
-                find.searched = subject;
+                find.searched = (query, source);
                 let Ok(hits) = result else {
                     find.results = Results::Failed;
                     cx.notify();
                     return;
                 };
-                find.hits = hits
-                    .into_iter()
-                    .rev()
-                    .filter_map(|hit| match hit.target {
-                        Target::Message { row, .. } => Some(row),
-                        _ => None,
-                    })
-                    .collect();
+                find.hits = hits;
                 find.results = Results::Ready;
-                // Stay on the message a longer query still matches.
-                find.index = kept
-                    .and_then(|row| find.hits.iter().position(|hit| *hit <= row))
-                    .unwrap_or(0);
                 if find.hits.is_empty() {
-                    this.transcript
-                        .update(cx, |view, cx| view.clear_search_match(cx));
                     cx.notify();
                     return;
                 }
-                if kept.is_some() {
-                    find.index =
-                        (find.index as isize + step).rem_euclid(find.hits.len() as isize) as usize;
-                }
+                // A longer query keeps the current message if it still matches.
+                // When streaming replaced that message, step from its old row
+                // instead of skipping over the next surviving result.
+                find.index = kept.map_or(0, |row| {
+                    let at = find.hits.partition_point(|hit| *hit > row);
+                    let next = match step {
+                        1 if find.hits.get(at) == Some(&row) => at + 1,
+                        -1 => at.checked_sub(1).unwrap_or(find.hits.len() - 1),
+                        _ => at,
+                    };
+                    next % find.hits.len()
+                });
                 this.show_find_match(cx);
             });
         });
@@ -197,6 +204,24 @@ impl Conversation {
             self.reveal_search(row, find.searched.0.to_string(), cx);
         }
         cx.notify();
+    }
+
+    const FIND_TOP: f32 = 8.;
+    const FIND_HEIGHT: f32 = 36.;
+    pub(crate) const FIND_BAR_BOTTOM: f32 = Self::FIND_TOP + Self::FIND_HEIGHT;
+
+    pub(super) fn searchable_transcript(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                self.transcript
+                    .clone()
+                    .cached(StyleRefinement::default().size_full()),
+            )
+            .children(self.find_bar(cx))
+            .into_any_element()
     }
 
     pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -220,7 +245,7 @@ impl Conversation {
                     }),
                 )
                 .absolute()
-                .top(px(8.))
+                .top(px(Self::FIND_TOP))
                 .left(px(12.))
                 .right(px(12.))
                 .flex()
@@ -230,7 +255,7 @@ impl Conversation {
                         .occlude()
                         .w_full()
                         .max_w(px(340.))
-                        .h(px(36.))
+                        .h(px(Self::FIND_HEIGHT))
                         .pl_3()
                         .pr_1()
                         .flex()

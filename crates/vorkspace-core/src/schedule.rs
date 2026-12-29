@@ -47,7 +47,7 @@ fn recover_habit(
         "settled" => {
             let ok = receipt.outcome.as_deref() == Some("completed");
             let report = if ok {
-                habits::report(&crate::response::prose(&db.load(session)?.rows))
+                habits::run_report(&db.load(session)?.rows)
             } else {
                 None
             };
@@ -57,6 +57,25 @@ fn recover_habit(
             "Provider completion was unconfirmed".into()
         }))),
     }
+}
+
+fn habit_output(
+    store: &Database,
+    habit: &Habit,
+    run: &Run,
+) -> Result<Option<crate::files::FileSnapshot>, String> {
+    let Some(session) = habit.running_session else {
+        return Ok(None);
+    };
+    if matches!(run.outcome.as_str(), "posted" | "quiet")
+        && habit
+            .only_when_changed
+            .as_ref()
+            .is_some_and(|c| c.in_flight.is_some())
+    {
+        return locked(store)?.habit_output(session, habit.submission_id(session, run.at));
+    }
+    Ok(None)
 }
 
 fn publish_habit_report(
@@ -114,7 +133,7 @@ pub struct Scan {
     pub started_cards: HashMap<String, HashSet<String>>,
     pub claim: Option<(String, Habit)>,
     pub deadline: u64,
-    pub recovered: Vec<(String, Option<Session>, Run)>,
+    pub recovered: Vec<(String, i64, Run)>,
     pub open_chats: Vec<String>,
     pub error: Option<(String, String)>,
 }
@@ -133,7 +152,8 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
                 return Ok(None);
             };
             if publish_habit_report(store, &id, habit, &run)? {
-                Ok(Some(run))
+                let output = habit_output(store, habit, &run)?;
+                Ok(Some((run, output)))
             } else {
                 needs_chat = true;
                 Ok(None)
@@ -147,13 +167,12 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
                 if let Some(at) = check.next_at.filter(|_| !check.running) {
                     deadline = deadline.min(at);
                 }
-                recovered.extend(check.recovered.into_iter().map(|(session, run)| {
-                    let summary = locked(store)
-                        .and_then(|db| db.session(session))
-                        .ok()
-                        .flatten();
-                    (id.clone(), summary, run)
-                }));
+                recovered.extend(
+                    check
+                        .recovered
+                        .into_iter()
+                        .map(|(session, run)| (id.clone(), session, run)),
+                );
                 if check.due && !check.running {
                     due.push(id.clone());
                 }
@@ -169,7 +188,7 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
     let mut claim = None;
     let mut waiting = due.into_iter();
     for id in waiting.by_ref() {
-        match habits::claim_due_with_projects(root, &id, now, || {
+        match habits::claim_due(root, &id, now, || {
             let db = locked(store)?;
             let roster = crate::bot::Roster::load(&db)?;
             Ok(roster
@@ -294,7 +313,7 @@ pub fn finish(
             return Ok(());
         };
         if publish_habit_report(store, bot, h, &result)? {
-            h.finish(result.clone());
+            h.finish(result.clone(), habit_output(store, h, &result)?);
         }
         Ok(())
     })
@@ -357,7 +376,7 @@ mod tests {
             all.iter_mut()
                 .find(|habit| habit.id == ordinary.id)
                 .unwrap()
-                .finish(Run::settled(now, now + 10, true, None, None));
+                .finish(Run::settled(now, now + 10, true, None, None), None);
             all.iter_mut()
                 .find(|habit| habit.id == conditional.id)
                 .unwrap()
@@ -506,6 +525,43 @@ mod tests {
     }
 
     #[test]
+    fn a_habit_only_reports_the_final_reply_after_progress_messages() {
+        for (reply, expected) in [
+            ("NOTHING_TO_REPORT", None),
+            ("\n\n\n\n\n\n\n\n\n\n\n\nNOTHING_TO_REPORT", None),
+            ("The index failed.", Some("The index failed.")),
+        ] {
+            let (store, habit, now, session, attempt) =
+                dispatched_habit(std::path::Path::new(":memory:"));
+            let mut history = crate::transcript::Transcript::default();
+            history.begin("assistant");
+            history.append("I’ll run the index check.");
+            history.begin("tool");
+            history.append(r#"{"id":"check","name":"shell","input":"{}","state":"completed"}"#);
+            history.begin("assistant");
+            history.append(reply);
+            {
+                let mut db = locked(&store).unwrap();
+                db.write_rows(session, 0, &history.rows).unwrap();
+                db.settle_local_submission(&attempt, "completed", None)
+                    .unwrap();
+            }
+            let result = recover_habit(&store, &habit, now, now + 3000)
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.report.as_deref(), expected);
+            assert_eq!(
+                result.outcome,
+                if expected.is_some() {
+                    "posted"
+                } else {
+                    "quiet"
+                }
+            );
+        }
+    }
+
+    #[test]
     fn a_report_recovers_acknowledged_cards_once_after_reopening() {
         use crate::store::AppCommandAdmission;
         use crate::transcript::{Row, Transcript};
@@ -590,7 +646,7 @@ mod tests {
         let recovered = scan(&reopened, root.path(), vec![bot.into()], end);
         assert!(recovered.error.is_none() && recovered.claim.is_none());
         assert_eq!(recovered.recovered.len(), 1);
-        assert_eq!(recovered.recovered[0].1.as_ref().unwrap().id, session);
+        assert_eq!(recovered.recovered[0].1, session);
         assert!(habits::load(root.path(), bot).unwrap()[0]
             .running_since
             .is_none());
@@ -641,7 +697,7 @@ mod tests {
             .release(&attempt);
         let check = || {
             habits::check_schedule(root.path(), id, now + 1000, |habit, at| {
-                recover_habit(&store, habit, at, now + 1000)
+                Ok(recover_habit(&store, habit, at, now + 1000)?.map(|run| (run, None)))
             })
             .unwrap()
         };
@@ -650,9 +706,11 @@ mod tests {
         assert!(!recovered.running && !recovered.due);
         assert_eq!(recovered.recovered[0].1.outcome, "interrupted");
         assert!(check().recovered.is_empty());
-        assert!(habits::claim_due(root.path(), id, now + 1000)
-            .unwrap()
-            .is_none());
+        assert!(
+            habits::claim_due(root.path(), id, now + 1000, || Ok(Vec::new()))
+                .unwrap()
+                .is_none()
+        );
         let (receipt, _) = locked(&store)
             .unwrap()
             .local_submission_by_message(session, &attempt)

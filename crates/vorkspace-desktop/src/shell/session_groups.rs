@@ -408,7 +408,8 @@ impl Shell {
         }
         let removed: HashSet<_> = ids.iter().copied().collect();
         self.directory.remove(&removed);
-        self.refresh_home_work(true, cx);
+        self.refresh_request_history(true, cx);
+        self.refresh_dashboard(cx);
         if let Some(bots) = &self.bots {
             bots.update(cx, |bots, cx| bots.forget_tasks(ids, cx));
         }

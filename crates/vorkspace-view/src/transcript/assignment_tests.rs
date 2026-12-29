@@ -16,7 +16,11 @@ fn shown(view: &TranscriptView, start: usize) -> String {
 fn internal_assignments_show_the_saved_request_and_keep_exact_machine_evidence_after_reload() {
     let cx = &mut vorkui::TestAppContext::new();
     let human = "Review the CLI parser.\n\nDone when\nEvery concern has evidence.";
-    let machine = "Review this as a worker. Work only in /private/work\n\nFollow the exact machine constraints.";
+    let machine = format!(
+        "Check the parser and explain each failure.\n{}Leave the release branch alone.",
+        "Test quoted Unicode paths in the CLI.\n".repeat(90)
+    );
+    let machine = machine.as_str();
     let prompt = assignment_prompt(human, machine);
     let mut transcript = Transcript::default();
     let app = transcript.begin("bot-system");
@@ -45,6 +49,19 @@ fn internal_assignments_show_the_saved_request_and_keep_exact_machine_evidence_a
         view.install_prepared_history(PreparedHistory::new(saved), cx);
         assert_eq!(shown(view, app), human);
         assert_eq!(shown(view, literal), prompt);
+        assert_eq!(view.assignment_instructions(app).as_deref(), Some(machine));
+        assert_eq!(view.assignment_instructions(literal), None);
+        view.toggle_prompt(app, cx);
+        assert_eq!(shown(view, app), format!("{human}{machine}"));
+        assert_eq!(view.assignment_instructions(app).as_deref(), Some(machine));
+        view.toggle_prompt(app, cx);
+        assert_eq!(
+            shown(view, app),
+            human,
+            "even long details disappear immediately"
+        );
+        assert!(view.clamped_prompts.contains(&legacy));
+        view.toggle_prompt(legacy, cx);
         assert_eq!(shown(view, legacy), machine);
         let message = view
             .messages
@@ -105,6 +122,24 @@ fn task_continuations_keep_their_own_assignment_boundaries_and_do_not_claim_huma
                 .assignment
                 .is_none()
         );
+        view.toggle_prompt(continuation, cx);
+        assert_eq!(shown(view, first), "Check the CLI parser");
+        assert_eq!(
+            shown(view, continuation),
+            "Check the CLI parserMachine continuation"
+        );
+        assert_eq!(
+            view.assignment_instructions(first).as_deref(),
+            Some("Machine first")
+        );
+        assert_eq!(
+            view.assignment_instructions(continuation).as_deref(),
+            Some("Machine continuation")
+        );
+        view.toggle_prompt(first, cx);
+        view.toggle_prompt(continuation, cx);
+        assert_eq!(shown(view, first), "Check the CLI parserMachine first");
+        assert_eq!(shown(view, continuation), "Check the CLI parser");
         for start in [first, continuation] {
             let turn = view
                 .messages
@@ -116,6 +151,43 @@ fn task_continuations_keep_their_own_assignment_boundaries_and_do_not_claim_huma
             assert_eq!(turn, start + 1, "an assignment owns its response turn");
         }
         assert_eq!(view.source_rows(), transcript.rows);
+    });
+}
+
+#[test]
+fn an_open_live_assignment_follows_its_brief_when_an_earlier_reply_grows() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let view = cx.new_entity(|_| TranscriptView::new());
+    let mut transcript = Transcript::default();
+    transcript.begin("bot-system");
+    transcript.append(&assignment_prompt("Scan the tree", "Build an index"));
+    let reply = transcript.begin("assistant");
+    transcript.append(&"x".repeat(vorkspace_core::transcript::ROW_BYTES));
+    let first = transcript.begin("bot-system");
+    transcript.append(&assignment_prompt("Check renames", "Move a file"));
+    let second = transcript.begin("bot-system");
+    transcript.append(&assignment_prompt("Check deletion", "Delete a file"));
+
+    view.update(cx, |view, cx| {
+        view.bot_mode("squircle", 0xffffff, "Probe");
+        view.streaming = true;
+        view.patch(0, transcript.rows.clone(), cx);
+        view.toggle_prompt(second, cx);
+        assert_eq!(shown(view, second), "Check deletionDelete a file");
+
+        // Growing the earlier reply by one row puts the first follow-up at
+        // the exact position where the second one used to be expanded.
+        transcript.append_at(reply, " continued");
+        view.patch_live(reply, transcript.rows[reply..].iter().cloned(), cx);
+        view.flush_live_rebuild();
+        assert_eq!(shown(view, first + 1), "Check renames");
+        assert_eq!(shown(view, second + 1), "Check deletionDelete a file");
+        assert_eq!(
+            view.assignment_instructions(second + 1).as_deref(),
+            Some("Delete a file")
+        );
+        view.toggle_prompt(second + 1, cx);
+        assert_eq!(shown(view, second + 1), "Check deletion");
     });
 }
 

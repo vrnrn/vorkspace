@@ -1,5 +1,5 @@
 //! On-demand details for system pressure and running work owned by the app.
-use crate::{panel_kit::spinner, popover::AnchorSlot};
+use crate::panel_kit::spinner;
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
@@ -11,12 +11,12 @@ use vorkspace_core::{
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
 use vorkui::{
-    AnyElement, Context, EventEmitter, FocusHandle, FontWeight, Role, ScrollHandle, SharedString,
-    Task, Window, div, prelude::*, px,
+    AnyElement, Context, EventEmitter, FontWeight, Role, ScrollHandle, SharedString, Task, Window,
+    div, prelude::*, px,
 };
 const POLL: Duration = Duration::from_secs(3);
 
-/// What the dialog shows for a session that owns running work.
+/// What the monitor shows for a session that owns running work.
 pub(crate) struct SessionInfo {
     pub(crate) title: SharedString,
     pub(crate) provider: Option<String>,
@@ -51,7 +51,7 @@ struct PendingStop {
 
 pub(crate) struct ResourceMonitor {
     pressure: Pressure,
-    visible: bool,
+    sample: resources::Usage,
     open: bool,
     pressure_seen: bool,
     processes: Vec<OwnedProcess>,
@@ -61,19 +61,15 @@ pub(crate) struct ResourceMonitor {
     stop_sequence: u64,
     stopping: Option<PendingStop>,
     expanded: HashSet<i64>,
-    trigger: FocusHandle,
-    dialog: FocusHandle,
-    previous_focus: Option<FocusHandle>,
-    bounds: AnchorSlot,
     scroll: ScrollHandle,
     refresh: Option<Task<()>>,
 }
 impl EventEmitter<StopSession> for ResourceMonitor {}
 impl ResourceMonitor {
-    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             pressure: Pressure::default(),
-            visible: false,
+            sample: Default::default(),
             open: false,
             pressure_seen: false,
             processes: Vec::new(),
@@ -83,34 +79,10 @@ impl ResourceMonitor {
             stop_sequence: 0,
             stopping: None,
             expanded: HashSet::new(),
-            trigger: cx.focus_handle(),
-            dialog: cx.focus_handle(),
-            previous_focus: None,
-            bounds: AnchorSlot::default(),
             scroll: ScrollHandle::new(),
             refresh: None,
         }
     }
-    pub(crate) fn attach(&mut self, window: &Window, cx: &mut Context<Self>) {
-        cx.observe_window_visibility(window, Self::visibility_changed)
-            .detach();
-    }
-
-    fn visibility_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let visible = window.is_visible();
-        if self.visible == visible {
-            return;
-        }
-        self.visible = visible;
-        if visible {
-            self.refresh(cx);
-        } else {
-            self.refresh = None;
-            self.pressure = Pressure::default();
-            self.pressure_seen = false;
-        }
-    }
-
     pub(crate) fn is_open(&self) -> bool {
         self.open
     }
@@ -121,9 +93,6 @@ impl ResourceMonitor {
             .map(|process| process.session)
             .filter(move |id| seen.insert(*id))
     }
-    pub(crate) fn measured_height(&self) -> Option<f32> {
-        self.bounds.get().map(|b| b.size.height.as_f32())
-    }
     fn reasons(&self) -> String {
         self.pressure
             .reasons
@@ -132,42 +101,35 @@ impl ResourceMonitor {
             .collect::<Vec<_>>()
             .join(" · ")
     }
-    pub(crate) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
+    /// Shell owns visibility, including when the window is occluded or
+    /// Settings covers Analytics. Sampling never runs behind another page.
+    pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.open == active {
             return;
         }
-        self.previous_focus = window.focused(cx).filter(|f| *f != self.trigger);
-        self.open = true;
-        self.visible = window.is_visible();
-        self.pressure = Pressure::default();
-        self.pressure_seen = false;
-        self.loading = true;
-        self.error = None;
-        self.stop_error = None;
-        window.focus(&self.dialog, cx);
-        self.refresh(cx);
-        cx.notify();
-    }
-    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.open {
-            return;
-        }
-        self.open = false;
+        self.open = active;
         self.refresh = None;
         self.stopping = None;
         self.processes.clear();
         self.expanded.clear();
-        let focus = self
-            .previous_focus
-            .take()
-            .unwrap_or_else(|| self.trigger.clone());
-        window.focus(&focus, cx);
+        self.sample = Default::default();
+        self.pressure = Pressure::default();
+        self.pressure_seen = false;
+        self.loading = active;
+        self.error = None;
+        self.stop_error = None;
+        if active {
+            self.refresh(cx);
+        }
         cx.notify();
     }
 
-    /// Collect a fresh snapshot only while the dialog is on screen.
+    pub(crate) fn system_usage(&self) -> resources::Usage {
+        self.sample
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.open || !self.visible {
+        if !self.open {
             return;
         }
         cx.foreground_executor().take_stall_time();
@@ -194,6 +156,7 @@ impl ResourceMonitor {
                 prior_cpu = cpu;
                 if this
                     .update(cx, |this, cx| {
+                        this.sample = usage;
                         this.pressure
                             .sample(Sample { usage, stall_share }, Instant::now());
                         this.pressure_seen |= this.pressure.active;
@@ -305,8 +268,7 @@ impl ResourceMonitor {
         cx.notify();
     }
 
-    /// The dialog body, inside the shell's modal surface.
-    pub(crate) fn dialog(
+    pub(crate) fn panel(
         &mut self,
         sessions: &HashMap<i64, SessionInfo>,
         window: &Window,
@@ -334,19 +296,14 @@ impl ResourceMonitor {
                 .child(text)
         };
         div()
-            .id("resource-dialog")
-            .debug_selector(|| "resource-dialog".into())
-            .role(Role::Dialog)
+            .id("execution-monitor")
+            .debug_selector(|| "execution-monitor".into())
+            .role(Role::Group)
             .aria_label("Running work")
-            .track_focus(&self.dialog)
             .relative()
             .flex()
             .flex_col()
             .text_color(content(1.))
-            .child(self.bounds.layout_probe())
-            .on_action(cx.listener(
-                |this, _: &vorkspace_ui::actions::DismissMenu, window, cx| this.close(window, cx),
-            ))
             .child(
                 div()
                     .flex_shrink_0()
@@ -369,11 +326,6 @@ impl ResourceMonitor {
                                 d.child(format!("{count} {}", if count == 1 { "session" } else { "sessions" }))
                             }),
                     )
-                    .child(
-                        icon_button("close-running-work", "Close", "close")
-                            .size(px(28.))
-                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-                    ),
             )
             .child(
                 div()
@@ -414,7 +366,7 @@ impl ResourceMonitor {
                                             .child(if active {
                                                 "Things may feel slower. Stop work you no longer need."
                                             } else {
-                                                "The slowdown has cleared. You can close this window."
+                                                "The slowdown has cleared."
                                             }),
                                     ),
                             ))
@@ -746,17 +698,6 @@ impl ResourceMonitor {
     }
 }
 
-impl Render for ResourceMonitor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::controls::rail_icon_button("running-work-button", "Running work", "gauge")
-            .aria_expanded(self.open)
-            .track_focus(&self.trigger)
-            .tab_index(0)
-            .when(self.open, |d| d.bg(content(0.1)))
-            .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
-    }
-}
-
 /// Keep controls under the pointer while CPU usage changes between polls:
 /// known processes keep their place and sessions keep their order.
 fn stable_order(previous: &[OwnedProcess], rows: Vec<OwnedProcess>) -> Vec<OwnedProcess> {
@@ -838,32 +779,20 @@ mod tests {
     }
 
     #[test]
-    fn sampling_follows_the_open_dialog_and_restores_focus() {
+    fn sampling_follows_monitor_visibility_in_its_own_window() {
         let cx = &mut vorkui::TestAppContext::new();
-        let other = cx.add_window(|_, cx| ResourceMonitor::new(cx));
-        let window = cx.add_window(|_, cx| ResourceMonitor::new(cx));
-        window
-            .update(cx, |monitor, window, cx| {
-                assert!(monitor.refresh.is_none());
-                window.focus(&monitor.trigger, cx);
-                monitor.open(window, cx);
-                assert!(monitor.refresh.is_some());
-                assert!(monitor.dialog.is_focused(window));
-            })
-            .unwrap();
-        other
-            .update(cx, |monitor, _, _| {
-                assert!(!monitor.is_open());
-                assert!(monitor.refresh.is_none());
-            })
-            .unwrap();
-        window
-            .update(cx, |monitor, window, cx| {
-                monitor.close(window, cx);
-                assert!(!monitor.is_open());
-                assert!(monitor.refresh.is_none());
-                assert!(monitor.trigger.is_focused(window));
-            })
-            .unwrap();
+        cx.update(|cx| {
+            let monitor = cx.new_entity(ResourceMonitor::new);
+            let other = cx.new_entity(ResourceMonitor::new);
+            monitor.update(cx, |m, cx| {
+                assert!(m.refresh.is_none());
+                m.set_active(true, cx);
+                assert!(m.refresh.is_some());
+                m.set_active(false, cx);
+                assert!(m.refresh.is_none());
+                assert!(!m.is_open());
+            });
+            assert!(other.read(cx).refresh.is_none());
+        });
     }
 }

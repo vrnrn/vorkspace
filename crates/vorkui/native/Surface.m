@@ -280,6 +280,17 @@ static NSString *VKPlain(id value) {
     return [self.window convertRectToScreen:[self convertRect:local toView:nil]];
 }
 
+// AppKit uses screen coordinates to place its dictation indicator by the caret.
+- (NSRect)unionRectInVisibleSelectedRange {
+    NSRange range = self.selectedRange;
+    if (range.location == NSNotFound) return NSZeroRect;
+    return [self firstRectForCharacterRange:range actualRange:NULL];
+}
+
+- (NSRect)documentVisibleRect {
+    return [self.window convertRectToScreen:[self convertRect:self.visibleRect toView:nil]];
+}
+
 - (NSUInteger)characterIndexForPoint:(NSPoint)position {
     NSPoint local = [self convertPoint:[self.window convertPointFromScreen:position] fromView:nil];
     VKEdit edit = {.bounds = {local.x, local.y, 0, 0}};

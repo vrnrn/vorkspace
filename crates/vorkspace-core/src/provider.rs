@@ -75,8 +75,16 @@ pub enum Event {
     Context {
         used: Option<u64>,
         window: Option<u64>,
+        breakdown: Option<Box<crate::context::Breakdown>>,
     },
     Metrics(TurnMetrics),
+    RequestUsage(crate::agent::usage::Meter),
+    /// Claude reports lifetime counters for the whole session and separate
+    /// main-loop counts for just this result. Never sum these two readings.
+    ClaudeUsage {
+        totals: Option<Vec<crate::agent::usage::Meter>>,
+        turn: crate::agent::usage::Meter,
+    },
     Approval(Approval),
     ApprovalResolved(String),
     Question(crate::agent::Question),
@@ -302,7 +310,10 @@ impl Protocol {
         }
     }
     fn text(&mut self, key: &str, text: &str, snapshot: bool, events: &mut Vec<Event>) {
-        let already = self.emitted.entry(key.to_owned()).or_default();
+        let already = match self.emitted.get_mut(key) {
+            Some(text) => text,
+            None => self.emitted.entry(key.to_owned()).or_default(),
+        };
         let text = if snapshot {
             snapshot_remainder(already, text)
         } else {

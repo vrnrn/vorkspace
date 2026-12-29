@@ -3,9 +3,6 @@ use super::*;
 use vorkspace_ui::radius;
 
 impl Shell {
-    /// The title bar's navigation (`data-inset-title-nav`): as wide as the
-    /// open sidebar, with history at its far edge; with the sidebar closed,
-    /// just the traffic lights' gap and its three buttons.
     pub(super) fn traffic_lights(&self, window: &Window) -> f32 {
         traffic_light_inset(window.ui_scale(), self.window.fullscreen)
     }
@@ -26,7 +23,7 @@ impl Shell {
     pub(super) fn navigation_width(&self, window: &Window) -> f32 {
         let scale = window.scale_factor();
         let minimum = self.traffic_lights(window)
-            + 2. * Self::navigation_button_size(window)
+            + 3. * Self::navigation_button_size(window)
             + self.navigation_padding();
         let minimum = (minimum * scale).ceil() / scale;
         self.classic_rail_width().max(minimum)
@@ -41,9 +38,9 @@ impl Shell {
     pub(super) fn rail_overhang(&self, window: &Window) -> f32 {
         (self.navigation_width(window) - self.classic_rail_width()).max(0.)
     }
-    /// The traffic lights, sidebar toggle and visit arrows, spanning the
-    /// open sidebar so the arrows sit at its edge.
+    /// Keep all three controls beside the traffic lights even with the rail hidden.
     pub(super) fn navigation(&self, window: &Window, cx: &mut Context<Self>) -> vorkui::Div {
+        let searching = self.pages.search.is_some() && self.pages.settings.is_none();
         let toggle_focus = self.project_rail_toggle_focus.clone();
         let button_size = px(Self::navigation_button_size(window));
         div()
@@ -53,7 +50,6 @@ impl Shell {
             .flex_shrink_0()
             .flex()
             .items_center()
-            // Keep history aligned with the project rail in both workspace modes.
             .pr(px(self.navigation_padding()))
             .child(
                 // Fixed, so the toggle holds still as the sidebar opens
@@ -75,8 +71,22 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_project_rail(cx))),
             )
             .child(
-                // The explorer sidebar is its own persistent toggle: it stays
-                // as the user leaves it, whatever the main pane shows.
+                icon_button("titlebar-search", "Search", "search")
+                    .debug_selector(|| "titlebar-search".into())
+                    .size(button_size)
+                    .aria_selected(searching)
+                    .when(searching, |b| b.bg(content(0.08)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if searching {
+                            this.close_app_search(window, cx);
+                        } else {
+                            this.focus_search(window, cx);
+                        }
+                    })),
+            )
+            .child(
+                // The explorer keeps its state across tabs in this window.
                 icon_button("toggle-explorer", TOGGLE_EXPLORER_LABEL, "folder")
                     .debug_selector(|| "toggle-explorer".into())
                     .size(button_size)
@@ -89,7 +99,8 @@ impl Shell {
     pub(super) fn titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(settings) = self.pages.settings.clone() {
             let lead = self.strip_lead(window);
-            let header = settings.update(cx, |view, cx| view.header(cx));
+            let width = self.window.viewport_width - self.classic_rail_width() - lead;
+            let header = settings.update(cx, |view, cx| view.header(width, cx));
             return div()
                 .h(px(TITLE_BAR_HEIGHT))
                 .flex_shrink_0()

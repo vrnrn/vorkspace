@@ -33,7 +33,7 @@ fn streamed_load_retains_rich_payloads_across_append_and_reopen() {
         let original = id;
         store.seed_blocks(id, &source).unwrap();
         let mut loaded = store.load(id).unwrap();
-        assert_eq!(loaded.rows, blocks::project(&source).unwrap());
+        assert_eq!(loaded.rows, blocks::project(&source));
         assert_eq!(
             serde_json::to_value(store.turn_receipts(id).unwrap()).unwrap(),
             serde_json::to_value(project_turns(&source).unwrap()).unwrap()
@@ -141,7 +141,7 @@ fn indexed_bot_saved_and_unsaved_search_results_share_global_row_indices() {
             session: id,
             row: 40
         }));
-    let grouped = search::grouped(local.into_iter().chain(saved), Scope::Conversations);
+    let grouped = search::grouped(local.iter().chain(&saved), Scope::Conversations);
     let targets: Vec<_> = grouped.into_iter().map(|hit| hit.target).collect();
     assert_eq!(targets.len(), 2);
     assert!(targets.contains(&Target::Message {
@@ -749,4 +749,98 @@ fn failed_session_delete_retains_settings_and_transcript_together() {
     assert!(db.delete(id).is_err());
     assert_eq!(db.load(id).unwrap().rows[0].text, "Keep this");
     assert_eq!(db.setting(&key).unwrap().as_deref(), Some("retained"));
+}
+
+#[test]
+fn claude_totals_commit_with_the_charge_and_are_scoped_to_the_saved_thread() {
+    use crate::agent::{usage::Meter, TurnInfo};
+    let mut store = Store::test(Path::new(":memory:")).unwrap();
+    let id = store.create("claude", "/repo").unwrap().id;
+    store
+        .seed_blocks(
+            id,
+            &[json!({"role":"user","id":"p","text":"Run the tests"})],
+        )
+        .unwrap();
+    let mut writer = store.start_turn_history(id).unwrap();
+    let mut info = TurnInfo {
+        provider: "claude".into(),
+        started_at: Some(10),
+        completed_at: Some(20),
+        ..Default::default()
+    };
+    let totals = vec![Meter {
+        model: "claude-opus-5-6".into(),
+        tokens: [10, 2, 3, 4],
+        extended_writes: 1,
+    }];
+    info.record_claude_usage(
+        store.claude_totals(&mut writer, "one", false).unwrap(),
+        Some(totals.clone()),
+        Meter::default(),
+    );
+    store.fail_setting_for_test(Some(("claude-usage/", "write failed")));
+    assert_eq!(
+        store.save_turn_info(id, 1, &info, &mut writer).unwrap_err(),
+        "write failed"
+    );
+    assert!(store.turn_receipts(id).unwrap().is_empty());
+    let mut check = store.start_turn_history(id).unwrap();
+    assert!(store
+        .claude_totals(&mut check, "one", true)
+        .unwrap()
+        .is_none());
+    store.fail_setting_for_test(None);
+    store.save_turn_info(id, 1, &info, &mut writer).unwrap();
+    assert_eq!(store.turn_receipts(id).unwrap()[&1].billing, totals);
+    assert!(store
+        .claude_totals(&mut check, "two", true)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store.claude_totals(&mut check, "one", true).unwrap(),
+        &Some(totals)
+    );
+    let other = store.create("claude", "/repo").unwrap().id;
+    assert!(store
+        .claude_totals(&mut store.start_turn_history(other).unwrap(), "one", true)
+        .unwrap()
+        .is_none());
+    store.delete(id).unwrap();
+    assert!(store
+        .setting(&format!("claude-usage/{id}/one"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn a_deferred_prompt_save_cannot_freeze_the_first_background_result() {
+    use crate::agent::{usage::Meter, TurnInfo};
+    let store = Store::test(Path::new(":memory:")).unwrap();
+    let id = store.create("claude", "/repo").unwrap().id;
+    let mut info = TurnInfo {
+        provider: "claude".into(),
+        ..Default::default()
+    };
+    let mut totals = Some(Vec::new());
+    let reading = || Meter {
+        tokens: [10, 0, 0, 3],
+        ..Default::default()
+    };
+    info.record_claude_usage(&mut totals, None, reading());
+    store
+        .seed_blocks(
+            id,
+            &[json!({"role":"user","id":"p","text":"Run the tests","turn":info})],
+        )
+        .unwrap();
+    info.record_claude_usage(&mut totals, None, reading());
+    info.completed_at = Some(100);
+    store.seed_turn(id, 1, info.clone()).unwrap();
+    let final_info = store.turn_receipts(id).unwrap().remove(&1).unwrap();
+    assert_eq!(final_info.metrics.unwrap().output_tokens, 6);
+    assert_eq!(final_info.billing, info.billing);
+    info.record_claude_usage(&mut totals, None, reading());
+    store.seed_turn(id, 1, info).unwrap();
+    assert_eq!(store.turn_receipts(id).unwrap()[&1], final_info);
 }

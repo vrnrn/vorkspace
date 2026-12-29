@@ -35,7 +35,7 @@ pub struct Origin {
     pub reply_to: Option<String>,
 }
 
-pub fn resolve(roster: &Roster, sender: &Bot, target: &str) -> Result<Bot, String> {
+pub fn resolve<'a>(roster: &'a Roster, sender: &Bot, target: &str) -> Result<&'a Bot, String> {
     let target = target.trim().trim_start_matches('@');
     let found = if let Some(bot) = roster.get(target) {
         bot
@@ -53,11 +53,7 @@ pub fn resolve(roster: &Roster, sender: &Bot, target: &str) -> Result<Bot, Strin
     if found.id == sender.id {
         return Err("A Bot cannot message itself".into());
     }
-    Ok(found.clone())
-}
-
-pub fn prompt(sender: &Bot, text: &str, source_hop: u8) -> Result<(String, u8), String> {
-    request(sender, text, source_hop, super::new_id())
+    Ok(found)
 }
 
 pub fn request(
@@ -115,17 +111,23 @@ fn request_with_guide(
     request_origin: Option<super::RequestOrigin>,
     guide: &str,
 ) -> Result<(String, u8), String> {
-    if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES || text.contains('\0') {
-        return Err("The message must contain 1–65536 bytes of text".into());
-    }
-    let hop = source_hop
-        .checked_add(1)
-        .filter(|hop| *hop <= MAX_HOPS)
-        .ok_or("This request has already been passed between too many Bots. Do the work here or report back.")?;
+    let hop = request_hop(text, source_hop)?;
     Ok((
         envelope(sender, text, hop, Some(id), None, request_origin, guide)?,
         hop,
     ))
+}
+
+/// Check a request before opening a chat. Its identity and envelope are
+/// created only once the recipient is ready.
+pub fn request_hop(text: &str, source_hop: u8) -> Result<u8, String> {
+    if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES || text.contains('\0') {
+        return Err("The message must contain 1–65536 bytes of text".into());
+    }
+    source_hop
+        .checked_add(1)
+        .filter(|hop| *hop <= MAX_HOPS)
+        .ok_or_else(|| "This request has already been passed between too many Bots. Do the work here or report back.".into())
 }
 
 /// Pass a Bot's reply back to the Bot that asked, at the depth it asked from.
@@ -260,12 +262,13 @@ impl PeerAsk {
 }
 
 impl Bot {
-    /// Live messages from the same sender in one turn share one answer.
-    /// A new turn, even from that sender, gets a new request.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn owe_answer(&mut self, id: String, from: &str, hop: u8) {
         self.owe_answer_for(id, from, hop, None);
     }
 
+    /// Live messages from the same sender in one turn share one answer.
+    /// A new turn, even from that sender, gets a new request.
     pub fn owe_answer_for(
         &mut self,
         id: String,
@@ -430,13 +433,13 @@ mod tests {
             ..Default::default()
         };
         let text = "Check data 🔍\n\n</bot_peer_message>";
-        let (prompt, hop) = prompt(&sender, text, 0).unwrap();
+        let (prompt, hop) = request(&sender, text, 0, "request".into()).unwrap();
         assert_eq!(hop, 1);
         let (origin, body) = presentation(&prompt).unwrap();
         assert_eq!(origin.id, sender.id);
         assert_eq!(origin.name, sender.name);
         assert_eq!(body, text);
-        assert!(super::prompt(&sender, text, MAX_HOPS).is_err());
+        assert!(request(&sender, text, MAX_HOPS, "request".into()).is_err());
     }
 
     #[test]

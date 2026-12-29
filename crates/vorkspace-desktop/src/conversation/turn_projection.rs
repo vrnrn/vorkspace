@@ -198,6 +198,7 @@ impl TurnProjection {
             || update
                 .context
                 .is_some_and(|context| this.context != Some(context))
+            || update.context_breakdown.is_some()
             || update.metrics.is_some()
             || update.handoff_retired;
         if let Some(commands) = update.commands.take().filter(|_| source_selected) {
@@ -325,6 +326,12 @@ impl TurnProjection {
         }
         if let Some(context) = update.context.take().filter(|_| source_bound) {
             this.context = Some(context);
+            this.transcript.update(cx, |view, _| {
+                if let Some(turn) = view.active_turn() {
+                    view.turns.entry(turn).or_default().context_breakdown =
+                        update.context_breakdown.take();
+                }
+            });
         }
         if let Some(metrics) = update.metrics.take() {
             this.transcript.update(cx, |v, _| v.metrics(metrics));

@@ -24,7 +24,7 @@ pub(super) struct Budget {
     frame_limit: usize,
 }
 impl Budget {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with_limits(FRAME_BYTES, WIRE_BYTES)
     }
     pub(super) fn with_limits(frame_limit: usize, limit: usize) -> Self {
@@ -40,7 +40,8 @@ impl Budget {
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         while !state.closed && bytes > self.limit - state.used {
             state.waiting += 1;
-            ready.notify_all();
+            #[cfg(test)]
+            ready.notify_all(); // Allow await_waiter to observe a blocked producer.
             state = ready.wait(state).unwrap_or_else(|e| e.into_inner());
             state.waiting -= 1;
         }
@@ -51,12 +52,17 @@ impl Budget {
         Ok(())
     }
     fn release(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
         let (lock, ready) = &*self.inner;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.used -= bytes;
-        ready.notify_all();
+        if state.waiting != 0 {
+            ready.notify_all();
+        }
     }
-    pub(crate) fn close(&self) {
+    fn close(&self) {
         let (lock, ready) = &*self.inner;
         lock.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         ready.notify_all();
@@ -86,7 +92,6 @@ impl Budget {
 pub(super) struct Frame {
     bytes: Vec<u8>,
     budget: Budget,
-    reserved: usize,
 }
 impl std::fmt::Debug for Frame {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -97,14 +102,13 @@ impl std::fmt::Debug for Frame {
     }
 }
 impl Frame {
-    pub(crate) fn new(budget: Budget) -> Self {
+    fn new(budget: Budget) -> Self {
         Self {
             bytes: Vec::new(),
             budget,
-            reserved: 0,
         }
     }
-    pub(crate) fn extend(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn extend(&mut self, bytes: &[u8]) -> Result<(), String> {
         let required = self
             .bytes
             .len()
@@ -112,10 +116,16 @@ impl Frame {
             .filter(|required| *required <= self.budget.frame_limit)
             .ok_or_else(|| self.budget.oversized())?;
         if required > self.bytes.capacity() {
-            let capacity = required
-                .max(self.bytes.capacity().saturating_mul(2))
-                .max(READ_BYTES.min(self.budget.frame_limit))
-                .min(self.budget.frame_limit);
+            // Most events fit in one read. Only unfinished lines need room to grow.
+            let previous = self.bytes.capacity();
+            let capacity = if bytes.ends_with(b"\n") {
+                required
+            } else {
+                required
+                    .max(previous.saturating_mul(2))
+                    .max(READ_BYTES)
+                    .min(self.budget.frame_limit)
+            };
             // During growth the old and new allocations coexist. Admit the
             // entire replacement, not only its size difference, before copying.
             self.budget.reserve(capacity)?;
@@ -130,9 +140,8 @@ impl Frame {
                 return Err("Provider frame allocation exceeded its byte reservation".into());
             }
             replacement.extend_from_slice(&self.bytes);
-            drop(std::mem::replace(&mut self.bytes, replacement));
-            self.budget.release(self.reserved);
-            self.reserved = capacity;
+            self.bytes = replacement;
+            self.budget.release(previous);
         }
         self.bytes.extend_from_slice(bytes);
         Ok(())
@@ -148,8 +157,9 @@ impl Drop for Frame {
     fn drop(&mut self) {
         // Drop the actual allocation before allowing another producer to use
         // the released bytes.
+        let capacity = self.bytes.capacity();
         drop(std::mem::take(&mut self.bytes));
-        self.budget.release(self.reserved);
+        self.budget.release(capacity);
     }
 }
 
@@ -160,24 +170,17 @@ pub(super) fn read_line(
     budget: &Budget,
 ) -> Result<Option<Frame>, String> {
     let mut frame = Frame::new(budget.clone());
-    Ok(extend_line(reader, &mut frame)?.then_some(frame))
-}
-fn extend_line(reader: &mut impl BufRead, frame: &mut Frame) -> Result<bool, String> {
-    let start = frame.len();
     loop {
         let available = reader.fill_buf().map_err(|e| e.to_string())?;
         if available.is_empty() {
-            return Ok(frame.len() != start);
+            return Ok((!frame.is_empty()).then_some(frame));
         }
-        let count = available
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(available.len(), |position| position + 1);
-        let ended = available[count - 1] == b'\n';
+        let newline = memchr::memchr(b'\n', available);
+        let count = newline.map_or(available.len(), |position| position + 1);
         frame.extend(&available[..count])?;
         reader.consume(count);
-        if ended {
-            return Ok(true);
+        if newline.is_some() {
+            return Ok(Some(frame));
         }
     }
 }
@@ -187,20 +190,20 @@ pub(super) struct Receiver<T> {
     budget: Budget,
 }
 impl<T> Receiver<T> {
-    pub(crate) fn recv_timeout(&self, timeout: Duration) -> Result<T, mpsc::RecvTimeoutError> {
+    pub(super) fn recv_timeout(&self, timeout: Duration) -> Result<T, mpsc::RecvTimeoutError> {
         self.receiver
             .as_ref()
             .ok_or(mpsc::RecvTimeoutError::Disconnected)?
             .recv_timeout(timeout)
     }
     #[cfg(test)]
-    pub(crate) fn try_recv(&self) -> Result<T, mpsc::TryRecvError> {
+    pub(super) fn try_recv(&self) -> Result<T, mpsc::TryRecvError> {
         self.receiver
             .as_ref()
             .ok_or(mpsc::TryRecvError::Disconnected)?
             .try_recv()
     }
-    pub(crate) fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.budget.close();
         self.receiver.take();
     }

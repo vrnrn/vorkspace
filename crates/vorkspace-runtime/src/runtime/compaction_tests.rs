@@ -77,6 +77,7 @@ fn manual_compaction_does_not_publish_usage_after_its_binding_changes() {
             other.provider_id(id, "replacement-thread").unwrap();
             other.save_context_usage(id, &replacement_usage).unwrap();
             emit(provider::SessionStep::Events(vec![Event::Context {
+                breakdown: None,
                 used: Some(2000),
                 window: Some(100_000),
             }]))

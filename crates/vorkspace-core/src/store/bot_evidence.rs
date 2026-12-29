@@ -41,7 +41,7 @@ pub struct BotWorkEvidence {
     pub truncated: bool,
 }
 
-fn key(origin: &RequestOrigin) -> String {
+pub(super) fn key(origin: &RequestOrigin) -> String {
     format!("{PROMPT}{}/{}", origin.session, origin.message_id)
 }
 
@@ -202,37 +202,13 @@ impl Store {
             .map(|raw| serde_json::from_str::<PeerSource>(&raw).map_err(|error| error.to_string()))
             .transpose()?
             .filter(|source| source.request == request && source.report.is_none());
-        if indexed.is_some() {
-            // Accepting a live input settles that input receipt immediately,
-            // while its enclosing provider turn can still be running. Its
-            // single active submission remains the lifecycle authority.
-            let active: Option<String> = self
-                .conn
-                .query_row(
-                    "SELECT user_turn_id FROM local_submissions WHERE session_id=?1
-                 AND phase IN ('reserved','dispatching','accepted')
-                 ORDER BY created_at DESC,rowid DESC LIMIT 1",
-                    [session],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| error.to_string())?;
-            if let Some(active) = active {
-                if let Some((receipt, _)) = self.local_submission_by_message(session, &active)? {
-                    if matches!(
-                        receipt.phase.as_str(),
-                        "reserved" | "dispatching" | "accepted"
-                    ) {
-                        return Ok(Some(receipt));
-                    }
-                }
-            }
+        if let Some(source) = indexed {
+            // A delivered live input belongs to one particular run. An
+            // unrelated later reservation cannot hold up a completed report.
+            return self.run_receipt(session, &source.message);
         }
-        let message = indexed
-            .as_ref()
-            .map_or(request, |source| source.message.as_str());
         Ok(self
-            .local_submission_by_message(session, message)?
+            .local_submission_by_message(session, request)?
             .map(|(receipt, _)| receipt))
     }
 
@@ -248,6 +224,34 @@ impl Store {
             return Ok(None);
         };
         self.read_bot_result_source(session, &source, max_chars)
+    }
+
+    /// Only the accepted prompt for this occurrence can identify its output.
+    /// Reading the file here would consume edits made while the app was closed.
+    pub(crate) fn habit_output(
+        &self,
+        session: i64,
+        occurrence: String,
+    ) -> Result<Option<crate::files::FileSnapshot>, String> {
+        let origin = RequestOrigin {
+            session,
+            message_id: occurrence,
+        };
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(b.block_json,'$.turn.habit_output')
+             FROM settings p JOIN session_blocks b ON b.session_id=?1 AND b.block_id=p.value
+             WHERE p.key=?2 AND octet_length(b.block_json)<=?3 AND b.turn_key IS NOT NULL
+             AND json_extract(b.block_json,'$.internal')=1",
+                params![session, key(&origin), BLOCK_BYTES],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        raw.map(|data| serde_json::from_str(&data).map_err(|e| e.to_string()))
+            .transpose()
     }
 
     /// Direct, accepted user text only. Edited, internal, deleted and legacy
@@ -273,7 +277,7 @@ impl Store {
               AND coalesce(json_extract(b.block_json,'$.internal'),0)=0
               AND coalesce(json_extract(s.user_turn_json,'$.internal'),0)=0
               AND json_extract(b.block_json,'$.text')=json_extract(s.user_turn_json,'$.text')
-            ORDER BY s.created_at DESC,s.rowid DESC LIMIT 1";
+            ORDER BY s.rowid DESC LIMIT 1";
         let found: Option<(usize, usize, String)> = self
             .conn
             .query_row(

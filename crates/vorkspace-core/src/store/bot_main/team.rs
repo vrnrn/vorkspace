@@ -427,8 +427,7 @@ impl Store {
             .habit_sessions
             .iter()
             .copied()
-            .chain(bot.tasks.iter().map(|t| t.session))
-            .chain(bot.past_tasks.iter().map(|t| t.session))
+            .chain(bot.assigned_sessions())
             .collect();
         let busy: bool = self
             .conn
@@ -475,7 +474,7 @@ impl Store {
         let mut bot: Bot =
             serde_json::from_value(saved["bot"].clone()).map_err(|e| e.to_string())?;
         if bot.id != id || saved["at"].as_u64() != Some(at) {
-            return Err("The archive changed. Open Activity on Home to review it again.".into());
+            return Err("The archive changed. Check Team history on Home and try again.".into());
         }
         let mut roster = Roster::load(self)?;
         self.confirm_seat(&roster, self.team_lead()?.as_deref(), size)?;

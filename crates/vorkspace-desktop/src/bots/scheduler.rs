@@ -55,16 +55,7 @@ impl Scheduler {
         }
         self.clock = deadline.map(|at| {
             let task = cx.spawn(async move |this, cx| {
-                if at > now_ms() {
-                    #[cfg(not(test))]
-                    vorkspace_macos::events::wait_until(at).await;
-                    #[cfg(test)]
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(
-                            at.saturating_sub(now_ms()),
-                        ))
-                        .await;
-                }
+                crate::wait_until(at, cx).await;
                 let _ = this.update(cx, |this, cx| {
                     this.scheduler.clock = None;
                     let now = now_ms();
@@ -182,8 +173,13 @@ impl Bots {
                         }
                     }
                 }
-                for (bot, summary, run) in recovered {
-                    this.recovered_habit(&bot, summary, run, cx);
+                // Habits report in their Bot's chat. A regular session-finished
+                // notice would duplicate that report or reveal a quiet check.
+                for (bot, _, run) in recovered {
+                    this.reload_files(&bot, cx);
+                    if run.report.is_some() {
+                        this.refresh_report_chat(&bot, cx);
+                    }
                 }
                 for id in open_chats {
                     this.ensure_chat(&id, cx);
@@ -220,27 +216,6 @@ impl Bots {
                 .any(|bot| bot.habit_sessions.contains(&session))
         {
             self.recheck_habits(cx);
-        }
-    }
-
-    fn recovered_habit(
-        &mut self,
-        id: &str,
-        summary: Option<Session>,
-        run: Run,
-        cx: &mut Context<Self>,
-    ) {
-        self.reload_files(id, cx);
-        if run.report.is_some() {
-            self.refresh_report_chat(id, cx);
-        }
-        if let Some(summary) = summary {
-            cx.emit(NotificationFinished {
-                summary,
-                body: run.report.or(run.error).unwrap_or_default(),
-                habit: true,
-                was_cancelled: run.outcome == "interrupted",
-            });
         }
     }
 
@@ -491,7 +466,7 @@ impl Bots {
                 condition.path,
                 condition.project,
                 if condition.in_flight.is_some() {
-                    "Its contents changed since the last successfully handled snapshot. The file may have changed again since this run was admitted; read its current contents as needed."
+                    "The file changed. Read its current contents as needed. If this work requires changing that file, prefer a direct file edit or a command that names the output path so Vorkspace can recognize your edit."
                 } else {
                     "This was an explicit manual run; the file condition was bypassed and its baseline will be left unchanged."
                 }
@@ -577,27 +552,13 @@ impl Bots {
             self.changed(cx);
             return;
         }
-        let completion = {
-            let view = run.view.read(cx);
-            NotificationFinished {
-                summary: view.summary.clone(),
-                body: view.notification_reply_body(cx),
-                habit: true,
-                was_cancelled: view.notification_was_cancelled(),
-            }
-        };
-        cx.emit(completion);
         let (mut ok, mut text) = run.view.read(cx).external_outcome(cx);
         if let Some(error) = run.failure {
             ok = false;
             text = error;
         }
         let report = ok
-            .then(|| {
-                habits::report(&vorkspace_core::response::prose(
-                    run.view.read(cx).bot_rows(cx),
-                ))
-            })
+            .then(|| habits::run_report(run.view.read(cx).bot_rows(cx)))
             .flatten();
         let result = Run::settled(run.launched, now_ms(), ok, report, (!ok).then_some(text));
         self.save_habit_result(run.bot, run.habit, result, cx);

@@ -6,6 +6,8 @@ When you press **Send**, the app can start another copy of its own program to ru
 
 `crates/vorkspace-view` draws what you read and type into: chat messages, code, diagrams, menus and text boxes. It is separate so that changing the rest of the desktop does not rebuild it.
 
+Look in the desktop’s `shell/home` and `shell/analytics` folders for the two dashboards. The core saves your checklist in `store/action_items.rs` and calculates usage and costs in `store/usage.rs` and `analytics`. To update the model rates, see [how the app reads the pricing file](../home.md#analytics).
+
 The desktop’s `shell/board` folder shows tasks and sessions. The core keeps the tasks, work log and waiting list together in `store/work`.
 
 The desktop’s `file_tools` folder contains Explorer, Quick Open, and the read-only viewer. The `vorkspace-editor` crate and `embedded/editor` provide code highlighting, folding, and Find. The desktop’s `bots` folder contains Bot settings and the timer that runs while the app is open. The core keeps the rules for each Habit separate from the code that checks saved results and starts due work. When you switch between chats, the desktop keeps a small list of recent conversations ready and loads older messages when you need them.

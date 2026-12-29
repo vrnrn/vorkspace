@@ -93,21 +93,18 @@ impl Store {
     ) -> Result<(), String> {
         // A delayed confirmation can belong to a steer sent before this
         // question, or even the answer to a previous question. Compare the
-        // reservation order, not confirmation timestamps. Questions from
-        // older builds have no boundary and keep their original behavior.
+        // reservation order against the saved boundary in this chat.
         let answered = self
             .conn
             .execute(
                 "DELETE FROM settings WHERE key=?1 AND EXISTS (
                 SELECT 1 FROM local_submissions reply
+                JOIN settings boundary ON boundary.key=?4
+                JOIN local_submissions prior ON prior.attempt_id=boundary.value
                 WHERE reply.attempt_id=?2 AND reply.session_id=?3
+                  AND prior.session_id=reply.session_id AND reply.rowid>prior.rowid
                   AND reply.user_turn_json IS NOT NULL
                   AND COALESCE(json_extract(reply.user_turn_json, '$.internal'),0)=0
-                  AND NOT EXISTS (
-                      SELECT 1 FROM settings boundary
-                      LEFT JOIN local_submissions prior ON prior.attempt_id=boundary.value
-                      WHERE boundary.key=?4 AND (prior.rowid IS NULL OR reply.rowid<=prior.rowid)
-                  )
             )",
                 params![
                     question_key(session),
@@ -127,22 +124,40 @@ impl Store {
     /// confirmed steer supersedes older calls within its enclosing turn.
     /// Replies that arrive on a later, internal turn retain their own root.
     pub fn check_main_request(&self, origin: &crate::bot::RequestOrigin) -> Result<(), String> {
+        self.verify_main_request(origin, false)
+    }
+
+    // A personal checklist addition needs the current human turn or a
+    // confirmed steer. An automatic report can retain an earlier root only
+    // for ordinary team coordination.
+    fn verify_main_request(
+        &self,
+        origin: &crate::bot::RequestOrigin,
+        direct: bool,
+    ) -> Result<(), String> {
+        // Match the unfinished index before selecting the accepted opener.
+        // For newer messages, seek directly to its rowid. The session indexes
+        // order by clock or message ID and would scan the entire chat.
         let valid: bool = self
             .conn
             .query_row(
                 "WITH active AS (
-                SELECT rowid AS first_row FROM local_submissions
-                WHERE session_id=?1 AND phase='accepted' ORDER BY rowid DESC LIMIT 1
+                SELECT rowid AS first_row,attempt_id FROM local_submissions
+                WHERE session_id=?1 AND phase IN ('reserved','dispatching','accepted')
+                  AND phase='accepted'
+                ORDER BY rowid DESC LIMIT 1
             )
             SELECT EXISTS(
                 SELECT 1 FROM local_submissions root, active
                 WHERE root.session_id=?1 AND root.user_turn_id=?2
+                  AND (NOT ?3 OR root.rowid=active.first_row
+                       OR json_extract(root.user_turn_json,'$.openingAttempt')=active.attempt_id)
                   AND (root.phase='accepted' OR root.outcome='completed')
                   AND root.user_turn_json IS NOT NULL
                   AND COALESCE(json_extract(root.user_turn_json,'$.internal'),0)=0
                   AND COALESCE(json_extract(root.user_turn_json,'$.intent'),'')!='plan'
                   AND NOT EXISTS(
-                    SELECT 1 FROM local_submissions later
+                    SELECT 1 FROM local_submissions later NOT INDEXED
                     WHERE later.session_id=?1 AND later.rowid>=active.first_row
                       AND later.rowid>root.rowid
                       AND (later.phase='accepted' OR later.outcome='completed')
@@ -150,7 +165,7 @@ impl Store {
                       AND COALESCE(json_extract(later.user_turn_json,'$.internal'),0)=0
                   )
             )",
-                params![origin.session, origin.message_id],
+                params![origin.session, origin.message_id, direct],
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
@@ -160,9 +175,12 @@ impl Store {
         Ok(())
     }
 
-    pub fn publish_main_action(&self, owner: &str, call: &Call) -> Result<(Roster, Value), String> {
-        let tx = self.write_transaction()?;
-        let roster = Roster::load(self)?;
+    fn main_request<'a>(
+        &self,
+        owner: &str,
+        roster: &'a Roster,
+        call: &'a Call,
+    ) -> Result<(&'a crate::bot::Bot, &'a crate::bot::RequestOrigin), String> {
         let main = roster
             .get(owner)
             .filter(|bot| bot.session_id == Some(call.session))
@@ -176,7 +194,14 @@ impl Store {
             .as_ref()
             .filter(|origin| origin.valid() && origin.session == call.session)
             .ok_or("The original request is unavailable")?;
-        self.check_main_request(origin)?;
+        self.verify_main_request(origin, call.action == "home.add_item")?;
+        Ok((main, origin))
+    }
+
+    pub fn publish_main_action(&self, owner: &str, call: &Call) -> Result<(Roster, Value), String> {
+        let tx = self.write_transaction()?;
+        let roster = Roster::load(self)?;
+        let (main, origin) = self.main_request(owner, &roster, call)?;
         let (binding, settings) = self
             .agent_configuration(call.session)?
             .ok_or("The main Bot is no longer available")?;
@@ -189,6 +214,20 @@ impl Store {
         let result = match call.action.as_str() {
             "bots.create" => {
                 self.propose_hire(&roster, main, call, origin, &binding.provider, &settings)?
+            }
+            "home.add_item" => {
+                let input = &call.input;
+                crate::bot::api::validate(&call.action, input)?;
+                let due = super::ActionItem::deadline(
+                    input["date"].as_str().unwrap_or_default(),
+                    input["time"].as_str().unwrap_or_default(),
+                    chrono::Local::now().date_naive(),
+                )?;
+                self.apply_action_edit(super::ActionEdit::Add {
+                    title: text(input, "title", 240 * 4)?,
+                    due,
+                })?;
+                json!({"added":true})
             }
             "user.ask" => {
                 let question = text(&call.input, "question", 2048)?;
@@ -223,12 +262,13 @@ impl Store {
                     question.trim().to_string()
                 };
                 // Remember the last reservation, including live inputs still
-                // in flight. Its stable ID survives reopening the database.
+                // in flight. Scan back from the newest row to the live chat,
+                // ignoring timestamps. The attempt ID survives reopening.
                 let boundary: String = self
                     .conn
                     .query_row(
-                        "SELECT attempt_id FROM local_submissions
-                     WHERE session_id=?1 ORDER BY rowid DESC LIMIT 1",
+                        "SELECT attempt_id FROM local_submissions NOT INDEXED
+                         WHERE session_id=?1 ORDER BY rowid DESC LIMIT 1",
                         [call.session],
                         |row| row.get(0),
                     )

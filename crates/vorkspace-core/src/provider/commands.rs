@@ -358,6 +358,7 @@ mod tests {
             .contains("get_session_stats"));
         let events = protocol.frame(json!({"type":"response","id":"native-stats","success":true,"data":{"contextUsage":{"tokens":42}}}), &mut Vec::new()).unwrap();
         assert!(events.contains(&Event::Context {
+            breakdown: None,
             used: Some(42),
             window: None
         }));

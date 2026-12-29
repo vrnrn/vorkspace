@@ -288,3 +288,72 @@ fn retained_row_measurements_refresh_when_closing_rows_leave() {
         assert_eq!(view.measurements.fresh, before + 1);
     });
 }
+
+#[test]
+fn a_settled_chat_uses_the_painted_rows_as_its_follow_baseline() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    let previous = probe(window, cx, |view, _, _| {
+        view.streaming = false;
+        view.follow = Follow::default();
+        view.measurements.clear();
+        view.measurements.fresh
+    });
+    probe(window, cx, move |view, _, _| {
+        assert_eq!(
+            view.measurements.fresh, previous,
+            "an idle frame should lay out its list only once"
+        );
+        let baseline = view.follow.measured.as_ref().unwrap();
+        let ix = answer(view);
+        let actual = view.list.bounds_for_item(ix).unwrap().size.height;
+        assert!(
+            baseline
+                .rows
+                .contains(&(view.rows[ix].key, actual.as_f32()))
+        );
+    });
+}
+
+#[test]
+fn a_closed_tool_reuses_its_height_until_its_contents_open() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    probe(window, cx, |view, window, cx| {
+        let mut tool = ToolCall::new("build", "commandExecution");
+        tool.state = ToolState::Completed;
+        tool.input = r#"{"command":"cargo check"}"#.into();
+        tool.output = "All targets passed".into();
+        view.patch(
+            1,
+            vec![row("tool", &serde_json::to_string(&tool).unwrap())],
+            cx,
+        );
+        view.motions.clear();
+        view.begin_measurements(window);
+        let ix = view
+            .rows
+            .iter()
+            .position(|r| matches!(r.body, Body::Tool(_)))
+            .unwrap();
+        let closed = view.measure_row_height(ix, window, cx);
+        let before = view.measurements.fresh;
+        view.begin_measurements(window);
+        assert_eq!(closed, view.measure_row_height(ix, window, cx));
+        assert_eq!(view.measurements.fresh, before);
+
+        view.toggle_tool_details(1, cx);
+        view.begin_measurements(window);
+        let open = view.measure_row_height(ix, window, cx);
+        assert!(open > closed);
+        view.toggle_tool_details(1, cx);
+        view.begin_measurements(window);
+        assert_eq!(closed, view.measure_row_height(ix, window, cx));
+        view.reveal_search(1, "passed", cx);
+        view.begin_measurements(window);
+        assert!(view.measure_row_height(ix, window, cx) > closed);
+        view.clear_search_match(cx);
+        view.begin_measurements(window);
+        assert_eq!(closed, view.measure_row_height(ix, window, cx));
+    });
+}

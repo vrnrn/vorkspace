@@ -11,18 +11,6 @@ use vorkui::{
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 
-/// Friendly names used before a provider's live catalog arrives.
-pub(crate) const CLAUDE_MODELS: &[(&str, &str)] = &[
-    ("claude-sonnet-5", "Claude Sonnet 5"),
-    ("claude-opus-5", "Claude Opus 5"),
-    ("claude-opus-5-5", "Claude Opus 5.5"),
-    ("claude-fable-5", "Claude Fable 5"),
-    ("claude-opus-4-6", "Opus 4.6"),
-    ("claude-sonnet-4-6", "Sonnet 4.6"),
-    ("claude-haiku-4-5", "Haiku 4.5"),
-    ("claude-opus-4-5", "Opus 4.5"),
-];
-
 /// The display name for a model id; `None` is the provider's default.
 pub(crate) fn model_name(kind: Kind, model: Option<&str>) -> SharedString {
     if model.is_some_and(contains_account_id) {
@@ -33,31 +21,30 @@ pub(crate) fn model_name(kind: Kind, model: Option<&str>) -> SharedString {
         Some("sonnet") => "Sonnet".into(),
         Some("opus") => "Opus".into(),
         Some("haiku") => "Haiku".into(),
-        Some(id) => CLAUDE_MODELS
-            .iter()
-            .find(|(model, _)| *model == id)
-            .map_or_else(
-                || {
-                    if let Some(name) = id.strip_prefix("gpt-") {
-                        let parts = name
-                            .split('-')
-                            .map(|part| match part {
-                                "codex" => "Codex".into(),
-                                "sol" => "Sol".into(),
-                                "astra" => "Astra".into(),
-                                "mini" => "Mini".into(),
-                                "max" => "Max".into(),
-                                other => other.to_owned(),
-                            })
-                            .collect::<Vec<String>>()
-                            .join("-");
-                        format!("GPT-{parts}").into()
-                    } else {
-                        id.to_owned().into()
-                    }
-                },
-                |(_, name)| (*name).into(),
-            ),
+        Some(id) => {
+            if let Some(label) = catalog::claude_name(id) {
+                return label.into();
+            }
+            let Some(name) = id.strip_prefix("gpt-") else {
+                return id.to_owned().into();
+            };
+            let mut label = String::with_capacity(id.len());
+            label.push_str("GPT");
+            for part in name.split('-') {
+                label.push('-');
+                label.push_str(match part {
+                    "codex" => "Codex",
+                    "sol" => "Sol",
+                    "astra" => "Astra",
+                    "terra" => "Terra",
+                    "luna" => "Luna",
+                    "mini" => "Mini",
+                    "max" => "Max",
+                    other => other,
+                });
+            }
+            label.into()
+        }
     }
 }
 

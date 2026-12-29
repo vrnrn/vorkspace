@@ -5,7 +5,6 @@ pub(super) struct SidebarState {
     pub(super) slide: Option<PaneSlide>,
     pub(super) fraction: f32,
     pub(super) content_width: f32,
-    pub(super) live_agents: Entity<live_agents::LiveAgents>,
     pub(super) groups: HashMap<String, Arc<session_groups::FolderIndex>>,
     pub(super) renaming: Option<session_groups::Renaming>,
     pub(super) group_writes: Option<vorkui::Task<()>>,
@@ -25,6 +24,7 @@ pub(super) struct SidebarState {
 #[derive(Default)]
 pub(super) struct AppPages {
     pub(super) home: home::Home,
+    pub(super) analytics: analytics::Analytics,
     pub(super) board: board::WorkPages,
     pub(super) bot_document_tabs: HashMap<i64, Entity<crate::bots::BotDocumentPane>>,
     pub(super) bot_pane_views: HashMap<i64, Entity<app_panes::BotPaneView>>,

@@ -1,6 +1,6 @@
 //! A database is either created in full or opened as is.
 use rusqlite::{Connection, OpenFlags};
-use std::{fs::File, os::unix::fs::FileExt, path::Path, time::Duration};
+use std::{fs::File, os::unix::fs::FileExt, path::Path, sync::LazyLock, time::Duration};
 
 // SQLite application_id occupies bytes 68..72 (big endian). Set it before
 // enabling WAL so we can reject files that aren't ours without creating any
@@ -49,14 +49,36 @@ pub(crate) fn open(path: &Path, access: Access) -> Result<Connection, String> {
 /// sqlite_schema stores our CREATE statements without the trailing semicolon.
 /// Check every required table, index, view and trigger against the sole DDL.
 pub(super) fn check_schema(conn: &Connection) -> Result<(), String> {
-    let found: usize = conn
-        .query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL AND instr(?1,sql||';')>0",
-            [SCHEMA],
-            |r| r.get(0),
-        )
+    // Search only at statement starts. Opening a background reader used to
+    // make SQLite scan the entire schema string once for every definition.
+    // Each slice includes the rest of the script so a trigger can contain
+    // semicolons. The byte immediately after the stored SQL must be its ';'.
+    static STARTS: LazyLock<Vec<&str>> = LazyLock::new(|| {
+        SCHEMA
+            .match_indices("CREATE ")
+            .map(|(start, _)| &SCHEMA[start..])
+            .collect()
+    });
+    let mut query = conn
+        .prepare("SELECT sql FROM main.sqlite_schema WHERE sql IS NOT NULL")
         .map_err(|e| e.to_string())?;
-    if found != SCHEMA.matches("CREATE ").count() {
+    let mut rows = query.query([]).map_err(|e| e.to_string())?;
+    let mut found = 0;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let ddl = row
+            .get_ref(0)
+            .map_err(|e| e.to_string())?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        if STARTS.iter().any(|source| {
+            source
+                .strip_prefix(ddl)
+                .is_some_and(|rest| rest.starts_with(';'))
+        }) {
+            found += 1;
+        }
+    }
+    if found != STARTS.len() {
         return Err("Required tables, indexes, views or history revision triggers are missing or damaged. The database was not modified.".into());
     }
     Ok(())
@@ -118,6 +140,29 @@ fn create(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::store::Store;
+    #[test]
+    fn require_exact_definitions_independent_of_order_and_extra_objects() {
+        let conn = open(Path::new(":memory:"), Access::Create).unwrap();
+        let index: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='local_submissions_session_idx'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        conn.execute_batch(
+            "DROP INDEX local_submissions_session_idx;
+             CREATE TABLE unrelated(note TEXT);
+             CREATE INDEX local_submissions_session_idx ON local_submissions(session_id);",
+        )
+        .unwrap();
+        assert!(check_schema(&conn).is_err());
+        conn.execute_batch("DROP INDEX local_submissions_session_idx")
+            .unwrap();
+        conn.execute_batch(&index).unwrap();
+        check_schema(&conn).unwrap();
+    }
+
     #[test]
     fn foreign_store_is_refused_before_sqlite_can_touch_it() {
         let dir = tempfile::tempdir().unwrap();

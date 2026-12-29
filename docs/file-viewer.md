@@ -1,5 +1,7 @@
 # File viewer
 
+Explorer starts closed in every new or restored window. Click the folder icon in the title bar or press ⇧⌘B to toggle it. Switching tabs keeps that choice until you close the window.
+
 Open a file from Explorer, Quick Open (⌘P), Search (⌘⇧F for file contents), or a file link in a Bot conversation. The viewer opens in a workspace tab or split. A Bot link with a line and column takes you to that location in the source. Source supports syntax highlighting, folding where the language has folds, word wrap, Find (⌘F), and Copy (⌘C). Find supports matching case, whole words, and regular expressions. You can add a file and line reference from selected source to the originating chat.
 
 Markdown and SVG have rendered and source views. Local HTML opens rendered with JavaScript enabled. Image previews support zoom and copying the original. Video and `.scope` files open in the macOS default application. Explorer also offers **Open in Default App** and **Reveal in Finder**.

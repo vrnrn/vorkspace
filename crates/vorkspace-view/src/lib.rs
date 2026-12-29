@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod assets;
 pub mod avatar;
+pub mod bot_header;
 pub mod color_picker;
 pub mod controls;
 pub mod diagrams;

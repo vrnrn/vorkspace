@@ -14,6 +14,65 @@ pub(in crate::shell) fn click(visual: &mut VisualTestContext, selector: &str) {
 }
 
 #[test]
+fn home_greeting_only_rotates_between_visits_and_keeps_the_name_optional() {
+    assert_eq!(Greeting(1).text("  Jamie  "), "Hello, Jamie");
+    assert_eq!(Greeting(0).text(""), "Welcome back");
+    assert_eq!(Greeting(2).text("   "), "What are we building today?");
+    assert_eq!(
+        Greeting(2).text("Jamie"),
+        "What are we building today, Jamie?"
+    );
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = window_with_scale(cx, 80);
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    click(v, "rail-home");
+    let before = win.update(v, |s, _, _| s.pages.home.greeting.0).unwrap();
+    click(v, "rail-home");
+    win.update(v, |s, _, cx| s.refresh_dashboard(cx)).unwrap();
+    v.run_until_parked();
+    assert_eq!(
+        win.update(v, |s, _, _| s.pages.home.greeting.0).unwrap(),
+        before
+    );
+    click(v, "rail-analytics");
+    click(v, "rail-home");
+    assert_ne!(
+        win.update(v, |s, _, _| s.pages.home.greeting.0).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn profile_name_saves_from_settings_and_can_be_cleared() {
+    let cx = &mut TestAppContext::new();
+    cx.update(crate::input::bind);
+    cx.update(bind_keys);
+    let (win, _, _) = window_with_scale(cx, 80);
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    for (typed, expected) in [("  Jamie  ", "Jamie"), ("", "")] {
+        click(v, "classic-rail-settings");
+        click(v, "settings-nav-profile");
+        click(v, "profile-name");
+        if typed.is_empty() {
+            v.simulate_keystrokes("cmd-a backspace");
+        } else {
+            v.simulate_input(typed);
+        }
+        v.run_until_parked();
+        click(v, "settings-nav-back");
+        click(v, "rail-home");
+        win.update(v, |s, _, _| {
+            let saved: Workspace =
+                serde_json::from_str(&locked(&s.store).unwrap().ui_state().unwrap().unwrap())
+                    .unwrap();
+            assert_eq!(s.workspace.preferences.profile_name, expected);
+            assert_eq!(saved.preferences.profile_name, expected);
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn home_is_not_a_tab_and_preserves_the_draft_and_split_across_restore() {
     let cx = &mut TestAppContext::new();
     cx.update(bind_keys);
@@ -97,20 +156,18 @@ fn final_blank_closes_to_home_and_an_older_creation_cannot_steal_focus() {
     })
     .unwrap();
     let visual = &mut VisualTestContext::from_window(win.into(), cx);
-    click(visual, "home-activity");
-    click(visual, "home-new-task");
+    click(visual, "new-tab");
     win.update(visual, |shell, w, cx| {
         let opened = shell.workspace.active.unwrap();
         assert_eq!(shell.workspace.tabs.len(), 1);
         shell.close(opened, w, cx);
         assert!(shell.workspace.active.is_none());
-        assert!(!shell.pages.home.show_activity);
-        assert!(!shell.pages.home.work.visible);
+        assert!(!shell.pages.analytics.work.visible);
     })
     .unwrap();
     visual.run_until_parked();
     assert!(visual.debug_bounds("home-new-task").is_none());
-    assert!(visual.debug_bounds("home-activity").is_some());
+    assert!(visual.debug_bounds("home-inbox").is_some());
 }
 
 #[test]
@@ -305,6 +362,42 @@ fn opening_a_request_reveals_the_chat_beside_its_existing_file() {
 }
 
 #[test]
+fn settings_back_and_pending_requests_fit_at_maximum_zoom() {
+    let cx = &mut TestAppContext::new();
+    let (win, a, b) = window_with_scale(cx, 160);
+    let controls = win
+        .update(cx, |s, w, cx| {
+            s.open_settings(crate::settings::Section::Profile, w, cx);
+            [a, b].map(|id| s.sessions[&id].update(cx, |chat, cx| chat.inbox_fixture(cx)))
+        })
+        .unwrap();
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    v.simulate_resize(vorkui::size(px(820.), px(743.)));
+    v.run_until_parked();
+    let content = v.debug_bounds("settings-view").unwrap();
+    let back = v.debug_bounds("settings-nav-back").unwrap();
+    let inbox = v.debug_bounds("settings-inbox").unwrap();
+    let last = v.debug_bounds("settings-nav-execution").unwrap();
+    assert!(last.bottom() < inbox.top());
+    let analytics = v.debug_bounds("rail-analytics").unwrap();
+    assert!(
+        back.bottom() <= content.bottom(),
+        "back {back:?}, page {content:?}"
+    );
+    assert!(inbox.bottom() <= analytics.top() && analytics.bottom() <= back.top());
+    click(v, "settings-nav-appearance");
+    let path = v.debug_bounds("settings-breadcrumb").unwrap();
+    let restore = v.debug_bounds("settings-restore").unwrap();
+    let search = v.debug_bounds("settings-search").unwrap();
+    assert!(path.size.width > px(72.));
+    assert!(path.right() < restore.left() && restore.right() < search.left());
+    assert!(search.right() <= content.right());
+    assert!(controls.iter().all(|rx| rx.try_recv().is_err()));
+    click(v, "settings-nav-back");
+    assert!(v.debug_bounds("settings-view").is_none());
+}
+
+#[test]
 fn grouped_questions_open_home_without_answering_or_approving() {
     let cx = &mut TestAppContext::new();
     let (win, a, b) = window_with_scale(cx, 80);
@@ -316,7 +409,8 @@ fn grouped_questions_open_home_without_answering_or_approving() {
         .unwrap();
     cx.run_until_parked();
     let visual = &mut VisualTestContext::from_window(win.into(), cx);
-    click(visual, "questions-home");
+    assert!(visual.debug_bounds("questions-home").is_none());
+    click(visual, "settings-inbox");
     win.update(visual, |shell, _, _| {
         assert!(shell.workspace.active.is_none());
         assert!(shell.pages.settings.is_none());
@@ -325,7 +419,73 @@ fn grouped_questions_open_home_without_answering_or_approving() {
     .unwrap();
     assert!(visual.debug_bounds("questions-home").is_none());
     assert!(visual.debug_bounds("home-inbox").is_some());
+    click(visual, "rail-analytics");
+    assert!(visual.debug_bounds("questions-home").is_none());
+    click(visual, "analytics-pricing");
+    click(visual, "analytics-inbox");
+    assert!(visual.debug_bounds("home-inbox").is_some());
+    click(visual, "rail-board");
+    assert!(visual.debug_bounds("questions-home").is_none());
+    assert!(visual.debug_bounds("rail-home-pending-4").is_some());
+    click(visual, "new-tab");
+    let notice = visual.debug_bounds("questions-home").unwrap();
+    assert!(notice.top() >= px(TITLE_BAR_HEIGHT));
+    click(visual, "questions-home");
+    assert!(visual.debug_bounds("home-inbox").is_some());
     assert!(controls.iter().all(|rx| rx.try_recv().is_err()));
+}
+
+#[test]
+fn hiding_a_card_changes_neither_the_requests_nor_the_count() {
+    let cx = &mut TestAppContext::new();
+    let (win, a, b) = window_with_scale(cx, 80);
+    let controls = win
+        .update(cx, |s, w, cx| {
+            s.show_home(w, cx);
+            [a, b].map(|id| s.sessions[&id].update(cx, |chat, cx| chat.inbox_fixture(cx)))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    click(v, "new-tab");
+    click(v, "hide-questions");
+    assert!(v.debug_bounds("questions-home").is_none());
+    assert!(v.debug_bounds("home-inbox").is_none());
+    click(v, &format!("approval-toast-hide-{a}-run"));
+    assert!(
+        v.debug_bounds(&format!("approval-toast-allow-{a}"))
+            .is_none()
+    );
+    assert!(
+        v.debug_bounds(&format!("approval-toast-allow-{b}"))
+            .is_some()
+    );
+    assert!(v.debug_bounds("rail-home-pending-4").is_some());
+    click(v, "rail-home");
+    for id in [a, b] {
+        assert!(v.debug_bounds(&format!("home-attention-{id}")).is_some());
+    }
+    click(v, "new-tab");
+    assert!(v.debug_bounds("questions-home").is_none());
+    assert!(
+        v.debug_bounds(&format!("approval-toast-allow-{a}"))
+            .is_none()
+    );
+    assert!(controls.iter().all(|rx| rx.try_recv().is_err()));
+
+    // A replacement turn may reuse both IDs without an empty frame in between.
+    let replacement = win
+        .update(v, |s, _, cx| {
+            s.sessions[&a].update(cx, |chat, cx| chat.inbox_fixture(cx))
+        })
+        .unwrap();
+    v.run_until_parked();
+    v.refresh().unwrap();
+    assert!(
+        v.debug_bounds(&format!("approval-toast-hide-{a}-coverage"))
+            .is_some()
+    );
+    assert!(replacement.try_recv().is_err());
 }
 
 #[test]
@@ -384,7 +544,7 @@ fn a_worker_row_opens_the_exact_session_instead_of_the_bot_primary_chat() {
     assert!(rx.try_recv().is_err());
 }
 
-pub(super) fn work_window(
+pub(in crate::shell) fn work_window(
     cx: &mut TestAppContext,
     count: usize,
 ) -> (vorkui::WindowHandle<Shell>, i64, i64) {
@@ -430,10 +590,11 @@ fn home_work_has_bounded_pages_and_cold_bot_evidence_opens_exactly_once() {
     assert!(visual.debug_bounds("home-requests").is_none());
     assert!(visual.debug_bounds("home-team-history").is_none());
     win.update(visual, |shell, _, _| {
-        assert!(!shell.pages.home.work.visible)
+        assert!(!shell.pages.analytics.work.visible)
     })
     .unwrap();
-    click(visual, "home-activity");
+    click(visual, "rail-analytics");
+    click(visual, "analytics-execution");
     assert!(visual.debug_bounds("work-next").is_some());
     let key = format!("home-request-{source}-release-6");
     assert!(visual.debug_bounds(&key).is_some());
@@ -478,7 +639,8 @@ fn result_links_jump_to_the_saved_task_with_no_follow_up_submission() {
     let cx = &mut TestAppContext::new();
     let (win, source, worker) = work_window(cx, 1);
     let visual = &mut VisualTestContext::from_window(win.into(), cx);
-    click(visual, "home-activity");
+    click(visual, "rail-analytics");
+    click(visual, "analytics-execution");
     click(visual, &format!("home-request-{source}-release-0"));
     click(visual, &format!("home-work-task-{worker}-check-0"));
     click(visual, "home-open-evidence");
@@ -579,7 +741,8 @@ fn a_replaced_result_cannot_open_an_unrelated_message_from_an_old_preview() {
     let cx = &mut TestAppContext::new();
     let (win, source, worker) = work_window(cx, 1);
     let visual = &mut VisualTestContext::from_window(win.into(), cx);
-    click(visual, "home-activity");
+    click(visual, "rail-analytics");
+    click(visual, "analytics-execution");
     click(visual, &format!("home-request-{source}-release-0"));
     click(visual, &format!("home-work-task-{worker}-check-0"));
     win.update(visual, |shell, _, _| {
@@ -602,7 +765,7 @@ fn a_replaced_result_cannot_open_an_unrelated_message_from_an_old_preview() {
     assert!(visual.debug_bounds("home-evidence-unavailable").is_some());
     win.update(visual, |shell, _, _| {
         assert_eq!(shell.workspace.active, None);
-        assert!(shell.pages.home.feedback.is_some());
+        assert!(shell.pages.analytics.work.feedback.is_some());
         assert!(shell.sessions.is_empty());
     })
     .unwrap();
@@ -612,10 +775,9 @@ fn a_replaced_result_cannot_open_an_unrelated_message_from_an_old_preview() {
 fn navigating_home_cancels_a_late_link_on_the_same_page() {
     let cx = &mut TestAppContext::new();
     let (win, source, _) = work_window(cx, 1);
-    click(
-        &mut VisualTestContext::from_window(win.into(), cx),
-        "home-activity",
-    );
+    win.update(cx, |shell, w, cx| shell.show_running_work(w, cx))
+        .unwrap();
+    cx.run_until_parked();
     win.update(cx, |shell, w, cx| {
         shell.resolve_home_link(
             source,
@@ -782,4 +944,96 @@ fn reconnecting_session_is_unavailable_until_the_runner_confirms_its_requests() 
     click(visual, "approval-deny");
     assert!(matches!(rx.try_recv().unwrap().decision, Decision::Deny));
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn personal_list_scrolls_independently_and_editing_keeps_the_time_and_the_footer() {
+    use vorkspace_core::store::ActionEdit;
+    let cx = &mut TestAppContext::new();
+    cx.update(bind_keys);
+    let (win, _, _) = window_with_scale(cx, 80);
+    let store = win
+        .update(cx, |shell, w, cx| {
+            let store = shell.store.clone();
+            for i in 0..13 {
+                locked(&store)
+                    .unwrap()
+                    .edit_action_item(ActionEdit::Add {
+                        title: format!("Check build {i}"),
+                        due: None,
+                    })
+                    .unwrap();
+            }
+            shell.show_home(w, cx);
+            shell.refresh_home_cards(cx);
+            store
+        })
+        .unwrap();
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    v.simulate_resize(vorkui::size(px(1280.), px(840.)));
+    v.run_until_parked();
+    let list = v.debug_bounds("personal-list").unwrap();
+    let first = v.debug_bounds("action-item-0").unwrap();
+    let second = v.debug_bounds("action-item-1").unwrap();
+    assert!(v.debug_bounds("action-item-12").is_none());
+    assert_eq!(second.top() - first.bottom(), px(20.));
+    let add = v.debug_bounds("item-add").unwrap();
+    let card = v.debug_bounds("home-action-items").unwrap();
+    let chart = v.debug_bounds("token-activity").unwrap();
+    let position = v.update(|w, _| w.logical_to_platform_bounds(list).center());
+    v.simulate_event(vorkui::ScrollWheelEvent {
+        position,
+        delta: vorkui::ScrollDelta::Pixels(vorkui::point(px(0.), px(-8000.))),
+        ..Default::default()
+    });
+    v.run_until_parked();
+    let last = v.debug_bounds("action-item-12").unwrap();
+    assert!(v.debug_bounds("action-item-0").is_none());
+    assert!(last.top() >= list.top() && last.bottom() <= list.bottom() + px(1.));
+    assert_eq!(v.debug_bounds("item-add"), Some(add));
+    assert_eq!(v.debug_bounds("home-action-items"), Some(card));
+    assert_eq!(v.debug_bounds("token-activity"), Some(chart));
+    click(v, "send-item-12");
+    assert!(v.debug_bounds("item-recipients").is_some());
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    assert!(v.debug_bounds("item-recipients").is_none());
+    click(v, "home-period");
+    assert!(v.debug_bounds("menu-action-30 days").is_some());
+    assert!(v.debug_bounds("menu-action-Today").is_some());
+    assert_eq!(v.debug_bounds("token-activity"), Some(chart));
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-action-30 days").is_none());
+    click(v, "item-add");
+    v.simulate_input("Release notes");
+    click(v, "item-time");
+    v.simulate_input("2:30 pm");
+    click(v, "item-date-Tomorrow");
+    click(v, "item-save");
+    let saved = locked(&store).unwrap().action_items().unwrap()[0].clone();
+    let tomorrow = chrono::Local::now().date_naive().succ_opt().unwrap();
+    assert_eq!(saved.title, "Release notes");
+    assert_eq!(saved.due, Some(format!("{tomorrow} 14:30")));
+    assert_eq!(v.debug_bounds("action-item-0"), Some(first));
+    click(v, "edit-item-0");
+    click(v, "item-save");
+    assert_eq!(locked(&store).unwrap().action_items().unwrap()[0], saved);
+    click(v, "item-check-0");
+    assert!(locked(&store).unwrap().action_items().unwrap()[0].done);
+    click(v, "toggle-completed");
+    let checked = v.debug_bounds("item-check-13").unwrap();
+    assert!(checked.top() >= list.top() && checked.bottom() <= list.bottom());
+    click(v, "item-check-13");
+    click(v, "edit-item-0");
+    click(v, "item-date-Clear");
+    click(v, "item-save");
+    assert!(
+        locked(&store).unwrap().action_items().unwrap()[0]
+            .due
+            .is_none()
+    );
+    click(v, "edit-item-0");
+    click(v, "item-delete");
+    assert_eq!(locked(&store).unwrap().action_items().unwrap().len(), 13);
 }

@@ -18,7 +18,7 @@ Dimensions are logical pixels and follow the app's UI scale. Pages inherit the a
 
 Use gaps from 4, 8, 12, 16 and 24 px according to the hierarchy. Rows grow for their content; a fixed toolbar height does not constrain document titles.
 
-Secondary text uses the palette's foreground at 60% opacity. Dividers use 10%, hover fills 5%, and selected rows 10%. Tabs use flat labels with a 2 px underline for the active section. Primary actions use the existing filled button style. Destructive actions and success or warning states use the theme's semantic colors. Provider marks retain their recognizable brand colors.
+Secondary text uses the palette's foreground at 60% opacity in Search, 62% in Settings and 65% in shared page captions. Dividers use 10%, hover fills 5%, and selected rows 10%. Tabs use flat labels with a 2 px underline for the active section. Primary actions use the existing filled button style. Destructive actions and success or warning states use the theme's semantic colors. Provider marks retain their recognizable brand colors.
 
 Filter fields blend into the toolbar when idle. The shared `search_frame` applies a 5% fill only while its input has focus, including keyboard focus. Opening a document page does not focus its filter. Ordinary form fields use `field_frame` and retain their visible input treatment.
 
@@ -30,14 +30,28 @@ Settings uses Providers as the layout reference. The navigation groups are **App
 
 `settings/widgets.rs` owns the card, group, row and selector styles: 12 px card corners, 16 px horizontal and 14 px vertical row padding, 13 px labels, 12 px supporting text, and 32 px between groups. Content is centered at up to 1024 px wide. Labels sit left of controls. Rows stack in narrow panes while simple switches remain beside their labels.
 
+**Profile** contains the optional name used in the Home greeting. Its single-line field saves as you type. When requests are waiting, **Needs you** in the Settings sidebar opens Home without answering any of them.
+
 **Shortcuts** filters the built-in keyboard reference by command, group or key. **General → Notifications** alerts you when a Bot or task finishes or needs input, in any folder.
 
 Appearance settings adjust sidebar opacity, blur and main pane glass. Menus, dialogs and notices blur what is behind them.
 
 ## Layout and continuity
 
-Search opens in a tab or split. Focusing an existing pane retains its query. The layout keeps the folder associated with a file result. A folder change rebuilds the file index while preserving the scope and query. General Search offers recent conversations, files and shared folders for an empty query. The File contents scope shows folder-specific filters and waits for a query.
+Home, Analytics, Tasks and Sessions use `shell/page.rs`. The content column is at most 1,160 logical pixels wide. The page inset is 32 pixels, or 16 below 690 pixels of available width. Page titles use 24 px type on a 32 px line. Cards have 20 px padding and a 16 px gap. At narrower widths the date moves under the greeting and cards stack. The period menu floats over the grid so the surrounding cards keep their position. Under 720 pixels, Usage and Execution group their four figures into pairs and let the labels wrap.
 
-Home, Tasks, Search, Sessions and Bots are on the left. Each Bot has a right-hand document panel with access to Bot settings. A 316 px lane fits beside the normal 832 px chat column at 1,148 logical pixels of Bot pane width. In smaller panes the top-right button or Bot face opens an overlay. Escape, an outside click or opening a resource dismisses it. A document opens beside the Bot when space permits, otherwise in its own tab.
+Waiting requests remain accessible from Home. On pages with a visible link to those requests, a persistent notice would cover the page controls. In chat, notices appear below the tabs and clear of the docked Sessions panel. Closing a notice hides only the displayed requests in this window. The badge and the original forms stay active. If the provider reuses a request ID on a later turn, the new request can appear again.
+
+The title bar Search button and ⌘K open a fixed page. Escape, ⌘W or clicking the button again restores the previous tab or Home. Only an explicit request to place Search in a split creates a pane. Reopening Search retains its query. The layout keeps the folder associated with a file result. A folder change rebuilds the file index while preserving the scope and query. General Search offers recent conversations, files and shared folders for an empty query. The File contents scope shows folder-specific filters and waits for a query.
+
+[Home](home.md) shows waiting conversations first, active tickets, a separately scrollable checklist and usage. The top menu holds the main Bot choice and team history. Cards stack when the available width is small. **Analytics** above Settings opens a fixed page with **Usage**, **Execution** and **Model pricing**. Home and Analytics keep the tab strip intact.
+
+Home, Tasks, Sessions and Bots are on the left. Each Bot has a right-hand document panel with access to Bot settings. A 316 px lane fits beside the normal 832 px chat column at 1,148 logical pixels of Bot pane width. In smaller panes the top-right button or Bot face opens an overlay. Escape, an outside click or opening a resource dismisses it. A document opens beside the Bot when space permits, otherwise in its own tab.
+
+## Composer
+
+The microphone focuses the current editor and asks AppKit to start macOS Dictation. The app handles the resulting text through its normal text input path. It does not record audio or send the draft.
+
+Hover over the context ring for a preview or click to keep the panel open. The breakdown belongs to the latest context reading. Codex reports counts for input, cached tokens, output and reasoning when available. The app subtracts cached and reasoning tokens from their parent rows to avoid double counting. Claude can provide a local estimate with expandable categories and a read-only auto-compaction threshold. Free space excludes the compaction reserve. Deferred tools sit outside the used total. If the provider supplies only totals, those are all the panel shows.
 
 See [the plain-English companion](eli5/native-pages.md) for the visible behavior.

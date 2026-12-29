@@ -1,12 +1,11 @@
 //! App search: fuzzy titles and paths, literal message/content matches,
 //! stable identities, and fixed per-scope ordering and limits.
+mod conversation;
 pub mod project;
-use crate::{files::ProjectFile, session::Session, transcript::Row};
-use std::{
-    collections::HashMap,
-    ops::Range,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use crate::{files::ProjectFile, session::Session};
+pub(crate) use conversation::matches_message;
+pub use conversation::{matching_rows, message_hit, messages, tool_excerpt};
+use std::{collections::HashMap, ops::Range};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Scope {
@@ -25,6 +24,17 @@ impl Scope {
         (Self::Projects, "Folders"),
         (Self::FileContents, "File contents"),
     ];
+    // Conversation, message, filename, file content and folder, in display order.
+    fn limits(self) -> [usize; 5] {
+        match self {
+            Self::All => [8, 8, 10, 12, 6],
+            Self::Conversations => [24, 24, 0, 0, 0],
+            Self::Files => [0, 0, 40, 48, 0],
+            Self::Projects => [0, 0, 0, 0, 24],
+            Self::FileContents => [0, 0, 0, project::MAX_MATCHES, 0],
+        }
+    }
+
     pub fn sessions(self) -> bool {
         matches!(self, Self::All | Self::Conversations)
     }
@@ -72,45 +82,48 @@ impl Hit {
         }
     }
 }
-pub fn grouped(lists: impl IntoIterator<Item = Hit>, scope: Scope) -> Vec<Hit> {
-    let mut unique: HashMap<String, Hit> = HashMap::new();
+/// Sources stay available as further results arrive. Only duplicate strings
+/// for the small set of rows that survive ranking and the scope limits.
+pub fn grouped<'a>(lists: impl IntoIterator<Item = &'a Hit>, scope: Scope) -> Vec<Hit> {
+    let mut unique: HashMap<&str, &Hit> = HashMap::new();
     for hit in lists {
-        if unique.get(&hit.id).is_none_or(|old| hit.score > old.score) {
-            unique.insert(hit.id.clone(), hit);
-        }
+        unique
+            .entry(&hit.id)
+            .and_modify(|old| {
+                if hit.score > old.score {
+                    *old = hit;
+                }
+            })
+            .or_insert(hit);
     }
-    let mut groups: [Vec<Hit>; 5] = Default::default();
+    let mut groups: [Vec<&Hit>; 5] = Default::default();
     for hit in unique.into_values() {
         groups[hit.group()].push(hit);
     }
-    for (ix, group) in groups.iter_mut().enumerate() {
-        group.sort_by(|a, b| {
+    let mut hits = Vec::new();
+    for (ix, (mut group, limit)) in groups.into_iter().zip(scope.limits()).enumerate() {
+        if limit == 0 {
+            continue;
+        }
+        let order = |a: &&Hit, b: &&Hit| {
             if ix == 3 {
                 a.id.cmp(&b.id)
             } else {
                 b.score
                     .cmp(&a.score)
-                    .then(b.updated_at.cmp(&a.updated_at))
-                    .then(a.meta.cmp(&b.meta))
-                    .then(a.id.cmp(&b.id))
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.meta.cmp(&b.meta))
+                    .then_with(|| a.id.cmp(&b.id))
             }
-        });
+        };
+        if group.len() > limit {
+            group.select_nth_unstable_by(limit, order);
+            group.truncate(limit);
+        }
+        group.sort_unstable_by(order);
+        hits.extend(group.into_iter().cloned());
     }
-    let limits = match scope {
-        Scope::All => [8, 8, 10, 12, 6],
-        Scope::Conversations => [24, 24, 0, 0, 0],
-        Scope::Files => [0, 0, 40, 48, 0],
-        Scope::Projects => [0, 0, 0, 0, 24],
-        Scope::FileContents => [0, 0, 0, project::MAX_MATCHES, 0],
-    };
-    groups
-        .into_iter()
-        .zip(limits)
-        .flat_map(|(mut g, n)| {
-            g.truncate(n);
-            g
-        })
-        .collect()
+    hits
 }
 pub(crate) fn recency(updated: u64) -> i64 {
     if updated == 0 {
@@ -229,43 +242,72 @@ pub fn recents(
     projects: &[String],
     scope: Scope,
 ) -> Vec<Hit> {
-    let conversations = rows.iter().filter(|s| s.has_messages).map(|s| Hit {
-        id: format!("conversation:{}", s.id),
-        target: Target::Conversation(s.id),
-        title: crate::session::display_title(&s.title, &s.provider).into(),
-        meta: project_name(&s.cwd),
-        provider: s.provider.clone(),
-        highlights: vec![],
-        score: 0,
-        updated_at: s.updated_at,
-    });
-    let opened = recent.iter().enumerate().filter_map(|(ix, path)| {
-        let file = files.iter().find(|f| &f.path == path)?;
-        Some(Hit {
-            id: format!("file:{}", file.path),
-            target: Target::File {
-                path: file.path.clone(),
-                location: None,
-            },
-            title: file.name.clone(),
-            meta: file.relative.clone(),
+    let [sessions, _, filenames, _, folders] = scope.limits();
+    let mut hits = Vec::new();
+    if sessions > 0 {
+        let mut started: Vec<_> = rows.iter().filter(|s| s.has_messages).collect();
+        if started.len() > sessions {
+            // Keep timestamp ties for the same deterministic ordering as a query.
+            let cutoff = started
+                .select_nth_unstable_by_key(sessions - 1, |s| std::cmp::Reverse(s.updated_at))
+                .1
+                .updated_at;
+            started.retain(|s| s.updated_at >= cutoff);
+        }
+        hits.extend(started.into_iter().map(|s| Hit {
+            id: format!("conversation:{}", s.id),
+            target: Target::Conversation(s.id),
+            title: crate::session::display_title(&s.title, &s.provider).into(),
+            meta: project_name(&s.cwd),
+            provider: s.provider.clone(),
+            highlights: vec![],
+            score: 0,
+            updated_at: s.updated_at,
+        }));
+    }
+    if filenames > 0 && !recent.is_empty() {
+        // Check the bounded set of recent paths in a single directory pass.
+        let mut paths: HashMap<_, _> = recent
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(ix, path)| (path.as_str(), ix))
+            .collect();
+        for file in files {
+            let Some(ix) = paths.remove(file.path.as_str()) else {
+                continue;
+            };
+            hits.push(Hit {
+                id: format!("file:{}", file.path),
+                target: Target::File {
+                    path: file.path.clone(),
+                    location: None,
+                },
+                title: file.name.clone(),
+                meta: file.relative.clone(),
+                provider: String::new(),
+                highlights: vec![],
+                score: -(ix as i64),
+                updated_at: 0,
+            });
+            if paths.is_empty() {
+                break;
+            }
+        }
+    }
+    if folders > 0 {
+        hits.extend(projects.iter().map(|path| Hit {
+            id: format!("project:{path}"),
+            target: Target::Project(path.clone()),
+            title: project_name(path),
+            meta: pretty_path(path),
             provider: String::new(),
             highlights: vec![],
-            score: -(ix as i64),
+            score: 0,
             updated_at: 0,
-        })
-    });
-    let projects = projects.iter().map(|path| Hit {
-        id: format!("project:{path}"),
-        target: Target::Project(path.clone()),
-        title: project_name(path),
-        meta: pretty_path(path),
-        provider: String::new(),
-        highlights: vec![],
-        score: 0,
-        updated_at: 0,
-    });
-    grouped(conversations.chain(opened).chain(projects), scope)
+        }));
+    }
+    grouped(&hits, scope)
 }
 pub fn titles(rows: &[Session], query: &str) -> Vec<Hit> {
     if query.trim().is_empty() {
@@ -391,118 +433,41 @@ pub fn filenames(files: &[ProjectFile], query: &str, recent: &[String]) -> Vec<H
         )
         .collect()
 }
+/// Checklist rows are stored as Markdown but displayed and copied as symbols.
+/// Match either at the start of a query. A symbol should not hit an array
+/// subscript like index[x], only a marker at the start of a list item.
+pub fn message_pattern(query: &str) -> Option<regex::Regex> {
+    let (prefix, rest) = if let Some(rest) = query.strip_prefix('☑') {
+        (r"(?m:☑|^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[x\])", rest)
+    } else if let Some(rest) = query.strip_prefix('☐') {
+        (r"(?m:☐|^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[ \])", rest)
+    } else if let Some(rest) = query
+        .strip_prefix("[x]")
+        .or_else(|| query.strip_prefix("[X]"))
+    {
+        (r"(?:☑|\[x\])", rest)
+    } else if let Some(rest) = query.strip_prefix("[ ]") {
+        (r"(?:☐|\[ \])", rest)
+    } else {
+        return literal(query);
+    };
+    compile(&format!("{prefix}{}", regex::escape(rest)))
+}
+
 pub fn literal(query: &str) -> Option<regex::Regex> {
     if query.is_empty() {
         return None;
     }
-    regex::RegexBuilder::new(&regex::escape(query))
+    compile(&regex::escape(query))
+}
+
+fn compile(expression: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(expression)
         .case_insensitive(true)
         .build()
         .ok()
 }
 
-pub fn literal_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    literal(query)
-        .map(|pattern| pattern.find_iter(text).map(|m| m.range()).collect())
-        .unwrap_or_default()
-}
-
-fn snippet(text: &str, found: Range<usize>) -> String {
-    let start = text[..found.start]
-        .char_indices()
-        .rev()
-        .nth(41)
-        .map_or(0, |(i, _)| i);
-    let end = text[found.end..]
-        .char_indices()
-        .nth(42)
-        .map_or(text.len(), |(i, _)| found.end + i);
-    let compact = text[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!(
-        "{}{}{}",
-        if start > 0 { "…" } else { "" },
-        compact,
-        if end < text.len() { "…" } else { "" }
-    )
-}
-
-pub fn message_hit(
-    session: &Session,
-    row: usize,
-    role: &str,
-    text: &str,
-    pattern: &regex::Regex,
-    live: bool,
-) -> Option<Hit> {
-    if !matches!(
-        role,
-        "user" | "assistant" | "tool" | "tasks" | "plan" | "image"
-    ) {
-        return None;
-    }
-    let tool_text = if role == "tool" {
-        serde_json::from_str::<crate::tool::ToolCall>(text)
-            .ok()
-            .map(|t| {
-                let (a, b) = t.summary();
-                format!("{a}\n{b}\n{}\n{}", t.input, t.output)
-            })
-    } else {
-        None
-    };
-    let text = tool_text.as_deref().unwrap_or(text);
-    let title = snippet(text, pattern.find(text)?.range());
-    Some(Hit {
-        id: format!("message:{}:{row}", session.id),
-        target: Target::Message {
-            session: session.id,
-            row,
-        },
-        highlights: pattern
-            .find(&title)
-            .map(|m| m.range())
-            .into_iter()
-            .collect(),
-        title,
-        meta: crate::session::display_title(&session.title, &session.provider).into(),
-        provider: session.provider.clone(),
-        score: if live { 20 } else { 16 } + recency(session.updated_at),
-        updated_at: session.updated_at,
-    })
-}
-pub fn messages(
-    session: &Session,
-    rows: &[Row],
-    pattern: &regex::Regex,
-    cancel: &AtomicBool,
-) -> Vec<Hit> {
-    let mut hits = vec![];
-    let mut start = 0;
-    while start < rows.len() && !cancel.load(Ordering::Acquire) {
-        let mut end = start + 1;
-        while end < rows.len() && !rows[end].first {
-            end += 1;
-        }
-        let combined;
-        let text = if end == start + 1 {
-            rows[start].text.as_str()
-        } else {
-            combined = rows[start..end]
-                .iter()
-                .map(|r| r.text.as_str())
-                .collect::<String>();
-            &combined
-        };
-        if let Some(hit) = message_hit(session, start, &rows[start].role, text, pattern, true) {
-            hits.push(hit);
-        }
-        start = end;
-    }
-    hits
-}
 pub fn content(matches: Vec<project::SearchMatch>) -> Vec<Hit> {
     matches
         .into_iter()

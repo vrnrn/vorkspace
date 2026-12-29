@@ -90,7 +90,7 @@ pub(super) fn models(rows: &Value) -> Vec<Model> {
     models
 }
 
-fn split_context(value: &str) -> (&str, bool) {
+pub(crate) fn split_context(value: &str) -> (&str, bool) {
     let value = value.trim();
     match value.get(value.len().saturating_sub(4)..) {
         Some(suffix) if suffix.eq_ignore_ascii_case("[1m]") => {
@@ -127,53 +127,67 @@ fn picker_name(row: &Value, fallback: &str, resolved: &str) -> String {
     else {
         return name.into();
     };
-    let parts: Vec<_> = slug.split('-').collect();
-    let numeric = |part: &str| {
-        !part.is_empty()
-            && part
-                .split('.')
-                .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
-    };
-    let Some(start) = parts
-        .iter()
-        .position(|part| numeric(part) && part.len() != 8)
-    else {
+    let Some((family, version)) = family_version(slug) else {
         return name.into();
     };
-    if start == 0 {
+    // The name can include a provider prefix and extra detail. Match the
+    // family literally, without compiling a separate regex for every row.
+    let short = match name.split_at_checked("Claude".len()) {
+        Some((prefix, rest))
+            if prefix.eq_ignore_ascii_case("Claude") && rest.starts_with(char::is_whitespace) =>
+        {
+            rest.trim_start()
+        }
+        _ => name,
+    };
+    let Some((label, suffix)) = short.split_at_checked(family.len()) else {
+        return name.into();
+    };
+    if !label.eq_ignore_ascii_case(&family) || suffix.starts_with(char::is_alphanumeric) {
         return name.into();
     }
-    let family = parts[..start].join(" ");
-    let version = parts[start..]
-        .iter()
-        .take_while(|part| numeric(part) && part.len() != 8)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(".");
-    let pattern = regex::Regex::new(&format!(
-        r"(?i)^(Claude\s+)?({})(.*)$",
-        regex::escape(&family)
-    ))
-    .unwrap();
-    let Some(captures) = pattern.captures(name) else {
+    let without_space = suffix.trim_start();
+    let advertised = without_space
+        .strip_prefix(['v', 'V'])
+        .unwrap_or(without_space);
+    if advertised.starts_with(|c: char| c.is_ascii_digit()) {
         return name.into();
+    }
+    let head = &name[..name.len() - suffix.len()];
+    format!("{head} {version}{suffix}")
+}
+
+/// Name a saved choice before the CLI has supplied a display name. Keep
+/// custom launch IDs intact instead of guessing their family or edition.
+pub fn fallback_name(id: &str) -> Option<String> {
+    let slug = split_context(id).0.strip_prefix("claude-")?;
+    let (family, version) = family_version(slug)?;
+    let label = match family.as_str() {
+        "opus" => "Opus",
+        "sonnet" => "Sonnet",
+        "haiku" => "Haiku",
+        "fable" => "Fable",
+        "mythos" => "Mythos",
+        _ => return None,
     };
-    let suffix = captures.get(3).unwrap().as_str();
-    let version_suffix = suffix.trim_start();
-    let version_suffix = version_suffix
-        .strip_prefix('v')
-        .or_else(|| version_suffix.strip_prefix('V'))
-        .unwrap_or(version_suffix);
-    if suffix.starts_with(char::is_whitespace)
-        && version_suffix.starts_with(|c: char| c.is_ascii_digit())
+    Some(format!("Claude {label} {version}"))
+}
+
+/// Claude IDs use dashes for version separators and may end in a snapshot
+/// date. Preserve custom suffixes as part of the original model ID.
+fn family_version(slug: &str) -> Option<(String, String)> {
+    let slug = super::dated_model_base(slug).unwrap_or(slug);
+    let start = slug.find(|c: char| c.is_ascii_digit())?;
+    let family = slug[..start].strip_suffix('-')?;
+    let version = &slug[start..];
+    if family.is_empty()
+        || version.split(['-', '.']).any(|part| {
+            part.is_empty() || part.len() == 8 || !part.bytes().all(|c| c.is_ascii_digit())
+        })
     {
-        return name.into();
+        return None;
     }
-    format!(
-        "{}{} {version}{suffix}",
-        captures.get(1).map_or("", |m| m.as_str()),
-        &captures[2]
-    )
+    Some((family.replace('-', " "), version.replace('-', ".")))
 }
 
 #[cfg(test)]
@@ -214,6 +228,22 @@ mod tests {
         assert!(models[2].default);
         assert!(models[1].long_context);
         assert!(models[3].thinking);
+    }
+
+    #[test]
+    fn only_a_matching_unversioned_family_needs_a_version() {
+        for (name, expected) in [
+            ("Claude   Opus", "Claude   Opus 5.6"),
+            ("opus · default", "opus 5.6 · default"),
+            ("Opusian", "Opusian"),
+            ("Opus v5.6", "Opus v5.6"),
+            ("⭐", "⭐"),
+        ] {
+            assert_eq!(
+                picker_name(&json!({"displayName": name}), "opus", "claude-opus-5-6"),
+                expected
+            );
+        }
     }
 
     #[test]

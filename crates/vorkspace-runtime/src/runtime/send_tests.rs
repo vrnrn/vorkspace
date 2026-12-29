@@ -1,5 +1,7 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
+use vorkspace_core::analytics::Total;
 use vorkspace_core::{agent::Decision, agent::LiveInput};
 
 #[test]
@@ -401,4 +403,136 @@ for line in sys.stdin:
             assert_eq!(initial.outcome.as_deref(), Some("interrupted"));
         }
     }
+}
+
+fn check_claude_runs(
+    root: &std::path::Path,
+    resume: bool,
+    results: &str,
+    expected: &[(u64, u64)],
+) -> BTreeMap<String, Total> {
+    let path = root.join("sessions.db");
+    let store = Store::open_vorkspace(&path).unwrap();
+    let cwd = root.canonicalize().unwrap();
+    let summary = store.create("claude", cwd.to_str().unwrap()).unwrap();
+    let id = summary.id;
+    store.share_for_test(&[&summary.cwd]).unwrap();
+    if resume {
+        store.replace_provider_thread_for_test(id, "existing-claude-thread");
+    }
+    drop(store);
+    let binary = root.join("mock-claude");
+    std::fs::write(
+        &binary,
+        r#"#!/bin/sh
+IFS= read -r init || exit 1
+echo '{"type":"control_response","response":{"request_id":"native-init","subtype":"success"}}'
+IFS= read -r prompt || exit 2
+RESULTS
+IFS= read -r context || exit 3
+echo '{"type":"control_response","response":{"request_id":"native-context","subtype":"error"}}'
+# Claude persists cumulative usage only when it can exit normally.
+if IFS= read -r unexpected; then exit 5; fi
+touch wrote-totals
+"#
+        .replace("RESULTS", results),
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for &(input, output) in expected {
+        let store = Store::open_vorkspace(&path).unwrap();
+        let summary = store.session(id).unwrap().unwrap();
+        let (updates, receive) = async_channel::unbounded();
+        let (_controls, control_rx) = std::sync::mpsc::channel();
+        run_turn_using(
+            TurnInput {
+                compact: false,
+                message_id: vorkspace_core::session::new_id(),
+                summary,
+                prompt: "Check the build".into(),
+                settings: Settings::default(),
+            },
+            control_rx,
+            Arc::new(Mutex::new(store)),
+            Arc::new(AtomicBool::new(false)),
+            updates,
+            |_| Some(binary.clone()),
+        );
+        let mut metrics = None;
+        let mut completed = false;
+        while let Ok(update) = receive.try_recv() {
+            metrics = update.metrics.or(metrics);
+            if let Some(settled) = update.settlement() {
+                assert_eq!(settled.outcome, TurnOutcome::Completed, "{}", update.status);
+                completed = true;
+            }
+        }
+        assert!(completed);
+        let metrics = metrics.expect("Claude reported usage for this run");
+        assert_eq!(
+            (metrics.input_tokens, metrics.output_tokens),
+            (input, output)
+        );
+        let db = Store::open_vorkspace(&path).unwrap();
+        let receipts = db.turn_receipts(id).unwrap();
+        assert_eq!(
+            receipts[receipts.keys().max().unwrap()].metrics,
+            Some(metrics)
+        );
+    }
+    let store = Store::open_vorkspace(&path).unwrap();
+    let (history, _) = store.usage_history(&Default::default()).unwrap();
+    // Combine days so a midnight boundary cannot split a test's charges.
+    let mut by_model = BTreeMap::<String, Total>::new();
+    for (_, key, total) in history.iter() {
+        by_model.entry(key.model.clone()).or_default().merge(total);
+    }
+    by_model
+}
+
+#[test]
+fn claude_bills_background_results_and_only_the_increment_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let results = r#"case " $* " in
+*" --resume "*)
+test -e wrote-totals || exit 4
+echo '{"type":"result","result":"Resumed","usage":{"input_tokens":80,"output_tokens":20},"modelUsage":{"claude-opus-5-6":{"inputTokens":100500,"outputTokens":20100},"claude-sonnet-5-6":{"inputTokens":80,"outputTokens":20}}}'
+;;
+*)
+echo '{"type":"system","subtype":"task_started","task_id":"helper","is_backgrounded":true}'
+echo '{"type":"result","result":"Checking","usage":{"input_tokens":100000,"output_tokens":20000},"modelUsage":{"claude-opus-5-6":{"inputTokens":100000,"outputTokens":20000}}}'
+echo '{"type":"system","subtype":"task_notification","task_id":"helper","status":"completed"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Verified"}]}}'
+echo '{"type":"result","usage":{"input_tokens":500,"output_tokens":100},"modelUsage":{"claude-opus-5-6":{"inputTokens":100500,"outputTokens":20100}}}'
+;;
+esac"#;
+    let totals = check_claude_runs(root.path(), false, results, &[(100_500, 20_100), (80, 20)]);
+    assert_eq!(totals.len(), 2);
+    let opus = totals["claude-opus-5-6"];
+    assert_eq!(opus.tokens, [100500, 0, 0, 20100]);
+    assert!((opus.usd() - 0.804).abs() < 1e-10);
+    assert_eq!(totals["claude-sonnet-5-6"].tokens, [80, 0, 0, 20]);
+}
+
+#[test]
+fn claude_resume_without_saved_counters_only_charges_new_work() {
+    let root = tempfile::tempdir().unwrap();
+    // The CLI already has 1,000 input and 200 output tokens on this thread.
+    let results = r#"if test -e wrote-totals; then
+echo '{"type":"result","result":"Next","usage":{"input_tokens":5,"output_tokens":4},"modelUsage":{"claude-opus-5-6":{"inputTokens":1015,"outputTokens":210}}}'
+else
+echo '{"type":"result","result":"Resumed","usage":{"input_tokens":10,"output_tokens":2},"modelUsage":{"claude-opus-5-6":{"inputTokens":1010,"outputTokens":202}}}'
+fi"#;
+    let totals = check_claude_runs(root.path(), true, results, &[(10, 2), (5, 8)]);
+    assert_eq!(totals.len(), 1);
+    assert_eq!(totals["claude-opus-5-6"].tokens, [15, 0, 0, 10]);
+}
+
+#[test]
+fn claude_resume_with_reset_counters_can_match_the_previous_run() {
+    let root = tempfile::tempdir().unwrap();
+    let result = r#"echo '{"type":"result","result":"Ready","usage":{"input_tokens":10,"output_tokens":2},"modelUsage":{"claude-opus-5-6":{"inputTokens":10,"outputTokens":2}}}'"#;
+    let totals = check_claude_runs(root.path(), false, result, &[(10, 2), (10, 2)]);
+    assert_eq!(totals.len(), 1);
+    assert_eq!(totals["claude-opus-5-6"].tokens, [20, 0, 0, 4]);
 }

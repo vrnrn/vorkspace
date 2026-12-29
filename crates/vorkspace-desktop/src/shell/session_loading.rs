@@ -57,6 +57,10 @@ impl Shell {
             self.directory.set(view.summary.clone(), draft);
         }
 
+        if matches!(change, SessionChanged::Settled) {
+            // Ticket changes and checklist edits have their own notifications.
+            self.refresh_analytics(cx);
+        }
         use SessionChanged::*;
         let run_changed = matches!(change, Turn | Settled | Loaded);
         if matches!(change, Settled)
@@ -100,14 +104,15 @@ impl Shell {
         // The subscriptions above invalidate tabs and the rail on metadata
         // changes. Streaming text and individual keystrokes stay in the chat.
         let live = self.sessions.get(&id).map(|view| view.peek(cx));
+        let saved = self.directory.get(id);
         Metadata {
-            summary: live.map_or_else(
-                || self.session_summary(id, cx).expect("available session"),
-                |v| &v.summary,
-            ),
+            summary: live
+                .map(|chat| &chat.summary)
+                .or_else(|| saved.map(|row| &row.summary))
+                .expect("available session"),
             busy: live.is_some_and(Conversation::responding),
             live,
-            draft: self.directory.get(id).is_some_and(|row| row.draft),
+            draft: saved.is_some_and(|row| row.draft),
         }
     }
     /// Replace a fixture chat's saved history and open it as a user would.
@@ -220,6 +225,16 @@ impl Shell {
             view.draft_hint = draft;
             view.assignment = self.directory.assignment(id);
             view.transcript.update(cx, |transcript, cx| {
+                // Use the Bot that delegated this exact session. The task
+                // itself may already have a different owner.
+                transcript.assignment_owner = self
+                    .app_core
+                    .read(cx)
+                    .bot_roster
+                    .read(cx)
+                    .committed()
+                    .and_then(|team| team.of_task(id))
+                    .map(|bot| bot.label().into());
                 transcript.apply_preferences(&self.workspace.preferences, cx);
                 if new_view {
                     transcript.visible(false, cx);

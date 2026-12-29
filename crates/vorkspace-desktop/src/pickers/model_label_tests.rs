@@ -78,6 +78,23 @@ fn hidden_models_leave_the_picker_but_the_current_model_stays() {
 }
 
 #[test]
+fn saved_models_have_friendly_labels_before_the_catalog_arrives() {
+    for (id, label) in [
+        ("claude-haiku-4-5-20251001", "Claude Haiku 4.5"),
+        ("claude-opus-5-6[1M]", "Claude Opus 5.6"),
+        ("claude-sonnet-5", "Claude Sonnet 5"),
+        ("claude-sonnet-5-custom", "claude-sonnet-5-custom"),
+        ("custom-model", "custom-model"),
+    ] {
+        assert_eq!(model_name(Kind::Claude, Some(id)).as_str(), label);
+    }
+    assert_eq!(
+        model_name(Kind::Codex, Some("gpt-6-luna")).as_str(),
+        "GPT-6-Luna"
+    );
+}
+
+#[test]
 fn account_metadata_never_becomes_a_model_label() {
     for id in [
         "account-de37caea9106642f26b59835a2e9aa4f",

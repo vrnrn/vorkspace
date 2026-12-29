@@ -153,6 +153,7 @@ impl Projection {
                 | "bots.send"
                 | "bots.create"
                 | "user.ask"
+                | "home.add_item"
         ) && (self
             .pending_hops
             .values()
@@ -808,7 +809,7 @@ mod tests {
 
     #[test]
     fn a_forward_during_pending_input_waits_for_its_confirmed_root() {
-        for action in ["bots.send", "bots.create", "user.ask"] {
+        for action in ["bots.send", "bots.create", "user.ask", "home.add_item"] {
             let (sender, receiver) = async_channel::bounded(1);
             let mut projection = Projection {
                 request_origin: Some(origin("first")),

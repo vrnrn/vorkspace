@@ -1,5 +1,5 @@
 use super::*;
-use crate::conversation::{TurnState, turn_driver};
+use crate::conversation::{DirectRequest, TurnState, turn_driver};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use vorkspace_core::bot::{AskState, bridge::Call, peers};
@@ -10,6 +10,22 @@ pub(super) type ChatReady = async_channel::Sender<ChatPreparation>;
 
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(10);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(35);
+
+// Stop waiting at the same deadline for the chat, its history and any
+// shared folder checks. A slow filesystem check can finish in the background,
+// but it must never dispatch a message after the user sees a timeout.
+async fn prepare_until<T>(
+    executor: &vorkui::BackgroundExecutor,
+    deadline: Instant,
+    operation: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    use futures::future::{Either, select};
+    let timeout = executor.timer(deadline.saturating_duration_since(Instant::now()));
+    match select(std::pin::pin!(operation), timeout).await {
+        Either::Left((result, _)) => Some(result),
+        Either::Right(_) => None,
+    }
+}
 
 fn sibling_status(
     roster: &bot::Roster,
@@ -331,22 +347,169 @@ impl Bots {
         self.notification_entity(session, cx)
     }
 
-    pub(super) fn send_peer(&mut self, call: Call, sender: &Bot, cx: &mut Context<Self>) {
+    /// A user starting a ticket and a teammate sending a message both need
+    /// the actual owner chat, including when it has never been opened.
+    fn prepare_recipient(
+        &mut self,
+        id: &str,
+        label: String,
+        followup: Option<u64>,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) -> Result<vorkui::Task<ChatPreparation>, String> {
+        let (opened, waiting) = if let Some(view) = self.chats.get(id) {
+            (Some(view.clone()), None)
+        } else {
+            if self.loading_chats.contains(id) || self.awaiting_creation.contains(id) {
+                return Err(format!("{label} is still opening its conversation"));
+            }
+            let (ready, waiting) = async_channel::bounded(1);
+            self.load_bot_chat(id, Some(ready), cx);
+            (None, Some(waiting))
+        };
+        Ok(cx.spawn(async move |this, cx| {
+            let view = match (opened, waiting) {
+                (Some(view), _) => view,
+                (_, Some(waiting)) => {
+                    prepare_until(cx.background_executor(), deadline, waiting.recv())
+                        .await
+                        .and_then(Result::ok)
+                        .ok_or_else(|| format!("{label} could not open its conversation"))??
+                }
+                _ => return Err("Recipient conversation is unavailable".into()),
+            };
+
+            let waiting = this
+                .update(cx, |_, cx| {
+                    if let Some(status) = view.read(cx).peer_delivery_status(followup) {
+                        return status.map(|_| None);
+                    }
+                    let (ready, loaded) = async_channel::bounded(1);
+                    let watch = cx.observe(&view, move |_, view, cx| {
+                        if let Some(result) = view.read(cx).peer_delivery_status(followup) {
+                            let _ = ready.try_send(result);
+                        }
+                    });
+                    Ok(Some((loaded, watch)))
+                })
+                .map_err(|error| error.to_string())??;
+            if let Some((loaded, _watch)) = waiting {
+                prepare_until(cx.background_executor(), deadline, loaded.recv())
+                    .await
+                    .and_then(Result::ok)
+                    .ok_or_else(|| format!("{label} could not load its conversation"))??;
+            }
+
+            Ok(view)
+        }))
+    }
+
+    /// Both page actions send a human request to the Bot's primary chat.
+    /// Opening a cold chat and validating the saved request share one deadline.
+    pub(crate) fn send_direct_request(
+        &mut self,
+        owner: String,
+        request: DirectRequest,
+        cx: &mut Context<Self>,
+    ) -> Result<vorkui::Task<Result<i64, String>>, String> {
+        let bot = self
+            .roster
+            .get(&owner)
+            .ok_or("This Bot is no longer available.")?;
+        let label = bot.label();
+        let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        let ready = self.prepare_recipient(&owner, label.clone(), None, deadline, cx)?;
+        let db = self.store.clone();
+        Ok(cx.spawn(async move |this, cx| {
+            let view = ready.await?;
+            let (session, generation) = cx.update(|cx| {
+                let chat = view.read(cx);
+                (chat.summary.id, chat.submission_generation)
+            });
+            let check = cx.background_executor().spawn(async move {
+                match &request {
+                    DirectRequest::Item(item) => {
+                        locked(&db)?.check_action_send(item, &owner, session)?;
+                    }
+                    DirectRequest::StartTask { id, revision } => {
+                        let folders = locked(&db)?.shared_folders()?;
+                        folders.first_available()?;
+                        locked(&db)?.check_task_start(id, *revision, &owner, session)?;
+                    }
+                }
+                Ok::<_, String>((owner, request))
+            });
+            let (owner, request) = prepare_until(cx.background_executor(), deadline, check)
+                .await
+                .ok_or("Couldn’t check the request in time. Please try again.")??;
+            this.update(cx, |this, cx| {
+                if cx.has_global::<crate::Exit>()
+                    || Instant::now() >= deadline
+                    || this.chats.get(&owner) != Some(&view)
+                    || this.roster.get(&owner).and_then(|b| b.session_id) != Some(session)
+                    || view.read(cx).submission_generation != generation
+                {
+                    return Err(format!("{label}’s chat changed. Check it before sending."));
+                }
+                if this.waiting_for_user(&owner, cx) {
+                    return Err(format!(
+                        "Answer {label}’s question before sending another request."
+                    ));
+                }
+                view.update(cx, |chat, cx| chat.send_direct_request(request, &label, cx))?;
+                Ok(session)
+            })
+            .map_err(|e| e.to_string())?
+        }))
+    }
+
+    /// Validate the same sending turn before saving a request and again
+    /// before delivery. A user can change the team during either wait.
+    fn peer_sender(
+        &self,
+        call: &Call,
+        (sender_id, view): (&str, host::TurnView),
+        target: &str,
+        main: bool,
+        deadline: Instant,
+        cx: &App,
+    ) -> Result<(&Bot, AccessMode), String> {
+        if cx.has_global::<crate::Exit>() || Instant::now() >= deadline {
+            return Err("Recipient preparation ended before sending".into());
+        }
+        let (sender, source) = self.matching_operator(call, sender_id, view, cx)?;
+        let recipient = self
+            .roster
+            .get(target)
+            .ok_or("Recipient Bot is unavailable")?;
+        if self.main_assignment(sender, recipient, call, cx)? != main {
+            return Err("The main Bot assignment changed before sending".into());
+        }
+        Ok((sender, source.read(cx).settings.access))
+    }
+
+    pub(super) fn send_peer(
+        &mut self,
+        call: Call,
+        sender_id: String,
+        source: host::TurnView,
+        cx: &mut Context<Self>,
+    ) {
         let prepared = (|| {
-            let source = self.operator_view(&call, cx)?;
-            let owner = source.entity_id();
-            let source = source.read(cx);
+            let sender = self
+                .roster
+                .get(&sender_id)
+                .ok_or("Sender Bot is unavailable")?;
             let target = peers::resolve(
                 &self.roster,
                 sender,
                 call.input["to"].as_str().ok_or("Provide to")?,
             )?;
-            peers::prompt(
-                sender,
+            peers::request_hop(
                 call.input["message"].as_str().ok_or("Provide message")?,
                 call.peer_hop,
             )?;
-            let main = self.main_assignment(sender, &target, &call, cx)?;
+            let main = self.main_assignment(sender, target, &call, cx)?;
             if !main && (call.input.get("details").is_some() || call.input.get("ticket").is_some())
             {
                 return Err(
@@ -354,118 +517,34 @@ impl Bots {
                         .into(),
                 );
             }
-            Ok::<_, String>((target, owner, source.submission_generation, main))
+            Ok::<_, String>((target.id.clone(), target.label(), main))
         })();
-        let (target, owner, generation, main) = match prepared {
+        let (target, label, main) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => return self.finish_call(call, Err(error), cx),
         };
-        let label = target.label();
-        let (opened, waiting) = if let Some(view) = self.chats.get(&target.id) {
-            (Some(view.clone()), None)
-        } else {
-            if self.loading_chats.contains(&target.id)
-                || self.awaiting_creation.contains(&target.id)
-            {
-                return self.finish_call(
-                    call,
-                    Err(format!("{label} is still opening its conversation")),
-                    cx,
-                );
-            }
-            let (ready, waiting) = async_channel::bounded(1);
-            self.load_bot_chat(&target.id, Some(ready), cx);
-            (None, Some(waiting))
-        };
-        let followup = opened.as_ref().and_then(|view| {
+        let followup = self.chats.get(&target).and_then(|view| {
             let chat = view.read(cx);
             (main && chat.turn_in_flight()).then_some(chat.submission_generation)
         });
         let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        let ready = match self.prepare_recipient(&target, label.clone(), followup, deadline, cx) {
+            Ok(ready) => ready,
+            Err(error) => return self.finish_call(call, Err(error), cx),
+        };
         cx.spawn(async move |this, cx| {
             let result = async {
-                let (view, opening) = match (opened, waiting) {
-                    (Some(view), _) => (view, false),
-                    (_, Some(waiting)) => {
-                        let timer = cx
-                            .background_executor()
-                            .timer(deadline.saturating_duration_since(Instant::now()));
-                        let close = waiting.clone();
-                        let _timeout = cx.background_executor().spawn(async move {
-                            timer.await;
-                            close.close();
-                        });
-                        let view = waiting
-                            .recv()
-                            .await
-                            .map_err(|_| format!("{label} could not open its conversation"))??;
-                        (view, true)
-                    }
-                    _ => return Err("Recipient conversation is unavailable".into()),
-                };
-
-                let (loaded, watch) = this
-                    .update(cx, |_, cx| {
-                        let status = view.read(cx).peer_delivery_status(followup);
-                        let watch =
-                            (status.is_none() && (opening || followup.is_some())).then(|| {
-                                let (ready, loaded) = async_channel::bounded(1);
-                                let watch = cx.observe(&view, move |_, view, cx| {
-                                    if let Some(result) =
-                                        view.read(cx).peer_delivery_status(followup)
-                                    {
-                                        let _ = ready.try_send(result);
-                                    }
-                                });
-                                (loaded, watch)
-                            });
-                        (status, watch)
-                    })
-                    .map_err(|error| error.to_string())?;
-                if let Some(loaded) = loaded {
-                    loaded?;
-                } else if let Some((loaded, _watch)) = watch {
-                    let timer = cx
-                        .background_executor()
-                        .timer(deadline.saturating_duration_since(Instant::now()));
-                    let close = loaded.clone();
-                    let _timeout = cx.background_executor().spawn(async move {
-                        timer.await;
-                        close.close();
-                    });
-                    loaded
-                        .recv()
-                        .await
-                        .map_err(|_| format!("{label} could not load its conversation"))??;
-                } else {
-                    return Err(format!("{label} is still opening its conversation"));
-                }
+                let view = ready.await?;
 
                 // Publish the obligation before the provider can see the request.
                 // A fast completion and recovery both use this same saved ask.
                 let (request, prompt, hop, recipient_generation, was_running, saved) = this
                     .update(cx, |this, cx| {
-                        if cx.has_global::<crate::Exit>() || Instant::now() >= deadline {
-                            return Err("Recipient preparation ended before sending".into());
-                        }
-                        let source = this.operator_view(&call, cx)?;
-                        if source.entity_id() != owner
-                            || source.read(cx).submission_generation != generation
-                        {
-                            return Err("The sending Bot's turn is no longer authorized".into());
-                        }
-                        let sender = this
-                            .operator_bot(call.session, cx)
-                            .ok_or("Sender Bot is unavailable")?;
-                        let current_target = this
-                            .roster
-                            .get(&target.id)
-                            .ok_or("Recipient Bot is unavailable")?;
-                        if this.main_assignment(sender, current_target, &call, cx)? != main {
-                            return Err("The main Bot assignment changed before sending".into());
-                        }
-                        if this.chats.get(&target.id) != Some(&view)
-                            || this.shared_roster.read(cx).removed.contains_key(&target.id)
+                        let (sender, _) = this.peer_sender(
+                            &call, (&sender_id, source), &target, main, deadline, cx,
+                        )?;
+                        if this.chats.get(&target) != Some(&view)
+                            || this.shared_roster.read(cx).removed.contains_key(&target)
                         {
                             return Err("Recipient conversation changed before sending".into());
                         }
@@ -481,10 +560,15 @@ impl Bots {
                         let request =
                             recipient.peer_request_id(&sender.id, call.request_origin.as_ref())?;
                         let message = call.input["message"].as_str().ok_or("Provide message")?;
-                        let ticket=call.input["ticket"].as_str().map(str::to_owned);
+                        let ticket = call.input["ticket"].as_str().map(str::to_owned);
                         let (prompt, hop) = if main {
-                            let details=call.input["details"].as_str();
-                            let brief=ticket.as_ref().map(|id|format!("Your ticket is {id}. Use tasks_read for the requirements and log progress on this ticket.\n{}",details.unwrap_or_default()));
+                            let details = call.input["details"].as_str();
+                            let brief = ticket.as_ref().map(|id| {
+                                format!(
+                                    "Your ticket is {id}. Use tasks_read for the requirements and log progress on this ticket.\n{}",
+                                    details.unwrap_or_default()
+                                )
+                            });
                             peers::request_for_main(
                                 sender,
                                 message,
@@ -506,7 +590,7 @@ impl Bots {
                         let was_running = recipient.turn_in_flight();
                         let session = recipient.summary.id;
                         let from = sender.id.clone();
-                        let target_id = target.id.clone();
+                        let target_id = target.clone();
                         let prepared_request = request.clone();
                         let origin = call.request_origin.clone();
                         let saved = this.shared_roster.update(cx, |shared, cx| {
@@ -528,7 +612,9 @@ impl Bots {
                                             .find(|ask| ask.id == prepared_request)
                                         {
                                             ask.main_assignment |= main;
-                                            if ticket.is_some() {ask.ticket=ticket;}
+                                            if ticket.is_some() {
+                                                ask.ticket = ticket;
+                                            }
                                         }
                                     }
                                 },
@@ -553,29 +639,13 @@ impl Bots {
                 let (send_result, receive_result) = async_channel::bounded(1);
                 let sent = this
                     .update(cx, |this, cx| {
-                        if cx.has_global::<crate::Exit>() || Instant::now() >= deadline {
-                            return Err("Recipient preparation ended before sending".into());
-                        }
-                        let source = this.operator_view(&call, cx)?;
-                        if source.entity_id() != owner
-                            || source.read(cx).submission_generation != generation
-                        {
-                            return Err("The sending Bot's turn is no longer authorized".into());
-                        }
-                        let sender = this
-                            .operator_bot(call.session, cx)
-                            .ok_or("Sender Bot is unavailable")?;
-                        let current_target = this
-                            .roster
-                            .get(&target.id)
-                            .ok_or("Recipient Bot is unavailable")?;
-                        if this.main_assignment(sender, current_target, &call, cx)? != main {
-                            return Err("The main Bot assignment changed before sending".into());
-                        }
+                        let (sender, access) = this.peer_sender(
+                            &call, (&sender_id, source), &target, main, deadline, cx,
+                        )?;
                         let shared = this.shared_roster.read(cx);
                         let recorded = shared
                             .committed()
-                            .and_then(|roster| roster.get(&target.id))
+                            .and_then(|roster| roster.get(&target))
                             .is_some_and(|bot| {
                                 bot.session_id == Some(view.read(cx).summary.id)
                                     && bot.asks.iter().any(|ask| {
@@ -585,14 +655,13 @@ impl Bots {
                                     })
                             });
                         if !recorded
-                            || this.chats.get(&target.id) != Some(&view)
-                            || shared.removed.contains_key(&target.id)
+                            || this.chats.get(&target) != Some(&view)
+                            || shared.removed.contains_key(&target)
                             || view.read(cx).submission_generation != recipient_generation
                             || view.read(cx).turn_in_flight() != was_running
                         {
                             return Err("Recipient conversation changed before sending".into());
                         }
-                        let access = source.read(cx).settings.access;
                         view.update(cx, |view, cx| {
                             view.send_peer_prompt(prompt, hop, access, send_result, cx)
                         })
@@ -605,7 +674,7 @@ impl Bots {
                     if !was_running {
                         let report = format!("(The assignment was not sent: {error})");
                         let _ = this.update(cx, |this, cx| {
-                            this.record_peer_reply(&target.id, request.clone(), None, report, cx);
+                            this.record_peer_reply(&target, request.clone(), None, report, cx);
                         });
                     }
                     return Err(error);
@@ -624,16 +693,16 @@ impl Bots {
                 if let Err(error) = delivered {
                     if !was_running {
                         let _ = this.update(cx, |this, cx| {
-                            this.close_failed_asks(&target.id, Some(request), cx);
+                            this.close_failed_asks(&target, Some(request), cx);
                         });
                     }
                     return Err(error);
                 }
                 // Settlement may already have happened before its receipt was
                 // observed. The saved obligation makes this check idempotent.
-                this.update(cx, |this, cx| this.answer_peers(&target.id, cx))
+                this.update(cx, |this, cx| this.answer_peers(&target, cx))
                     .map_err(|error| error.to_string())?;
-                Ok(json!({"to":{"id":target.id,"name":label},"accepted":true,"request":request}))
+                Ok(json!({"to":{"id":target,"name":label},"accepted":true,"request":request}))
             }
             .await;
             let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
@@ -815,7 +884,7 @@ impl Bots {
                 cx,
             );
         }
-        let said = tasks::last_message(&rows[turn..]);
+        let said = vorkspace_core::response::last_message(&rows[turn..]);
         let outcome = chat.external_outcome(cx).1;
         let status = outcome.lines().next().unwrap_or_default();
         let completed = matches!(
@@ -1182,6 +1251,28 @@ mod delivery_tests {
     };
     use vorkspace_core::store::{Store, SubmissionInput};
 
+    #[test]
+    fn a_stalled_folder_check_cannot_send_after_the_preparation_deadline() {
+        let mut cx = vorkui::TestAppContext::new();
+        let executor = cx.background_executor();
+        let (finish, waiting) = async_channel::bounded::<()>(1);
+        let (result, received) = async_channel::bounded(1);
+        let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        executor
+            .clone()
+            .spawn(async move {
+                let checked = prepare_until(&executor, deadline, waiting.recv()).await;
+                result.try_send(checked).unwrap();
+            })
+            .detach();
+        cx.run_until_parked();
+        assert!(received.is_empty());
+        cx.advance_clock(PREPARATION_TIMEOUT);
+        cx.run_until_parked();
+        assert!(received.try_recv().unwrap().is_none());
+        assert!(finish.try_send(()).is_err());
+    }
+
     fn fixture() -> (Database, i64, i64) {
         let store = Store::test(Path::new(":memory:")).unwrap();
         let previous = store.create("codex", "/project").unwrap().id;
@@ -1332,7 +1423,7 @@ mod delivery_tests {
     }
 
     #[test]
-    fn indexed_recovery_does_not_finish_an_enclosing_turn_from_a_live_input_receipt() {
+    fn an_unrelated_reservation_cannot_hide_a_completed_peer_report() {
         let (store, session, _) = fixture();
         let db = locked(&store).unwrap();
         complete_peer_report(&db, session, "peer-request", "live-input-id");
@@ -1348,10 +1439,12 @@ mod delivery_tests {
             },
         )
         .unwrap();
-        assert!(
+        assert_eq!(
             recovered_peer_reply(&db, session, "peer-request")
                 .unwrap()
-                .is_none()
+                .unwrap()
+                .0,
+            "Exact peer report"
         );
         db.settle_local_submission("active-turn", "failed", Some("Before sending".into()))
             .unwrap();

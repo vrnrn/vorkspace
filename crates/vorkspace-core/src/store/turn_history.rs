@@ -26,6 +26,9 @@ pub struct TurnHistory {
     pub offset: usize,
     pub(super) ids: Vec<String>,
     pub(super) rows: Vec<[u8; 32]>,
+    /// Loaded once per Claude thread. A resumed thread may have no known
+    /// counters yet, while a new thread starts with a known empty count.
+    pub(super) claude_totals: Option<(String, Option<Vec<crate::agent::usage::Meter>>)>,
     pub refresh: bool,
 }
 

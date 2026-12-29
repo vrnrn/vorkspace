@@ -24,6 +24,22 @@ pub struct IndexedHistoryPage {
     pub before: Option<IndexedHistoryCursor>,
 }
 
+impl IndexedHistoryCursor {
+    pub(super) fn position(&self, conn: &rusqlite::Connection, id: i64) -> Result<i64, String> {
+        let unmoved = self.session == id
+            && sql(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_blocks WHERE session_id=?1
+                     AND position=?2 AND block_id=?3 AND row_start=?4)",
+                params![id, self.before, self.block, self.row],
+                |r| r.get::<_, bool>(0),
+            ))?;
+        if !unmoved {
+            return Err("History changed. Reload the conversation.".into());
+        }
+        Ok(self.before)
+    }
+}
+
 impl Store {
     pub fn indexed_history_page(
         &self,
@@ -36,19 +52,10 @@ impl Store {
         }
         let tx = sql(self.conn.unchecked_transaction())?;
         let revision = self.session_history_revision(id)?;
-        if let Some(cursor) = cursor {
-            let unmoved = cursor.session == id
-                && sql(tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM session_blocks WHERE session_id=?1
-                     AND position=?2 AND block_id=?3 AND row_start=?4)",
-                    params![id, cursor.before, cursor.block, cursor.row],
-                    |r| r.get::<_, bool>(0),
-                ))?;
-            if !unmoved {
-                return Err("History changed. Reload the conversation.".into());
-            }
-        }
-        let end = cursor.map_or(i64::MAX, |c| c.before);
+        let end = cursor
+            .map(|c| c.position(&tx, id))
+            .transpose()?
+            .unwrap_or(i64::MAX);
         let before = sql(tx
             .query_row(
                 "SELECT position,block_id,row_start FROM session_blocks
@@ -67,7 +74,7 @@ impl Store {
             .optional())?
         .filter(|cursor| cursor.before > 0);
         let start = before.as_ref().map_or(0, |cursor| cursor.before);
-        let mut rows = Vec::new();
+        let mut transcript = Transcript::default();
         let mut turns = HashMap::new();
         let mut global_start = None;
         {
@@ -78,17 +85,15 @@ impl Store {
             let mut records = sql(statement.query(params![id, start, end]))?;
             while let Some(record) = sql(records.next())? {
                 let offset: usize = sql(record.get(0))?;
-                if offset != *global_start.get_or_insert(offset) + rows.len() {
+                if offset != *global_start.get_or_insert(offset) + transcript.rows.len() {
                     return Err("Invalid transcript row offset".into());
                 }
-                let block: Value = parse(
-                    sql(record.get_ref(1))?
-                        .as_str()
-                        .map_err(|e| e.to_string())?,
+                blocks::append_saved(
+                    text_column(record, 1)?,
+                    &mut transcript,
+                    offset,
+                    Some(&mut turns),
                 )?;
-                let projected = blocks::project_block(&block)?;
-                record_projected_turn(&block, &projected, offset, &mut turns)?;
-                rows.extend(projected);
             }
         }
         sql(tx.commit())?;
@@ -96,7 +101,7 @@ impl Store {
             self.loaded_revisions.borrow_mut().insert(id, revision);
         }
         Ok(IndexedHistoryPage {
-            rows,
+            rows: transcript.rows,
             revision,
             turns,
             global_start: global_start.unwrap_or(0),

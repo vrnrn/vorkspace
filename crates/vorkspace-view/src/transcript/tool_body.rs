@@ -1,9 +1,9 @@
 //! The part of a step below its caption: a diff, a new file, or a command.
 use super::TranscriptView;
 use crate::syntax::{HighlightedDocument, highlight};
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use vorkspace_core::tool::{
-    CommandRun, DiffLine, FileChange, LineKind, ToolCall, ToolDetail, ToolState,
+    CommandRun, DiffLine, FileChange, LineKind, ToolCall, ToolDetail, ToolPresentation, ToolState,
 };
 use vorkspace_ui::theme::*;
 use vorkui::{AnyElement, Context, Div, Role, StyledText, div, prelude::*, px};
@@ -12,37 +12,48 @@ use vorkui::{AnyElement, Context, Div, Role, StyledText, div, prelude::*, px};
 const COLORED_LINES: usize = 1_500;
 
 pub(super) struct ToolBody {
+    pub(super) shown: ToolPresentation,
     detail: Option<ToolDetail>,
     running: bool,
     /// One per changed file, or the command itself.
     colors: Vec<Option<HighlightedDocument>>,
 }
 
-/// Only visible rows build a body. It lasts until its call or view changes.
+/// Keep bodies touched by the last paint. The original call is shared with
+/// the row, so comparing an unchanged row takes only a pointer comparison.
 pub(super) struct CachedBody {
-    version: (usize, usize, bool, ToolState, bool),
+    call: Arc<ToolCall>,
+    source: crate::file_link::Origin,
+    open: bool,
+    seen: usize,
     body: Rc<ToolBody>,
 }
 
 impl TranscriptView {
-    pub(super) fn tool_body(&mut self, call: &ToolCall, start: usize) -> Rc<ToolBody> {
-        let version = (
-            call.input.len(),
-            call.output.len(),
-            call.display.is_some(),
-            call.state.clone(),
-            self.tool_details.contains(&start),
-        );
-        if let Some(cached) = self.tool_bodies.get(&start)
-            && cached.version == version
+    pub(super) fn retain_visible_tools(&mut self) {
+        self.tool_bodies
+            .retain(|_, cached| cached.seen == self.render_passes);
+    }
+
+    pub(super) fn tool_body(&mut self, call: &Arc<ToolCall>, start: usize) -> Rc<ToolBody> {
+        let open = self.tool_details.contains(&start);
+        // A rolling command tail can change every byte without growing.
+        if let Some(cached) = self.tool_bodies.get_mut(&start)
+            && cached.open == open
+            && cached.source == self.file_source
+            && &cached.call == call
         {
+            cached.seen = self.render_passes;
             return cached.body.clone();
         }
-        let body = Rc::new(ToolBody::new(call, version.4));
+        let body = Rc::new(ToolBody::new(call, open, self.file_link_base()));
         self.tool_bodies.insert(
             start,
             CachedBody {
-                version,
+                call: call.clone(),
+                source: self.file_source.clone(),
+                open,
+                seen: self.render_passes,
                 body: body.clone(),
             },
         );
@@ -50,10 +61,10 @@ impl TranscriptView {
     }
 }
 
-/// A mark above the first line adds nothing.
+/// Hide leading context gaps, but retain a gap that is the entire preview.
 fn change_lines(change: &FileChange) -> &[DiffLine] {
     match change.lines.split_first() {
-        Some((first, rest)) if first.kind == LineKind::Gap => rest,
+        Some((first, rest)) if first.kind == LineKind::Gap && !rest.is_empty() => rest,
         _ => &change.lines,
     }
 }
@@ -75,30 +86,38 @@ fn colored(text: &str, line: usize, colors: Option<&HighlightedDocument>) -> Div
 }
 
 impl ToolBody {
-    fn new(call: &ToolCall, open: bool) -> Self {
-        let detail = call.detail();
-        let color = |text: String, language: &str| {
-            (open && text.lines().count() <= COLORED_LINES)
-                .then(|| highlight(&text, language))
-                .flatten()
-        };
+    fn new(call: &ToolCall, open: bool, cwd: Option<&str>) -> Self {
+        let shown = call.presentation_in(cwd);
+        let detail = call.detail(&shown);
         let colors = match &detail {
-            Some(ToolDetail::Changes(changes)) => changes
+            Some(ToolDetail::Changes(changes)) if open => changes
                 .iter()
                 .map(|change| {
-                    let text: String = change_lines(change)
-                        .iter()
-                        .map(|line| format!("{}\n", line.text))
-                        .collect();
-                    let extension = change.path.rsplit('/').next().unwrap_or_default();
-                    let extension = extension.rsplit_once('.').map_or("text", |(_, ext)| ext);
-                    color(text, extension)
+                    let lines = change_lines(change);
+                    if lines.len() > COLORED_LINES
+                        || matches!(lines, [line] if line.kind == LineKind::Gap)
+                    {
+                        return None;
+                    }
+                    let mut text = String::new();
+                    for line in lines {
+                        text.push_str(&line.text);
+                        text.push('\n');
+                    }
+                    let filename = change.path.rsplit('/').next().unwrap_or_default();
+                    let extension = filename.rsplit_once('.').map_or("text", |(_, ext)| ext);
+                    highlight(&text, extension)
                 })
                 .collect(),
-            Some(ToolDetail::Command(run)) => vec![color(format!("{}\n", run.command), "sh")],
+            Some(ToolDetail::Command(run))
+                if open && run.command.split('\n').nth(COLORED_LINES).is_none() =>
+            {
+                vec![highlight(&format!("{}\n", run.command), "sh")]
+            }
             _ => Vec::new(),
         };
         Self {
+            shown,
             detail,
             running: call.state == ToolState::Running,
             colors,
@@ -125,11 +144,22 @@ impl ToolBody {
             ToolDetail::Changes(changes) => {
                 let added: usize = changes.iter().map(|change| change.added).sum();
                 let removed: usize = changes.iter().map(|change| change.removed).sum();
-                Some(if changes.iter().all(|change| change.created) {
+                // A trailing gap marks a clipped preview. Its line counts
+                // describe the excerpt, not the size of the original edit.
+                let clipped = changes.iter().any(|change| {
+                    change
+                        .lines
+                        .last()
+                        .is_some_and(|line| line.kind == LineKind::Gap)
+                });
+                let facts = base().when(clipped, |d| d.child("Preview"));
+                Some(if clipped && added == 0 && removed == 0 {
+                    facts.into_any_element()
+                } else if changes.iter().all(|change| change.created) {
                     let unit = if added == 1 { "line" } else { "lines" };
-                    base().child(format!("{added} {unit}")).into_any_element()
+                    facts.child(format!("{added} {unit}")).into_any_element()
                 } else {
-                    base().children(counts(added, removed)).into_any_element()
+                    facts.children(counts(added, removed)).into_any_element()
                 })
             }
             ToolDetail::Command(run) => {
@@ -199,8 +229,13 @@ impl ToolBody {
                 })
                 .into_any_element();
         }
-        let count = output.lines().count();
-        let unit = if count == 1 { "line" } else { "lines" };
+        let summary = if matches!(&self.detail, Some(ToolDetail::Command(run)) if run.truncated) {
+            "Earlier output omitted".to_owned()
+        } else {
+            let count = output.lines().count();
+            let unit = if count == 1 { "line" } else { "lines" };
+            format!("{count} {unit}")
+        };
         body.child(
             div()
                 .id(("tool-output-toggle", start))
@@ -236,11 +271,7 @@ impl ToolBody {
                     .text_color(content(0.4)),
                 )
                 .child("Output")
-                .child(
-                    div()
-                        .text_color(content(0.4))
-                        .child(format!("{count} {unit}")),
-                )
+                .child(div().text_color(content(0.4)).child(summary))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_tool_output(start, cx);
                 })),
@@ -305,7 +336,11 @@ impl ToolBody {
                     return div()
                         .px_3()
                         .text_color(content(0.35))
-                        .child("⋯")
+                        .child(if lines.len() == 1 {
+                            "Preview omitted"
+                        } else {
+                            "⋯"
+                        })
                         .into_any_element();
                 }
                 div()
@@ -377,4 +412,74 @@ fn counts(added: usize, removed: usize) -> Vec<AnyElement> {
                 .into_any_element()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command(output: &str) -> Arc<ToolCall> {
+        let mut call = ToolCall::new("run", "commandExecution");
+        call.input = r#"{"command":"cargo check"}"#.into();
+        call.output = output.into();
+        Arc::new(call)
+    }
+
+    #[test]
+    fn a_file_without_preview_keeps_its_gap_but_skips_highlighting() {
+        let mut call = ToolCall::new("edit", "fileChange");
+        call.display = Some(serde_json::json!({"files":[
+            {"path":"one.rs","patch":"@@ -9 +9 @@\n+line"},
+            {"path":"two.rs","patch":"@@ @@"}
+        ]}));
+        let body = ToolBody::new(&call, true, None);
+        let Some(ToolDetail::Changes(files)) = body.detail() else {
+            panic!("missing edits")
+        };
+        assert_eq!(change_lines(&files[0])[0].kind, LineKind::Added);
+        assert_eq!(change_lines(&files[1])[0].kind, LineKind::Gap);
+        assert!(body.colors[1].is_none());
+    }
+
+    #[test]
+    fn a_rolling_output_can_change_without_growing() {
+        let mut view = TranscriptView::new();
+        let call = command("Checking a");
+        let first = view.tool_body(&call, 1);
+        assert!(Rc::ptr_eq(&first, &view.tool_body(&call, 1)));
+        let second = view.tool_body(&command("Checking b"), 1);
+        let Some(ToolDetail::Command(run)) = second.detail() else {
+            panic!("missing command")
+        };
+        assert_eq!(run.output, "Checking b");
+    }
+
+    #[test]
+    fn offscreen_tools_expire_after_a_missed_paint() {
+        let mut view = TranscriptView::new();
+        let call = command("done");
+        let first = Rc::downgrade(&view.tool_body(&call, 1));
+        let second = Rc::downgrade(&view.tool_body(&call, 2));
+        view.retain_visible_tools();
+        view.render_passes += 1;
+        view.tool_body(&call, 2);
+        view.retain_visible_tools();
+        assert!(first.upgrade().is_none());
+        assert!(second.upgrade().is_some());
+    }
+
+    #[test]
+    fn hidden_tabs_release_expanded_tool_bodies() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let view = cx.new_entity(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            view.visible(true, cx);
+            view.tool_details.insert(3);
+            let body = Rc::downgrade(&view.tool_body(&command("done"), 3));
+            assert!(body.upgrade().is_some());
+            view.visible(false, cx);
+            assert!(body.upgrade().is_none());
+            assert!(view.tool_details.contains(&3));
+        });
+    }
 }

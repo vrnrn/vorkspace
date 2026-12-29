@@ -28,6 +28,26 @@ fn exact_limit_and_eof_preserve_every_byte() {
 }
 
 #[test]
+fn complete_lines_only_reserve_the_bytes_they_need() {
+    let budget = Budget::new();
+    let input = b"delta\n".repeat(QUEUED_FRAMES);
+    let mut reader = Cursor::new(&input);
+    let queued: Vec<_> = (0..QUEUED_FRAMES)
+        .map(|_| read_line(&mut reader, &budget).unwrap().unwrap())
+        .collect();
+    assert_eq!(budget.used(), input.len());
+    drop(queued);
+    assert_eq!(budget.used(), 0);
+
+    let mut input = vec![b'x'; READ_BYTES];
+    input.push(b'\n');
+    let mut reader = BufReader::with_capacity(READ_BYTES, Cursor::new(&input));
+    let output = read_line(&mut reader, &budget).unwrap().unwrap();
+    assert_eq!(&*output, input);
+    assert_eq!(budget.used(), input.len());
+}
+
+#[test]
 fn oversized_line_fails_before_consuming_or_allocating_the_remainder() {
     let budget = Budget::with_limits(8, 16);
     for input in [b"12345678\n".to_vec(), vec![b'x'; 1024 * 1024]] {

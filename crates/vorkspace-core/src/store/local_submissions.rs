@@ -183,7 +183,14 @@ fn validate_id(value: &str) -> Result<(), String> {
 }
 
 fn get(conn: &Connection, attempt_id: &str) -> Result<Option<SubmissionReceipt>, String> {
-    conn.query_row("SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json FROM local_submissions WHERE attempt_id=?1", [attempt_id], receipt_row).optional().map_err(|e| e.to_string())
+    conn.query_row(
+        "SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json
+         FROM local_submissions WHERE attempt_id=?1",
+        [attempt_id],
+        receipt_row,
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 fn receipt_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SubmissionReceipt> {
@@ -196,13 +203,14 @@ fn receipt_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SubmissionReceipt> {
         outcome: row.get(5)?,
         error: row.get(6)?,
         user_turn: row
-            .get::<_, Option<String>>(7)?
-            .and_then(|raw| serde_json::from_str(&raw).ok()),
+            .get_ref(7)?
+            .as_str_or_null()?
+            .and_then(|raw| serde_json::from_str(raw).ok()),
     })
 }
 
 fn sanitize_user_turn(
-    value: serde_json::Value,
+    mut value: serde_json::Value,
     user_turn_id: &str,
 ) -> Result<serde_json::Value, String> {
     if value["id"].as_str() != Some(user_turn_id) || value["role"].as_str() != Some("user") {
@@ -214,7 +222,8 @@ fn sanitize_user_turn(
     if text.len() > MAX_USER_TURN_BYTES {
         return Err("Local submission recovery row is too large".into());
     }
-    let mut clean = serde_json::json!({"id":user_turn_id,"role":"user","text":text});
+    let mut clean = serde_json::json!({"id":user_turn_id,"role":"user"});
+    clean["text"] = value["text"].take();
     for key in ["internal", "localSubmissionOwned"] {
         if value[key] == true {
             clean[key] = serde_json::Value::Bool(true);
@@ -256,20 +265,17 @@ fn sanitize_user_turn(
         }
         clean["attachments"] = metadata.into();
     }
-    if clean.to_string().len() > MAX_USER_TURN_BYTES {
-        return Err("Local submission recovery row is too large".into());
-    }
     Ok(clean)
 }
 
 #[cfg(test)]
 fn reserve(conn: &Connection, input: SubmissionInput) -> Result<SubmissionReservation, String> {
-    reserve_checked(conn, "reserved", 1, input, || Ok(()))
+    reserve_checked(conn, None, 1, input, || Ok(()))
 }
 
 fn reserve_checked(
     conn: &Connection,
-    phase: &str,
+    opening: Option<&str>,
     session: i64,
     input: SubmissionInput,
     check: impl FnOnce() -> Result<(), String>,
@@ -280,19 +286,47 @@ fn reserve_checked(
     if input.payload_json.len() > MAX_PAYLOAD_BYTES {
         return Err("Local submission payload exceeds the receipt limit".into());
     }
-    let payload: serde_json::Value =
-        serde_json::from_str(&input.payload_json).map_err(|e| e.to_string())?;
-    if !payload.is_object() {
+    if !serde_json::from_str::<serde_json::Value>(&input.payload_json)
+        .map_err(|e| e.to_string())?
+        .is_object()
+    {
         return Err("Local submission payload must be an object".into());
     }
-    let user_turn = input
+    let mut user_turn = input
         .user_turn
         .map(|turn| sanitize_user_turn(turn, &input.user_turn_id))
         .transpose()?;
     let signature = format!("{:x}", Sha256::digest(input.payload_json.as_bytes()));
+    drop(input.payload_json);
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     check()?;
+    // A live input settles when delivered. Its run can still be stopped
+    // later, even within the same millisecond. Bind it to the exact opening
+    // attempt here, after stripping fields supplied by the caller.
+    let phase = if let Some(opening) = opening {
+        let turn = user_turn.as_mut().ok_or("Invalid message receipt")?;
+        let planning = tx
+            .query_row(
+                "SELECT json_extract(user_turn_json, '$.intent') IS 'plan'
+             FROM local_submissions
+             WHERE session_id=?1 AND attempt_id=?2 AND owner_instance=?3
+               AND phase IN ('dispatching','accepted') AND user_turn_json IS NOT NULL
+               AND json_type(user_turn_json, '$.openingAttempt') IS NULL",
+                params![session, opening, instance()],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or("The turn for this follow-up is no longer active.")?;
+        turn["openingAttempt"] = opening.into();
+        if planning {
+            turn["intent"] = "plan".into();
+        }
+        "dispatching"
+    } else {
+        "reserved"
+    };
     // Compaction has no user turn and exclusively owns provider context.
     // A live input and its running prompt share that context.
     let competing_operation = tx
@@ -307,7 +341,26 @@ fn reserve_checked(
     if competing_operation {
         return Err("A local provider operation is already active in this conversation.".into());
     }
-    let insert = "INSERT INTO local_submissions (attempt_id,user_turn_id,session_id,signature,phase,owner_pid,owner_instance,created_at,updated_at,user_turn_json) SELECT ?1,?2,?3,?4,?9,?5,?6,?7,?7,?8 WHERE EXISTS(SELECT 1 FROM sessions WHERE id=?3) AND NOT EXISTS(SELECT 1 FROM local_submissions WHERE session_id=?3 AND user_turn_id=?2 AND (phase IN ('reserved','dispatching','accepted','uncertain') OR outcome IN ('completed','interrupted'))) ON CONFLICT(attempt_id) DO NOTHING";
+    // Bound the exact bytes that will be written, including run metadata.
+    let recovery = user_turn.as_ref().map(serde_json::Value::to_string);
+    if recovery
+        .as_ref()
+        .is_some_and(|json| json.len() > MAX_USER_TURN_BYTES)
+    {
+        return Err("Local submission recovery row is too large".into());
+    }
+    let insert = "INSERT INTO local_submissions (
+        attempt_id,user_turn_id,session_id,signature,phase,owner_pid,owner_instance,
+        created_at,updated_at,user_turn_json
+    )
+    SELECT ?1,?2,?3,?4,?9,?5,?6,?7,?7,?8
+    WHERE EXISTS(SELECT 1 FROM sessions WHERE id=?3)
+      AND NOT EXISTS(
+          SELECT 1 FROM local_submissions WHERE session_id=?3 AND user_turn_id=?2
+          AND (phase IN ('reserved','dispatching','accepted','uncertain')
+               OR outcome IN ('completed','interrupted'))
+      )
+    ON CONFLICT(attempt_id) DO NOTHING";
     let created = tx
         .execute(
             insert,
@@ -319,12 +372,14 @@ fn reserve_checked(
                 std::process::id(),
                 instance(),
                 now(),
-                user_turn.as_ref().map(serde_json::Value::to_string),
+                recovery,
                 phase
             ],
         )
         .map_err(|e| e.to_string())?
         == 1;
+    // Read through the same path recovery uses. A failed or mismatched
+    // read must roll back before this attempt can reach the provider.
     let receipt = get(&tx, &input.attempt_id)?.ok_or(
         "The local send session has not been saved, was deleted, or this message already has an accepted or unconfirmed attempt; it was not replayed",
     )?;
@@ -340,7 +395,14 @@ fn reserve_checked(
 }
 
 fn dispatch(conn: &Connection, attempt_id: &str) -> Result<SubmissionClaim, String> {
-    let claimed = conn.execute("UPDATE local_submissions SET phase='dispatching',updated_at=?1 WHERE attempt_id=?2 AND phase='reserved' AND owner_instance=?3", params![now(),attempt_id,instance()]).map_err(|e| e.to_string())? == 1;
+    let claimed = conn
+        .execute(
+            "UPDATE local_submissions SET phase='dispatching',updated_at=?1
+         WHERE attempt_id=?2 AND phase='reserved' AND owner_instance=?3",
+            params![now(), attempt_id, instance()],
+        )
+        .map_err(|e| e.to_string())?
+        == 1;
     let receipt = get(conn, attempt_id)?.ok_or("Local submission does not exist")?;
     Ok(SubmissionClaim { claimed, receipt })
 }
@@ -354,21 +416,18 @@ fn settle(
     if !["completed", "interrupted", "failed", "uncertain"].contains(&outcome) {
         return Err("Invalid local submission outcome".into());
     }
-    let phase = if outcome == "uncertain" {
-        "uncertain"
+    let (phase, outcome) = if outcome == "uncertain" {
+        ("uncertain", None)
     } else {
-        "settled"
+        ("settled", Some(outcome))
     };
-    conn.execute("UPDATE local_submissions SET phase=?1,outcome=?2,error=?3,updated_at=?4 WHERE attempt_id=?5 AND phase IN ('reserved','dispatching','accepted') AND owner_instance=?6", params![phase,if outcome == "uncertain" {None} else {Some(outcome)},error,now(),attempt_id,instance()]).map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE local_submissions SET phase=?1,outcome=?2,error=?3,updated_at=?4
+         WHERE attempt_id=?5 AND phase IN ('reserved','dispatching','accepted') AND owner_instance=?6",
+        params![phase, outcome, error, now(), attempt_id, instance()],
+    ).map_err(|e| e.to_string())?;
     let receipt = get(conn, attempt_id)?.ok_or("Local submission does not exist")?;
-    if receipt.phase != phase
-        || receipt.outcome.as_deref()
-            != (if outcome == "uncertain" {
-                None
-            } else {
-                Some(outcome)
-            })
-    {
+    if receipt.phase != phase || receipt.outcome.as_deref() != outcome {
         return Err("Local submission can no longer be settled by this owner".into());
     }
     Ok(receipt)
@@ -379,16 +438,14 @@ impl Store {
     pub fn begin_live_input(
         &self,
         source: &super::ProviderSource,
+        opening: &str,
         input: SubmissionInput,
     ) -> Result<SubmissionReceipt, String> {
         self.require_writable()?;
-        if input.user_turn.is_none() {
-            return Err("Invalid message receipt".into());
-        }
-        let session = source.session;
-        let reservation = reserve_checked(&self.conn, "dispatching", session, input, || {
-            self.check_provider_source(source)
-        })?;
+        let reservation =
+            reserve_checked(&self.conn, Some(opening), source.session, input, || {
+                self.check_provider_source(source)
+            })?;
         if !reservation.created {
             return Err("This message was already offered to the provider.".into());
         }
@@ -478,7 +535,7 @@ impl Store {
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<SubmissionReservation, String> {
         self.require_writable()?;
-        reserve_checked(&self.conn, "reserved", session, input, check)
+        reserve_checked(&self.conn, None, session, input, check)
     }
     /// A local turn or compaction owns this conversation's history from its
     /// reservation until it settles. Other history writers wait for it.
@@ -601,23 +658,9 @@ impl Store {
         session: i64,
         message: &str,
     ) -> Result<Option<SubmissionReceipt>, String> {
-        self.conn
-            .query_row(
-                "SELECT opener.attempt_id,opener.user_turn_id,opener.session_id,opener.signature,
-                        opener.phase,opener.outcome,opener.error,opener.user_turn_json
-                 FROM local_submissions input JOIN local_submissions opener
-                   ON opener.session_id=input.session_id AND opener.rowid<=input.rowid
-                  AND (opener.rowid=input.rowid OR opener.updated_at>input.created_at
-                       OR opener.phase IN ('reserved','dispatching','accepted'))
-                 WHERE input.session_id=?1 AND input.rowid=(
-                    SELECT rowid FROM local_submissions WHERE session_id=?1 AND user_turn_id=?2
-                    ORDER BY rowid DESC LIMIT 1)
-                 ORDER BY opener.rowid LIMIT 1",
-                params![session, message],
-                receipt_row,
-            )
-            .optional()
-            .map_err(|e| e.to_string())
+        Ok(self
+            .submission_for_message(session, message, true)?
+            .map(|(receipt, _)| receipt))
     }
 
     /// Only the person can say whether a message with no acknowledgement
@@ -650,21 +693,40 @@ impl Store {
         session: i64,
         message: &str,
     ) -> Result<Option<(SubmissionReceipt, u64)>, String> {
+        self.submission_for_message(session, message, false)
+    }
+
+    /// A retry is ordered by reservation, even if the wall clock has moved.
+    /// Delivery follows the message itself. Completion follows its opening.
+    fn submission_for_message(
+        &self,
+        session: i64,
+        message: &str,
+        enclosing_run: bool,
+    ) -> Result<Option<(SubmissionReceipt, u64)>, String> {
         let lookup = || {
             self.conn.query_row(
                 "SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json,updated_at
-                 FROM local_submissions WHERE session_id=?1 AND user_turn_id=?2 ORDER BY created_at DESC,rowid DESC LIMIT 1",
-                params![session, message],
+                 FROM local_submissions
+                 WHERE session_id=?1 AND attempt_id=(
+                    SELECT CASE WHEN ?3 THEN COALESCE(json_extract(user_turn_json,'$.openingAttempt'),attempt_id)
+                                ELSE attempt_id END
+                    FROM local_submissions
+                    WHERE session_id=?1 AND user_turn_id=?2 ORDER BY rowid DESC LIMIT 1
+                 )",
+                params![session, message, enclosing_run],
                 |row| Ok((receipt_row(row)?, row.get::<_, i64>(8)?.max(0) as u64)),
             ).optional().map_err(|error| error.to_string())
         };
         let receipt = lookup()?;
-        if receipt.as_ref().is_some_and(|(receipt, _)| {
-            matches!(
-                receipt.phase.as_str(),
-                "reserved" | "dispatching" | "accepted"
-            )
-        }) {
+        if !self.read_only
+            && receipt.as_ref().is_some_and(|(receipt, _)| {
+                matches!(
+                    receipt.phase.as_str(),
+                    "reserved" | "dispatching" | "accepted"
+                )
+            })
+        {
             recover_unresolved(&self.conn, Some(session)).map_err(|error| error.to_string())?;
             lookup()
         } else {
@@ -672,8 +734,9 @@ impl Store {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn local_submissions(&self, session: i64) -> Result<Vec<SubmissionReceipt>, String> {
-        let mut query = self.conn.prepare("SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json FROM local_submissions WHERE session_id=?1 ORDER BY created_at,attempt_id").map_err(|e|e.to_string())?;
+        let mut query = self.conn.prepare("SELECT attempt_id,user_turn_id,session_id,signature,phase,outcome,error,user_turn_json FROM local_submissions WHERE session_id=?1 ORDER BY rowid").map_err(|e|e.to_string())?;
         let rows = query
             .query_map([session], receipt_row)
             .map_err(|e| e.to_string())?

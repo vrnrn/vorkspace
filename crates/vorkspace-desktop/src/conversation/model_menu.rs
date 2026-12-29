@@ -298,6 +298,7 @@ impl Conversation {
                 .update(cx, |completion, cx| completion.set_provider(provider, cx));
             self.catalog = Default::default();
         }
+        self.limit_reset = None;
         self.settings = next;
         self.initial_model = None;
         self.resolved_model = None;
@@ -351,6 +352,7 @@ impl Conversation {
             self.close_menu(window, cx);
             return;
         }
+        self.context_panel.close();
         // Another menu gives way at once rather than overlapping this one.
         self.menu = None;
         self.completion

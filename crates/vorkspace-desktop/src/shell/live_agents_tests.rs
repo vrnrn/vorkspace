@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 use vorkui::{TestAppContext, VisualTestContext, WindowHandle};
 
 fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
@@ -17,18 +18,9 @@ fn busy(window: WindowHandle<Shell>, id: i64, running: bool, cx: &mut TestAppCon
         .unwrap();
     cx.run_until_parked();
 }
-fn snapshot(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> Vec<(i64, Status)> {
+fn running(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> usize {
     window
-        .update(cx, |shell, _, cx| {
-            shell
-                .sidebar
-                .live_agents
-                .read(cx)
-                .agents
-                .iter()
-                .map(|agent| (agent.id, agent.status))
-                .collect()
-        })
+        .update(cx, |shell, _, cx| shell.running_count(cx))
         .unwrap()
 }
 fn bounds(visual: &mut VisualTestContext, selector: String) -> Option<Bounds<Pixels>> {
@@ -156,22 +148,22 @@ fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
     assert!(visual.debug_bounds("compact-working").is_some());
     assert!(bounds(visual, format!("live-agent-{a}")).is_none());
     assert!(bounds(visual, format!("live-agent-{b}")).is_none());
-    let activity = window
-        .update(visual, |shell, _, _| shell.sidebar.live_agents.clone())
-        .unwrap();
-    assert_eq!(
-        activity.read_with(visual, |card, _| card.working_count()),
-        2
-    );
-    let frames = activity.read_with(visual, |card, _| card.frames);
-    visual.executor().advance_clock(FRAME_TICK * 3);
+    assert_eq!(running(window, visual), 2);
+    assert!(visual.update(|w, _| w.pulse_pending()));
+
+    // The indicator shares the same low-rate pulse as working tabs. A
+    // reduced-motion window must be able to go completely idle.
+    visual.cx.update(|cx| cx.set_reduce_motion(true));
     visual.run_until_parked();
-    assert!(activity.read_with(visual, |card, _| card.frames) > frames);
+    assert!(visual.debug_bounds("compact-working").is_some());
+    assert!(!visual.update(|w, _| w.pulse_pending()));
+    visual.cx.update(|cx| cx.set_reduce_motion(false));
+    visual.advance_clock(Duration::from_millis(100));
+    visual.run_until_parked();
+    assert!(visual.update(|w, _| w.pulse_pending()));
+
     busy(window, a, false, visual);
-    assert_eq!(
-        activity.read_with(visual, |card, _| card.working_count()),
-        1
-    );
+    assert_eq!(running(window, visual), 1);
     let control = visual.debug_bounds("compact-working").unwrap();
     visual.simulate_click(control.center(), Default::default());
     visual.run_until_parked();
@@ -190,7 +182,9 @@ fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
     busy(window, b, false, visual);
     assert!(visual.debug_bounds("compact-working").is_none());
     assert!(visual.debug_bounds("sidebar-activity-card").is_none());
-    assert!(activity.read_with(visual, |card, _| card.animation.is_none()));
+    visual.advance_clock(Duration::from_millis(100));
+    visual.run_until_parked();
+    assert!(!visual.update(|w, _| w.pulse_pending()));
 }
 
 #[test]
@@ -216,12 +210,22 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
         })
         .unwrap();
     cx.run_until_parked();
-    assert!(snapshot(window, cx).contains(&(a, Status::Done)));
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(shell.unseen_finished.contains(&a));
+            assert_eq!(shell.session_marks[&a].read(cx).state(), MarkState::Done);
+        })
+        .unwrap();
     window
         .update(cx, |shell, w, cx| shell.open(a, w, cx))
         .unwrap();
     cx.run_until_parked();
-    assert!(snapshot(window, cx).is_empty());
+    window
+        .update(cx, |shell, _, cx| {
+            assert!(shell.unseen_finished.is_empty());
+            assert_eq!(shell.running_count(cx), 0);
+        })
+        .unwrap();
     busy(window, b, true, cx);
     window
         .update(cx, |shell, _, cx| {
@@ -231,10 +235,10 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
         })
         .unwrap();
     cx.run_until_parked();
-    assert!(snapshot(window, cx).is_empty());
     window
-        .update(cx, |shell, _, _| {
-            assert!(!shell.unseen_finished.contains(&b))
+        .update(cx, |shell, _, cx| {
+            assert!(shell.unseen_finished.is_empty());
+            assert_eq!(shell.running_count(cx), 0);
         })
         .unwrap();
 }
@@ -283,7 +287,7 @@ fn native_activity_capture() {
         ("single", false, 800., true),
         ("plain", false, 800., true),
         ("done", false, 800., true),
-        ("motion", false, 800., true),
+        ("motion", true, 800., true),
     ] {
         // TestWindow::resize only changes its backing image size. Opening
         // at the target viewport gives honest native short-window captures.
@@ -370,7 +374,7 @@ fn native_activity_capture() {
 }
 
 #[test]
-fn tool_notifications_update_only_the_receipt_preserving_focus_draft_and_run_clock() {
+fn tool_notifications_preserve_the_rail_focus_draft_and_working_mark() {
     let cx = &mut vorkui::TestAppContext::new();
     use crate::conversation::receive_tests::sidebar_tool_update;
     let (window, a, b) = fixture(cx);
@@ -388,10 +392,9 @@ fn tool_notifications_update_only_the_receipt_preserving_focus_draft_and_run_clo
     visual.run_until_parked();
     vorkspace_ui::clock::settle_animations(window, visual);
     let focus = visual.update(|w, cx| w.focused(cx));
-    let (snapshots, started) = window
+    let renders = window
         .update(visual, |shell, _, cx| {
-            let activity = shell.sidebar.live_agents.read(cx);
-            (activity.snapshots, activity.runs[&a].started)
+            shell.project_rail_frame.read(cx).renders
         })
         .unwrap();
     for _ in 0..4 {
@@ -400,12 +403,12 @@ fn tool_notifications_update_only_the_receipt_preserving_focus_draft_and_run_clo
         visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
-                let activity = shell.sidebar.live_agents.read(cx);
                 assert_eq!(
-                    activity.snapshots, snapshots,
-                    "tool and output receipts must not resnapshot the registry"
+                    shell.project_rail_frame.read(cx).renders,
+                    renders,
+                    "tool and output receipts must not redraw the rail"
                 );
-                assert_eq!(activity.runs[&a].started, started);
+                assert_eq!(shell.session_marks[&a].read(cx).state(), MarkState::Working);
                 assert_eq!(shell.workspace.active, Some(b));
                 assert_eq!(
                     shell.sessions[&b].read(cx).input.read(cx).content,

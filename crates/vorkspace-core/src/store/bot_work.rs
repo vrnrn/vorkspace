@@ -244,10 +244,10 @@ impl Store {
         if !record.origin.valid() || !source_exists {
             return Ok(());
         }
-        let owner = roster.bots.iter().find(|bot| {
-            bot.session_id == Some(record.origin.session)
-                || bot.habit_sessions.contains(&record.origin.session)
-        });
+        let owner = roster
+            .bots
+            .iter()
+            .find(|bot| bot.owns_internal_session(record.origin.session));
         let owner_id = if let Some(raw) = self.setting(&root_key(&record.origin))? {
             let saved: Header = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
             // Resetting a Bot replaces its main chat, not the origin of work
@@ -587,7 +587,7 @@ impl Store {
             .query_row(
                 "SELECT phase,outcome FROM local_submissions
              WHERE session_id=?1 AND user_turn_id=?2
-             ORDER BY created_at DESC,rowid DESC LIMIT 1",
+             ORDER BY rowid DESC LIMIT 1",
                 params![session, message],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -822,12 +822,12 @@ impl Store {
         })
     }
 
-    /// Probe keys only. Home should not decode a long request's entire
+    /// Probe keys first. Execution should not decode a long request's entire
     /// archive or look up the receipt for every historical attempt.
-    fn request_progress(
+    fn request_preview(
         &self,
         origin: &RequestOrigin,
-    ) -> Result<Option<BotRequestProgress>, String> {
+    ) -> Result<Option<Vec<BotWorkRecord>>, String> {
         let prefix = format!("{WORK}{}", suffix(origin));
         let end = format!("{prefix}\u{10ffff}");
         let more: bool = self
@@ -845,7 +845,22 @@ impl Store {
         }
         // Use the detail view's receipt rules, including superseded attempts.
         let page = self.bot_request_work(origin, None, BotRequestProgress::LIMIT)?;
-        Ok((!page.has_more).then(|| BotRequestProgress::summarize(&page.work)))
+        Ok((!page.has_more).then_some(page.work))
+    }
+
+    // Replace only Vorkspace’s exact Start instruction on a linked ticket.
+    // Never infer a link from an ID mentioned in someone’s message.
+    fn request_title(&self, prompt: String, records: &[BotWorkRecord]) -> String {
+        let id = records
+            .iter()
+            .filter_map(|record| match &record.kind {
+                BotWorkKind::Task { task } => task.ticket.as_deref(),
+                BotWorkKind::Peer { .. } => None,
+            })
+            .find(|id| prompt == crate::work::start_request(id));
+        id.and_then(|id| self.ticket_header(id).ok())
+            .map(|ticket| format!("{} · {}", ticket.id, ticket.title))
+            .unwrap_or(prompt)
     }
 
     pub fn bot_request_history(
@@ -897,11 +912,12 @@ impl Store {
                 .map(|source| source.text)
                 .filter(|text| !text.trim().is_empty())
                 .unwrap_or_default();
+            let records = self.request_preview(&header.origin)?;
             requests.push(BotRequestSummary {
-                progress: self.request_progress(&header.origin)?,
+                progress: records.as_deref().map(BotRequestProgress::summarize),
                 origin: header.origin,
                 bot_id: header.bot_id,
-                title,
+                title: self.request_title(title, records.as_deref().unwrap_or_default()),
                 updated_at: header.updated_at,
             });
         }

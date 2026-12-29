@@ -20,6 +20,7 @@ impl Conversation {
         self.approvals
             .iter()
             .map(|approval| PendingInput {
+                turn: self.decision_turn(),
                 request_id: approval.id.clone(),
                 kind: InputKind::Approval,
                 label: approval.title.clone(),
@@ -28,6 +29,7 @@ impl Conversation {
             .chain(self.questions.iter().map(|(card, _)| {
                 let question = card.read(cx);
                 PendingInput {
+                    turn: self.decision_turn(),
                     request_id: question.id().to_owned(),
                     kind: InputKind::Question,
                     label: question.notification_label().to_owned(),

@@ -416,6 +416,19 @@ void vk_focus_content(void *host) {
     [VK(host).window makeFirstResponder:VK(host).surface];
 }
 
+// The same action as Edit > Start Dictation. AppKit queries the input client
+// synchronously, so wait until the click has returned the editor to Rust.
+void vk_start_dictation(void *host) {
+    __weak VKSurface *target = VK(host).surface;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        VKSurface *surface = target;
+        if (!surface.window.isKeyWindow || surface.window.firstResponder != surface ||
+            surface.selectedRange.location == NSNotFound)
+            return;
+        [NSApp sendAction:NSSelectorFromString(@"startDictation:") to:nil from:surface];
+    });
+}
+
 void vk_cursor(void *host, uint8_t kind) {
     NSCursor *cursor;
     switch (kind) {

@@ -103,6 +103,9 @@ impl Conversation {
         div()
             .id("composer-box")
             .debug_selector(|| "composer-box".into())
+            .when(self.context_panel.previewing(), |d| {
+                d.capture_key_down(cx.listener(Self::dismiss_context_on_escape))
+            })
             .capture_action(cx.listener(|this, _: &input::Paste, _, cx| {
                 if this.paste_attachments(cx) {
                     cx.stop_propagation();
@@ -204,10 +207,33 @@ impl Conversation {
                             })
                         },
                     )
+                    .when(self.loaded && self.assignment.is_none(), |row| {
+                        row.child(self.dictation_button(cx))
+                    })
                     .child(self.action(has_value, blocked, cx)),
             )
             .children(self.attachment_drop_overlay(radius::CONTAINER))
             .into_any_element()
+    }
+
+    fn dictation_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        quiet_control("composer-dictation", false)
+            .map(vorkspace_ui::theme::tab_reachable)
+            .debug_selector(|| "composer-dictation".into())
+            .aria_label("Start Dictation")
+            .tooltip(|_, cx| {
+                cx.new_entity(|_| crate::controls::Tooltip("Start Dictation".into()))
+                    .into()
+            })
+            .w(px(26.))
+            .px_0()
+            .justify_center()
+            .child(icon("microphone", 16.))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let editor = this.input.focus_handle(cx);
+                window.focus(&editor, cx);
+                window.start_dictation(editor);
+            }))
     }
 
     fn add_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -473,80 +499,6 @@ impl Conversation {
             })
     }
 
-    pub(super) fn context_meter(&self, force: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let bot = self.settings.bot.is_some();
-        let draft = !self.summary.has_messages;
-        let ratio = self.context.and_then(|usage| usage.ratio());
-        let show_context = force || bot || ratio.is_some() || draft;
-        let headline = ratio
-            .map(|r| format!("{:.0}% context used", r * 100.))
-            .unwrap_or_else(|| {
-                if draft && self.context.is_none() {
-                    "No context used yet"
-                } else {
-                    "Context usage unavailable"
-                }
-                .into()
-            });
-        let detail = self.context.map(|usage| {
-            let used = vorkspace_core::context::format_tokens(usage.used);
-            match usage.window.filter(|window| *window > 0) {
-                Some(window) => format!(
-                    "{used} / {} tokens",
-                    vorkspace_core::context::format_tokens(window)
-                ),
-                None => format!("{used} tokens used; context window unknown"),
-            }
-        });
-        show_context.then(|| {
-            div()
-                .id("context-meter")
-                .debug_selector(|| "context-meter".into())
-                .role(Role::Image)
-                .aria_label(format!(
-                    "{headline}{}",
-                    detail
-                        .as_ref()
-                        .map(|s| format!(", {s}"))
-                        .unwrap_or_default()
-                ))
-                .child(self.context_anchor.probe())
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    this.context_hovered = *hovered;
-                    cx.notify();
-                }))
-                .child(vorkspace_ui::context_meter::ring(ratio.unwrap_or(0.)))
-                .when(self.context_hovered, |d| {
-                    d.child(
-                        popover("context-tooltip", Anchor::Slot(self.context_anchor.clone()))
-                            .side(Side::Top)
-                            .align(Align::End)
-                            .tip()
-                            .max_width(240.)
-                            .padding(10.)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(vorkspace_ui::fluid::tip_text(1.))
-                                    .child(headline)
-                                    .when_some(detail, |d, detail| {
-                                        d.child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(vorkspace_ui::fluid::tip_text(0.6))
-                                                .child(detail),
-                                        )
-                                    }),
-                            ),
-                    )
-                })
-                .into_any_element()
-        })
-    }
-
     fn action(
         &self,
         has_value: bool,
@@ -681,6 +633,7 @@ impl Conversation {
                         d.child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(18.)))
                     }),
             )
+            .children(self.find_bar(cx))
             .into_any()
     }
 }

@@ -176,26 +176,164 @@ fn context_reports_use_the_latest_request_and_include_cached_tokens() {
     assert_eq!(
         events,
         vec![Event::Context {
+            breakdown: None,
             used: Some(4200),
             window: Some(272000)
         }]
     );
     let mut claude = protocol(Kind::Claude);
     let events = claude.frame(json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":100,"cache_read_input_tokens":9000,"cache_creation_input_tokens":500,"output_tokens":25}}}),&mut Vec::new()).unwrap();
-    assert_eq!(
-        events,
-        vec![Event::Context {
-            used: Some(9625),
-            window: None
-        }]
-    );
+    let [Event::Context {
+        used: Some(9625),
+        window: None,
+        breakdown: Some(reading),
+    }] = events.as_slice()
+    else {
+        panic!("expected a last-message breakdown: {events:?}");
+    };
+    assert_eq!(reading.used(), 9625);
+    assert_eq!(reading.categories.len(), 4);
     assert!(claude.frame(json!({"type":"assistant","parent_tool_use_id":"subagent","message":{"content":[],"usage":{"input_tokens":999999}}}),&mut Vec::new()).unwrap().is_empty());
     let events = claude.frame(json!({"type":"result","usage":{"input_tokens":90000,"iterations":[{"input_tokens":1000},{"input_tokens":2000,"output_tokens":50}]},"modelUsage":{"model":{"contextWindow":200000}}}),&mut Vec::new()).unwrap();
-    assert!(events.contains(&Event::Context {
-        used: Some(2050),
-        window: Some(200000)
-    }));
+    assert!(events.iter().any(|event| matches!(event, Event::Context {
+        used: Some(2050), window: Some(200000), breakdown: Some(reading)
+    } if reading.used()==2050)));
 }
+#[test]
+fn codex_context_keeps_cache_and_reasoning_inside_the_latest_total() {
+    let mut codex = protocol(Kind::Codex);
+    for (last, expected) in [
+        (
+            json!({"inputTokens":900,"cachedInputTokens":700,"outputTokens":100,
+            "reasoningOutputTokens":40,"totalTokens":1000}),
+            vec![
+                ("Cached input", 700),
+                ("Uncached input", 200),
+                ("Output", 60),
+                ("Reasoning", 40),
+            ],
+        ),
+        (
+            json!({"inputTokens":900,"outputTokens":100,"cacheWriteInputTokens":10,"totalTokens":1010}),
+            vec![("Input", 900), ("Output", 100), ("Cache writes", 10)],
+        ),
+        (
+            json!({"inputTokens":900,"cachedInputTokens":1200,"outputTokens":100,"totalTokens":1000}),
+            vec![],
+        ),
+    ] {
+        let events = codex
+            .frame(
+                json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{
+            "last":last, "total":{"totalTokens":996000}, "modelContextWindow":475000}}}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let Event::Context {
+            used: Some(total),
+            window: Some(475000),
+            breakdown,
+        } = &events[0]
+        else {
+            panic!()
+        };
+        let actual: Vec<_> = breakdown
+            .iter()
+            .flat_map(|b| {
+                assert_eq!(b.used(), *total);
+                b.categories
+                    .iter()
+                    .map(|row| (row.name.as_str(), row.tokens))
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn codex_cache_writes_count_once_across_context_billing_and_turn_metrics() {
+    let mut codex = protocol(Kind::Codex);
+    codex
+        .frame(
+            json!({"method":"turn/started","params":{"turn":{"id":"current"}}}),
+            &mut Vec::new(),
+        )
+        .unwrap();
+    // One request includes writes in input, the next reports them separately.
+    let frame = |input, running| {
+        json!({
+            "method":"thread/tokenUsage/updated","params":{"turnId":"current","tokenUsage":{
+                "last":{"inputTokens":input,"cachedInputTokens":40,"cacheWriteInputTokens":25,
+                        "outputTokens":10,"totalTokens":210},
+                "total":{"totalTokens":running}
+            }}
+        })
+    };
+    for (input, n) in [(200, 1), (175, 2)] {
+        let usage = frame(input, 210 * n);
+        let events = codex.frame(usage.clone(), &mut Vec::new()).unwrap();
+        let [Event::Context {
+            breakdown: Some(context),
+            ..
+        }, Event::RequestUsage(meter), Event::Metrics(metrics)] = events.as_slice()
+        else {
+            panic!("Expected context, billing and turn totals, got {events:?}");
+        };
+        assert_eq!(context.used(), 210);
+        assert!(context
+            .categories
+            .iter()
+            .any(|c| c.name == "Cache writes" && c.tokens == 25));
+        assert_eq!(meter.tokens, [135, 40, 25, 10]);
+        assert_eq!(metrics.input_tokens, 175 * n);
+        assert_eq!(metrics.cache_write_tokens, 25 * n);
+        assert_eq!(metrics.cache_hit_percent, Some(20.));
+        let replay = codex.frame(usage, &mut Vec::new()).unwrap();
+        assert!(matches!(replay.as_slice(), [Event::Context { .. }]));
+    }
+}
+
+#[test]
+fn codex_resume_restores_context_without_charging_the_last_request_again() {
+    let mut codex = protocol(Kind::Codex);
+    codex.request.provider_id = Some("saved".into());
+    let mut send = |frame| codex.frame(frame, &mut Vec::new()).unwrap();
+    send(json!({"id":1,"result":{}}));
+    send(json!({"id":2,"result":{"thread":{"id":"saved"}}}));
+    let usage = |turn: &str, input: u64, running: u64| {
+        json!({
+            "method":"thread/tokenUsage/updated","params":{
+                "threadId":"saved","turnId":turn,
+                "tokenUsage":{"last":{"inputTokens":input,"outputTokens":13,"totalTokens":input+13},
+                              "total":{"totalTokens":running},"modelContextWindow":258400}
+            }
+        })
+    };
+    let replay = usage("old", 200, 213);
+    assert!(matches!(
+        send(replay.clone()).as_slice(),
+        [Event::Context {
+            used: Some(213),
+            ..
+        }]
+    ));
+    send(json!({"id":3,"result":{"turn":{"id":"new"}}}));
+    let events = send(usage("new", 400, 626));
+    let [Event::Context {
+        used: Some(413), ..
+    }, Event::RequestUsage(part), Event::Metrics(total)] = events.as_slice()
+    else {
+        panic!("Expected only the new request, got {events:?}");
+    };
+    assert_eq!(part.tokens, [400, 0, 0, 13]);
+    assert_eq!((total.input_tokens, total.output_tokens), (400, 13));
+    assert!(send(replay).is_empty());
+    let more = send(usage("new", 600, 1239));
+    assert!(
+        matches!(more.last(),Some(Event::Metrics(total)) if total.input_tokens==1000 && total.output_tokens==26)
+    );
+}
+
 #[test]
 fn codex_handshake_stream_snapshot_and_resume() {
     let mut p = protocol(Kind::Codex);
@@ -229,6 +367,31 @@ fn codex_handshake_stream_snapshot_and_resume() {
         vec![Event::Done]
     );
 }
+#[test]
+fn codex_summary_sections_keep_their_headings_and_streamed_words_intact() {
+    let mut p = protocol(Kind::Codex);
+    let mut text = String::new();
+    for (index, parts) in [(0, ["**Read", " files**"]), (1, ["**Run", " tests**"])] {
+        let mut params = json!({"itemId":"progress","summaryIndex":index});
+        let mut frame = |method, params| {
+            let events = p
+                .frame(json!({"method":method,"params":params}), &mut Vec::new())
+                .unwrap();
+            for event in events {
+                if let Event::Reasoning(part) = event {
+                    text.push_str(&part);
+                }
+            }
+        };
+        frame("item/reasoning/summaryPartAdded", params.clone());
+        for part in parts {
+            params["delta"] = part.into();
+            frame("item/reasoning/summaryTextDelta", params.clone());
+        }
+    }
+    assert_eq!(text, "**Read files**\n\n**Run tests**");
+}
+
 #[test]
 fn codex_review_stays_inline_and_emits_a_single_report_without_live_input() {
     for (prompt, target) in [
@@ -557,6 +720,73 @@ fn codex_tool_deltas_settle_to_one_completed_snapshot() {
     assert_eq!(p.tools.len(), 1);
 }
 #[test]
+fn codex_file_changes_preserve_raw_content_and_number_unified_edits() {
+    use crate::tool::{LineKind, ToolDetail};
+
+    let mut events = Vec::new();
+    protocol(Kind::Codex).codex_tool(
+        &json!({"id":"edit","type":"fileChange","changes":[
+            {"kind":{"type":"add"},"path":"new.diff","diff":"@@ -1 +2 @@\n++ value\n"},
+            {"kind":"delete","path":"old.diff","diff":"-- value\n"},
+            {"kind":"update","path":"src/lib.rs","diff":"--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4 +7 @@\n-old\n+new"},
+            {"path":"empty"}
+        ]}),
+        true,
+        &mut events,
+    );
+    let [Event::Tool(call)] = events.as_slice() else {
+        panic!("missing tool")
+    };
+    let Some(ToolDetail::Changes(files)) = call.detail(&call.presentation()) else {
+        panic!("missing changes")
+    };
+    assert_eq!(files.len(), 3);
+    assert!(files[0].created);
+    assert_eq!(files[0].added, 2);
+    assert_eq!(files[0].lines[0].text, "@@ -1 +2 @@");
+    assert_eq!(files[0].lines[1].text, "++ value");
+    assert_eq!(files[1].removed, 1);
+    assert_eq!(files[1].lines[0].text, "-- value");
+    assert_eq!((files[2].added, files[2].removed), (1, 1));
+    assert_eq!(files[2].lines[1].kind, LineKind::Removed);
+    assert_eq!(files[2].lines[1].number, Some(4));
+    assert_eq!(files[2].lines[2].number, Some(7));
+    assert_eq!(
+        serde_json::from_str::<Value>(&call.input).unwrap()["paths"][3],
+        "empty"
+    );
+}
+
+#[test]
+fn codex_edits_keep_all_paths_when_the_first_preview_is_too_large() {
+    use crate::tool::{LineKind, ToolDetail};
+    let mut events = Vec::new();
+    let mut edits: Vec<_> = (0..5)
+        .map(|i| json!({"kind":"add","path":format!("f{i}.rs"),"diff":"later"}))
+        .collect();
+    edits[0]["diff"] = json!("x".repeat(128 * 1024));
+    protocol(Kind::Codex).codex_tool(
+        &json!({"id":"edit","type":"fileChange","changes":edits}),
+        true,
+        &mut events,
+    );
+    let [Event::Tool(call)] = events.as_slice() else {
+        panic!("missing edit")
+    };
+    let Some(ToolDetail::Changes(files)) = call.detail(&call.presentation()) else {
+        panic!("missing changes")
+    };
+    assert_eq!(files.len(), 5);
+    for (i, file) in files.iter().enumerate() {
+        assert_eq!(file.path, format!("f{i}.rs"));
+        assert!(file.created);
+        assert_eq!((file.added, file.removed), (0, 0));
+        assert_eq!(file.lines.len(), 1);
+        assert_eq!(file.lines[0].kind, LineKind::Gap);
+    }
+}
+
+#[test]
 fn codex_live_tool_preserves_argv_and_semantic_rollout_metadata() {
     let mut protocol = protocol(Kind::Codex);
     let mut out = Vec::new();
@@ -601,6 +831,38 @@ fn claude_tool_input_and_result_keep_identity_and_failure() {
     );
     assert_eq!(p.tools.len(), 1);
 }
+#[test]
+fn claude_streaming_arguments_are_consumed_once_and_released_at_block_end() {
+    let mut p = protocol(Kind::Claude);
+    let mut stream = |event| {
+        p.frame(
+            json!({"type":"stream_event","event":event}),
+            &mut Vec::new(),
+        )
+        .unwrap()
+    };
+    for index in [2, 3] {
+        stream(json!({"type":"content_block_start","index":index,
+            "content_block":{"type":"tool_use","id":format!("write-{index}"),"name":"Write"}}));
+    }
+    let delta = |index, part| {
+        json!({"type":"content_block_delta","index":index,
+        "delta":{"type":"input_json_delta","partial_json":part}})
+    };
+    assert!(stream(delta(2, r#"{"file":{"path":"foo.rs"}"#)).is_empty());
+    assert!(stream(delta(3, r#"{"invalid":}"#)).is_empty());
+    assert!(stream(delta(2, r#","text":"a }"#)).is_empty());
+    let events = stream(delta(2, "b\"} \n"));
+    assert!(
+        matches!(&events[..], [Event::Tool(tool)] if tool.id=="write-2" && serde_json::from_str::<Value>(&tool.input).unwrap()["text"]=="a }b")
+    );
+    assert!(stream(delta(2, "  ")).is_empty());
+    stream(json!({"type":"content_block_stop","index":2}));
+    stream(json!({"type":"content_block_stop","index":3}));
+    assert!(p.claude_tools.is_empty());
+    assert!(p.tools["write-3"].input.is_empty());
+}
+
 #[test]
 fn claude_partial_tool_input_waits_until_it_parses() {
     let mut p = protocol(Kind::Claude);

@@ -338,12 +338,9 @@ fn bot_errors_use_cards_without_moving_content() {
         Some("Could not complete the report.")
     );
     let error = visual.debug_bounds("bot-error").unwrap();
-    let viewport = s
-        .window
-        .update(visual, |_, w, _| w.viewport_size())
-        .unwrap();
-    assert_eq!(error.top(), px(12.));
-    assert_eq!(error.right(), viewport.width - px(12.));
+    let panel = visual.debug_bounds("task-panel-frame").unwrap();
+    assert_eq!(error.top(), px(TITLE_BAR_HEIGHT + 12.));
+    assert_eq!(error.right(), panel.left() - px(12.));
     assert_eq!(error.size.width, px(360.));
     assert_eq!(visual.debug_bounds("main-pane-frame").unwrap(), body);
 
@@ -1112,8 +1109,7 @@ fn settings_sidebar_archive_confirms_and_preserves_sessions() {
     visual.run_until_parked();
     let selector = format!("team-restore-{}", s.id);
     for (selector, answer) in [
-        ("home-activity", None),
-        ("home-team-history", None),
+        ("home-main-bot-choose", None),
         (selector.as_str(), Some("Cancel")),
         (selector.as_str(), Some("Restore")),
     ] {

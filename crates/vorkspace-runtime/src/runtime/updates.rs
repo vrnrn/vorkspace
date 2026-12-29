@@ -22,6 +22,8 @@ pub struct Update {
     pub binding: ProviderBinding,
     pub model: Option<String>,
     pub configuration: Option<ProviderConfiguration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_breakdown: Option<Box<vorkspace_core::context::Breakdown>>,
     pub context: Option<vorkspace_core::context::Usage>,
     pub metrics: Option<vorkspace_core::agent::TurnMetrics>,
     pub approvals: Vec<Approval>,

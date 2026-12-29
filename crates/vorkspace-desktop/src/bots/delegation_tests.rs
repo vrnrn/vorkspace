@@ -29,6 +29,8 @@ const LIVE_MAIN: &str = "main_live_followups_share_one_assignment_and_cannot_ste
 mod decision_tests;
 #[path = "report_tests.rs"]
 mod report_tests;
+#[path = "start_tests.rs"]
+mod start_tests;
 const ROLE: &str = "VORKSPACE_DELEGATION_ROLE";
 const DIRECTORY: &str = "VORKSPACE_DELEGATION_DIR";
 
@@ -106,6 +108,15 @@ for line in sys.stdin:
                     "title":"Test startup", "instructions":"fixture-job-launch"})
             assert reply["ok"], reply
             say("REPORT-REQUESTED")
+        elif "Please start T-1." in text:
+            assert params["collaborationMode"]["mode"] == "default", params
+            ticket = call("board-read", "tasks.read", {"id": "T-1"})
+            assert ticket["ok"] and ticket["result"]["criteria"] == ["Replay once"], ticket
+            assert not ticket["result"]["sessions"], ticket
+            job = call("board-start", "sessions.start", {"ticket": "T-1",
+                "title": "Check recovery", "instructions": "fixture-job-restore"})
+            assert job["ok"], job
+            say("RECOVERY-STARTED")
         elif "ticketed-build" in text:
             assert params["collaborationMode"]["mode"] == "default"
             def ok(key, action, payload):
@@ -181,6 +192,14 @@ for line in sys.stdin:
                 send({"id": steer["id"], "result": {"turnId": "turn"}})
             wait_for("live-worker-finish")
             say("LIVE-REPORT")
+        elif "Add the recovery review to my action items" in text:
+            result = call("checklist", "home.add_item", {"title":"Recovery review", "date":"2028-04-01", "time":"13:30"})
+            assert result["ok"] and result["result"] == {"added": True}, result
+            say("ADDED-ITEM")
+        elif "Review the release checklist" in text:
+            assert "Don't send this" not in text and "private draft" not in text
+            assert "Due 2028-04-01 13:30" in text
+            say("RELEASE-REVIEWED")
         elif "check-signing-channel" in text:
             job = call("signing-task", "tasks.create", {"title": "Publish signed builds"})
             assert job["ok"] and job["result"]["id"] == "T-1", job

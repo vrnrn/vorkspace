@@ -396,6 +396,10 @@ impl Shell {
             // Validate every sibling before navigation changes the selected scope.
             self.check_workspace_tab(tab, project, cx)?;
         }
+        if kind == "search" && target.is_none() {
+            self.focus_search(window, cx);
+            return Ok(json!({"kind":"search","opened":true}));
+        }
         let target_before = if let Some((target, edge)) = target {
             self.check_workspace_pane(target, project, cx)?;
             // A not-yet-open file uses the same exempt placeholder as a file
@@ -810,12 +814,28 @@ mod tests {
                 );
                 shell.open(caller, window, cx);
                 let project = shell.workspace.project.clone();
-                let target = shell
+                let tabs = shell.workspace.tabs.clone();
+                let search = shell
                     .app_workspace_action(
                         agent,
                         &project,
                         "workspace.open",
                         &json!({"kind":"search"}),
+                        window,
+                        cx,
+                    )
+                    .unwrap();
+                assert_eq!(search["opened"], true);
+                assert!(search.get("paneId").is_none());
+                assert!(shell.pages.search.is_some());
+                assert_eq!(shell.workspace.tabs, tabs);
+                shell.close_app_search(window, cx);
+                let target = shell
+                    .app_workspace_action(
+                        agent,
+                        &project,
+                        "workspace.open",
+                        &json!({"kind":"tasks"}),
                         window,
                         cx,
                     )

@@ -10,6 +10,7 @@ mod find;
 mod notices;
 
 mod composer_view;
+mod context_panel;
 mod history;
 mod local_submissions;
 mod model_menu;
@@ -156,6 +157,13 @@ pub(crate) type BotConversations = std::rc::Rc<
     std::cell::RefCell<std::collections::HashMap<i64, vorkui::WeakEntity<Conversation>>>,
 >;
 
+/// A request the user sends from a page without consuming the chat draft.
+/// Carry what they saw until both the stored data and the chat are checked.
+pub(crate) enum DirectRequest {
+    Item(vorkspace_core::store::ActionItem),
+    StartTask { id: String, revision: u64 },
+}
+
 /// A reserved session can have an empty history and no running turn yet.
 /// It belongs to its Bot until the roster records a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,13 +246,12 @@ pub(crate) struct Conversation {
         Vec<Subscription>,
     )>,
     context: Option<vorkspace_core::context::Usage>,
-    context_hovered: bool,
+    context_panel: context_panel::Panel,
     menu: Option<OpenMenu>,
     requested_menu: Option<ComposerMenu>,
     add_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
-    context_anchor: AnchorSlot,
     compact_anchor: AnchorSlot,
     compact_focus: vorkui::FocusHandle,
     composer_anchor: AnchorSlot,
@@ -478,13 +485,12 @@ impl Conversation {
             approval_ui: Default::default(),
             questions: Default::default(),
             context: None,
-            context_hovered: false,
+            context_panel: context_panel::Panel::new(cx),
             menu: None,
             requested_menu: None,
             add_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
-            context_anchor: AnchorSlot::default(),
             compact_anchor: AnchorSlot::default(),
             compact_focus: cx.focus_handle(),
             composer_anchor: AnchorSlot::default(),
@@ -601,18 +607,7 @@ impl Render for Conversation {
                         .fold(panel, |panel, region| panel.ignore(region.clone())),
                 )
             })
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        self.transcript
-                            .clone()
-                            .cached(StyleRefinement::default().size_full()),
-                    )
-                    .children(self.find_bar(cx)),
-            )
+            .child(self.searchable_transcript(cx))
             .child(
                 div()
                     .w_full()

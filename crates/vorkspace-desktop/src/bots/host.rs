@@ -7,7 +7,7 @@ use vorkspace_core::bot::{api::text, bridge::Call, files, memory};
 use vorkspace_core::store::AppCommandAdmission;
 use vorkspace_core::time::now_ms;
 
-type TurnView = (vorkui::EntityId, u64);
+pub(super) type TurnView = (vorkui::EntityId, u64);
 
 enum Effect {
     None,
@@ -129,14 +129,7 @@ impl Bots {
         .detach();
     }
     pub(crate) fn app_call(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = self.app_call_owner(&call, cx).and_then(|bot| {
-            let source = self.operator_view(&call, cx)?;
-            Ok((
-                bot.id.clone(),
-                (source.entity_id(), source.read(cx).submission_generation),
-            ))
-        });
-        let (bot_id, view) = match owner {
+        let (bot_id, view) = match self.app_call_owner(&call, cx) {
             Ok(owner) => owner,
             Err(error) => {
                 let _ = call.reply.send(Err(error));
@@ -187,10 +180,7 @@ impl Bots {
                 let owner = this.matching_operator(&call, &bot_id, view, cx);
                 match admission {
                     AppCommandAdmission::Admitted => match owner {
-                        Ok(bot) => {
-                            let bot = bot.clone();
-                            this.dispatch_app_call(call, bot, view, window, cx);
-                        }
+                        Ok(_) => this.dispatch_app_call(call, bot_id, view, window, cx),
                         Err(error) => this.finish_call(call, Err(error), cx),
                     },
                     AppCommandAdmission::Completed(result) => {
@@ -222,20 +212,20 @@ impl Bots {
     fn dispatch_app_call(
         &mut self,
         call: Call,
-        bot: Bot,
+        bot_id: String,
         view: TurnView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match call.action.as_str() {
             "artifacts.write" | "chat.card" => {
-                self.publish_output(bot.id, call, cx);
+                self.publish_output(bot_id, call, cx);
                 return;
             }
             "artifacts.read" | "artifacts.list" => {
                 self.call_work(
                     call,
-                    bot.id,
+                    bot_id,
                     view,
                     |call, owner, store| {
                         let input = &call.input;
@@ -260,24 +250,24 @@ impl Bots {
                 );
                 return;
             }
-            "bots.create" | "user.ask" => {
-                self.main_action(call, bot, cx);
+            "bots.create" | "user.ask" | "home.add_item" => {
+                self.main_action(call, bot_id, cx);
                 return;
             }
             "bots.send" => {
-                self.send_peer(call, &bot, cx);
+                self.send_peer(call, bot_id, view, cx);
                 return;
             }
             "sessions.start" | "sessions.send" | "sessions.stop" | "sessions.list"
             | "sessions.read" => {
-                self.task_action(call, bot, cx);
+                self.task_action(call, bot_id, cx);
                 return;
             }
             action if action.starts_with("tasks.") || action.starts_with("epics.") => {
                 if bot::api::is_read_only(action) {
                     self.call_work(
                         call,
-                        bot.id,
+                        bot_id,
                         view,
                         |call, owner, store| {
                             Ok((locked(store)?.run_work_command(owner, call)?, Effect::None))
@@ -288,41 +278,48 @@ impl Bots {
                     let reply = call.reply.clone();
                     let saved = self
                         .shared_roster
-                        .update(cx, |shared, cx| shared.edit_ticket(bot.id, call, cx));
+                        .update(cx, |shared, cx| shared.edit_ticket(bot_id, call, cx));
                     let shared = self.shared_roster.clone();
-                    cx.spawn(async move |_,cx|{
-                        let result=saved.recv().await.unwrap_or_else(|_|Err("Work edit could not be confirmed. Check the ticket before trying again.".into()));
+                    cx.spawn(async move |_, cx| {
+                        let result = saved.recv().await.unwrap_or_else(|_| {
+                            Err("Work edit could not be confirmed. Check the ticket before trying again.".into())
+                        });
                         if result.is_ok() {
-                            cx.update(|cx|shared.update(cx,|_,cx|cx.emit(WorkChanged)));
+                            cx.update(|cx| shared.update(cx, |_, cx| cx.emit(WorkChanged)));
                         }
-                        let _=reply.send(result);
-                    }).detach();
+                        let _ = reply.send(result);
+                    })
+                    .detach();
                 }
                 return;
             }
             "bots.list" => {
-                self.discover_peers(call, bot.id, view, cx);
+                self.discover_peers(call, bot_id, view, cx);
                 return;
             }
             _ => {}
         }
-        let project =
-            if call.action.starts_with("workspace.") || call.action.starts_with("folders.") {
-                match bot.project(
-                    call.input
-                        .get("cwd")
-                        .or_else(|| call.input.get("project"))
-                        .and_then(Value::as_str),
-                ) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        self.finish_call(call, Err(e), cx);
-                        return;
-                    }
-                }
-            } else {
-                String::new()
+        let project = if call.action.starts_with("workspace.")
+            || call.action.starts_with("folders.")
+        {
+            let Some(bot) = self.roster.get(&bot_id) else {
+                return self.finish_call(call, Err("The calling Bot is unavailable".into()), cx);
             };
+            match bot.project(
+                call.input
+                    .get("cwd")
+                    .or_else(|| call.input.get("project"))
+                    .and_then(Value::as_str),
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.finish_call(call, Err(e), cx);
+                    return;
+                }
+            }
+        } else {
+            String::new()
+        };
         if call.action.starts_with("workspace.") {
             let owner = self.owner.clone();
             let store = self.store.clone();
@@ -334,7 +331,7 @@ impl Bots {
                     let manager = manager.upgrade().ok_or("Bot workspace is unavailable")?;
                     manager
                         .read(cx)
-                        .matching_operator(&call, &bot.id, view, cx)?;
+                        .matching_operator(&call, &bot_id, view, cx)?;
                     handle
                         .update(cx, |_, window, cx| {
                             owner
@@ -367,7 +364,7 @@ impl Bots {
             }))),
             "folders.list" => Ok(json!(self.owner.groups(&project, cx).folders)),
             "folders.move" => {
-                self.app_move_to_folder(call, project, bot.id, view, cx);
+                self.app_move_to_folder(call, project, bot_id, view, cx);
                 return;
             }
             "soul.read" | "soul.update" | "memory.read" | "memory.search" | "memory.add"
@@ -376,7 +373,7 @@ impl Bots {
                 let root = self.root.clone();
                 self.call_work(
                     call,
-                    bot.id,
+                    bot_id,
                     view,
                     move |call, target, _| Self::app_storage_action(&root, target, call),
                     cx,
@@ -403,7 +400,6 @@ impl Bots {
                 return;
             }
         };
-        let caller = call.session;
         let destination = vorkspace_core::session_groups::FolderDestination::from_parts(
             call.input["folderId"].as_str(),
             call.input["newFolderName"].as_str(),
@@ -412,8 +408,14 @@ impl Bots {
             call,
             target,
             view,
-            move |_, _, store| {
-                locked(store)?.move_bot_folder_member(caller, session, &project, destination)?;
+            move |call, owner, store| {
+                locked(store)?.move_bot_folder_member(
+                    owner,
+                    call.session,
+                    session,
+                    &project,
+                    destination,
+                )?;
                 Ok((json!({"moved":true}), Effect::Groups(project)))
             },
             cx,
@@ -461,13 +463,13 @@ impl Bots {
         Ok((bot, source))
     }
 
-    fn matching_operator(
+    pub(super) fn matching_operator(
         &self,
         call: &Call,
         bot_id: &str,
         (view_id, generation): TurnView,
         cx: &App,
-    ) -> Result<&Bot, String> {
+    ) -> Result<(&Bot, Entity<Conversation>), String> {
         let (bot, source) = self.operator_source(call, cx)?;
         if source.entity_id() != view_id || source.read(cx).submission_generation != generation {
             return Err("The calling Bot's turn is no longer authorized".into());
@@ -475,7 +477,7 @@ impl Bots {
         if bot.id != bot_id {
             return Err("The calling Bot is unavailable".into());
         }
-        Ok(bot)
+        Ok((bot, source))
     }
 
     fn discover_peers(&self, call: Call, sender: String, view: TurnView, cx: &mut Context<Self>) {
@@ -519,10 +521,8 @@ impl Bots {
         .detach();
     }
 
-    fn app_call_owner(&self, call: &Call, cx: &App) -> Result<&Bot, String> {
-        let bot = self
-            .operator_bot(call.session, cx)
-            .ok_or("This Bot no longer owns an active app capability")?;
+    fn app_call_owner(&self, call: &Call, cx: &App) -> Result<(String, TurnView), String> {
+        let (bot, source) = self.operator_source(call, cx)?;
         bot::api::validate(&call.action, &call.input)?;
         if call.action.starts_with("habits.")
             && call.action != "habits.list"
@@ -530,7 +530,10 @@ impl Bots {
         {
             return Err("A habit run cannot schedule more runs".into());
         }
-        Ok(bot)
+        Ok((
+            bot.id.clone(),
+            (source.entity_id(), source.read(cx).submission_generation),
+        ))
     }
 
     fn admit_app_call(store: &Database, call: &Call) -> Result<AppCommandAdmission, String> {

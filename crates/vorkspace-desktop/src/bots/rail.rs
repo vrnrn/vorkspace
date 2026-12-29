@@ -85,16 +85,18 @@ impl Bots {
             }
         }
         let has = !roster.is_empty();
-        let heading = section_label("Bots").when(has, |d| {
-            d.child(
-                icon_button("new-bot", "New bot", "plus")
-                    .debug_selector(|| "sidebar-bot-button".into())
-                    .size(px(20.))
-                    .relative()
-                    .mr(px(-2.))
-                    .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
-            )
-        });
+        let heading = section_label("Bots")
+            .text_color(content(0.75))
+            .when(has, |d| {
+                d.child(
+                    icon_button("new-bot", "New bot", "plus")
+                        .debug_selector(|| "sidebar-bot-button".into())
+                        .size(px(20.))
+                        .relative()
+                        .mr(px(-2.))
+                        .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
+                )
+            });
         div()
             .px_2()
             .pb_3()
@@ -112,7 +114,7 @@ impl Bots {
                         .items_center()
                         .gap_2()
                         .text_size(px(14.))
-                        .text_color(content(0.5))
+                        .text_color(content(0.75))
                         .relative()
                         .hover(|s| {
                             s.bg(vorkspace_ui::fluid::hover(0.08))
@@ -169,7 +171,7 @@ impl Bots {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .opacity(if active { 1. } else { 0.65 })
+                    .opacity(if active { 1. } else { 0.75 })
                     .when(active, |d| d.bg(content(0.1)))
                     .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)).opacity(1.))
                     .child(avatar::bot_avatar(bot, state, 16.))

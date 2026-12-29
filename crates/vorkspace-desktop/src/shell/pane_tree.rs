@@ -251,6 +251,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(id) = self.workspace.active else {
+            if let Some(search) = &self.pages.search {
+                return search.view.clone().into_any_element();
+            }
+            if self.pages.analytics.open {
+                return self.analytics_page(window, cx);
+            }
             return self.home_page(window, cx);
         };
         let tab = self.workspace.tab_of(id).unwrap_or(id);

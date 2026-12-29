@@ -545,6 +545,42 @@ impl Conversation {
         launched
     }
 
+    pub(crate) fn send_direct_request(
+        &mut self,
+        request: DirectRequest,
+        owner: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.turn_in_flight() || self.composer_draft.submitting() || self.assignment.is_some() {
+            return Err(format!(
+                "{owner} is busy. Wait for the current reply before sending another request."
+            ));
+        }
+        if self.settings.usage_limit.is_some() || self.settings.pending_provider_switch.is_some() {
+            return Err(format!(
+                "Check {owner}’s provider settings before sending this request."
+            ));
+        }
+        let prompt = match request {
+            DirectRequest::Item(item) => match item.due {
+                Some(due) => format!("{}\n\nDue {due}", item.title),
+                None => item.title,
+            },
+            DirectRequest::StartTask { id, .. } => {
+                if self.settings.plan || self.settings.access == AccessMode::ReadOnly {
+                    return Err(format!(
+                        "Allow {owner} to make changes before starting this task."
+                    ));
+                }
+                vorkspace_core::work::start_request(&id)
+            }
+        };
+        if !self.launch_turn(prompt, PromptSource::Direct, cx) {
+            return Err(self.status.clone());
+        }
+        Ok(())
+    }
+
     pub(super) fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         self.launch_turn(prompt, PromptSource::Direct, cx);
     }
@@ -600,6 +636,7 @@ impl Conversation {
         admission: turn_driver::Admission,
         cx: &mut Context<Self>,
     ) {
+        self.limit_reset = None;
         self.settings.usage_limit = None;
         let model_label = self.model_label();
         self.transcript
@@ -643,7 +680,12 @@ impl Conversation {
                 settings.codex_skills.clear();
                 message
             }
-            PromptSource::Direct => vorkspace_core::session::new_id(),
+            PromptSource::Direct => {
+                settings.attachments.clear();
+                settings.codex_review = false;
+                settings.codex_skills.clear();
+                vorkspace_core::session::new_id()
+            }
         };
         self.prepare_turn_settings(&mut settings, &model_label, cx);
         let access = if settings.plan {

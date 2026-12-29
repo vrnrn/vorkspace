@@ -110,6 +110,7 @@ impl TranscriptView {
         // History loads and parsers both refer to the previous source.
         self.source_revision = self.source_revision.wrapping_add(1);
         self.highlights = Highlights::default();
+        self.tool_bodies.clear();
     }
 
     pub(super) fn highlight(&mut self, fence: &Arc<Fence>, cx: &mut Context<Self>) {

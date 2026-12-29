@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::shell_env::OPERATOR_ENV;
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::Read,
     net::{SocketAddr, TcpListener, TcpStream},
     os::{fd::AsRawFd, unix::net::UnixStream},
     sync::{
@@ -23,6 +23,7 @@ const ACTIONS: &str = r#"models.list {}
 bots.list {}: specialties, seats, availability
 bots.create {name,specialty,reason,evidence?}: Chief proposes a hire in this chat with a short role label
 user.ask {question,ticket?}: Chief asks in this chat, then ends the turn
+home.add_item {title,date?,time?}: Chief on direct request only
 bots.send {to,message,details?,ticket?}: to is a Bot ID or name
 epics.create {title,description?}
 epics.update {id,title?,description?,revision?}
@@ -38,7 +39,7 @@ sessions.read {id}
 sessions.send {id,message}
 sessions.stop {id}
 workspace.list {}: tabs with panes and sashes, activePaneId, Bots and documents
-workspace.open {kind,placement?,targetPaneId?}: tasks, sessions, session {id}, bot {bot}, botDocument {bot,document}, file {path} or search. Split right or down, else new tab
+workspace.open {kind,placement?,targetPaneId?}: tasks, sessions, session {id}, bot {bot}, botDocument {bot,document}, file {path} or search. Split right or down, else open a tab. Search without a split opens the fixed view and returns no pane ID.
 workspace.focus {paneId}
 workspace.close {paneId}
 workspace.move {paneId|tabId,targetPaneId,edge}: left|right|top|bottom|tab
@@ -189,10 +190,7 @@ fn wait_for_client(listener: &TcpListener, wake: &UnixStream) -> bool {
 }
 
 fn token(secret: &str, session: i64) -> String {
-    Sha256::digest(format!("{secret}:{session}").as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    format!("{:x}", Sha256::digest(format!("{secret}:{session}")))
 }
 fn serve(
     mut stream: TcpStream,
@@ -209,13 +207,7 @@ fn serve(
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new((&stream).take(1_048_577));
-    let mut line = String::new();
-    reader.read_line(&mut line).map_err(|e| e.to_string())?;
-    if line.len() > 1_048_576 || !line.ends_with('\n') {
-        return Err("Invalid app request".into());
-    }
-    let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid app request")?;
+    let wire: Wire = crate::json_line::read(&stream, 1_048_576, "Invalid app request")?;
     let expected = token(secret, wire.session);
     let equal = wire.token.len() == expected.len()
         && wire
@@ -245,15 +237,19 @@ fn serve(
         reply,
     })
     .map_err(|_| "App closed")?;
-    let response = match result.recv_timeout(Duration::from_secs(60)) {
-        Ok(Ok(value)) => json!({"ok":true,"result":value,"requestId":request_id}),
-        Ok(Err(error)) => json!({"ok":false,"error":error,"requestId":request_id}),
-        Err(_) => {
-            json!({"ok":false,"error":"App request timed out. Delivery is unconfirmed. Do not resend.","requestId":request_id})
-        }
-    };
-    writeln!(stream, "{response}").map_err(|e| e.to_string())
+    let result = result
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap_or_else(|_| {
+            Err("App request timed out. Delivery is unconfirmed. Do not resend.".into())
+        });
+    let mut response = json!({"ok":result.is_ok(), "requestId":request_id});
+    match result {
+        Ok(value) => response["result"] = value,
+        Err(error) => response["error"] = error.into(),
+    }
+    crate::json_line::write(&mut stream, &response)
 }
+
 /// Runs before any GUI initialization, so a provider tool never opens a window.
 pub fn client(args: &[String]) -> Result<Value, String> {
     if args
@@ -331,20 +327,9 @@ fn dispatch(
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
-    writeln!(
-        stream,
-        "{}",
-        serde_json::to_string(&wire).map_err(|e| e.to_string())?
-    )
-    .map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    BufReader::new(stream.take(4_194_305))
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    if line.len() > 4_194_304 || line.is_empty() {
-        return Err("App response unavailable".into());
-    }
-    serde_json::from_str(&line).map_err(|e| e.to_string())
+    crate::json_line::write(&mut stream, &wire)?;
+    drop(wire);
+    crate::json_line::read(stream, 4_194_304, "App response unavailable")
 }
 
 pub(crate) mod tools;
@@ -364,6 +349,7 @@ fn read_input(input: impl Read) -> Result<Value, String> {
 #[cfg(test)]
 mod capability_tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
 
     #[test]
     fn bot_reference_and_offline_help_share_valid_actions() {

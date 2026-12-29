@@ -1,0 +1,461 @@
+{
+  "currency": "USD",
+  "unitTokens": 1000000,
+  "asOf": "2026-12-29",
+  "tier": "standard",
+  "sources": {
+    "openai": "https://developers.openai.com/api/docs/pricing/",
+    "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "sol": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+    "astra": "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+  },
+  "models": {
+    "gpt-6.3-astra": {
+      "name": "GPT-6.3 Astra",
+      "provider": "openai",
+      "input": 8,
+      "cachedInput": 0.4,
+      "output": 40,
+      "cacheWrite": {
+        "30m": 10,
+        "12h": 20
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 16,
+        "cachedInput": 0.8,
+        "output": 60,
+        "cacheWrite": {
+          "30m": 20,
+          "12h": 40
+        }
+      }
+    },
+    "gpt-6.2-sol": {
+      "name": "GPT-6.2 Sol",
+      "provider": "openai",
+      "input": 2,
+      "cachedInput": 0.1,
+      "output": 10,
+      "cacheWrite": {
+        "30m": 2.5,
+        "12h": 5
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 4,
+        "cachedInput": 0.2,
+        "output": 15,
+        "cacheWrite": {
+          "30m": 5,
+          "12h": 10
+        }
+      }
+    },
+    "claude-opus-5-6": {
+      "name": "Claude Opus 5.6",
+      "provider": "anthropic",
+      "input": 4,
+      "cachedInput": 0.2,
+      "output": 20,
+      "cacheWrite": {
+        "5m": 5,
+        "1h": 8
+      }
+    },
+    "claude-sonnet-5-6": {
+      "name": "Claude Sonnet 5.6",
+      "provider": "anthropic",
+      "input": 2,
+      "cachedInput": 0.1,
+      "output": 10,
+      "cacheWrite": {
+        "5m": 2.5,
+        "1h": 4
+      }
+    },
+    "gpt-6.2-astra": {
+      "name": "GPT-6.2 Astra",
+      "provider": "openai",
+      "input": 8,
+      "cachedInput": 0.4,
+      "output": 40,
+      "cacheWrite": {
+        "30m": 10,
+        "12h": 20
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 16,
+        "cachedInput": 0.8,
+        "output": 60,
+        "cacheWrite": {
+          "30m": 20,
+          "12h": 40
+        }
+      }
+    },
+    "gpt-6.1-sol": {
+      "name": "GPT-6.1 Sol",
+      "provider": "openai",
+      "input": 2,
+      "cachedInput": 0.1,
+      "output": 10,
+      "cacheWrite": {
+        "30m": 2.5,
+        "12h": 5
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 4,
+        "cachedInput": 0.2,
+        "output": 15,
+        "cacheWrite": {
+          "30m": 5,
+          "12h": 10
+        }
+      }
+    },
+    "gpt-6.1-terra": {
+      "name": "GPT-6.1 Terra",
+      "provider": "openai",
+      "input": 1,
+      "cachedInput": 0.05,
+      "output": 5,
+      "cacheWrite": {
+        "30m": 1.25,
+        "12h": 2.5
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 2,
+        "cachedInput": 0.1,
+        "output": 7.5,
+        "cacheWrite": {
+          "30m": 2.5,
+          "12h": 5.0
+        }
+      }
+    },
+    "gpt-6-luna": {
+      "name": "GPT-6 Luna",
+      "provider": "openai",
+      "input": 0.1,
+      "cachedInput": 0.01,
+      "output": 0.5,
+      "cacheWrite": {
+        "30m": 0.125,
+        "12h": 0.25
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 0.2,
+        "cachedInput": 0.02,
+        "output": 0.75,
+        "cacheWrite": {
+          "30m": 0.25,
+          "12h": 0.5
+        }
+      }
+    },
+    "gpt-6-astra": {
+      "name": "GPT-6 Astra",
+      "provider": "openai",
+      "input": 10,
+      "cachedInput": 1,
+      "output": 50,
+      "cacheWrite": {
+        "30m": 12.5,
+        "12h": 25
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 20,
+        "cachedInput": 2,
+        "output": 75,
+        "cacheWrite": {
+          "30m": 25,
+          "12h": 50
+        }
+      }
+    },
+    "gpt-6-sol": {
+      "name": "GPT-6 Sol",
+      "provider": "openai",
+      "input": 2,
+      "cachedInput": 0.2,
+      "output": 10,
+      "cacheWrite": {
+        "30m": 2.5,
+        "12h": 5
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 4,
+        "cachedInput": 0.4,
+        "output": 15,
+        "cacheWrite": {
+          "30m": 5,
+          "12h": 10
+        }
+      }
+    },
+    "gpt-5.6-sol": {
+      "name": "GPT-5.6 Sol",
+      "provider": "openai",
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 30,
+      "cacheWrite": {
+        "30m": 6.25,
+        "12h": 12.5
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 10,
+        "cachedInput": 1,
+        "output": 45,
+        "cacheWrite": {
+          "30m": 12.5,
+          "12h": 25
+        }
+      }
+    },
+    "gpt-5.6-terra": {
+      "name": "GPT-5.6 Terra",
+      "provider": "openai",
+      "input": 2,
+      "cachedInput": 0.2,
+      "output": 12,
+      "cacheWrite": {
+        "30m": 2.5,
+        "12h": 5
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 4,
+        "cachedInput": 0.4,
+        "output": 18,
+        "cacheWrite": {
+          "30m": 5,
+          "12h": 10
+        }
+      }
+    },
+    "gpt-5.6-luna": {
+      "name": "GPT-5.6 Luna",
+      "provider": "openai",
+      "input": 0.2,
+      "cachedInput": 0.02,
+      "output": 1.2,
+      "cacheWrite": {
+        "30m": 0.25,
+        "12h": 0.5
+      },
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 0.4,
+        "cachedInput": 0.04,
+        "output": 1.8,
+        "cacheWrite": {
+          "30m": 0.5,
+          "12h": 1
+        }
+      }
+    },
+    "gpt-5.5": {
+      "name": "GPT-5.5",
+      "provider": "openai",
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 30,
+      "cacheWrite": {},
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 10,
+        "cachedInput": 1,
+        "output": 45,
+        "cacheWrite": {}
+      }
+    },
+    "gpt-5.4": {
+      "name": "GPT-5.4",
+      "provider": "openai",
+      "input": 2.5,
+      "cachedInput": 0.25,
+      "output": 15,
+      "cacheWrite": {},
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 5,
+        "cachedInput": 0.5,
+        "output": 22.5,
+        "cacheWrite": {}
+      }
+    },
+    "claude-fable-5-2": {
+      "name": "Claude Fable 5.2",
+      "provider": "anthropic",
+      "input": 8,
+      "cachedInput": 0.2,
+      "output": 40,
+      "cacheWrite": {
+        "5m": 10.0,
+        "1h": 16
+      }
+    },
+    "claude-fable-5-1": {
+      "name": "Claude Fable 5.1",
+      "provider": "anthropic",
+      "input": 10,
+      "cachedInput": 0.25,
+      "output": 50,
+      "cacheWrite": {
+        "5m": 12.5,
+        "1h": 20
+      }
+    },
+    "claude-fable-5": {
+      "name": "Claude Fable 5",
+      "provider": "anthropic",
+      "input": 10,
+      "cachedInput": 1,
+      "output": 50,
+      "cacheWrite": {
+        "5m": 12.5,
+        "1h": 20
+      }
+    },
+    "claude-opus-5-5": {
+      "name": "Claude Opus 5.5",
+      "provider": "anthropic",
+      "input": 4,
+      "cachedInput": 0.2,
+      "output": 20,
+      "cacheWrite": {
+        "5m": 5.0,
+        "1h": 8
+      }
+    },
+    "claude-opus-5": {
+      "name": "Claude Opus 5",
+      "provider": "anthropic",
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "cacheWrite": {
+        "5m": 6.25,
+        "1h": 10
+      }
+    },
+    "claude-opus-4-8": {
+      "name": "Claude Opus 4.8",
+      "provider": "anthropic",
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "cacheWrite": {
+        "5m": 6.25,
+        "1h": 10
+      }
+    },
+    "claude-opus-4-7": {
+      "name": "Claude Opus 4.7",
+      "provider": "anthropic",
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "cacheWrite": {
+        "5m": 6.25,
+        "1h": 10
+      }
+    },
+    "claude-opus-4-6": {
+      "name": "Claude Opus 4.6",
+      "provider": "anthropic",
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "cacheWrite": {
+        "5m": 6.25,
+        "1h": 10
+      }
+    },
+    "claude-opus-4-5": {
+      "name": "Claude Opus 4.5",
+      "provider": "anthropic",
+      "input": 5,
+      "cachedInput": 0.5,
+      "output": 25,
+      "cacheWrite": {
+        "5m": 6.25,
+        "1h": 10
+      }
+    },
+    "claude-sonnet-5-5": {
+      "name": "Claude Sonnet 5.5",
+      "provider": "anthropic",
+      "input": 2,
+      "cachedInput": 0.1,
+      "output": 10,
+      "cacheWrite": {
+        "5m": 2.5,
+        "1h": 4
+      }
+    },
+    "claude-sonnet-5": {
+      "name": "Claude Sonnet 5",
+      "provider": "anthropic",
+      "input": 2,
+      "cachedInput": 0.2,
+      "output": 10,
+      "cacheWrite": {
+        "5m": 2.5,
+        "1h": 4
+      }
+    },
+    "claude-sonnet-4-6": {
+      "name": "Claude Sonnet 4.6",
+      "provider": "anthropic",
+      "input": 3,
+      "cachedInput": 0.3,
+      "output": 15,
+      "cacheWrite": {
+        "5m": 3.75,
+        "1h": 6
+      }
+    },
+    "claude-haiku-5-5": {
+      "name": "Claude Haiku 5.5",
+      "provider": "anthropic",
+      "input": 0.1,
+      "cachedInput": 0.01,
+      "output": 0.5,
+      "cacheWrite": {
+        "5m": 0.125,
+        "1h": 0.2
+      },
+      "longContext": {
+        "aboveInputTokens": 100000,
+        "input": 0.5,
+        "cachedInput": 0.05,
+        "output": 2.5,
+        "cacheWrite": {
+          "5m": 0.625,
+          "1h": 1
+        }
+      }
+    },
+    "claude-haiku-4-5": {
+      "name": "Claude Haiku 4.5",
+      "provider": "anthropic",
+      "input": 1,
+      "cachedInput": 0.1,
+      "output": 5,
+      "cacheWrite": {
+        "5m": 1.25,
+        "1h": 2
+      }
+    }
+  }
+}

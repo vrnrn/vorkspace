@@ -51,6 +51,25 @@ fn window(section: Section, cx: &mut TestAppContext) -> WindowHandle<SettingsVie
 }
 
 #[test]
+fn general_switches_share_one_column_in_a_narrow_pane() {
+    let cx = &mut TestAppContext::new();
+    let window = window(Section::General, cx);
+    let v = &mut VisualTestContext::from_window(window.into(), cx);
+    v.simulate_resize(size(px(480.), px(900.)));
+    v.run_until_parked();
+    v.refresh().unwrap();
+    window
+        .update(v, |view, _, _| assert!(view.narrow()))
+        .unwrap();
+    let sounds = v.debug_bounds("settings-toggle-sounds").unwrap();
+    for id in ["notifications", "file-word-wrap", "working-agents"] {
+        let switch = v.debug_bounds(&format!("settings-toggle-{id}")).unwrap();
+        assert_eq!(switch.right(), sounds.right(), "{id}");
+        assert_eq!(switch.size, sounds.size, "{id}");
+    }
+}
+
+#[test]
 fn discovery_is_scoped_to_the_visible_settings_page() {
     let cx = &mut vorkui::TestAppContext::new();
     let root = tempfile::tempdir().unwrap();
@@ -218,7 +237,6 @@ fn native_settings_captures() {
     struct Fixture {
         view: Entity<SettingsView>,
         nav: bool,
-        monitor: Entity<crate::resource_pressure::ResourceMonitor>,
         _observe: Subscription,
     }
     impl Render for Fixture {
@@ -228,12 +246,27 @@ fn native_settings_captures() {
                 .flex()
                 .bg(vorkspace_ui::theme::shell_fill())
                 .when(self.nav, |d| {
-                    d.child(div().w(px(180.)).h_full().flex_shrink_0().child(nav(
-                        self.view.read(cx).section,
-                        |_, _, _| {},
-                        |_, _| {},
-                        self.monitor.clone(),
-                    )))
+                    d.child(
+                        div()
+                            .w(px(180.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .child(nav(
+                                self.view.read(cx).section,
+                                false,
+                                |_, _, _| {},
+                                |_, _| {},
+                                nav_row(
+                                    "rail-analytics".into(),
+                                    "Analytics",
+                                    "chart-bar",
+                                    false,
+                                    false,
+                                ),
+                            )),
+                    )
                 })
                 .child(div().min_w_0().flex_1().h_full().child(self.view.clone()))
         }
@@ -271,7 +304,6 @@ fn native_settings_captures() {
                         _observe: cx.observe(&view, |_, _, cx| cx.notify()),
                         view,
                         nav: show_nav,
-                        monitor: cx.new_entity(crate::resource_pressure::ResourceMonitor::new),
                     })
                 })
                 .unwrap();

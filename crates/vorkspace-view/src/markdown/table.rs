@@ -55,6 +55,9 @@ pub(super) fn render(
         unreachable!("table renderer requires a table row")
     };
     let minimum = columns.iter().copied().map(minimum).sum();
+    // The selection joins cells with tabs and rows with newlines. Count
+    // their UTF-8 bytes as we draw instead of re-reading all preceding cells.
+    let mut offset = 0;
     let contents = div()
         .w_full()
         .min_w(px(minimum))
@@ -64,6 +67,7 @@ pub(super) fn render(
         // must not inflate the enclosing viewport's scrollable content size.
         .overflow_hidden()
         .children(cells.iter().enumerate().map(|(ix, cells)| {
+            offset += usize::from(ix != 0);
             div()
                 .w_full()
                 .flex()
@@ -72,6 +76,10 @@ pub(super) fn render(
                 })
                 .children(columns.iter().enumerate().map(|(col, width)| {
                     let cell = cells.get(col).map(Vec::as_slice).unwrap_or_default();
+                    let text = runs_text(cell);
+                    offset += usize::from(col != 0 && col < cells.len());
+                    let start = offset;
+                    offset += text.len();
                     let selector = format!("markdown-table-cell-{id}-{ix}-{col}");
                     div()
                         .debug_selector(move || selector.clone())
@@ -85,8 +93,7 @@ pub(super) fn render(
                         .line_height(px(18.))
                         .when(*header && ix == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .when(
-                            !(*header && ix == 0)
-                                && vorkspace_ui::fluid::is_numeric(&runs_text(cell)),
+                            !(*header && ix == 0) && vorkspace_ui::fluid::is_numeric(&text),
                             |d| {
                                 d.font_family(vorkspace_ui::fonts::MONO)
                                     .font_features(crate::panel_kit::tabular())
@@ -103,9 +110,7 @@ pub(super) fn render(
                             format!("{id}-{ix}-{col}").into(),
                             tone,
                             12.,
-                            selection.as_ref().map(|selection| {
-                                selection.offset(table_offset(&row.part, ix, col))
-                            }),
+                            selection.as_ref().map(|selection| selection.offset(start)),
                             row.infer_file_links,
                             origin,
                         ))

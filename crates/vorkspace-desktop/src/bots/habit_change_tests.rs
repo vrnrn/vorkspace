@@ -1,5 +1,5 @@
 use super::*;
-use vorkspace_core::bot::habits::{FileChange, change::Snapshot};
+use vorkspace_core::{bot::habits::FileChange, files::FileSnapshot};
 
 fn show(s: &Setup, route: Route, habits: Vec<Habit>, cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -146,13 +146,13 @@ fn a_blocked_change_keeps_manual_run_available_without_advancing_its_cursor() {
     )
     .unwrap();
     let mut condition = FileChange::new(s.project.clone(), "status.txt".into()).unwrap();
-    let baseline = Snapshot {
+    let baseline = FileSnapshot {
         digest: "a".repeat(64),
         bytes: 1,
         observed_at: now - 1000,
     };
     condition.baseline = Some(baseline.clone());
-    condition.pending = Some(Snapshot {
+    condition.pending = Some(FileSnapshot {
         digest: "b".repeat(64),
         bytes: 1,
         observed_at: now,
