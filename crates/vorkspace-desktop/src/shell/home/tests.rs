@@ -544,7 +544,7 @@ fn a_worker_row_opens_the_exact_session_instead_of_the_bot_primary_chat() {
     assert!(rx.try_recv().is_err());
 }
 
-pub(super) fn work_window(
+pub(in crate::shell) fn work_window(
     cx: &mut TestAppContext,
     count: usize,
 ) -> (vorkui::WindowHandle<Shell>, i64, i64) {

@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn background_queries_leave_the_writer_available_and_see_in_memory_data() {
+    let db = Database::new(std::sync::Mutex::new(
+        Store::test(Path::new(":memory:")).unwrap(),
+    ));
+    locked(&db)
+        .unwrap()
+        .save_setting("key", "original")
+        .unwrap();
+    with_reader(&db, |reader| {
+        assert_eq!(reader.setting("key")?.as_deref(), Some("original"));
+        assert!(reader.save_setting("key", "wrong connection").is_err());
+        db.try_lock().unwrap().save_setting("key", "updated")?;
+        assert_eq!(reader.setting("key")?.as_deref(), Some("updated"));
+        Ok(())
+    })
+    .unwrap();
+
+    let memory = Store::open_vorkspace(Path::new(":memory:")).unwrap();
+    memory.save_setting("key", "memory").unwrap();
+    let db = Database::new(std::sync::Mutex::new(memory));
+    assert_eq!(
+        with_reader(&db, |reader| reader.setting("key"))
+            .unwrap()
+            .as_deref(),
+        Some("memory")
+    );
+}
+
+#[test]
 fn the_application_marker_alone_does_not_admit_an_incomplete_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data.db");

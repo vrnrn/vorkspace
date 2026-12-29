@@ -162,7 +162,11 @@ impl Shell {
             .ok_or_else(|| "The team is still loading.".to_owned())
             .and_then(|bots| {
                 bots.update(cx, |bots, cx| {
-                    bots.start_board_task(id.clone(), revision, owner, cx)
+                    let request = crate::conversation::DirectRequest::StartTask {
+                        id: id.clone(),
+                        revision,
+                    };
+                    bots.send_direct_request(owner, request, cx)
                 })
             });
         let start = match request {

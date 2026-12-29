@@ -4,9 +4,8 @@ use super::page::{self, GAP, card, link, quiet, row, stack, title};
 use super::*;
 use crate::controls::{button, secondary_button};
 use chrono::{Datelike, Local};
-use vorkspace_core::{
-    analytics::{Book, Breakdown, Filter, Group, History, Period, PriceSource, Report, Total},
-    store::Store,
+use vorkspace_core::analytics::{
+    Book, Breakdown, Filter, Group, History, Period, PriceSource, Report, Total,
 };
 use vorkui::{Div, Hsla};
 mod breakdown;
@@ -184,21 +183,22 @@ impl Shell {
         let old = a.history.clone();
         let (period, filter) = (a.period, a.filter);
         let read = cx.background_executor().spawn(async move {
-            let path = locked(&store)?.database_path().to_owned();
-            let reader = Store::read_vorkspace(&path)?;
-            let (history, prices, report) = match visible {
-                Dashboard::Home => {
-                    let (history, prices) = reader.usage_history(&old)?;
-                    let report = Report::overview(&history, period, Local::now().date_naive());
-                    (Arc::new(history), prices, Some(report))
-                }
-                Dashboard::Usage => {
-                    let (history, prices, report) = reader.usage_report(&old, period, filter)?;
-                    (Arc::new(history), prices, Some(report))
-                }
-                Dashboard::Prices => (old, reader.price_source()?, None),
-            };
-            Ok::<_, String>((history, prices, report))
+            with_reader(&store, |reader| {
+                let (history, prices, report) = match visible {
+                    Dashboard::Home => {
+                        let (history, prices) = reader.usage_history(&old)?;
+                        let report = Report::overview(&history, period, Local::now().date_naive());
+                        (Arc::new(history), prices, Some(report))
+                    }
+                    Dashboard::Usage => {
+                        let (history, prices, report) =
+                            reader.usage_report(&old, period, filter)?;
+                        (Arc::new(history), prices, Some(report))
+                    }
+                    Dashboard::Prices => (old, reader.price_source()?, None),
+                };
+                Ok((history, prices, report))
+            })
         });
         a.read = Some(cx.spawn(async move |this, cx| {
             let data = read.await;

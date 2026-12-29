@@ -35,6 +35,13 @@ impl Actions {
         if before == items {
             return;
         }
+        // A changed item needs a fresh choice of recipient. Do not silently
+        // replace the text about to be sent while the picker is open.
+        if let Some(id) = &self.picker
+            && before.iter().find(|item| item.id == *id) != items.iter().find(|item| item.id == *id)
+        {
+            self.picker = None;
+        }
         let open = items.partition_point(|t| !t.done);
         self.completed &= open != items.len();
         let mut anchor = self.scroll.logical_scroll_top();
@@ -375,13 +382,14 @@ impl Shell {
         };
         let scroll = state.scroll.clone();
         let owner = cx.weak_entity();
+        let now = Local::now().naive_local();
         let rows = vorkui::list(scroll.clone(), move |index, _, cx| {
             owner
                 .update(cx, |this, cx| {
                     let item = &this.pages.home.cards.items[index];
                     div()
                         .when(index + 1 < count, |d| d.pb(px(20.)))
-                        .child(this.action_row(index, item, cx))
+                        .child(this.action_row(index, item, now, cx))
                 })
                 .unwrap_or_else(|_| div())
         });
@@ -483,12 +491,18 @@ impl Shell {
         )
     }
 
-    fn action_row(&self, index: usize, item: &ActionItem, cx: &mut Context<Self>) -> Div {
+    fn action_row(
+        &self,
+        index: usize,
+        item: &ActionItem,
+        now: NaiveDateTime,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let home = &self.pages.home;
         let state = &home.actions;
         let busy = home.cards.saving || state.editor.is_some() || state.sending.is_some();
         let expanded = state.picker.as_deref() == Some(&item.id);
-        let (when, overdue) = due(item.due.as_deref(), Local::now().naive_local());
+        let (when, overdue) = due(item.due.as_deref(), now);
         let item_id = item.id.clone();
         let toggle = item.clone();
         let edit = item.clone();
@@ -645,7 +659,15 @@ impl Shell {
             .bots
             .clone()
             .ok_or_else(|| "Your team is still loading.".to_owned())
-            .and_then(|bots| bots.update(cx, |bots, cx| bots.send_home_item(owner, item, cx)));
+            .and_then(|bots| {
+                bots.update(cx, |bots, cx| {
+                    bots.send_direct_request(
+                        owner,
+                        crate::conversation::DirectRequest::Item(item),
+                        cx,
+                    )
+                })
+            });
         let send = match send {
             Ok(send) => send,
             Err(e) => {
@@ -697,6 +719,35 @@ fn chip(id: (&'static str, usize), label: &'static str, enabled: bool) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recipient_choice_survives_an_insert_but_never_follows_an_edited_or_removed_item() {
+        let item = ActionItem {
+            id: "one".into(),
+            title: "Verify the cache".into(),
+            due: None,
+            done: false,
+        };
+        let mut actions = Actions {
+            picker: Some(item.id.clone()),
+            ..Default::default()
+        };
+        let other = ActionItem {
+            id: "two".into(),
+            ..item.clone()
+        };
+        let inserted = [other, item.clone()];
+        actions.sync_items(std::slice::from_ref(&item), &inserted);
+        assert_eq!(actions.picker.as_ref(), Some(&item.id));
+        let mut edited = inserted.clone();
+        edited[1].due = Some("2027-03-01".into());
+        actions.sync_items(&inserted, &edited);
+        assert!(actions.picker.is_none());
+        actions.picker = Some(item.id);
+        actions.sync_items(&edited, &edited[..1]);
+        assert!(actions.picker.is_none());
+    }
+
     #[test]
     fn date_only_time_only_and_local_deadlines_have_distinct_meanings() {
         let day = NaiveDate::from_ymd_opt(2028, 2, 29).unwrap();

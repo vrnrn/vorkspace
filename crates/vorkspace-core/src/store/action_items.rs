@@ -41,6 +41,29 @@ impl ActionItem {
             .ok_or("Enter a time like 14:30 or 2:30 pm.")?;
         Ok(Some(format!("{date} {}", time.format("%H:%M"))))
     }
+
+    fn checked(mut self) -> Result<Self, String> {
+        let title = self.title.trim();
+        if title.is_empty() || title.chars().count() > 240 || title.chars().any(char::is_control) {
+            return Err("Enter an item of up to 240 characters on one line.".into());
+        }
+        if let Some(value) = &self.due {
+            let (date, time) = value
+                .split_once(' ')
+                .map_or((value.as_str(), None), |(d, t)| (d, Some(t)));
+            parse_date(date)?;
+            if time.is_some_and(|time| {
+                !NaiveTime::parse_from_str(time, "%H:%M")
+                    .is_ok_and(|v| v.format("%H:%M").to_string() == time)
+            }) {
+                return Err("Enter a time like 14:30 or leave it empty.".into());
+            }
+        }
+        if title.len() != self.title.len() {
+            self.title = title.to_owned();
+        }
+        Ok(self)
+    }
 }
 
 fn parse_date(value: &str) -> Result<NaiveDate, String> {
@@ -64,31 +87,6 @@ pub enum ActionEdit {
     Delete(ActionItem),
 }
 
-fn item(title: String, due: Option<String>) -> Result<ActionItem, String> {
-    let title = title.trim();
-    if title.is_empty() || title.chars().count() > 240 || title.chars().any(char::is_control) {
-        return Err("Enter an item of up to 240 characters on one line.".into());
-    }
-    if let Some(value) = &due {
-        let (date, time) = value
-            .split_once(' ')
-            .map_or((value.as_str(), None), |(d, t)| (d, Some(t)));
-        parse_date(date)?;
-        if time.is_some_and(|time| {
-            !NaiveTime::parse_from_str(time, "%H:%M")
-                .is_ok_and(|v| v.format("%H:%M").to_string() == time)
-        }) {
-            return Err("Enter a time like 14:30 or leave it empty.".into());
-        }
-    }
-    Ok(ActionItem {
-        id: new_id(),
-        title: title.into(),
-        due,
-        done: false,
-    })
-}
-
 impl Store {
     pub fn action_items(&self) -> Result<Vec<ActionItem>, String> {
         self.setting(ITEMS)?
@@ -98,6 +96,27 @@ impl Store {
             })
             .transpose()
             .map(Option::unwrap_or_default)
+    }
+
+    /// Validate the item and its recipient together after the chat has loaded.
+    /// A question can be saved before another window has seen its prompt.
+    pub fn check_action_send(
+        &self,
+        item: &ActionItem,
+        owner: &str,
+        session: i64,
+    ) -> Result<(), String> {
+        let tx = super::sql(self.conn.unchecked_transaction())?;
+        let roster = crate::bot::Roster::load(self)?;
+        if roster.get(owner).and_then(|bot| bot.session_id) != Some(session)
+            || !self.action_items()?.contains(item)
+        {
+            return Err("The item or conversation changed. Check it before sending.".into());
+        }
+        if self.bot_question(session)?.is_some() {
+            return Err("Answer the Bot’s open question before sending another request.".into());
+        }
+        super::sql(tx.commit())
     }
 
     /// Re-read under SQLite's writer lock. Different rows merge naturally
@@ -115,12 +134,23 @@ impl Store {
         let mut items = self.action_items()?;
         let index = |before: &ActionItem| items.iter().position(|i| i == before).ok_or(stale);
         match edit {
-            ActionEdit::Add { title, due } => items.insert(0, item(title, due)?),
+            ActionEdit::Add { title, due } => {
+                let item = ActionItem {
+                    id: new_id(),
+                    title,
+                    due,
+                    done: false,
+                };
+                items.insert(0, item.checked()?);
+            }
             ActionEdit::Update { before, title, due } => {
                 let n = index(&before)?;
-                let next = item(title, due)?;
-                items[n].title = next.title;
-                items[n].due = next.due;
+                items[n] = ActionItem {
+                    title,
+                    due,
+                    ..before
+                }
+                .checked()?;
             }
             ActionEdit::Toggle(before) => {
                 let n = index(&before)?;

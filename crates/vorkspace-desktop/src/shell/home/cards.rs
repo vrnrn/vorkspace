@@ -1,7 +1,7 @@
 use super::*;
 use crate::shell::page::{card, link, row, stack, title};
 use vorkspace_core::{
-    store::{ActionEdit, ActionItem, Store},
+    store::{ActionEdit, ActionItem},
     work::{Board, Status, Ticket},
 };
 
@@ -86,15 +86,15 @@ impl Shell {
         state.dirty = false;
         let db = self.store.clone();
         let read = cx.background_executor().spawn(async move {
-            let path = locked(&db)?.database_path().to_owned();
-            let reader = Store::read_vorkspace(&path)?;
-            let items = reader.action_items().map(|mut items| {
-                // Stable grouping lets the virtual list address each row directly.
-                items.sort_by_key(|item| item.done);
-                items
-            });
-            let tasks = include_tasks.then(|| reader.work_board().map(ActiveTasks::from));
-            Ok::<_, String>((items, tasks))
+            with_reader(&db, |reader| {
+                let items = reader.action_items().map(|mut items| {
+                    // Stable grouping lets the virtual list address each row directly.
+                    items.sort_by_key(|item| item.done);
+                    items
+                });
+                let tasks = include_tasks.then(|| reader.work_board().map(ActiveTasks::from));
+                Ok((items, tasks))
+            })
         });
         state.read = Some(cx.spawn(async move |this, cx| {
             let result = read.await;

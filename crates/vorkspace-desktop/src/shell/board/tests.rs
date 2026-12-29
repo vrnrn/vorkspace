@@ -317,6 +317,57 @@ fn session_browser_visits_a_conversation_without_creating_a_task_or_an_extra_cha
 }
 
 #[test]
+fn sessions_keeps_the_scroll_position_across_the_loading_frame() {
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = crate::shell::home::tests::work_window(cx, 18);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1170.), px(670.)));
+    click(visual, "rail-tasks");
+    let scroll = win
+        .update(visual, |shell, _, _| {
+            shell.pages.board.sessions.scroll.clone()
+        })
+        .unwrap();
+    scroll.set_offset(vorkui::point(px(0.), px(-240.)));
+    visual.refresh().unwrap();
+    let position = scroll.offset();
+    assert!(position.y < px(0.));
+    click(visual, "rail-home");
+    win.update(visual, |shell, window, cx| {
+        shell.show_sessions(window, cx);
+        assert!(shell.pages.board.data.is_none());
+    })
+    .unwrap();
+    // Draw the loading frame before the pending database read can finish.
+    visual.refresh().unwrap();
+    assert_eq!(scroll.offset(), position);
+    visual.run_until_parked();
+    assert_eq!(scroll.offset(), position);
+}
+
+#[test]
+fn a_damaged_ticket_leaves_direct_chats_and_working_sessions_available() {
+    let cx = &mut TestAppContext::new();
+    let (win, chat, worker) = crate::shell::home::tests::work_window(cx, 1);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    win.update(visual, |shell, _, _| {
+        locked(&shell.store)
+            .unwrap()
+            .save_setting("work/ticket/T-1", "broken")
+            .unwrap();
+    })
+    .unwrap();
+    click(visual, "rail-tasks");
+    assert!(visual.debug_bounds("board-retry").is_some());
+    for id in [worker, chat] {
+        assert!(
+            visual.debug_bounds(&format!("sessions-row-{id}")).is_some(),
+            "missing {id}"
+        );
+    }
+}
+
+#[test]
 fn original_request_opens_the_exact_cold_history_without_restoring_folder_access() {
     use vorkspace_core::bot::RequestOrigin;
     let cx = &mut TestAppContext::new();
@@ -777,19 +828,24 @@ fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
             (shell.workspace.active.unwrap(), work.scroll.offset())
         })
         .unwrap();
-    click(visual, "rail-home");
-    win.update(visual, |shell, _, _| {
-        assert!(shell.pages.board.log.is_none());
-        assert!(shell.pages.board.data.is_none());
-    })
-    .unwrap();
-    click(visual, &format!("title-tab-{tab}"));
-    win.update(visual, |shell, _, _| {
-        assert_eq!(shell.pages.board.scroll.offset(), position);
-        assert_eq!(shell.pages.board.log_count, PAGE * 3);
-    })
-    .unwrap();
-    assert!(loaded(visual) > first);
+    for destination in ["rail-tasks", "rail-home"] {
+        click(visual, destination);
+        win.update(visual, |shell, _, _| {
+            assert!(shell.pages.board.log.is_none());
+            assert_eq!(
+                shell.pages.board.data.is_some(),
+                destination == "rail-tasks"
+            );
+        })
+        .unwrap();
+        click(visual, &format!("title-tab-{tab}"));
+        win.update(visual, |shell, _, _| {
+            assert_eq!(shell.pages.board.scroll.offset(), position);
+            assert_eq!(shell.pages.board.log_count, PAGE * 3);
+        })
+        .unwrap();
+        assert!(loaded(visual) > first);
+    }
 }
 
 #[test]

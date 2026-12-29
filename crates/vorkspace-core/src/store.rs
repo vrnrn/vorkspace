@@ -55,6 +55,23 @@ pub fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, Stri
         .map_err(|_| "Native session store unavailable".into())
 }
 
+/// Use a separate connection for background queries that could otherwise
+/// block edits or turn persistence while scanning history. An in-memory
+/// database exists only on its original connection.
+pub fn with_reader<T>(
+    database: &Database,
+    read: impl FnOnce(&Store) -> Result<T, String>,
+) -> Result<T, String> {
+    let path = {
+        let store = locked(database)?;
+        if store.database_path() == Path::new(":memory:") {
+            return read(&store);
+        }
+        store.database_path().to_owned()
+    };
+    read(&Store::read_vorkspace(&path)?)
+}
+
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
     result.map_err(|e| e.to_string())
 }

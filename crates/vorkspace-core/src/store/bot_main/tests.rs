@@ -700,6 +700,37 @@ fn chief_can_only_append_an_item_and_get_a_receipt_once() {
 }
 
 #[test]
+fn sending_an_item_checks_the_current_chat_question_and_exact_item() {
+    use crate::store::ActionEdit;
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (session, owner) = setup(&db);
+    db.edit_action_item(ActionEdit::Add {
+        title: "Check release notes".into(),
+        due: None,
+    })
+    .unwrap();
+    let item = db.action_items().unwrap().remove(0);
+    let reader = Store::read_vorkspace(db.database_path()).unwrap();
+    reader.check_action_send(&item, &owner, session).unwrap();
+    assert!(reader.check_action_send(&item, "other", session).is_err());
+    db.edit_action_item(ActionEdit::Update {
+        before: item.clone(),
+        title: item.title.clone(),
+        due: Some("2027-03-01".into()),
+    })
+    .unwrap();
+    assert!(reader.check_action_send(&item, &owner, session).is_err());
+    let updated = db.action_items().unwrap().remove(0);
+    db.save_setting(&question_key(session), "Which branch?")
+        .unwrap();
+    assert!(reader
+        .check_action_send(&updated, &owner, session)
+        .unwrap_err()
+        .contains("question"));
+    assert_eq!(db.action_items().unwrap(), [updated]);
+}
+
+#[test]
 fn personal_items_require_a_current_direct_writable_request_to_chief() {
     let db = Store::test(std::path::Path::new(":memory:")).unwrap();
     let (session, owner) = setup(&db);

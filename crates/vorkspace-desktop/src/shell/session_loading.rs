@@ -104,14 +104,15 @@ impl Shell {
         // The subscriptions above invalidate tabs and the rail on metadata
         // changes. Streaming text and individual keystrokes stay in the chat.
         let live = self.sessions.get(&id).map(|view| view.peek(cx));
+        let saved = self.directory.get(id);
         Metadata {
-            summary: live.map_or_else(
-                || self.session_summary(id, cx).expect("available session"),
-                |v| &v.summary,
-            ),
+            summary: live
+                .map(|chat| &chat.summary)
+                .or_else(|| saved.map(|row| &row.summary))
+                .expect("available session"),
             busy: live.is_some_and(Conversation::responding),
             live,
-            draft: self.directory.get(id).is_some_and(|row| row.draft),
+            draft: saved.is_some_and(|row| row.draft),
         }
     }
     /// Replace a fixture chat's saved history and open it as a user would.

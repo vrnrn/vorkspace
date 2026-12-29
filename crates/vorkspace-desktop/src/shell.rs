@@ -74,7 +74,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
-use vorkspace_core::store::{Database, locked};
+use vorkspace_core::store::{Database, locked, with_reader};
 use vorkspace_core::{provider::Kind, store::Session};
 use vorkspace_model::pane_layout::{Edge, LayoutLeaf, PaneNode, Rect, SplitDir};
 use vorkspace_ui::{

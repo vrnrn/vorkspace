@@ -12,7 +12,7 @@ use std::{
     },
     time::Duration,
 };
-use vorkspace_core::store::{Database, locked};
+use vorkspace_core::store::{Database, with_reader};
 use vorkspace_core::{
     search::{self, Hit, Scope, Target},
     store::Session,
@@ -532,17 +532,9 @@ impl SearchView {
             let check = flag.clone();
             let live = self.live_results(cx);
             let revision = self.live_revision;
-            let work = cx.background_executor().spawn(async move {
-                locked(&store)
-                    .map(|db| db.database_path().to_owned())
-                    .and_then(|path| {
-                        if path == std::path::Path::new(":memory:") {
-                            return locked(&store)?.search_sessions(&query, flag);
-                        }
-                        vorkspace_core::store::Store::read_vorkspace(&path)?
-                            .search_sessions(&query, flag)
-                    })
-            });
+            let work = cx
+                .background_executor()
+                .spawn(async move { with_reader(&store, |db| db.search_sessions(&query, flag)) });
             cx.spawn(async move |this, cx| {
                 let local = live.await;
                 let saved = work.await;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::conversation::{TurnState, turn_driver};
+use crate::conversation::{DirectRequest, TurnState, turn_driver};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use vorkspace_core::bot::{AskState, bridge::Call, peers};
@@ -404,12 +404,12 @@ impl Bots {
         }))
     }
 
-    /// The selected item is a normal human request. Prepare the recipient
-    /// just as for a ticket, without changing the user's checklist or draft.
-    pub(crate) fn send_home_item(
+    /// Both page actions send a human request to the Bot's primary chat.
+    /// Opening a cold chat and validating the saved request share one deadline.
+    pub(crate) fn send_direct_request(
         &mut self,
         owner: String,
-        item: vorkspace_core::store::ActionItem,
+        request: DirectRequest,
         cx: &mut Context<Self>,
     ) -> Result<vorkui::Task<Result<i64, String>>, String> {
         let bot = self
@@ -426,27 +426,22 @@ impl Bots {
                 let chat = view.read(cx);
                 (chat.summary.id, chat.submission_generation)
             });
-            let check_owner = owner.clone();
             let check = cx.background_executor().spawn(async move {
-                let db = locked(&db)?;
-                if !db.action_items()?.contains(&item)
-                    || bot::Roster::load(&db)?
-                        .get(&check_owner)
-                        .and_then(|b| b.session_id)
-                        != Some(session)
-                {
-                    return Err(
-                        "The item or conversation changed. Check it before sending.".to_owned()
-                    );
+                match &request {
+                    DirectRequest::Item(item) => {
+                        locked(&db)?.check_action_send(item, &owner, session)?;
+                    }
+                    DirectRequest::StartTask { id, revision } => {
+                        let folders = locked(&db)?.shared_folders()?;
+                        folders.first_available()?;
+                        locked(&db)?.check_task_start(id, *revision, &owner, session)?;
+                    }
                 }
-                Ok(match item.due {
-                    Some(due) => format!("{}\n\nDue {due}", item.title),
-                    None => item.title,
-                })
+                Ok::<_, String>((owner, request))
             });
-            let prompt = prepare_until(cx.background_executor(), deadline, check)
+            let (owner, request) = prepare_until(cx.background_executor(), deadline, check)
                 .await
-                .ok_or("Couldn’t open this item in time. Please try again.")??;
+                .ok_or("Couldn’t check the request in time. Please try again.")??;
             this.update(cx, |this, cx| {
                 if cx.has_global::<crate::Exit>()
                     || Instant::now() >= deadline
@@ -461,63 +456,7 @@ impl Bots {
                         "Answer {label}’s question before sending another request."
                     ));
                 }
-                view.update(cx, |chat, cx| chat.send_home_item(prompt, &label, cx))?;
-                Ok(session)
-            })
-            .map_err(|e| e.to_string())?
-        }))
-    }
-
-    /// Start is a direct request from the person. It follows the same
-    /// ownership, reporting and execution limits as a request typed in chat.
-    pub(crate) fn start_board_task(
-        &mut self,
-        id: String,
-        revision: u64,
-        owner: String,
-        cx: &mut Context<Self>,
-    ) -> Result<vorkui::Task<Result<i64, String>>, String> {
-        let bot = self
-            .roster
-            .get(&owner)
-            .ok_or("Choose a current Bot to own this task.")?;
-        let label = bot.label();
-        let deadline = Instant::now() + PREPARATION_TIMEOUT;
-        let ready = self.prepare_recipient(&owner, label.clone(), None, deadline, cx)?;
-        let db = self.store.clone();
-        Ok(cx.spawn(async move |this, cx| {
-            let view = ready.await?;
-            let (session, generation) = cx.update(|cx| {
-                let chat = view.read(cx);
-                (chat.summary.id, chat.submission_generation)
-            });
-            let task = id.clone();
-            let bot = owner.clone();
-            let check = cx.background_executor().spawn(async move {
-                let folders = locked(&db)?.shared_folders()?;
-                folders.first_available()?;
-                locked(&db)?.check_task_start(&task, revision, &bot, session)
-            });
-            prepare_until(cx.background_executor(), deadline, check)
-                .await
-                .ok_or("Couldn’t check the task and shared folders in time. Please try again.")??;
-            this.update(cx, |this, cx| {
-                if cx.has_global::<crate::Exit>()
-                    || Instant::now() >= deadline
-                    || this.chats.get(&owner) != Some(&view)
-                    || this.roster.get(&owner).and_then(|b| b.session_id) != Some(session)
-                    || view.read(cx).submission_generation != generation
-                {
-                    return Err(format!(
-                        "{label}’s chat changed. Check the task before starting it."
-                    ));
-                }
-                if this.waiting_for_user(&owner, cx) {
-                    return Err(format!(
-                        "Answer {label}’s open question before starting another task."
-                    ));
-                }
-                view.update(cx, |chat, cx| chat.start_board_task(&id, &label, cx))?;
+                view.update(cx, |chat, cx| chat.send_direct_request(request, &label, cx))?;
                 Ok(session)
             })
             .map_err(|e| e.to_string())?

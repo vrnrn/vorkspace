@@ -155,7 +155,13 @@ impl Shell {
         let first_sessions = visible && sessions && !work.sessions_visible;
         work.sessions_visible = visible && sessions;
         if !work.sessions_visible {
-            work.sessions.chats.clear();
+            work.sessions.chats = None;
+        }
+        // Sessions shares the board for ticket links, never the open task's log.
+        // Keep the draft, navigation and scroll positions across both switches.
+        if !visible || !board {
+            work.log = None;
+            work.jump = None;
         }
         if work.visible == visible && !first_sessions {
             return;
@@ -165,13 +171,9 @@ impl Shell {
             self.refresh_board(cx);
         } else {
             work.read = None;
-            work.jump = None;
             work.dirty = false;
             work.read_error = None;
-            // Keep the user's draft and navigation while away. The projection
-            // is cheap to re-read and can include substantial activity history.
             work.data = None;
-            work.log = None;
         }
     }
 
@@ -229,7 +231,7 @@ impl Shell {
         let db = self.store.clone();
         let ticket = id.clone();
         let read = cx.background_executor().spawn(async move {
-            let rows = locked(&db)?.ticket_log(&ticket, start, end)?;
+            let rows = with_reader(&db, |db| db.ticket_log(&ticket, start, end))?;
             if rows.len() as u64 != end - start {
                 return Err("Some entries are missing.".to_owned());
             }
@@ -281,27 +283,23 @@ impl Shell {
             work.reads += 1;
         }
         let db = self.store.clone();
-        let primary: Vec<_> = self
-            .app_core
-            .read(cx)
-            .bot_roster
-            .read(cx)
-            .committed()
-            .filter(|_| work.sessions_visible)
-            .into_iter()
-            .flat_map(|r| &r.bots)
-            .filter_map(|b| b.session_id)
-            .filter(|id| self.directory.get(*id).is_none())
-            .collect();
+        let primary = work.sessions_visible.then(|| {
+            self.app_core
+                .read(cx)
+                .bot_roster
+                .read(cx)
+                .committed()
+                .into_iter()
+                .flat_map(|r| &r.bots)
+                .filter_map(|b| b.session_id)
+                .filter(|id| self.directory.get(*id).is_none())
+                .collect()
+        });
         let read = cx.background_executor().spawn(async move {
-            let db = locked(&db)?;
-            let mut chats = Vec::new();
-            for id in primary {
-                if let Some(s) = db.session(id)? {
-                    chats.push(s);
-                }
-            }
-            Ok::<_, String>((db.work_board()?, chats))
+            with_reader(&db, |reader| {
+                let chats = primary.map(|ids| sessions::Chats::read(reader, ids));
+                Ok((reader.work_board(), chats))
+            })
         });
         work.read = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
@@ -311,12 +309,15 @@ impl Shell {
                 if !work.visible || work.saving {
                     return;
                 }
-                match result {
-                    Ok((data, chats)) => {
+                let board = result.and_then(|(data, chats)| {
+                    if work.sessions_visible && chats.is_some() {
+                        work.sessions.chats = chats;
+                    }
+                    data
+                });
+                match board {
+                    Ok(data) => {
                         work.data = Some(data);
-                        if work.sessions_visible {
-                            work.sessions.chats = chats;
-                        }
                         work.read_error = None;
                     }
                     Err(error) => work.read_error = Some(error),
@@ -536,7 +537,7 @@ impl Shell {
         }
         let mut page = column(18.);
         if let Some(error) = &work.read_error {
-            page = page.child(self.read_failure(error, cx));
+            page = page.child(self.read_failure("tasks", error, cx));
         }
         if let Some(error) = &work.error {
             page = page.child(message(error.clone()).debug_selector(|| "work-error".into()));
@@ -553,11 +554,12 @@ impl Shell {
             .into_any_element()
     }
 
-    fn read_failure(&self, error: &str, cx: &Context<Self>) -> Div {
+    fn read_failure(&self, subject: &str, error: &str, cx: &Context<Self>) -> Div {
         column(8.)
-            .child(message(format!("Couldn’t refresh tasks. {error}")))
+            .child(message(format!("Couldn’t refresh {subject}. {error}")))
             .child(
                 secondary_button("board-retry", "Try again", false, false)
+                    .debug_selector(|| "board-retry".into())
                     .child("Try again")
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_board(cx))),
             )

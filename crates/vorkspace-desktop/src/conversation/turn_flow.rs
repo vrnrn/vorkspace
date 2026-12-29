@@ -545,10 +545,9 @@ impl Conversation {
         launched
     }
 
-    /// Send the selected checklist item without consuming the Bot chat’s draft.
-    pub(crate) fn send_home_item(
+    pub(crate) fn send_direct_request(
         &mut self,
-        prompt: String,
+        request: DirectRequest,
         owner: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -559,41 +558,26 @@ impl Conversation {
         }
         if self.settings.usage_limit.is_some() || self.settings.pending_provider_switch.is_some() {
             return Err(format!(
-                "Check {owner}’s provider settings before sending this item."
+                "Check {owner}’s provider settings before sending this request."
             ));
         }
-        if !self.launch_turn(prompt, PromptSource::Direct, cx) {
-            return Err(self.status.clone());
-        }
-        Ok(())
-    }
-
-    /// Launch directly so an unfinished composer draft stays entirely local.
-    /// Only the app-generated ID is passed on. The Bot reads the saved task.
-    pub(crate) fn start_board_task(
-        &mut self,
-        id: &str,
-        owner: &str,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if self.turn_in_flight() || self.composer_draft.submitting() {
-            return Err(format!(
-                "{owner} is busy. Wait for the current reply before starting this task."
-            ));
-        }
-        if self.settings.plan || self.settings.access == AccessMode::ReadOnly {
-            return Err(format!(
-                "Allow {owner} to make changes before starting this task."
-            ));
-        }
-        if self.settings.usage_limit.is_some() || self.settings.pending_provider_switch.is_some() {
-            return Err(format!(
-                "Check {owner}’s provider settings before starting this task."
-            ));
-        }
-        let prompt = format!(
-            "Please start {id}. Work from the requirements on that ticket and let me know what you tested."
-        );
+        let prompt = match request {
+            DirectRequest::Item(item) => match item.due {
+                Some(due) => format!("{}\n\nDue {due}", item.title),
+                None => item.title,
+            },
+            DirectRequest::StartTask { id, .. } => {
+                if self.settings.plan || self.settings.access == AccessMode::ReadOnly {
+                    return Err(format!(
+                        "Allow {owner} to make changes before starting this task."
+                    ));
+                }
+                // Only pass the app-generated ID. The Bot reads the saved task.
+                format!(
+                    "Please start {id}. Work from the requirements on that ticket and let me know what you tested."
+                )
+            }
+        };
         if !self.launch_turn(prompt, PromptSource::Direct, cx) {
             return Err(self.status.clone());
         }

@@ -8,7 +8,27 @@ pub(super) struct Browser {
     pub(super) filters: filters::Filters,
     pub(super) page: usize,
     pub(super) scroll: ScrollHandle,
-    pub(super) chats: Vec<Session>,
+    pub(super) chats: Option<Chats>,
+}
+
+#[derive(Default)]
+pub(super) struct Chats {
+    rows: Vec<Session>,
+    error: Option<String>,
+}
+
+impl Chats {
+    pub(super) fn read(reader: &vorkspace_core::store::Store, ids: Vec<i64>) -> Self {
+        let mut chats = Self::default();
+        for id in ids {
+            match reader.session(id) {
+                Ok(Some(row)) => chats.rows.push(row),
+                Ok(None) => {}
+                Err(error) => chats.error = Some(error),
+            }
+        }
+        chats
+    }
 }
 
 impl Shell {
@@ -40,19 +60,24 @@ impl Shell {
             ),
         );
         if let Some(error) = &work.read_error {
-            page = page.child(self.read_failure(error, cx));
+            page = page.child(self.read_failure("tasks", error, cx));
+        } else if let Some(error) = sessions.chats.as_ref().and_then(|c| c.error.as_ref()) {
+            page = page.child(self.read_failure("Bot chats", error, cx));
         }
-        if work.data.is_some() || work.read_error.is_some() {
+        let scroll = if sessions.chats.is_some() || work.read_error.is_some() {
             // A damaged ticket must not hide independent conversations.
             let empty = Board::default();
             let data = work.data.as_ref().unwrap_or(&empty);
             page = page
                 .child(self.work_filters(data, true, cx))
                 .child(self.session_index(data, cx));
+            sessions.scroll.clone()
         } else {
+            // A short loading frame must not clamp the saved list position.
             page = page.child(quiet("Loading sessions…"));
-        }
-        surface("all-sessions", "Sessions", width, &sessions.scroll)
+            ScrollHandle::new()
+        };
+        surface("all-sessions", "Sessions", width, &scroll)
             .child(page_frame(width).child(page))
             .into_any_element()
     }
@@ -84,12 +109,15 @@ impl Shell {
         });
         // A primary chat can receive its first message in a split pane
         // without changing any tickets. Prefer the open chat's header.
-        let views: Vec<_> = sessions
+        let chats = sessions
             .chats
+            .as_ref()
+            .map_or(&[][..], |c| c.rows.as_slice());
+        let views: Vec<_> = chats
             .iter()
             .map(|s| self.notification_chat(s.id, cx))
             .collect();
-        let bots = sessions.chats.iter().zip(&views).map(|(summary, view)| {
+        let bots = chats.iter().zip(&views).map(|(summary, view)| {
             let chat = view.as_ref().map(|v| v.peek(cx));
             (
                 chat.map_or(summary, |v| &v.summary),
@@ -132,7 +160,8 @@ impl Shell {
                 "Start a conversation or adjust your filters.",
             );
         }
-        rows.sort_by_key(|(s, busy, waiting, _, _)| {
+        // The unique session ID breaks ties, so no stable-sort buffer is needed.
+        rows.sort_unstable_by_key(|(s, busy, waiting, _, _)| {
             std::cmp::Reverse((*waiting, *busy, s.updated_at, s.id))
         });
         let (skip, controls) = self.work_page_controls(rows.len(), true, cx);

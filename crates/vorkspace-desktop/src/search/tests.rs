@@ -1,6 +1,9 @@
 use super::*;
 use std::sync::Mutex;
-use vorkspace_core::{store::Store, transcript::Row};
+use vorkspace_core::{
+    store::{Store, locked},
+    transcript::Row,
+};
 
 #[test]
 fn removing_partial_live_source_keeps_saved_global_search_hits() {

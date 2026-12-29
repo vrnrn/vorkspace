@@ -107,7 +107,7 @@ impl Shell {
         let store = self.store.clone();
         let read = cx
             .background_executor()
-            .spawn(async move { query(&*locked(&store)?) });
+            .spawn(async move { with_reader(&store, query) });
         work.read = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |shell, cx| {

@@ -157,6 +157,13 @@ pub(crate) type BotConversations = std::rc::Rc<
     std::cell::RefCell<std::collections::HashMap<i64, vorkui::WeakEntity<Conversation>>>,
 >;
 
+/// A request the user sends from a page without consuming the chat draft.
+/// Carry what they saw until both the stored data and the chat are checked.
+pub(crate) enum DirectRequest {
+    Item(vorkspace_core::store::ActionItem),
+    StartTask { id: String, revision: u64 },
+}
+
 /// A reserved session can have an empty history and no running turn yet.
 /// It belongs to its Bot until the roster records a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
