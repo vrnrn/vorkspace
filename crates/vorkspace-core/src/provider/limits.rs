@@ -46,6 +46,33 @@ mod tests {
     }
 
     #[test]
+    fn only_exhausted_budgets_and_explicit_provider_limits_stop_retries() {
+        for message in [
+            "  rate_limit  ",
+            "Weekly limit reached",
+            "usage_limit_exceeded",
+            "API quota exhausted",
+            "insufficient_credits",
+            "You've hit your session limit",
+            "Credit balance is too low",
+            "Claude Code reached its usage limit.",
+        ] {
+            assert_eq!(
+                Limit::from_error(message),
+                Some(Limit::default()),
+                "{message}"
+            );
+        }
+        for message in [
+            "HTTP 429",
+            "rate_limit_error",
+            "Rate limit reached for requests per minute",
+        ] {
+            assert_eq!(Limit::from_error(message), None, "{message}");
+        }
+    }
+
+    #[test]
     fn claude_limit_assistant_keeps_the_rejected_windows_reset_time() {
         let mut p = protocol();
         let mut out = Vec::new();

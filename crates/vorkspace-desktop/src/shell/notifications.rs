@@ -206,15 +206,13 @@ impl Shell {
             self.observations.push(cx.subscribe(
                 &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
-                    if !event.was_cancelled && !event.habit {
-                        this.deliver_session_notice(
-                            &event.summary,
-                            "agentFinished",
-                            &event.body,
-                            Some(crate::sound::Cue::Finished),
-                            cx,
-                        );
-                    }
+                    this.deliver_session_notice(
+                        &event.summary,
+                        "agentFinished",
+                        &event.body,
+                        Some(crate::sound::Cue::Finished),
+                        cx,
+                    );
                 },
             ));
         }

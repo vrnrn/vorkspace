@@ -15,8 +15,8 @@ pub(in crate::shell) fn click(visual: &mut VisualTestContext, selector: &str) {
 
 #[test]
 fn home_greeting_only_rotates_between_visits_and_keeps_the_name_optional() {
-    assert_eq!(Greeting(0).text("  Jamie  "), "Hello, Jamie");
-    assert_eq!(Greeting(1).text(""), "Welcome back");
+    assert_eq!(Greeting(1).text("  Jamie  "), "Hello, Jamie");
+    assert_eq!(Greeting(0).text(""), "Welcome back");
     assert_eq!(Greeting(2).text("   "), "What are we building today?");
     assert_eq!(
         Greeting(2).text("Jamie"),

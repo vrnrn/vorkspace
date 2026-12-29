@@ -173,8 +173,13 @@ impl Bots {
                         }
                     }
                 }
-                for (bot, summary, run) in recovered {
-                    this.recovered_habit(&bot, summary, run, cx);
+                // Habits report in their Bot's chat. A regular session-finished
+                // notice would duplicate that report or reveal a quiet check.
+                for (bot, _, run) in recovered {
+                    this.reload_files(&bot, cx);
+                    if run.report.is_some() {
+                        this.refresh_report_chat(&bot, cx);
+                    }
                 }
                 for id in open_chats {
                     this.ensure_chat(&id, cx);
@@ -211,27 +216,6 @@ impl Bots {
                 .any(|bot| bot.habit_sessions.contains(&session))
         {
             self.recheck_habits(cx);
-        }
-    }
-
-    fn recovered_habit(
-        &mut self,
-        id: &str,
-        summary: Option<Session>,
-        run: Run,
-        cx: &mut Context<Self>,
-    ) {
-        self.reload_files(id, cx);
-        if run.report.is_some() {
-            self.refresh_report_chat(id, cx);
-        }
-        if let Some(summary) = summary {
-            cx.emit(NotificationFinished {
-                summary,
-                body: run.report.or(run.error).unwrap_or_default(),
-                habit: true,
-                was_cancelled: run.outcome == "interrupted",
-            });
         }
     }
 
@@ -568,16 +552,6 @@ impl Bots {
             self.changed(cx);
             return;
         }
-        let completion = {
-            let view = run.view.read(cx);
-            NotificationFinished {
-                summary: view.summary.clone(),
-                body: view.notification_reply_body(cx),
-                habit: true,
-                was_cancelled: view.notification_was_cancelled(),
-            }
-        };
-        cx.emit(completion);
         let (mut ok, mut text) = run.view.read(cx).external_outcome(cx);
         if let Some(error) = run.failure {
             ok = false;

@@ -1,6 +1,6 @@
 # Home and decisions
 
-Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab.
+Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab. On your first visit, choose **Set up providers**, then **Add folder**. Chief is already on your team. You can ask Chief for help without creating another Bot.
 
 Put your name in **Settings → Profile** if you’d like Home to greet you by name. Clear it to go back to a greeting without your name.
 

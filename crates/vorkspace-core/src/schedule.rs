@@ -133,7 +133,7 @@ pub struct Scan {
     pub started_cards: HashMap<String, HashSet<String>>,
     pub claim: Option<(String, Habit)>,
     pub deadline: u64,
-    pub recovered: Vec<(String, Option<Session>, Run)>,
+    pub recovered: Vec<(String, i64, Run)>,
     pub open_chats: Vec<String>,
     pub error: Option<(String, String)>,
 }
@@ -167,13 +167,12 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
                 if let Some(at) = check.next_at.filter(|_| !check.running) {
                     deadline = deadline.min(at);
                 }
-                recovered.extend(check.recovered.into_iter().map(|(session, run)| {
-                    let summary = locked(store)
-                        .and_then(|db| db.session(session))
-                        .ok()
-                        .flatten();
-                    (id.clone(), summary, run)
-                }));
+                recovered.extend(
+                    check
+                        .recovered
+                        .into_iter()
+                        .map(|(session, run)| (id.clone(), session, run)),
+                );
                 if check.due && !check.running {
                     due.push(id.clone());
                 }
@@ -529,6 +528,7 @@ mod tests {
     fn a_habit_only_reports_the_final_reply_after_progress_messages() {
         for (reply, expected) in [
             ("NOTHING_TO_REPORT", None),
+            ("\n\n\n\n\n\n\n\n\n\n\n\nNOTHING_TO_REPORT", None),
             ("The index failed.", Some("The index failed.")),
         ] {
             let (store, habit, now, session, attempt) =
@@ -646,7 +646,7 @@ mod tests {
         let recovered = scan(&reopened, root.path(), vec![bot.into()], end);
         assert!(recovered.error.is_none() && recovered.claim.is_none());
         assert_eq!(recovered.recovered.len(), 1);
-        assert_eq!(recovered.recovered[0].1.as_ref().unwrap().id, session);
+        assert_eq!(recovered.recovered[0].1, session);
         assert!(habits::load(root.path(), bot).unwrap()[0]
             .running_since
             .is_none());

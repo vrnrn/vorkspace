@@ -168,9 +168,8 @@ impl TranscriptView {
                 .h(px(if self.bot { 28. } else { 38. }))
                 .into_any_element();
         }
-        let (_, through) = self.response_slices(run);
-        let end = through.len();
-        let has_text = through[turn..]
+        let end = self.response_end(run);
+        let has_text = self.source[turn..end]
             .iter()
             .any(|row| row.role == "assistant" && !row.text.trim_start().is_empty());
         if self.bot {

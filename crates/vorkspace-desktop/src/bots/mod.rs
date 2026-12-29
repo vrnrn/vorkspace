@@ -816,16 +816,15 @@ impl Bots {
         let row_count = view.bot_row_count(cx);
         let finished = view.bot_settled() && matches!(event, SessionChanged::Settled);
         let completion = (finished
-            && !self.quiet_completion(id, view, cx)
+            && !view.notification_was_cancelled()
             && matches!(
                 view.turn_state(),
                 crate::conversation::TurnState::Settled(_)
-            ))
+            )
+            && !self.quiet_completion(id, view, cx))
         .then(|| NotificationFinished {
             summary: view.summary.clone(),
             body: view.notification_reply_body(cx),
-            habit: false,
-            was_cancelled: view.notification_was_cancelled(),
         });
         let session = view.summary.id;
         if event.affects_attention() {

@@ -70,7 +70,7 @@ fn missing_session_divider_has_no_own_receipt_or_actions() {
                     }
                 ));
                 assert!(matches!(end[1].body, Body::Plain(_)));
-                assert_eq!(view.response_slices(1).0, &rows[..2]);
+                assert_eq!(&view.source_rows()[..view.response_end(1)], &rows[..2]);
             }
         });
     }

@@ -1,6 +1,6 @@
 # Home and decisions
 
-Choose **Home** in the rail, use **⇧⌘H**, or close the last tab. Home is the view shown when no pane is selected. Visiting it keeps open tabs, splits and drafts in place. A fresh workspace opens here with one main Bot, **Chief**. Launching a fresh workspace starts no provider conversations.
+Choose **Home** in the rail, use **⇧⌘H**, or close the last tab. Home is the view shown when no pane is selected. Visiting it keeps open tabs, splits and drafts in place. A fresh workspace opens here with one main Bot, **Chief**. Use **Set up providers** to check the available models, then **Add folder** to share a folder. **Add a teammate** is optional. Launching a fresh workspace starts no provider conversations.
 
 Enter your name in **Settings → Profile** to personalize the greeting. Leave it blank to omit the name. Home picks a greeting when you arrive and keeps it while the page updates. The date follows the local calendar.
 

@@ -206,17 +206,19 @@ impl Shell {
                 })),
             )
             .when_some(self.bots.clone(), |d, manager| {
-                d.child(
-                    entry(
-                        "home-new-bot",
-                        "bot",
-                        "Create a Bot",
-                        "Give it a name, choose a provider and set up its work.",
+                let (title, detail) = if self.workspace.main_bot.is_some() {
+                    (
+                        "Add a teammate",
+                        "Optional. Your main Bot can work on its own.",
                     )
-                    .on_click(move |_, window, cx| {
+                } else {
+                    ("Create a Bot", "Choose a name, a provider and a model.")
+                };
+                d.child(entry("home-new-bot", "bot", title, detail).on_click(
+                    move |_, window, cx| {
                         manager.update(cx, |bots, cx| bots.create(window, cx));
-                    }),
-                )
+                    },
+                ))
             })
     }
 
@@ -267,14 +269,17 @@ struct Greeting(usize);
 
 impl Default for Greeting {
     fn default() -> Self {
-        Self(rand::random_range(0..Self::OPTIONS.len()))
+        // Save “Welcome back” for a return visit to Home.
+        let mut greeting = Self(0);
+        greeting.rotate();
+        greeting
     }
 }
 
 impl Greeting {
     const OPTIONS: [(&'static str, &'static str); 4] = [
-        ("Hello", ""),
         ("Welcome back", ""),
+        ("Hello", ""),
         ("What are we building today", "?"),
         ("Hey", ""),
     ];

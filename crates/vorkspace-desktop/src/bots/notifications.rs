@@ -4,12 +4,10 @@ use super::*;
 pub(crate) struct NotificationChanged(pub i64);
 impl EventEmitter<NotificationChanged> for Bots {}
 
-/// Capture the completion before removing a finished habit from the live set.
+/// Only a Bot reply eligible for a completion notice reaches the shell.
 pub(crate) struct NotificationFinished {
     pub summary: Session,
     pub body: String,
-    pub habit: bool,
-    pub was_cancelled: bool,
 }
 impl EventEmitter<NotificationFinished> for Bots {}
 

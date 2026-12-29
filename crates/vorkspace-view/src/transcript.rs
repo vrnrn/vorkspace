@@ -658,21 +658,14 @@ impl TranscriptView {
         self.turns.entry(turn).or_default().provider_turn_id = Some(id);
     }
 
-    // Rendering needs only a borrowed response. Own history only when an
-    // explicit transfer leaves this view, never for each action-strip repaint.
-    pub fn response_slices(&self, turn: usize) -> (&[Row], &[Row]) {
-        let end = (turn..self.source.len())
+    /// The action strip already knows which row starts the reply. Export
+    /// through its last row, excluding any following prompt or divider.
+    pub fn response_end(&self, run: usize) -> usize {
+        (run..self.source.len())
             .find(|&i| self.source[i].ends_response())
-            .unwrap_or(self.source.len());
-        let mut start = self.source[..turn.min(self.source.len())]
-            .iter()
-            .rposition(|r| r.is_prompt())
-            .unwrap_or(turn);
-        while start > 0 && !self.source[start].first {
-            start -= 1;
-        }
-        (&self.source[start..end], &self.source[..end])
+            .unwrap_or(self.source.len())
     }
+
     fn footer_ix(&self) -> usize {
         self.rows.len()
     }
@@ -855,30 +848,8 @@ impl TranscriptView {
             info.model = model.into();
         }
     }
-    /// Latest assistant message, including its virtualized continuation rows.
     pub fn notification_reply_body(&self) -> String {
-        let Some(end) = self
-            .source
-            .iter()
-            .rposition(|row| row.role == "assistant" && !row.text.trim().is_empty())
-        else {
-            return String::new();
-        };
-        let mut start = end;
-        while start > 0 && !self.source[start].first && self.source[start - 1].role == "assistant" {
-            start -= 1;
-        }
-        let mut text = String::new();
-        for row in &self.source[start..=end] {
-            text.push_str(&row.text);
-            // A notification needs only the first paragraph and 240 code units.
-            // Retain enough extra text to distinguish a 240-unit body from one
-            // requiring the ellipsis, without cloning a giant reply.
-            if text.encode_utf16().count() > 480 {
-                break;
-            }
-        }
-        vorkspace_core::response::clip_body(&text)
+        vorkspace_core::response::reply_preview(&self.source)
     }
 
     /// The list to pin: the current request's, until it is finished and answered.
@@ -1201,7 +1172,25 @@ mod response_render_tests {
     }
 
     #[test]
-    fn response_slices_follow_mutations_and_continuations() {
+    fn a_notification_uses_the_current_reply_even_when_the_first_chunk_is_blank() {
+        let mut view = TranscriptView::new();
+        view.source = Arc::new(vec![row("assistant", "Prior reply", true)]);
+        for boundary in ["user", "bot-system", "session-boundary"] {
+            let rows = Arc::make_mut(&mut view.source);
+            rows.truncate(1);
+            rows.push(row(boundary, "New request", true));
+            rows.push(row("tool", "Pending", true));
+            assert!(view.notification_reply_body().is_empty(), "{boundary}");
+        }
+        let rows = Arc::make_mut(&mut view.source);
+        rows.push(row("assistant", &" ".repeat(2048), true));
+        rows.push(row("assistant", "Tests pass.\n", false));
+        rows.push(row("assistant", "\nDetails", false));
+        assert_eq!(view.notification_reply_body(), "Tests pass.");
+    }
+
+    #[test]
+    fn response_end_follows_mutations_and_continuations() {
         let mut view = TranscriptView::new();
         view.source = Arc::new(vec![
             row("user", "prompt", true),
@@ -1215,11 +1204,15 @@ mod response_render_tests {
         ]);
         for replacement in ["latest", "streamed replacement", ""] {
             Arc::make_mut(&mut view.source)[7].text = replacement.into();
-            for (turn, start, end) in [(2, 0, 4), (5, 4, 6), (7, 6, 8)] {
-                let (rows, through) = view.response_slices(turn);
-                assert_eq!(rows, &view.source[start..end]);
-                assert_eq!(through, &view.source[..end]);
-                assert!(std::ptr::eq(rows.as_ptr(), view.source[start..].as_ptr()));
+            for (turn, end, expected) in
+                [(2, 4, "answer"), (5, 6, "continued"), (7, 8, replacement)]
+            {
+                let end_row = view.response_end(turn);
+                assert_eq!(end_row, end);
+                assert_eq!(
+                    view.response_text(turn, end_row).as_deref(),
+                    (!expected.is_empty()).then_some(expected)
+                );
             }
         }
     }
@@ -1241,15 +1234,15 @@ mod response_render_tests {
         for _ in 0..5 {
             let start = Instant::now();
             for _ in 0..30 {
-                let (rows, history) = view.response_slices(257);
-                let owned = (rows.to_vec(), history.to_vec());
+                let end = view.response_end(257);
+                let owned = (view.source[257..end].to_vec(), view.source[..end].to_vec());
                 black_box(vorkspace_core::response::prose(&owned.0));
             }
             let baseline = start.elapsed();
             let start = Instant::now();
             for _ in 0..30 {
-                let (rows, _) = view.response_slices(257);
-                black_box(vorkspace_core::response::prose(rows));
+                let end = view.response_end(257);
+                black_box(vorkspace_core::response::prose(&view.source[257..end]));
             }
             eprintln!(
                 "response history_bytes={} samples=30 baseline_us={} borrowed_us={}",

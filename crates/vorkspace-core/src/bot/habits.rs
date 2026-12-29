@@ -617,9 +617,8 @@ pub(super) fn report(text: &str) -> Option<String> {
     let t = text.trim();
     let simple = t
         .chars()
-        .filter(|c| !c.is_whitespace() && !"`*.".contains(*c))
-        .collect::<String>();
-    if simple == "NOTHING_TO_REPORT" {
+        .filter(|c| !c.is_whitespace() && !"`*.".contains(*c));
+    if simple.eq("NOTHING_TO_REPORT".chars()) {
         return None;
     }
     let text = t.trim_end_matches("NOTHING_TO_REPORT").trim();

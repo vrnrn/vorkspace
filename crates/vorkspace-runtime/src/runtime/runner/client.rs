@@ -267,7 +267,9 @@ fn forward_controls(
             }
             drop(writer);
             if let Some(updates) = updates.upgrade() {
-                let status="The runner did not confirm delivery. Check the conversation before trying again.".to_string();
+                let status = "The runner did not confirm delivery. \
+                    Check the conversation before trying again."
+                    .to_owned();
                 let input_result = match input {
                     Input::Control(Control {
                         decision: vorkspace_core::agent::Decision::Send(message),
