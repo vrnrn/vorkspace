@@ -758,6 +758,35 @@ fn codex_file_changes_preserve_raw_content_and_number_unified_edits() {
 }
 
 #[test]
+fn codex_edits_keep_all_paths_when_the_first_preview_is_too_large() {
+    use crate::tool::{LineKind, ToolDetail};
+    let mut events = Vec::new();
+    let mut edits: Vec<_> = (0..5)
+        .map(|i| json!({"kind":"add","path":format!("f{i}.rs"),"diff":"later"}))
+        .collect();
+    edits[0]["diff"] = json!("x".repeat(128 * 1024));
+    protocol(Kind::Codex).codex_tool(
+        &json!({"id":"edit","type":"fileChange","changes":edits}),
+        true,
+        &mut events,
+    );
+    let [Event::Tool(call)] = events.as_slice() else {
+        panic!("missing edit")
+    };
+    let Some(ToolDetail::Changes(files)) = call.detail(&call.presentation()) else {
+        panic!("missing changes")
+    };
+    assert_eq!(files.len(), 5);
+    for (i, file) in files.iter().enumerate() {
+        assert_eq!(file.path, format!("f{i}.rs"));
+        assert!(file.created);
+        assert_eq!((file.added, file.removed), (0, 0));
+        assert_eq!(file.lines.len(), 1);
+        assert_eq!(file.lines[0].kind, LineKind::Gap);
+    }
+}
+
+#[test]
 fn codex_live_tool_preserves_argv_and_semantic_rollout_metadata() {
     let mut protocol = protocol(Kind::Codex);
     let mut out = Vec::new();

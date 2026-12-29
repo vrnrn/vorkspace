@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 /// A transcript keeps changes, never a copy of every edited file.
 const PATCH_LIMIT: usize = 64 * 1024;
+const PATCH_GAP: &str = "@@ @@";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -69,17 +70,15 @@ impl FilePatches {
         render: impl FnOnce(&mut dyn std::fmt::Write) -> std::fmt::Result,
     ) {
         let room = PATCH_LIMIT.saturating_sub(self.used);
-        if room == 0 {
-            return;
-        }
         let mut patch = PatchBuffer {
             text: String::new(),
             room,
         };
-        if render(&mut patch).is_err() {
-            let end = patch.text.rfind('\n').unwrap_or(0);
+        // The budget limits preview text, never the list of affected files.
+        if room == 0 || render(&mut patch).is_err() {
+            let end = patch.text.rfind('\n').map_or(0, |at| at + 1);
             patch.text.truncate(end);
-            patch.text.push_str("\n@@ @@");
+            patch.text.push_str(PATCH_GAP);
             self.used = PATCH_LIMIT;
         } else {
             self.used += patch.text.len();
@@ -155,8 +154,11 @@ fn parse_patch(path: &str, patch: &str, created: bool) -> FileChange {
     for line in patch.lines() {
         if line.starts_with("@@") {
             numbers = hunk_start(line);
-            // Only a gap between shown lines needs a mark.
-            if !change.lines.is_empty() || numbers.is_some_and(|(_, new)| new > 1) {
+            // The omission marker can be the whole preview.
+            if line == PATCH_GAP
+                || !change.lines.is_empty()
+                || numbers.is_some_and(|(_, new)| new > 1)
+            {
                 change.push(LineKind::Gap, None, "");
             }
             continue;
@@ -496,8 +498,12 @@ mod tests {
         patches.add("three", true, |_| panic!("no space left"));
         let value = patches.finish().unwrap();
         let files = value["files"].as_array().unwrap();
-        assert_eq!(files.len(), 2);
+        assert_eq!(files.len(), 3);
         assert_eq!(files[1]["patch"], "+ok\n@@ @@");
+        assert_eq!(
+            files[2],
+            json!({"path":"three","patch":"@@ @@","created":true})
+        );
     }
 
     #[test]
