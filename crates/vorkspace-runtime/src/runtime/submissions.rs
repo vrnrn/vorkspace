@@ -75,6 +75,11 @@ impl Submissions {
             Some(settings),
             settings.internal_message,
         );
+        if settings.plan
+            && let Some(turn) = input.user_turn.as_mut()
+        {
+            turn["intent"] = "plan".into();
+        }
         if let Some(run) = &settings.habit_run_id {
             input.attempt_id.clone_from(run);
         }
@@ -138,7 +143,8 @@ impl Submissions {
             None,
             message.internal,
         );
-        let mut receipt = locked(&self.store)?.begin_live_input(&self.source, input)?;
+        let mut receipt =
+            locked(&self.store)?.begin_live_input(&self.source, self.attempt()?, input)?;
         receipt.user_turn = None;
         self.input = Some(receipt);
         Ok(())
@@ -316,6 +322,49 @@ mod tests {
                 .is_err()
         );
     }
+    fn running(store: &Database, summary: &Session) -> Submissions {
+        let settings = Settings::default();
+        let mut submissions = Submissions::new(store.clone(), summary, &settings);
+        submissions
+            .reserve_initial("Start", &settings, "initial")
+            .unwrap();
+        submissions.claim().unwrap();
+        submissions.mark_dispatched();
+        submissions
+    }
+
+    #[test]
+    fn a_planning_turn_keeps_its_intent_on_follow_ups() {
+        let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+        let summary = db.create("codex", "/project").unwrap();
+        let store = Arc::new(Mutex::new(db));
+        let settings = Settings {
+            plan: true,
+            ..Default::default()
+        };
+        let mut submissions = Submissions::new(store.clone(), &summary, &settings);
+        submissions
+            .reserve_initial("Plan it", &settings, "first")
+            .unwrap();
+        submissions.claim().unwrap();
+        submissions.mark_dispatched();
+        submissions
+            .dispatch_input(&vorkspace_core::agent::LiveInput {
+                id: "second".into(),
+                text: "Include tests".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let receipts = locked(&store)
+            .unwrap()
+            .local_submissions(summary.id)
+            .unwrap();
+        assert_eq!(receipts.len(), 2);
+        for receipt in receipts {
+            assert_eq!(receipt.user_turn.unwrap()["intent"], "plan");
+        }
+    }
+
     #[test]
     fn refusal_keeps_the_same_draft_retryable_but_lost_confirmation_does_not() {
         let db = Store::test(std::path::Path::new(":memory:")).unwrap();
@@ -329,7 +378,7 @@ mod tests {
             ..Default::default()
         };
         let store = Arc::new(Mutex::new(db));
-        let mut submissions = Submissions::new(store.clone(), &summary, &Settings::default());
+        let mut submissions = running(&store, &summary);
         submissions.dispatch_input(&message).unwrap();
         submissions
             .fail_input(&message.id, "Refused", false)
@@ -365,7 +414,7 @@ mod tests {
             attachments: vec!["/private/cached.png".into()],
             ..Default::default()
         };
-        let mut submissions = Submissions::new(store.clone(), &summary, &Settings::default());
+        let mut submissions = running(&store, &summary);
         submissions.dispatch_input(&message).unwrap();
         submissions
             .fail_input(&message.id, "Acknowledgement timed out.", true)
@@ -392,8 +441,7 @@ mod tests {
         let draft = serde_json::json!({"cwd":"/project","text":"My next draft","attachments":[],"selectionStart":0,"selectionEnd":0});
         db.save_composer_draft(session, "my-draft", &draft).unwrap();
         let store = Arc::new(Mutex::new(db));
-        let user_settings = Settings::default();
-        let mut live = Submissions::new(store.clone(), &summary, &user_settings);
+        let mut live = running(&store, &summary);
         for (id, internal) in [("human-send", false), ("peer-live", true)] {
             let message = vorkspace_core::agent::LiveInput {
                 id: id.into(),
@@ -406,6 +454,7 @@ mod tests {
                 .unwrap();
             assert!(live.dispatch_input(&message).is_err());
         }
+        live.finish(&Ok(()), true).unwrap();
         drop(live);
 
         let internal_settings = Settings {

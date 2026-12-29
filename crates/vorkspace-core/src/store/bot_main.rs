@@ -93,21 +93,18 @@ impl Store {
     ) -> Result<(), String> {
         // A delayed confirmation can belong to a steer sent before this
         // question, or even the answer to a previous question. Compare the
-        // reservation order, not confirmation timestamps. Questions from
-        // older builds have no boundary and keep their original behavior.
+        // reservation order against the saved boundary in this chat.
         let answered = self
             .conn
             .execute(
                 "DELETE FROM settings WHERE key=?1 AND EXISTS (
                 SELECT 1 FROM local_submissions reply
+                JOIN settings boundary ON boundary.key=?4
+                JOIN local_submissions prior ON prior.attempt_id=boundary.value
                 WHERE reply.attempt_id=?2 AND reply.session_id=?3
+                  AND prior.session_id=reply.session_id AND reply.rowid>prior.rowid
                   AND reply.user_turn_json IS NOT NULL
                   AND COALESCE(json_extract(reply.user_turn_json, '$.internal'),0)=0
-                  AND NOT EXISTS (
-                      SELECT 1 FROM settings boundary
-                      LEFT JOIN local_submissions prior ON prior.attempt_id=boundary.value
-                      WHERE boundary.key=?4 AND (prior.rowid IS NULL OR reply.rowid<=prior.rowid)
-                  )
             )",
                 params![
                     question_key(session),
@@ -138,23 +135,29 @@ impl Store {
         origin: &crate::bot::RequestOrigin,
         direct: bool,
     ) -> Result<(), String> {
+        // Match the unfinished index before selecting the accepted opener.
+        // For newer messages, seek directly to its rowid. The session indexes
+        // order by clock or message ID and would scan the entire chat.
         let valid: bool = self
             .conn
             .query_row(
                 "WITH active AS (
-                SELECT rowid AS first_row FROM local_submissions
-                WHERE session_id=?1 AND phase='accepted' ORDER BY rowid DESC LIMIT 1
+                SELECT rowid AS first_row,attempt_id FROM local_submissions
+                WHERE session_id=?1 AND phase IN ('reserved','dispatching','accepted')
+                  AND phase='accepted'
+                ORDER BY rowid DESC LIMIT 1
             )
             SELECT EXISTS(
                 SELECT 1 FROM local_submissions root, active
                 WHERE root.session_id=?1 AND root.user_turn_id=?2
-                  AND (NOT ?3 OR root.rowid>=active.first_row)
+                  AND (NOT ?3 OR root.rowid=active.first_row
+                       OR json_extract(root.user_turn_json,'$.openingAttempt')=active.attempt_id)
                   AND (root.phase='accepted' OR root.outcome='completed')
                   AND root.user_turn_json IS NOT NULL
                   AND COALESCE(json_extract(root.user_turn_json,'$.internal'),0)=0
                   AND COALESCE(json_extract(root.user_turn_json,'$.intent'),'')!='plan'
                   AND NOT EXISTS(
-                    SELECT 1 FROM local_submissions later
+                    SELECT 1 FROM local_submissions later NOT INDEXED
                     WHERE later.session_id=?1 AND later.rowid>=active.first_row
                       AND later.rowid>root.rowid
                       AND (later.phase='accepted' OR later.outcome='completed')
@@ -259,12 +262,13 @@ impl Store {
                     question.trim().to_string()
                 };
                 // Remember the last reservation, including live inputs still
-                // in flight. Its stable ID survives reopening the database.
+                // in flight. Scan back from the newest row to the live chat,
+                // ignoring timestamps. The attempt ID survives reopening.
                 let boundary: String = self
                     .conn
                     .query_row(
-                        "SELECT attempt_id FROM local_submissions
-                     WHERE session_id=?1 ORDER BY rowid DESC LIMIT 1",
+                        "SELECT attempt_id FROM local_submissions NOT INDEXED
+                         WHERE session_id=?1 ORDER BY rowid DESC LIMIT 1",
                         [call.session],
                         |row| row.get(0),
                     )

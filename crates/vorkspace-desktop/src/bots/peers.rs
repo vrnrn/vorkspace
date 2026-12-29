@@ -1420,7 +1420,7 @@ mod delivery_tests {
     }
 
     #[test]
-    fn indexed_recovery_does_not_finish_an_enclosing_turn_from_a_live_input_receipt() {
+    fn an_unrelated_reservation_cannot_hide_a_completed_peer_report() {
         let (store, session, _) = fixture();
         let db = locked(&store).unwrap();
         complete_peer_report(&db, session, "peer-request", "live-input-id");
@@ -1436,10 +1436,12 @@ mod delivery_tests {
             },
         )
         .unwrap();
-        assert!(
+        assert_eq!(
             recovered_peer_reply(&db, session, "peer-request")
                 .unwrap()
-                .is_none()
+                .unwrap()
+                .0,
+            "Exact peer report"
         );
         db.settle_local_submission("active-turn", "failed", Some("Before sending".into()))
             .unwrap();

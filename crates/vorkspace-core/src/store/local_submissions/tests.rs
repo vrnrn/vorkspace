@@ -47,7 +47,7 @@ fn matching_ids_share_one_reservation_and_only_one_dispatch_claim() {
 }
 
 #[test]
-fn same_millisecond_retries_read_the_newest_attempt_and_never_replay_it() {
+fn retries_follow_reservation_order_even_when_the_clock_stalls_or_reverses() {
     let store = db();
     let report = |attempt: &str| SubmissionInput {
         attempt_id: attempt.into(),
@@ -59,16 +59,18 @@ fn same_millisecond_retries_read_the_newest_attempt_and_never_replay_it() {
     reserve(&store.conn, report("retry")).unwrap();
     dispatch(&store.conn, "retry").unwrap();
     settle(&store.conn, "retry", "interrupted", Some("Stopped".into())).unwrap();
-    store
-        .conn
-        .execute("UPDATE local_submissions SET created_at=1", [])
-        .unwrap();
-    let (receipt, _) = store
-        .local_submission_by_message(1, "batch")
-        .unwrap()
-        .unwrap();
-    assert_eq!(receipt.attempt_id, "retry");
-    assert_eq!(receipt.outcome.as_deref(), Some("interrupted"));
+    for clock in [1, 0] {
+        store.conn.execute(
+            "UPDATE local_submissions SET created_at=CASE WHEN attempt_id='retry' THEN ?1 ELSE 1 END",
+            [clock],
+        ).unwrap();
+        let (receipt, _) = store
+            .local_submission_by_message(1, "batch")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.attempt_id, "retry");
+        assert_eq!(receipt.outcome.as_deref(), Some("interrupted"));
+    }
     assert!(reserve(&store.conn, report("stale-button")).is_err());
 }
 
@@ -90,7 +92,7 @@ fn changed_payload_attachments_or_scope_never_reuses_an_id() {
             _ => unreachable!(),
         }
         assert!(
-            reserve_checked(&conn.conn, "reserved", session, changed, || Ok(()))
+            reserve_checked(&conn.conn, None, session, changed, || Ok(()))
                 .unwrap_err()
                 .contains("different scope or content")
         );
@@ -181,7 +183,7 @@ fn deletion_keeps_identity_tombstones_and_defeats_delayed_new_reservations() {
     assert_ne!(replacement, 1);
     assert!(!dispatch(&conn.conn, "old").unwrap().claimed);
     assert!(reserve(&conn.conn, input("delayed")).is_err());
-    assert!(reserve_checked(&conn.conn, "reserved", replacement, input("old"), || Ok(())).is_err());
+    assert!(reserve_checked(&conn.conn, None, replacement, input("old"), || Ok(())).is_err());
     assert!(get(&conn.conn, "old").unwrap().unwrap().user_turn.is_none());
 }
 
@@ -401,12 +403,37 @@ fn conversation_recovery_only_settles_its_own_released_attempt() {
 }
 
 #[test]
+fn only_this_sessions_opening_can_own_a_follow_up() {
+    let store = db();
+    store.accept_test_request(1, "opening").unwrap();
+    let other = store.create("codex", "/other").unwrap().id;
+    let source = store.test_source(other).unwrap();
+    assert!(store
+        .begin_live_input(&source, "opening", input("wrong"))
+        .is_err());
+    assert!(get(&store.conn, "wrong").unwrap().is_none());
+    let source = store.test_source(1).unwrap();
+    let mut message = input("reply");
+    message.user_turn.as_mut().unwrap()["openingAttempt"] = "unrelated".into();
+    store.begin_live_input(&source, "opening", message).unwrap();
+    assert_eq!(
+        store.run_receipt(1, "reply").unwrap().unwrap().attempt_id,
+        "opening"
+    );
+    assert!(store
+        .begin_live_input(&source, "reply", input("nested"))
+        .is_err());
+}
+
+#[test]
 fn an_accepted_follow_up_never_stands_in_for_the_turn_it_joined() {
     let store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let session = store.create("codex", "/project").unwrap().id;
     let source = store.test_source(session).unwrap();
     store.accept_test_request(session, "opening").unwrap();
-    let steer = store.test_live_input(session, "follow-up");
+    let steer = store
+        .begin_live_input(&source, "opening", input("follow-up"))
+        .unwrap();
     let tx = store.write_transaction().unwrap();
     store
         .settle_live_input(&tx, &steer, "completed", None)
@@ -414,18 +441,36 @@ fn an_accepted_follow_up_never_stands_in_for_the_turn_it_joined() {
     tx.commit().unwrap();
     let run = |message| store.run_receipt(session, message).unwrap().unwrap();
     assert_eq!(run("follow-up").phase, "accepted", "still running");
-    std::thread::sleep(std::time::Duration::from_millis(3));
     store
         .settle_local_submission("opening", "interrupted", Some("Crashed".into()))
+        .unwrap();
+    // A fast reply and an interruption can land in the same clock tick.
+    store
+        .conn
+        .execute(
+            "UPDATE local_submissions SET created_at=42,updated_at=42 WHERE session_id=?1",
+            [session],
+        )
         .unwrap();
     for message in ["opening", "follow-up"] {
         assert_eq!(run(message).user_turn_id, "opening");
         assert_eq!(run(message).outcome.as_deref(), Some("interrupted"));
     }
     // The next turn answers for itself.
-    std::thread::sleep(std::time::Duration::from_millis(3));
     store.accept_test_request(session, "next").unwrap();
+    // Moving the clock backwards must not make a new turn join an earlier one.
+    store
+        .conn
+        .execute(
+            "UPDATE local_submissions SET created_at=1 WHERE attempt_id='next'",
+            [],
+        )
+        .unwrap();
     assert_eq!(run("next").user_turn_id, "next");
+    assert!(store
+        .begin_live_input(&source, "opening", input("late"))
+        .is_err());
+    assert!(get(&store.conn, "late").unwrap().is_none());
     assert_eq!(source.session, session);
     assert!(store.run_receipt(session, "unknown").unwrap().is_none());
 }

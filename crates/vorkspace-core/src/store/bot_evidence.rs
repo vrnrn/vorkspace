@@ -202,37 +202,13 @@ impl Store {
             .map(|raw| serde_json::from_str::<PeerSource>(&raw).map_err(|error| error.to_string()))
             .transpose()?
             .filter(|source| source.request == request && source.report.is_none());
-        if indexed.is_some() {
-            // Accepting a live input settles that input receipt immediately,
-            // while its enclosing provider turn can still be running. Its
-            // single active submission remains the lifecycle authority.
-            let active: Option<String> = self
-                .conn
-                .query_row(
-                    "SELECT user_turn_id FROM local_submissions WHERE session_id=?1
-                 AND phase IN ('reserved','dispatching','accepted')
-                 ORDER BY created_at DESC,rowid DESC LIMIT 1",
-                    [session],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| error.to_string())?;
-            if let Some(active) = active {
-                if let Some((receipt, _)) = self.local_submission_by_message(session, &active)? {
-                    if matches!(
-                        receipt.phase.as_str(),
-                        "reserved" | "dispatching" | "accepted"
-                    ) {
-                        return Ok(Some(receipt));
-                    }
-                }
-            }
+        if let Some(source) = indexed {
+            // A delivered live input belongs to one particular run. An
+            // unrelated later reservation cannot hold up a completed report.
+            return self.run_receipt(session, &source.message);
         }
-        let message = indexed
-            .as_ref()
-            .map_or(request, |source| source.message.as_str());
         Ok(self
-            .local_submission_by_message(session, message)?
+            .local_submission_by_message(session, request)?
             .map(|(receipt, _)| receipt))
     }
 
@@ -301,7 +277,7 @@ impl Store {
               AND coalesce(json_extract(b.block_json,'$.internal'),0)=0
               AND coalesce(json_extract(s.user_turn_json,'$.internal'),0)=0
               AND json_extract(b.block_json,'$.text')=json_extract(s.user_turn_json,'$.text')
-            ORDER BY s.created_at DESC,s.rowid DESC LIMIT 1";
+            ORDER BY s.rowid DESC LIMIT 1";
         let found: Option<(usize, usize, String)> = self
             .conn
             .query_row(

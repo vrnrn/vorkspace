@@ -619,6 +619,7 @@ fn queued_commands_cannot_apply_a_stale_question_after_confirmed_live_input() {
     let next = db
         .begin_live_input(
             &db.test_source(session).unwrap(),
+            "original",
             SubmissionInput {
                 attempt_id: "update".into(),
                 user_turn_id: "changed".into(),
@@ -776,6 +777,47 @@ fn personal_items_require_a_current_direct_writable_request_to_chief() {
 }
 
 #[test]
+fn only_a_follow_up_delivered_to_the_current_turn_can_add_a_personal_item() {
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (session, owner) = setup(&db);
+    // A separate completed request in the same chat is not a live input.
+    submit(&db, session, "separate", false, true);
+    db.settle_local_submission("separate", "completed", None)
+        .unwrap();
+    let mut call = command(
+        &db,
+        session,
+        "add",
+        "home.add_item",
+        json!({"title":"Check the build"}),
+    );
+    call.request_origin.as_mut().unwrap().message_id = "separate".into();
+    assert!(db.publish_main_action(&owner, &call).is_err());
+    let steer = db
+        .begin_live_input(
+            &db.test_source(session).unwrap(),
+            "original",
+            SubmissionInput {
+                attempt_id: "current-input".into(),
+                user_turn_id: "current".into(),
+                payload_json: "{}".into(),
+                user_turn: Some(
+                    json!({"id":"current","role":"user","text":"Add Check the build to my list"}),
+                ),
+            },
+        )
+        .unwrap();
+    call.request_origin.as_mut().unwrap().message_id = "current".into();
+    assert!(db.publish_main_action(&owner, &call).is_err());
+    let tx = db.write_transaction().unwrap();
+    db.settle_live_input(&tx, &steer, "completed", None)
+        .unwrap();
+    tx.commit().unwrap();
+    db.publish_main_action(&owner, &call).unwrap();
+    assert_eq!(db.action_items().unwrap().len(), 1);
+}
+
+#[test]
 fn published_actions_recheck_the_current_role_request_and_access() {
     let db = Store::test(std::path::Path::new(":memory:")).unwrap();
     let (session, owner) = setup(&db);
@@ -895,6 +937,25 @@ fn a_second_conversation_cannot_open_the_same_ticket_question() {
 }
 
 #[test]
+fn a_reply_needs_the_questions_boundary_in_the_same_chat() {
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (session, _) = setup(&db);
+    let other = db.create("codex", "/elsewhere").unwrap().id;
+    submit(&db, other, "other-chat", false, true);
+    db.save_setting(&question_key(session), "Review?").unwrap();
+    submit(&db, session, "human", false, true);
+    assert!(db.bot_question(session).unwrap().is_some());
+    db.save_setting(&question_boundary(session), "other-chat")
+        .unwrap();
+    db.clear_answered_question(session, "human").unwrap();
+    assert!(db.bot_question(session).unwrap().is_some());
+    db.save_setting(&question_boundary(session), "original")
+        .unwrap();
+    db.clear_answered_question(session, "human").unwrap();
+    assert!(db.bot_question(session).unwrap().is_none());
+}
+
+#[test]
 fn a_late_receipt_cannot_answer_a_question_posted_after_the_message_was_sent() {
     use crate::work::Status;
     let root = tempfile::tempdir().unwrap();
@@ -910,6 +971,7 @@ fn a_late_receipt_cannot_answer_a_question_posted_after_the_message_was_sent() {
     let send = |db: &Store, id: &str| {
         db.begin_live_input(
             &db.test_source(session).unwrap(),
+            "original",
             SubmissionInput {
                 attempt_id: id.into(),
                 user_turn_id: id.into(),

@@ -587,7 +587,7 @@ impl Store {
             .query_row(
                 "SELECT phase,outcome FROM local_submissions
              WHERE session_id=?1 AND user_turn_id=?2
-             ORDER BY created_at DESC,rowid DESC LIMIT 1",
+             ORDER BY rowid DESC LIMIT 1",
                 params![session, message],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

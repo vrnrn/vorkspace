@@ -50,8 +50,11 @@ impl Store {
                 serde_json::json!({"id":message,"role":"user","text":text,"attachments":[]}),
             ),
         };
-        self.begin_live_input(&self.test_source(id).unwrap(), input)
-            .unwrap()
+        let attempt = input.attempt_id.clone();
+        self.reserve_local_submission(id, input).unwrap();
+        let claim = self.dispatch_local_submission(&attempt).unwrap();
+        assert!(claim.claimed);
+        claim.receipt
     }
 
     /// Accept an ordinary message with matching source text in a UI fixture.
