@@ -248,7 +248,10 @@ impl Shell {
                 row()
                     .justify_between()
                     .flex_wrap()
-                    .child(quiet(format!("{} tokens this year", num(total))))
+                    .child(quiet(format!(
+                        "{} tokens this year",
+                        format_token_total(total)
+                    )))
                     .when(mode == Heat::Daily, |d| {
                         d.child(
                             row()
@@ -327,7 +330,7 @@ impl Shell {
         } else if a.error.is_some() {
             "Last available estimate".into()
         } else if total.unpriced > 0 {
-            format!("{} unpriced tokens", num(total.unpriced))
+            format!("{} unpriced tokens", format_token_total(total.unpriced))
         } else if total.count() == 0 {
             "No usage in this period".into()
         } else {
@@ -400,7 +403,13 @@ impl Shell {
     ) -> Div {
         let tokens = self.pages.analytics.tokens;
         let value = |t: &Total| if tokens { t.count() as f64 } else { t.usd() };
-        let format_value = |n: f64| if tokens { num(n as u64) } else { dollars(n) };
+        let format_value = |n: f64| {
+            if tokens {
+                format_token_total(n as u64)
+            } else {
+                dollars(n)
+            }
+        };
         let days: Vec<_> = details.rows(Group::Days).iter().collect();
         let mut bins = Vec::new();
         let stride = if days.len() > 90 || (width < 600. && days.len() > 35) {

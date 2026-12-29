@@ -180,7 +180,7 @@ impl Shell {
                         ));
                     }
                     let hint = if width < 450. {
-                        format!("{} tokens", num(item.total.count()))
+                        format!("{} tokens", format_token_total(item.total.count()))
                     } else {
                         item.hint.clone()
                     };
@@ -217,7 +217,7 @@ impl Shell {
                         .hover(|s| s.bg(content(0.055)))
                         .child(lead)
                         .when(width >= 450., |d| {
-                            d.child(cell(94.).child(num(item.total.count())))
+                            d.child(cell(94.).child(format_token_total(item.total.count())))
                         })
                         .when(!compact, |d| {
                             d.child(cell(100.).child(pct(proportion(r, item, group))))
@@ -348,7 +348,7 @@ impl Shell {
                             row().child(marker(tint(i))).child(quiet(format!(
                                 "{} · {} tokens · {}",
                                 ["Codex", "Claude", "Other"][i],
-                                num(t.count()),
+                                format_token_total(t.count()),
                                 estimate(t)
                             )))
                         }),
@@ -358,7 +358,7 @@ impl Shell {
                 d.child(
                     quiet(format!(
                         "{} tokens without a rate",
-                        num(item.total.unpriced)
+                        format_token_total(item.total.unpriced)
                     ))
                     .text_color(warning()),
                 )

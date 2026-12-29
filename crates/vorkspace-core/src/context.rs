@@ -93,22 +93,57 @@ impl Breakdown {
     }
 }
 
+/// One decimal keeps the context panel and turn tooltip compact. Totals
+/// spanning many requests use a second decimal in Analytics.
 pub fn format_tokens(count: u64) -> String {
-    let (value, suffix) = if count >= 1_000_000 {
-        (count as f64 / 1_000_000., "M")
-    } else if count >= 1000 {
-        (count as f64 / 1000., "K")
-    } else {
-        return count.to_string();
+    compact_tokens(count, 1)
+}
+
+pub fn format_token_total(count: u64) -> String {
+    compact_tokens(count, 2)
+}
+
+fn compact_tokens(count: u64, precision: usize) -> String {
+    let (scale, unit) = match count {
+        0..=999 => return count.to_string(),
+        1000..=999_999 => (1e3, 'K'),
+        1_000_000..=999_999_999 => (1e6, 'M'),
+        1_000_000_000..=999_999_999_999 => (1e9, 'B'),
+        _ => (1e12, 'T'),
     };
-    if value < 10. {
-        format!(
-            "{}{suffix}",
-            format!("{value:.1}")
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-        )
-    } else {
-        format!("{value:.0}{suffix}")
+    let mut label = format!("{:.*}", precision, count as f64 / scale);
+    label.truncate(label.trim_end_matches('0').trim_end_matches('.').len());
+    match (label.as_str(), unit) {
+        ("1000", 'K') => "1M".into(),
+        ("1000", 'M') => "1B".into(),
+        ("1000", 'B') => "1T".into(),
+        _ => {
+            label.push(unit);
+            label
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_labels_promote_rounded_thousands_without_losing_summary_precision() {
+        for (count, short, total) in [
+            (0, "0", "0"),
+            (999, "999", "999"),
+            (1000, "1K", "1K"),
+            (181_500, "181.5K", "181.5K"),
+            (999_960, "1M", "999.96K"),
+            (999_999, "1M", "1M"),
+            (378_470_000, "378.5M", "378.47M"),
+            (999_999_999, "1B", "1B"),
+            (999_999_999_999, "1T", "1T"),
+            (1_000_000_000_000, "1T", "1T"),
+        ] {
+            assert_eq!(format_tokens(count), short);
+            assert_eq!(format_token_total(count), total);
+        }
     }
 }

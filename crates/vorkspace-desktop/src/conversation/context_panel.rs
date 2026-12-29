@@ -1,7 +1,7 @@
 //! Details stay off the composer's normal render path. Hover previews the
 //! current reading. Clicking keeps the panel open for scrolling and disclosure.
 use super::*;
-use vorkspace_core::context::{Breakdown, Category, Usage};
+use vorkspace_core::context::{Breakdown, Category, Usage, format_tokens as tokens};
 use vorkui::{Div, FocusHandle, Hsla, KeyDownEvent, relative};
 
 #[derive(PartialEq)]
@@ -442,18 +442,6 @@ fn color(index: usize) -> Hsla {
         0x409cf3, 0xe98a45, 0x25b59a, 0xeab445, 0xab91e9, 0xd782a5, 0x72b8c9, 0x9698a5,
     ];
     tint(COLORS[index % COLORS.len()], 1.)
-}
-
-fn tokens(n: u64) -> String {
-    let (divisor, unit) = if n >= 1_000_000 {
-        (1_000_000., "M")
-    } else if n >= 1000 {
-        (1000., "K")
-    } else {
-        return n.to_string();
-    };
-    let amount = format!("{:.1}", n as f64 / divisor);
-    format!("{}{unit}", amount.trim_end_matches(".0"))
 }
 
 fn percent(n: u64, limit: u64) -> String {

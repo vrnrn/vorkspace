@@ -7,6 +7,7 @@ use chrono::{Datelike, Local};
 use vorkspace_core::analytics::{
     Book, Breakdown, Filter, Group, History, Period, PriceSource, Report, Total,
 };
+use vorkspace_core::context::format_token_total;
 use vorkui::{Div, Hsla};
 mod breakdown;
 mod charts;
@@ -300,24 +301,6 @@ fn tint(i: usize) -> Hsla {
     vorkui::rgb([0xaa9aef, 0xe49e75, 0x55aeab][i]).into()
 }
 
-fn num(n: u64) -> String {
-    if n < 1000 {
-        return n.to_string();
-    }
-    let (scale, suffix) = if n >= 1_000_000_000 {
-        (1e9, "B")
-    } else if n >= 1_000_000 {
-        (1e6, "M")
-    } else {
-        (1e3, "K")
-    };
-    format!(
-        "{}{suffix}",
-        format!("{:.2}", n as f64 / scale)
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-    )
-}
 fn exact(n: u64) -> String {
     let mut value = n.to_string();
     let mut digits = value.len();
@@ -564,13 +547,13 @@ impl Shell {
             ("Estimated API cost", estimate(total), comparison),
             (
                 "Total tokens",
-                num(total.count()),
-                format!("{} output", num(total.tokens[3])),
+                format_token_total(total.count()),
+                format!("{} output", format_token_total(total.tokens[3])),
             ),
             (
                 "Cache hit rate",
                 pct(total.hit_rate()),
-                format!("{} cached input", num(total.tokens[1])),
+                format!("{} cached input", format_token_total(total.tokens[1])),
             ),
             (
                 "Cost per task",
@@ -598,7 +581,7 @@ impl Shell {
             .when(total.unpriced > 0, |d| {
                 let message = format!(
                     "{} tokens have no matching price. Costs include only priced usage.",
-                    num(total.unpriced)
+                    format_token_total(total.unpriced)
                 );
                 d.child(quiet(message).text_color(warning()))
             })

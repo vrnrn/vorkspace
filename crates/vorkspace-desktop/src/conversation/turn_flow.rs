@@ -636,6 +636,7 @@ impl Conversation {
         admission: turn_driver::Admission,
         cx: &mut Context<Self>,
     ) {
+        self.limit_reset = None;
         self.settings.usage_limit = None;
         let model_label = self.model_label();
         self.transcript

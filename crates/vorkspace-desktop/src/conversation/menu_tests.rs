@@ -229,10 +229,15 @@ fn effort_choices_survive_provider_switches_and_new_projects() {
                 used: 9860,
                 window: Some(20_000),
             });
-            c.settings.usage_limit = Some(Default::default());
+            c.settings.usage_limit = Some(vorkspace_core::limit::Limit {
+                resets_at: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+            });
+            c.arm_limit_reset(cx);
+            assert!(c.limit_reset.is_some());
             c.apply_model_pick(&ModelPicked(Kind::Codex, Some("gpt-6.1-sol".into())), cx)
                 .unwrap();
             assert!(c.context.is_none() && c.settings.usage_limit.is_none());
+            assert!(c.limit_reset.is_none());
             c.menu_choice("effort:xhigh", cx);
             c.apply_model_pick(
                 &ModelPicked(Kind::Claude, Some("claude-opus-5-5".into())),

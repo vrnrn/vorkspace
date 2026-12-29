@@ -134,7 +134,7 @@ impl Shell {
                 .when_some(model.long_context.as_ref(), |d, tier| {
                     d.child(quiet(format!(
                         "Above {} input tokens per request",
-                        num(tier.above_input_tokens)
+                        format_token_total(tier.above_input_tokens)
                     )))
                     .child(rates(&tier.rates))
                 });

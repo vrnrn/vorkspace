@@ -298,6 +298,7 @@ impl Conversation {
                 .update(cx, |completion, cx| completion.set_provider(provider, cx));
             self.catalog = Default::default();
         }
+        self.limit_reset = None;
         self.settings = next;
         self.initial_model = None;
         self.resolved_model = None;
