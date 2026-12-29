@@ -68,7 +68,7 @@ impl Shell {
             .child(
                 div()
                     .min_w_0()
-                    .child("vrnrn/vorkspace · vorkspacev2 · pricing/models.json"),
+                    .child("vrnrn/vorkspace · main · pricing/models.json"),
             )
             .on_click(|_, _, cx| cx.open_url(PRICE_URL));
         let intro = card()

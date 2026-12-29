@@ -8,7 +8,7 @@ use std::{
 };
 
 pub const PRICE_URL: &str =
-    "https://raw.githubusercontent.com/vrnrn/vorkspace/vorkspacev2/pricing/models.json";
+    "https://raw.githubusercontent.com/vrnrn/vorkspace/main/pricing/models.json";
 const INCLUDED: &str = include_str!("../../../../pricing/models.json");
 const MAX_BYTES: usize = 256 * 1024;
 #[derive(Deserialize, Debug, PartialEq)]
