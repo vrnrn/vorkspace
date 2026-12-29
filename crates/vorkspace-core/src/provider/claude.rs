@@ -235,50 +235,63 @@ impl Protocol {
     }
 
     fn claude_stream(&mut self, v: &Value, events: &mut Vec<Event>) {
-        let e = &v["event"];
-        if e["type"] == "message_start" {
-            self.claude_message += 1;
-            self.claude_tools.clear();
-        }
-        if e["type"] == "content_block_start" && e["content_block"]["type"] == "tool_use" {
-            let block = &e["content_block"];
-            let id = block["id"].as_str().unwrap_or("");
-            let tool = ToolCall::new(id, block["name"].as_str().unwrap_or("Tool"));
-
-            self.claude_tools
-                .insert(e["index"].as_u64().unwrap_or(0), (id.into(), String::new()));
-            self.tools.insert(id.into(), tool.clone());
-            events.push(Event::Tool(Box::new(tool)));
-        }
-        if e["type"] == "content_block_delta" && e["delta"]["type"] == "input_json_delta" {
-            // Publish only complete argument objects.
-            if let Some((id, partial)) =
-                self.claude_tools.get_mut(&e["index"].as_u64().unwrap_or(0))
-            {
-                partial.push_str(e["delta"]["partial_json"].as_str().unwrap_or(""));
-                if let (Some(tool), Ok(Value::Object(_))) = (
-                    self.tools.get_mut(id.as_str()),
-                    serde_json::from_str::<Value>(partial),
-                ) {
-                    tool.input.clone_from(partial);
-
-                    events.push(Event::Tool(Box::new(tool.clone())));
-                }
+        let event = &v["event"];
+        let index = event["index"].as_u64().unwrap_or(0);
+        let block = &event["content_block"];
+        let delta = &event["delta"];
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.claude_message += 1;
+                self.claude_tools.clear();
             }
+            Some("content_block_start") if block["type"] == "tool_use" => {
+                let id = block["id"].as_str().unwrap_or("");
+                let tool = ToolCall::new(id, block["name"].as_str().unwrap_or("Tool"));
+                self.claude_tools.insert(index, (id.into(), String::new()));
+                self.tools.insert(id.into(), tool.clone());
+                events.push(Event::Tool(Box::new(tool)));
+            }
+            Some("content_block_stop") => {
+                self.claude_tools.remove(&index);
+            }
+            Some("content_block_delta") => match delta["type"].as_str() {
+                Some("input_json_delta") => {
+                    let part = delta["partial_json"].as_str().unwrap_or_default();
+                    self.claude_tool_delta(index, part, events);
+                }
+                Some("thinking_delta") => events.push(Event::Reasoning(
+                    delta["thinking"].as_str().unwrap_or_default().into(),
+                )),
+                Some("text_delta") => self.text(
+                    &self.claude_message.to_string(),
+                    delta["text"].as_str().unwrap_or_default(),
+                    false,
+                    events,
+                ),
+                _ => {}
+            },
+            _ => {}
         }
-        if e["type"] == "content_block_delta" && e["delta"]["type"] == "thinking_delta" {
-            events.push(Event::Reasoning(
-                e["delta"]["thinking"].as_str().unwrap_or("").into(),
-            ));
+    }
+
+    fn claude_tool_delta(&mut self, index: u64, part: &str, events: &mut Vec<Event>) {
+        let Some((id, partial)) = self.claude_tools.get_mut(&index) else {
+            return;
+        };
+        partial.push_str(part);
+        // A large edit can arrive in thousands of fragments. Only a closing
+        // brace can finish the outer object. Validate nested braces and strings
+        // with the JSON parser before publishing the arguments.
+        if !part.trim_end().ends_with('}')
+            || !matches!(serde_json::from_str::<Value>(partial), Ok(Value::Object(_)))
+        {
+            return;
         }
-        if e["type"] == "content_block_delta" && e["delta"]["type"] == "text_delta" {
-            self.text(
-                &self.claude_message.to_string(),
-                e["delta"]["text"].as_str().unwrap_or(""),
-                false,
-                events,
-            );
+        if let Some(tool) = self.tools.get_mut(id.as_str()) {
+            tool.input = std::mem::take(partial);
+            events.push(Event::Tool(Box::new(tool.clone())));
         }
+        self.claude_tools.remove(&index);
     }
 
     fn claude_background_lifecycle(&mut self, frame: &Value, events: &mut Vec<Event>) {

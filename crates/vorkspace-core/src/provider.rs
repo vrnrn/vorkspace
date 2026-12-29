@@ -305,7 +305,10 @@ impl Protocol {
         }
     }
     fn text(&mut self, key: &str, text: &str, snapshot: bool, events: &mut Vec<Event>) {
-        let already = self.emitted.entry(key.to_owned()).or_default();
+        let already = match self.emitted.get_mut(key) {
+            Some(text) => text,
+            None => self.emitted.entry(key.to_owned()).or_default(),
+        };
         let text = if snapshot {
             snapshot_remainder(already, text)
         } else {

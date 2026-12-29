@@ -321,6 +321,31 @@ fn codex_handshake_stream_snapshot_and_resume() {
     );
 }
 #[test]
+fn codex_summary_sections_keep_their_headings_and_streamed_words_intact() {
+    let mut p = protocol(Kind::Codex);
+    let mut text = String::new();
+    for (index, parts) in [(0, ["**Read", " files**"]), (1, ["**Run", " tests**"])] {
+        let mut params = json!({"itemId":"progress","summaryIndex":index});
+        let mut frame = |method, params| {
+            let events = p
+                .frame(json!({"method":method,"params":params}), &mut Vec::new())
+                .unwrap();
+            for event in events {
+                if let Event::Reasoning(part) = event {
+                    text.push_str(&part);
+                }
+            }
+        };
+        frame("item/reasoning/summaryPartAdded", params.clone());
+        for part in parts {
+            params["delta"] = part.into();
+            frame("item/reasoning/summaryTextDelta", params.clone());
+        }
+    }
+    assert_eq!(text, "**Read files**\n\n**Run tests**");
+}
+
+#[test]
 fn codex_review_stays_inline_and_emits_a_single_report_without_live_input() {
     for (prompt, target) in [
         ("/review  ", json!({"type":"uncommittedChanges"})),
@@ -730,6 +755,38 @@ fn claude_tool_input_and_result_keep_identity_and_failure() {
     );
     assert_eq!(p.tools.len(), 1);
 }
+#[test]
+fn claude_streaming_arguments_are_consumed_once_and_released_at_block_end() {
+    let mut p = protocol(Kind::Claude);
+    let mut stream = |event| {
+        p.frame(
+            json!({"type":"stream_event","event":event}),
+            &mut Vec::new(),
+        )
+        .unwrap()
+    };
+    for index in [2, 3] {
+        stream(json!({"type":"content_block_start","index":index,
+            "content_block":{"type":"tool_use","id":format!("write-{index}"),"name":"Write"}}));
+    }
+    let delta = |index, part| {
+        json!({"type":"content_block_delta","index":index,
+        "delta":{"type":"input_json_delta","partial_json":part}})
+    };
+    assert!(stream(delta(2, r#"{"file":{"path":"foo.rs"}"#)).is_empty());
+    assert!(stream(delta(3, r#"{"invalid":}"#)).is_empty());
+    assert!(stream(delta(2, r#","text":"a }"#)).is_empty());
+    let events = stream(delta(2, "b\"} \n"));
+    assert!(
+        matches!(&events[..], [Event::Tool(tool)] if tool.id=="write-2" && serde_json::from_str::<Value>(&tool.input).unwrap()["text"]=="a }b")
+    );
+    assert!(stream(delta(2, "  ")).is_empty());
+    stream(json!({"type":"content_block_stop","index":2}));
+    stream(json!({"type":"content_block_stop","index":3}));
+    assert!(p.claude_tools.is_empty());
+    assert!(p.tools["write-3"].input.is_empty());
+}
+
 #[test]
 fn claude_partial_tool_input_waits_until_it_parses() {
     let mut p = protocol(Kind::Claude);

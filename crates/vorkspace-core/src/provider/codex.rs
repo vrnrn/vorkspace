@@ -333,6 +333,13 @@ impl Protocol {
                 }
             }
             "item/started" if p["item"]["type"] == "agentMessage" => {}
+            // A single item can contain several Markdown summaries. Preserve
+            // the paragraph boundary without adding space between text deltas.
+            "item/reasoning/summaryPartAdded"
+                if p["summaryIndex"].as_u64().is_some_and(|index| index > 0) =>
+            {
+                events.push(Event::Reasoning("\n\n".into()));
+            }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 events.push(Event::Reasoning(p["delta"].as_str().unwrap_or("").into()));
                 events.push(Event::Status("Thinking…".into()));
