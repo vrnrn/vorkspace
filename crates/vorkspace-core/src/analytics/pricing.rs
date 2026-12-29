@@ -125,12 +125,9 @@ impl Book {
     }
 
     pub fn model(&self, key: &str) -> Option<&Model> {
-        let key = key.trim_end_matches("[1m]");
+        let (key, _) = crate::catalog::split_context(key);
         self.models.get(key).or_else(|| {
-            let (base, suffix) = key.rsplit_once('-')?;
-            (suffix.len() == 8 && suffix.bytes().all(|c| c.is_ascii_digit()))
-                .then(|| self.models.get(base))
-                .flatten()
+            crate::catalog::dated_model_base(key).and_then(|base| self.models.get(base))
         })
     }
 

@@ -501,7 +501,7 @@ fn recent_models_open_on_right_click_and_pick_by_keyboard() {
                 labels,
                 [
                     ("Opus".to_string(), true),
-                    ("GPT-6-luna".to_string(), false),
+                    ("GPT-6-Luna".to_string(), false),
                 ]
             );
         })

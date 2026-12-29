@@ -39,6 +39,26 @@ fn pricing_keeps_cache_reads_writes_and_output_disjoint_and_prices_each_request(
 }
 
 #[test]
+fn claude_prices_use_the_resolved_model_and_only_known_request_tiers() {
+    let book = Book::bundled();
+    let mut usage = Meter {
+        tokens: [0, 100_000, 0, 0],
+        ..Default::default()
+    };
+    let cost = |model: &str, usage: &Meter| book.quote("claude", model, usage, true).usd();
+    assert_eq!(cost("claude-sonnet-5", &usage), 0.02);
+    assert_eq!(cost("claude-sonnet-5-6[1M]", &usage), 0.01);
+    assert_eq!(cost("claude-opus-4-5-20251101", &usage), 0.05);
+    let model = "claude-haiku-5-5";
+    assert_eq!(cost(model, &usage), 0.001);
+    usage.tokens[INPUT] = 1;
+    assert!((cost(model, &usage) - 0.0050005).abs() < 1e-10);
+    let turn = book.quote("claude", model, &usage, false);
+    assert!(turn.uncertain_tier);
+    assert!((turn.usd() - 0.0010001).abs() < 1e-10);
+}
+
+#[test]
 fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
     let metrics = TurnMetrics {
         input_tokens: 10,
