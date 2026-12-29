@@ -61,10 +61,10 @@ impl TranscriptView {
     }
 }
 
-/// A mark above the first line adds nothing.
+/// Hide leading context gaps, but retain a gap that is the entire preview.
 fn change_lines(change: &FileChange) -> &[DiffLine] {
     match change.lines.split_first() {
-        Some((first, rest)) if first.kind == LineKind::Gap => rest,
+        Some((first, rest)) if first.kind == LineKind::Gap && !rest.is_empty() => rest,
         _ => &change.lines,
     }
 }
@@ -94,7 +94,9 @@ impl ToolBody {
                 .iter()
                 .map(|change| {
                     let lines = change_lines(change);
-                    if lines.len() > COLORED_LINES {
+                    if lines.len() > COLORED_LINES
+                        || matches!(lines, [line] if line.kind == LineKind::Gap)
+                    {
                         return None;
                     }
                     let mut text = String::new();
@@ -151,7 +153,9 @@ impl ToolBody {
                         .is_some_and(|line| line.kind == LineKind::Gap)
                 });
                 let facts = base().when(clipped, |d| d.child("Preview"));
-                Some(if changes.iter().all(|change| change.created) {
+                Some(if clipped && added == 0 && removed == 0 {
+                    facts.into_any_element()
+                } else if changes.iter().all(|change| change.created) {
                     let unit = if added == 1 { "line" } else { "lines" };
                     facts.child(format!("{added} {unit}")).into_any_element()
                 } else {
@@ -332,7 +336,11 @@ impl ToolBody {
                     return div()
                         .px_3()
                         .text_color(content(0.35))
-                        .child("⋯")
+                        .child(if lines.len() == 1 {
+                            "Preview omitted"
+                        } else {
+                            "⋯"
+                        })
                         .into_any_element();
                 }
                 div()
@@ -415,6 +423,22 @@ mod tests {
         call.input = r#"{"command":"cargo check"}"#.into();
         call.output = output.into();
         Arc::new(call)
+    }
+
+    #[test]
+    fn a_file_without_preview_keeps_its_gap_but_skips_highlighting() {
+        let mut call = ToolCall::new("edit", "fileChange");
+        call.display = Some(serde_json::json!({"files":[
+            {"path":"one.rs","patch":"@@ -9 +9 @@\n+line"},
+            {"path":"two.rs","patch":"@@ @@"}
+        ]}));
+        let body = ToolBody::new(&call, true, None);
+        let Some(ToolDetail::Changes(files)) = body.detail() else {
+            panic!("missing edits")
+        };
+        assert_eq!(change_lines(&files[0])[0].kind, LineKind::Added);
+        assert_eq!(change_lines(&files[1])[0].kind, LineKind::Gap);
+        assert!(body.colors[1].is_none());
     }
 
     #[test]
