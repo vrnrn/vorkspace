@@ -174,6 +174,54 @@ fn bind_find(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn find_before_the_first_message_keeps_search_text_out_of_the_draft() {
+    use vorkui::Focusable;
+    for bot in [false, true] {
+        let cx = &mut TestAppContext::new();
+        bind_find(cx);
+        let (window, _, id) = fixture(cx);
+        if bot {
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.bot_manager().update(cx, |bots, cx| {
+                        bots.create_named(w, cx);
+                        bots.dismiss_settings(w, cx);
+                    });
+                })
+                .unwrap();
+        }
+        cx.run_until_parked();
+        let chat = window
+            .update(cx, |shell, w, cx| {
+                let chat = if bot {
+                    shell.bot_manager().read(cx).chat().unwrap()
+                } else {
+                    shell.bot_session_entity(id).unwrap()
+                };
+                assert!(!chat.read(cx).summary.has_messages);
+                w.focus(&chat.read(cx).input.focus_handle(cx), cx);
+                chat
+            })
+            .unwrap();
+        let v = &mut VisualTestContext::from_window(window.into(), cx);
+        v.simulate_input("Unsent");
+        v.simulate_keystrokes("cmd-f");
+        v.run_until_parked();
+        assert!(v.debug_bounds("chat-find").is_some(), "Bot chat: {bot}");
+        v.simulate_input("recovery");
+        v.simulate_keystrokes("enter escape");
+        v.run_until_parked();
+        v.update(|w, cx| {
+            let view = chat.read(cx);
+            assert!(view.find.is_none());
+            assert_eq!(view.input.read(cx).content, "Unsent");
+            assert!(view.input.focus_handle(cx).is_focused(w));
+            assert!(!view.turn_in_flight());
+        });
+    }
+}
+
+#[test]
 fn find_in_a_bot_chat_leaves_the_draft_untouched() {
     use vorkui::Focusable;
     let cx = &mut TestAppContext::new();

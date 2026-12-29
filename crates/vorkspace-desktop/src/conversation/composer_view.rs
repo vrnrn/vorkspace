@@ -633,6 +633,7 @@ impl Conversation {
                         d.child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(18.)))
                     }),
             )
+            .children(self.find_bar(cx))
             .into_any()
     }
 }

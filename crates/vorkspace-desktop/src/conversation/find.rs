@@ -224,7 +224,7 @@ impl Conversation {
             .into_any_element()
     }
 
-    fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let (status, bad) = match find.results {
             Results::Idle => (String::new(), false),

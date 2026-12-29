@@ -487,7 +487,9 @@ impl Conversation {
                 .flex()
                 .items_center()
                 .justify_center()
+                .relative()
                 .child(greeting)
+                .children(self.find_bar(cx))
                 .into_any_element()
         } else {
             self.searchable_transcript(cx)

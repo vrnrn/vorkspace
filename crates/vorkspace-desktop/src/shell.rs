@@ -2178,8 +2178,9 @@ impl Shell {
         if self.pages.settings.is_some() || self.pages.search.is_some() || self.files.focused {
             return None;
         }
-        let chat = self.chat_in_pane(self.workspace.active?, cx)?;
-        chat.read(cx).summary.has_messages.then(|| chat.clone())
+        // A first draft is editable too. Capture the query in Find even
+        // before a chat has any messages to search.
+        self.chat_in_pane(self.workspace.active?, cx).cloned()
     }
 
     fn step_chat_search(&mut self, step: isize, cx: &mut Context<Self>) {
