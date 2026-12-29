@@ -141,16 +141,13 @@ impl Shell {
 
     fn schedule_dashboard_date(&mut self, cx: &mut Context<Self>) {
         let now = Local::now();
-        let Some(next) = now
-            .date_naive()
-            .succ_opt()
-            .and_then(|day| day.and_hms_opt(0, 0, 0))
-            .and_then(|t| t.and_local_timezone(Local).earliest())
-        else {
+        let Some(next) = now.date_naive().succ_opt().and_then(|day| {
+            vorkspace_core::time::local_minute_ms(day.and_time(chrono::NaiveTime::MIN)).earliest()
+        }) else {
             return;
         };
         self.pages.analytics.midnight = Some(cx.spawn(async move |this, cx| {
-            crate::wait_until(next.timestamp_millis() as u64, cx).await;
+            crate::wait_until(next, cx).await;
             let _ = this.update(cx, |this, cx| {
                 if this.pages.analytics.visible.is_some() {
                     this.schedule_dashboard_date(cx);

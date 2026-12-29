@@ -1,4 +1,32 @@
-//! Relative session times for the sidebar and other session chrome.
+//! Local calendar deadlines and relative session times.
+use chrono::{Local, MappedLocalTime, NaiveDateTime, TimeDelta};
+
+/// Return the possible Unix times in milliseconds. A clock change can skip a
+/// reminder, midnight or even a whole local date. Stop at the first valid minute.
+pub fn local_minute_ms(start: NaiveDateTime) -> MappedLocalTime<u64> {
+    let candidates = (0..=24 * 60)
+        .map_while(|n| start.checked_add_signed(TimeDelta::minutes(n)))
+        .map(|minute| {
+            minute
+                .and_local_timezone(Local)
+                .map(|t| t.timestamp_millis().max(0) as u64)
+        });
+    first_valid_minute(candidates)
+}
+
+fn first_valid_minute(times: impl Iterator<Item = MappedLocalTime<u64>>) -> MappedLocalTime<u64> {
+    for time in times {
+        match time {
+            MappedLocalTime::None => continue,
+            // Local can return the later instant first when the clock falls
+            // back. A timer armed for the past would wake up continuously.
+            MappedLocalTime::Ambiguous(a, b) if a > b => return MappedLocalTime::Ambiguous(b, a),
+            valid => return valid,
+        }
+    }
+    MappedLocalTime::None
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -63,6 +91,18 @@ pub fn relative(value: u64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn calendar_deadlines_skip_gaps_and_order_repeated_minutes_by_instant() {
+        let candidates = [MappedLocalTime::None, MappedLocalTime::Single(300)];
+        assert_eq!(
+            first_valid_minute(candidates.into_iter()).single(),
+            Some(300)
+        );
+        let repeated = first_valid_minute(std::iter::once(MappedLocalTime::Ambiguous(900, 500)));
+        assert_eq!(repeated.earliest(), Some(500));
+        assert_eq!(repeated.latest(), Some(900));
+    }
+
     #[test]
     fn session_ages_match_the_sidebar_and_keep_unknown_times_blank() {
         let value = 1_700_000_000_000;

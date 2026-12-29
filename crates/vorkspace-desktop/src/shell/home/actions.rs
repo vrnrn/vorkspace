@@ -113,7 +113,7 @@ impl Shell {
     pub(super) fn schedule_item_deadline(&mut self, cx: &mut Context<Self>) {
         let home = &mut self.pages.home;
         home.actions.deadline = None;
-        let now = Local::now();
+        let now = Local::now().naive_local();
         let next = home
             .cards
             .items
@@ -122,14 +122,15 @@ impl Shell {
             .filter_map(|item| {
                 NaiveDateTime::parse_from_str(item.due.as_deref()?, "%Y-%m-%d %H:%M").ok()
             })
-            .filter(|dt| dt.date() == now.date_naive() && *dt > now.naive_local())
-            .filter_map(|dt| dt.and_local_timezone(Local).latest())
-            .min();
+            .filter(|dt| dt.date() == now.date() && *dt > now)
+            .min()
+            // During the repeated hour, the first occurrence may be in the past.
+            .and_then(|dt| vorkspace_core::time::local_minute_ms(dt).latest());
         let Some(next) = next else {
             return;
         };
         home.actions.deadline = Some(cx.spawn(async move |this, cx| {
-            crate::wait_until(next.timestamp_millis() as u64, cx).await;
+            crate::wait_until(next, cx).await;
             let _ = this.update(cx, |this, cx| {
                 this.schedule_item_deadline(cx);
                 cx.notify();

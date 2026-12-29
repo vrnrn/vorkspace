@@ -31,16 +31,10 @@ impl TimeFilter {
                 .timestamp_millis_opt(now.min(i64::MAX as u64) as i64)
                 .single()
                 .and_then(|date| {
-                    let day = date.date_naive();
-                    // Some time zones advance past midnight. Use the first
-                    // valid local minute of the day, including ambiguous dates.
-                    (0..1440).find_map(|minute| {
-                        Local
-                            .from_local_datetime(&day.and_hms_opt(minute / 60, minute % 60, 0)?)
-                            .earliest()
-                    })
+                    crate::time::local_minute_ms(date.date_naive().and_time(chrono::NaiveTime::MIN))
+                        .earliest()
                 })
-                .map_or(0, |date| date.timestamp_millis().max(0) as u64),
+                .unwrap_or(0),
         }
     }
 }
