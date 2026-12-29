@@ -32,7 +32,7 @@ struct RebuildMessage {
     is_prompt: bool,
     text: String,
     peer_origin: Option<vorkspace_core::bot::peers::Origin>,
-    assignment: Option<vorkspace_core::bot::tasks::AssignmentPresentation>,
+    assignment: Option<Assignment>,
     main_report: bool,
     main_request: bool,
     display_text: Option<String>,
@@ -359,6 +359,9 @@ impl TranscriptView {
             }
             if let Some(born) = self.entrances.remove(&from) {
                 self.entrances.insert(to, born);
+            }
+            if self.expanded_prompts.remove(&from) {
+                self.expanded_prompts.insert(to);
             }
         }
         fresh
@@ -695,10 +698,7 @@ impl TranscriptView {
             && peer.as_ref().is_some_and(|(_, body)| {
                 !body.trim().is_empty() && (body.lines().count() > 4 || body.len() > 300)
             });
-        let assignment = (role == "bot-system")
-            .then(|| vorkspace_core::bot::tasks::assignment_presentation(&text))
-            .flatten()
-            .map(|(presentation, _)| presentation);
+        let mut assignment = None;
         let (display_text, attachments) = if let Some((_, body)) = peer {
             (
                 Some(if main_report && !self.expanded_prompts.contains(&at) {
@@ -710,8 +710,18 @@ impl TranscriptView {
                 }),
                 Arc::default(),
             )
-        } else if let Some(presentation) = &assignment {
-            (Some(presentation.body.clone()), Arc::default())
+        } else if role == "bot-system"
+            && let Some((presentation, instructions)) =
+                vorkspace_core::bot::tasks::assignment_presentation(&text)
+        {
+            let (brief, ticket) = vorkspace_core::bot::tasks::working_brief(instructions)
+                .unwrap_or((instructions, None));
+            assignment = Some(Assignment {
+                title: presentation.body,
+                ticket: ticket.map(|id| id.to_owned().into()),
+            });
+            let expanded = self.expanded_prompts.contains(&at);
+            (expanded.then(|| brief.to_owned()), Arc::default())
         } else if role == "user" {
             (None, attachments::message(&self.source, end))
         } else {
@@ -845,10 +855,18 @@ impl TranscriptView {
     }
 
     fn rebuild_plain(&mut self, draft: &RebuildMessage) {
-        let text_rows = if let Some(text) = &draft.display_text {
+        let text_rows = if draft.display_text.is_some() || draft.assignment.is_some() {
             let mut transcript = vorkspace_core::transcript::Transcript::default();
-            transcript.begin("user");
-            transcript.append(text);
+            // The disclosure follows the title. The brief uses the normal
+            // bounded, selectable rows so long instructions can scroll.
+            if let Some(assignment) = &draft.assignment {
+                transcript.begin("user");
+                transcript.append(&assignment.title);
+            }
+            if let Some(text) = &draft.display_text {
+                transcript.begin("user");
+                transcript.append(text);
+            }
             transcript
                 .rows
                 .into_iter()
@@ -1198,13 +1216,22 @@ impl TranscriptView {
         let mut merged = Vec::new();
         let mut cursor = 0;
         let source = &self.source;
-        let disclosed_peers: HashSet<_> = self
+        let disclosures: HashSet<_> = self
             .messages
             .iter()
-            .filter(|message| message.main_report || message.main_request)
+            .filter(|message| {
+                message.main_report || message.main_request || message.assignment.is_some()
+            })
             .map(|message| message.start)
             .collect();
         let keep_old = |row: &UiRow, motions: &mut HashMap<_, Motion>| -> bool {
+            // A growing reply can shift a prompt onto a new row. Its former
+            // position now holds a continuation, so fading it duplicates it.
+            if matches!(row.body, Body::Plain(_)) && source.get(row.key.0).is_some_and(|r| !r.first)
+            {
+                motions.remove(&row.key);
+                return false;
+            }
             // "Show less" hides the rest of a message at once.
             if matches!(row.body, Body::Plain(_))
                 && wanted.contains(&(row.key.0, 16))
@@ -1212,12 +1239,12 @@ impl TranscriptView {
             {
                 return false;
             }
-            // Peer disclosures use the same immediate replacement as user
+            // Disclosures use the same immediate replacement as user
             // Show less. Removed reports or technical details must not remain
             // visible while an exit animation runs.
             if matches!(row.body, Body::Plain(_))
                 && wanted.contains(&(row.key.0, 16))
-                && disclosed_peers.contains(&row.key.0)
+                && disclosures.contains(&row.key.0)
             {
                 motions.remove(&row.key);
                 return false;

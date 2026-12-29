@@ -53,67 +53,155 @@ impl Shell {
                 this.pages.board.back();
                 cx.notify();
             }));
-        let (id, detail) = match selected {
-            Detail::Ticket(id) => (
-                id,
-                data.tickets
-                    .iter()
-                    .find(|t| &t.id == id)
-                    .map(|ticket| self.ticket_detail(data, ticket, cx)),
-            ),
+        let (id, detail, ticket, edit) = match selected {
+            Detail::Ticket(id) => {
+                let ticket = data.tickets.iter().find(|t| &t.id == id);
+                (
+                    id,
+                    ticket.map(|t| self.ticket_detail(data, t, cx)),
+                    ticket,
+                    Edit::Task(id.clone()),
+                )
+            }
             Detail::Epic(id) => (
                 id,
                 data.epics
                     .iter()
                     .find(|epic| &epic.id == id)
                     .map(|epic| self.epic_detail(data, epic, width, cx)),
+                None,
+                Edit::Epic(id.clone()),
             ),
         };
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .when_some(ticket, |d, ticket| {
+                d.children(self.task_actions(data, ticket, cx))
+            })
+            .child(self.work_edit_button(edit, "Edit", cx));
         column(18.)
             .child(
                 row()
-                    .child(breadcrumb)
-                    .child(quiet(" / "))
-                    .child(quiet(id.clone()))
-                    .child(div().flex_1())
-                    .when(detail.is_some(), |d| {
-                        d.children(self.work_done_button(data, selected, cx)).child(
-                            self.work_edit_button(
-                                match selected {
-                                    Detail::Ticket(id) => Edit::Task(id.clone()),
-                                    Detail::Epic(id) => Edit::Epic(id.clone()),
-                                },
-                                "Edit",
-                                cx,
-                            ),
-                        )
-                    }),
+                    .flex_wrap()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(breadcrumb)
+                            .child(quiet(" / "))
+                            .child(quiet(id.clone())),
+                    )
+                    .when(detail.is_some(), |d| d.child(controls)),
             )
             .child(detail.unwrap_or_else(|| quiet("This item is no longer available.")))
     }
 
-    /// Teammates stop at In review. The user and the main Bot accept the work.
-    fn work_done_button(&self, data: &Board, selected: &Detail, cx: &Context<Self>) -> Option<Div> {
-        let Detail::Ticket(id) = selected else {
-            return None;
-        };
-        let ticket = data.tickets.iter().find(|t| t.id == *id)?;
+    fn task_actions(&self, data: &Board, ticket: &Ticket, cx: &Context<Self>) -> Vec<Div> {
         if ticket.status.closed() || ticket.status == Status::NeedsInput {
-            return None;
+            return Vec::new();
         }
         let work = &self.pages.board;
         let busy = work.saving || work.read_error.is_some() || work.edit.is_some();
-        let input = json!({"id": id, "revision": ticket.revision, "status": Status::Done});
-        Some(
-            secondary_button("work-done", "Mark this task done", false, busy)
+        let dependent = ticket.waiting_on_dependency(&data.tickets).is_some();
+        let mut buttons = Vec::new();
+        if ticket.can_start() {
+            let (id, owner, revision) = (ticket.id.clone(), ticket.owner.clone(), ticket.revision);
+            let label = self.work_actor(&owner, cx);
+            let disabled = busy || dependent || self.work_bot(&owner, cx).is_none();
+            buttons.push(
+                primary_button("work-start", format!("Ask {label} to start {id}"), disabled)
+                    .debug_selector(|| "work-start".into())
+                    .child("Start")
+                    .when(!disabled, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.start_work_ticket(id.clone(), owner.clone(), revision, cx)
+                        }))
+                    }),
+            );
+        }
+        // Teammates stop at In review. The person and the main Bot accept
+        // work after any running sessions and prerequisites have finished.
+        let disabled = busy || dependent || ticket.sessions.iter().any(|s| s.state == "Running");
+        let input = json!({"id": ticket.id, "revision": ticket.revision, "status": Status::Done});
+        buttons.push(
+            secondary_button("work-done", "Mark this task done", false, disabled)
                 .debug_selector(|| "work-done".into())
                 .child("Mark done")
-                .when(!busy, |d| {
+                .when(!disabled, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.save_work("tasks.update", input.clone(), cx)
                     }))
                 }),
-        )
+        );
+        buttons
+    }
+
+    fn start_work_ticket(
+        &mut self,
+        id: String,
+        owner: String,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let work = &mut self.pages.board;
+        if work.saving
+            || work.read_error.is_some()
+            || work.edit.is_some()
+            || !matches!(work.path().next_back(), Some(Detail::Ticket(current)) if current == &id)
+        {
+            return;
+        }
+        let request = self
+            .bots
+            .clone()
+            .ok_or_else(|| "The team is still loading.".to_owned())
+            .and_then(|bots| {
+                bots.update(cx, |bots, cx| {
+                    bots.start_board_task(id.clone(), revision, owner, cx)
+                })
+            });
+        let start = match request {
+            Ok(start) => start,
+            Err(error) => {
+                work.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        work.error = None;
+        work.saving = true;
+        work.read = None;
+        let navigation = self.navigation_revision;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = start.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let work = &mut this.pages.board;
+                work.saving = false;
+                let current = matches!(work.path().next_back(), Some(Detail::Ticket(current)) if current == &id);
+                match result {
+                    Ok(session)
+                        if current
+                            && this.navigation_revision == navigation
+                            && this.on_work_page(AppPane::Board)
+                            && this.pages.settings.is_none() =>
+                    {
+                        this.show_notice_target(Target(session), window, cx);
+                    }
+                    Ok(_) => {}
+                    Err(error) if current => this.pages.board.error = Some(error),
+                    Err(error) => this.error = Some(error),
+                }
+                this.refresh_board(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn ticket_detail(&self, data: &Board, ticket: &Ticket, cx: &Context<Self>) -> Div {
@@ -178,28 +266,32 @@ impl Shell {
         }
         if !ticket.dependencies.is_empty() {
             body = body.child(
-                section("Depends on").children(ticket.dependencies.iter().map(|id| {
-                    let Some(parent) = data.tickets.iter().find(|t| t.id == *id) else {
-                        return quiet(format!("{id} · Unavailable"));
-                    };
-                    let id = id.clone();
-                    let selector = format!("work-dependency-{id}");
-                    button(
-                        SharedString::from(selector.clone()),
-                        format!("{id} · {}", parent.title),
-                        true,
-                    )
-                    .debug_selector(move || selector.clone())
-                    .map(list_row)
-                    .child(quiet(id.clone()))
-                    .child(heading(parent.title.clone()).flex_1().truncate())
-                    .child(status_mark(parent.status))
-                    .child(icon("chevron-right", 12.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.board.visit(Detail::Ticket(id.clone()));
-                        cx.notify();
-                    }))
-                })),
+                section("Depends on")
+                    .when_some(ticket.waiting_on_dependency(&data.tickets), |d, reason| {
+                        d.child(quiet(reason))
+                    })
+                    .children(ticket.dependencies.iter().map(|id| {
+                        let Some(parent) = data.tickets.iter().find(|t| t.id == *id) else {
+                            return quiet(format!("{id} · Unavailable"));
+                        };
+                        let id = id.clone();
+                        let selector = format!("work-dependency-{id}");
+                        button(
+                            SharedString::from(selector.clone()),
+                            format!("{id} · {}", parent.title),
+                            true,
+                        )
+                        .debug_selector(move || selector.clone())
+                        .map(list_row)
+                        .child(quiet(id.clone()))
+                        .child(heading(parent.title.clone()).flex_1().truncate())
+                        .child(status_mark(parent.status))
+                        .child(icon("chevron-right", 12.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pages.board.visit(Detail::Ticket(id.clone()));
+                            cx.notify();
+                        }))
+                    })),
             );
         }
         if !ticket.artifacts.is_empty() {
@@ -237,7 +329,7 @@ impl Shell {
                     Kind::from_id(&session.provider).label(),
                     session.state
                 );
-                if let Some(reason) = ticket.waiting_on(&data.tickets).filter(|_| queued) {
+                if queued && let Some(reason) = ticket.waiting_on(&data.tickets) {
                     label.push_str(&format!(" · {reason}"));
                 }
                 let selector = format!("work-session-{id}");
@@ -334,6 +426,8 @@ impl Shell {
             loaded.map_or((0, &[][..]), |loaded| (loaded.from as usize, &loaded.log));
         let mut entries = visible_log(log).take(count + 1).collect::<Vec<_>>();
         let has_more = entries.len() > count || first > 0;
+        let error = loaded.and_then(|log| log.error.as_deref());
+        let loading = loaded.is_some_and(|log| log.read.is_some());
         entries.truncate(count);
         column(14.)
             .border_t_1()
@@ -344,7 +438,7 @@ impl Shell {
                     .child(heading("Work log").flex_1())
                     .child(self.work_edit_button(Edit::Note(ticket.id.clone()), "Add note", cx)),
             )
-            .when(log.is_empty(), |d| {
+            .when(log.is_empty() && error.is_none(), |d| {
                 d.child(quiet(if ticket.entries == 0 {
                     "No activity yet."
                 } else {
@@ -404,7 +498,25 @@ impl Shell {
                 };
                 column(5.).child(caption).children(text.map(body_text))
             }))
-            .when(has_more, |d| {
+            .when_some(error, |d, error| {
+                let id = ticket.id.clone();
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .child(message(format!("Couldn’t load the work log. {error}")))
+                        .child(chip("work-retry-log".into(), "Try again", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(log) = &mut this.pages.board.log
+                                    && log.ticket == id
+                                {
+                                    log.error = None;
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                )
+            })
+            .when(has_more && !loading && error.is_none(), |d| {
                 d.child(
                     chip("work-older-log".into(), "Show older activity", false).on_click(
                         cx.listener(|this, _, _, cx| {

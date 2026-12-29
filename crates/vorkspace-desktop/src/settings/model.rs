@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Section {
     #[default]
     General,
+    Profile,
     Appearance,
     Keybindings,
     Chat,
@@ -18,7 +19,12 @@ pub(crate) enum Section {
 pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
     (
         "App",
-        &[Section::General, Section::Appearance, Section::Keybindings],
+        &[
+            Section::General,
+            Section::Profile,
+            Section::Appearance,
+            Section::Keybindings,
+        ],
     ),
     (
         "Agents",
@@ -32,8 +38,9 @@ pub(crate) const GROUPS: [(&str, &[Section]); 2] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 7] = [
+    pub(crate) const ALL: [Section; 8] = [
         Section::General,
+        Section::Profile,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
@@ -44,7 +51,7 @@ impl Section {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Section::General => "general",
-
+            Section::Profile => "profile",
             Section::Appearance => "appearance",
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
@@ -56,7 +63,7 @@ impl Section {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Section::General => "General",
-
+            Section::Profile => "Profile",
             Section::Appearance => "Appearance",
             Section::Keybindings => "Shortcuts",
             Section::Chat => "Chat",
@@ -68,6 +75,7 @@ impl Section {
     pub(crate) fn description(self) -> &'static str {
         match self {
             Section::General => "App behavior, notifications, and updates.",
+            Section::Profile => "Choose how Vorkspace greets you on Home.",
             Section::Appearance => "Translucency and interface layout.",
             Section::Keybindings => {
                 "Find the built-in keyboard shortcuts for each part of Vorkspace."
@@ -85,7 +93,7 @@ impl Section {
     fn keywords(self) -> &'static str {
         match self {
             Section::General => "version update sounds notifications rail",
-
+            Section::Profile => "personal greeting display name",
             Section::Appearance => "dark glass blur zoom scale rail sidebar",
             Section::Keybindings => "shortcut hotkey keyboard binding",
             Section::Chat => "transcript thinking prompt message layout",
@@ -98,7 +106,7 @@ impl Section {
     pub(crate) fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
-
+            Section::Profile => "account-user",
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
@@ -111,6 +119,12 @@ impl Section {
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
+    (
+        "profile-name",
+        Section::Profile,
+        "Name",
+        "user display name greeting home nickname",
+    ),
     (
         "shared-folders",
         Section::Filesystem,
@@ -291,7 +305,12 @@ mod tests {
         );
         assert_eq!(
             GROUPS[0].1,
-            &[Section::General, Section::Appearance, Section::Keybindings,]
+            &[
+                Section::General,
+                Section::Profile,
+                Section::Appearance,
+                Section::Keybindings,
+            ]
         );
         let pages: Vec<_> = GROUPS
             .iter()
@@ -334,6 +353,9 @@ mod tests {
     }
     #[test]
     fn rows_win_their_own_name_and_translucency_is_searchable() {
+        let names = search("name");
+        assert_eq!(names[0].section, Section::Profile);
+        assert_eq!(names[0].setting, Some("profile-name"));
         let results = search("sidebar opacity");
         assert_eq!(results[0].setting, Some("sidebar-opacity"));
         assert!(

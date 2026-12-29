@@ -146,6 +146,12 @@ impl Shell {
                 228.,
                 MenuStyle::Explorer,
             ),
+            MenuTarget::CostPeriod => (
+                "API cost period".into(),
+                self.cost_period_items(),
+                168.,
+                MenuStyle::Explorer,
+            ),
             MenuTarget::SessionFilter => (
                 "Filter sessions".into(),
                 self.filter_menu_items(cx),
@@ -220,6 +226,14 @@ impl Shell {
         }
         match target {
             MenuTarget::SessionFilter => self.change_session_filter(action, cx),
+            MenuTarget::CostPeriod => {
+                if let Some(period) = vorkspace_core::analytics::Period::ALL
+                    .into_iter()
+                    .find(|p| p.label() == action)
+                {
+                    self.select_cost_period(period, cx);
+                }
+            }
             MenuTarget::Tab(id) => self.run_title_tab_menu(id, action, window, cx),
             MenuTarget::Tabs(tabs) => {
                 if action == "new" {

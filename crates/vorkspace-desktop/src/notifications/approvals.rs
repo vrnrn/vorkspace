@@ -1,6 +1,7 @@
 //! Pending approval/question cards and request-level announcement bookkeeping.
-use std::collections::HashSet;
+use std::collections::HashMap;
 use vorkspace_core::agent::Decision;
+use vorkspace_core::process::TurnToken;
 use vorkspace_ui::theme::*;
 use vorkui::{Context, EventEmitter, Role, SharedString, div, prelude::*, px};
 
@@ -12,6 +13,9 @@ pub(crate) enum InputKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingInput {
+    /// Provider IDs can be reused on the very next turn. Stored Bot decisions
+    /// have their own durable IDs and do not belong to a provider turn.
+    pub turn: Option<TurnToken>,
     pub request_id: String,
     pub kind: InputKind,
     pub label: String,
@@ -38,14 +42,22 @@ pub(crate) struct InputKey {
     pub kind: InputKind,
     pub request_id: String,
 }
-impl SessionInputs {
-    fn key(&self, input: &PendingInput) -> InputKey {
+pub(crate) type Request = (InputKey, Option<TurnToken>);
+
+impl PendingInput {
+    fn request(&self, session_id: &str) -> Request {
+        (self.key(session_id), self.turn.clone())
+    }
+
+    fn key(&self, session_id: &str) -> InputKey {
         InputKey {
-            session_id: self.session_id.clone(),
-            kind: input.kind,
-            request_id: input.request_id.clone(),
+            session_id: session_id.to_owned(),
+            kind: self.kind,
+            request_id: self.request_id.clone(),
         }
     }
+}
+impl SessionInputs {
     fn notice(&self) -> Option<&PendingInput> {
         self.pending
             .iter()
@@ -60,13 +72,13 @@ impl SessionInputs {
 }
 
 pub(crate) enum Action {
+    Hide(Vec<Request>),
     OpenHome,
     OpenSession {
         session_id: String,
     },
     Decide {
-        session_id: String,
-        request_id: String,
+        request: Request,
         decision: Box<Decision>,
     },
 }
@@ -75,26 +87,47 @@ pub(crate) enum Action {
 /// unannounced requests, and forget resolved keys. Mark before policy checks.
 #[derive(Default)]
 pub(crate) struct InputAnnouncements {
-    notified: HashSet<InputKey>,
+    notified: HashMap<InputKey, Option<TurnToken>>,
+    hidden_cards: HashMap<InputKey, Option<TurnToken>>,
 }
 impl InputAnnouncements {
+    pub(crate) fn hide_cards(&mut self, requests: &[Request]) {
+        self.hidden_cards.extend(requests.iter().cloned());
+    }
+
+    /// Only filter the on-screen cards, after counting and announcing all requests.
+    pub(crate) fn filter_cards(&self, sessions: &mut [SessionInputs]) {
+        if !self.hidden_cards.is_empty() {
+            for session in sessions {
+                let id = &session.session_id;
+                session
+                    .pending
+                    .retain(|input| self.hidden_cards.get(&input.key(id)) != Some(&input.turn));
+            }
+        }
+    }
+
     pub(crate) fn reconcile(
         &mut self,
         sessions: &[SessionInputs],
     ) -> Vec<(SessionInputs, PendingInput)> {
-        let pending: HashSet<_> = sessions
+        let pending: HashMap<_, _> = sessions
             .iter()
-            .flat_map(|s| s.pending.iter().map(|p| s.key(p)))
+            .flat_map(|s| s.pending.iter().map(|p| p.request(&s.session_id)))
             .collect();
-        self.notified.retain(|key| pending.contains(key));
+        self.notified
+            .retain(|key, turn| pending.get(key) == Some(turn));
+        self.hidden_cards
+            .retain(|key, turn| pending.get(key) == Some(turn));
         let mut announcements = Vec::new();
         for session in sessions {
             if let Some(input) = session
                 .pending
                 .iter()
-                .find(|p| !self.notified.contains(&session.key(p)))
+                .find(|p| self.notified.get(&p.key(&session.session_id)) != Some(&p.turn))
             {
-                self.notified.insert(session.key(input));
+                self.notified
+                    .insert(input.key(&session.session_id), input.turn.clone());
                 announcements.push((session.clone(), input.clone()));
             }
         }
@@ -102,23 +135,38 @@ impl InputAnnouncements {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct QuestionGroup {
+    names: Vec<String>,
+    requests: Vec<Request>,
+}
+
 #[derive(Default)]
 pub(crate) struct ApprovalNotices {
     notices: Vec<(SessionInputs, PendingInput)>,
     /// A single provider form may contain several questions. Summarize
     /// by conversation, keeping approvals as individual action notices.
-    questions: Option<Vec<String>>,
+    questions: Option<QuestionGroup>,
 }
 impl EventEmitter<Action> for ApprovalNotices {}
 impl ApprovalNotices {
     pub(crate) fn sync(&mut self, sessions: &[SessionInputs], cx: &mut Context<Self>) {
         let hidden = sessions.iter().filter(|s| !s.conversation_focused);
-        let sources: Vec<_> = hidden
-            .clone()
-            .filter(|s| s.pending.iter().any(|p| p.kind == InputKind::Question))
-            .map(|s| s.title.clone())
-            .collect();
-        let questions = (sources.len() > 1).then_some(sources);
+        let mut group = QuestionGroup::default();
+        for session in hidden.clone() {
+            let before = group.requests.len();
+            group.requests.extend(
+                session
+                    .pending
+                    .iter()
+                    .filter(|p| p.kind == InputKind::Question)
+                    .map(|p| p.request(&session.session_id)),
+            );
+            if group.requests.len() != before {
+                group.names.push(session.title.clone());
+            }
+        }
+        let questions = (group.names.len() > 1).then_some(group);
         let notices: Vec<_> = hidden
             .filter_map(|session| {
                 let input = if questions.is_some() {
@@ -139,6 +187,16 @@ impl ApprovalNotices {
             cx.notify();
         }
     }
+    fn hide_button(id: SharedString, requests: Vec<Request>, cx: &Context<Self>) -> vorkui::Div {
+        icon_button("hide-request", "Hide notification", "close")
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Action::Hide(requests.clone()))))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.notices.is_empty() && self.questions.is_none()
     }
@@ -152,10 +210,8 @@ impl Render for ApprovalNotices {
             .w_full()
             .children(self.notices.iter().map(|(session, input)| {
                 let open_id = session.session_id.clone();
-                let allow_session = session.session_id.clone();
-                let deny_session = session.session_id.clone();
-                let allow_request = input.request_id.clone();
-                let deny_request = input.request_id.clone();
+                let allow = input.request(&open_id);
+                let deny = allow.clone();
                 // Identify the request, not its place in the list. The next
                 // request must never inherit a click meant for this one.
                 let id = |part: &str| {
@@ -189,6 +245,7 @@ impl Render for ApprovalNotices {
                                     .flex()
                                     .items_center()
                                     .gap_2()
+                                    .pr(px(24.))
                                     .child(provider_icon(&session.provider, 16.))
                                     .child(
                                         div()
@@ -234,6 +291,11 @@ impl Render for ApprovalNotices {
                                     .child(session.harness.clone()),
                             ),
                     )
+                    .child(Self::hide_button(
+                        id("hide"),
+                        vec![input.request(&session.session_id)],
+                        cx,
+                    ))
                     .when(input.kind == InputKind::Approval, |card| {
                         card.child(
                             div()
@@ -258,8 +320,7 @@ impl Render for ApprovalNotices {
                                     .on_click(cx.listener(
                                         move |_, _, _, cx| {
                                             cx.emit(Action::Decide {
-                                                session_id: deny_session.clone(),
-                                                request_id: deny_request.clone(),
+                                                request: deny.clone(),
                                                 decision: Box::new(Decision::Deny),
                                             })
                                         },
@@ -284,8 +345,7 @@ impl Render for ApprovalNotices {
                                                 return;
                                             }
                                             cx.emit(Action::Decide {
-                                                session_id: allow_session.clone(),
-                                                request_id: allow_request.clone(),
+                                                request: allow.clone(),
                                                 decision: Box::new(Decision::Allow),
                                             })
                                         },
@@ -295,46 +355,54 @@ impl Render for ApprovalNotices {
                     })
             }))
             .when_some(self.questions.as_ref(), |d, group| {
-                let title = format!("{} chats need answers · Open Home", group.len());
-                let names = group.join(" · ");
+                let title = format!("{} chats need answers · Open Home", group.names.len());
+                let names = group.names.join(" · ");
                 d.child(
                     super::surface::toast_frame()
-                        .id("questions-home")
-                        .debug_selector(|| "questions-home".into())
-                        .role(Role::Button)
-                        .aria_label(format!("{title}. {names}."))
-                        .map(vorkspace_ui::theme::tab_reachable)
-                        .cursor_pointer()
-                        .px(px(14.))
-                        .py_3()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::OpenHome)))
                         .child(
                             div()
+                                .id("questions-home")
+                                .debug_selector(|| "questions-home".into())
+                                .role(Role::Button)
+                                .aria_label(format!("{title}. {names}."))
+                                .map(vorkspace_ui::theme::tab_reachable)
+                                .cursor_pointer()
+                                .px(px(14.))
+                                .py_3()
                                 .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon("message-square", 16.).text_color(warning()))
+                                .flex_col()
+                                .gap_1()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::OpenHome)))
                                 .child(
                                     div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .truncate()
-                                        .text_size(px(13.))
-                                        .font_weight(vorkui::FontWeight::SEMIBOLD)
-                                        .child(title),
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(icon("message-square", 16.).text_color(warning()))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .truncate()
+                                                .text_size(px(13.))
+                                                .font_weight(vorkui::FontWeight::SEMIBOLD)
+                                                .child(title),
+                                        )
+                                        .pr(px(24.)),
                                 )
-                                .child(icon("chevron-right", 13.).text_color(content(0.7))),
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .text_color(content(0.7))
+                                        .child(names),
+                                ),
                         )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(content(0.7))
-                                .child(names),
-                        ),
+                        .child(Self::hide_button(
+                            "hide-questions".into(),
+                            group.requests.clone(),
+                            cx,
+                        )),
                 )
             })
     }
@@ -347,10 +415,41 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     #[test]
+    fn hiding_a_notice_does_not_hide_later_requests() {
+        let session = |id: &str| SessionInputs {
+            session_id: "9".into(),
+            title: "Chief".into(),
+            provider: "codex".into(),
+            harness: "Codex".into(),
+            pending: vec![PendingInput {
+                turn: None,
+                request_id: id.to_owned(),
+                kind: InputKind::Question,
+                label: "Which branch?".into(),
+                detail: String::new(),
+            }],
+            conversation_focused: false,
+        };
+        let mut state = InputAnnouncements::default();
+        let first = session("a");
+        state.reconcile(std::slice::from_ref(&first));
+        state.hide_cards(&[first.pending[0].request(&first.session_id)]);
+        let mut next = session("b");
+        next.pending.extend(first.pending.clone());
+        state.filter_cards(std::slice::from_mut(&mut next));
+        assert_eq!(next.pending, session("b").pending);
+        state.reconcile(&[]);
+        let mut reused = session("a");
+        state.filter_cards(std::slice::from_mut(&mut reused));
+        assert_eq!(reused.pending, first.pending);
+    }
+
+    #[test]
     fn questions_group_across_hidden_chats_while_approval_actions_stay_separate() {
         let cx = &mut vorkui::TestAppContext::new();
         let notices = cx.new_entity(|_| ApprovalNotices::default());
         let input = |kind| PendingInput {
+            turn: None,
             request_id: "0".into(),
             kind,
             label: "Question".into(),
@@ -368,12 +467,12 @@ mod tests {
             view.sync(&sessions, cx);
             assert!(!view.is_empty());
             assert!(view.notices.is_empty());
-            assert_eq!(view.questions.as_ref().unwrap().len(), 3);
+            assert_eq!(view.questions.as_ref().unwrap().names.len(), 3);
             sessions[0].pending.push(input(InputKind::Question));
             sessions[0].pending.push(input(InputKind::Approval));
             sessions[1].conversation_focused = true;
             view.sync(&sessions, cx);
-            assert_eq!(view.questions.as_ref().unwrap(), &["Tempo", "Sable"]);
+            assert_eq!(view.questions.as_ref().unwrap().names, ["Tempo", "Sable"]);
             assert_eq!(view.notices.len(), 1);
             assert_eq!(view.notices[0].1.kind, InputKind::Approval);
             sessions[0].conversation_focused = true;
@@ -401,6 +500,7 @@ mod tests {
             provider: "provider".into(),
             harness: "harness".into(),
             pending: vec![PendingInput {
+                turn: None,
                 request_id: "request".into(),
                 kind: InputKind::Approval,
                 label: "Approve".into(),
@@ -435,6 +535,7 @@ mod tests {
             provider: "codex".into(),
             harness: "Codex".into(),
             pending: vec![PendingInput {
+                turn: None,
                 request_id: "0".into(),
                 kind: InputKind::Approval,
                 label: "Run a command".into(),
@@ -452,8 +553,11 @@ mod tests {
         let _subscription = cx.update(|cx| {
             let allowed = allowed.clone();
             cx.subscribe(&notices, move |notices, event: &Action, cx| {
-                if let Action::Decide { session_id, .. } = event {
-                    allowed.borrow_mut().push(session_id.clone());
+                if let Action::Decide {
+                    request: (key, _), ..
+                } = event
+                {
+                    allowed.borrow_mut().push(key.session_id.clone());
                     // Deciding removes this card. The next one moves up.
                     notices.update(cx, |notices, cx| notices.sync(&[session("second")], cx));
                 }

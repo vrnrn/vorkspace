@@ -180,6 +180,52 @@ impl Store {
         self.save_setting(&format!("{TICKET}{}", ticket.id), &encode(ticket)?)
     }
 
+    /// Check the human action against the saved owner and the exact work the
+    /// person saw. Queued sessions don't necessarily change a ticket's revision.
+    /// The owner will check the ticket again when its working session starts.
+    pub fn check_task_start(
+        &self,
+        id: &str,
+        revision: u64,
+        owner: &str,
+        session: i64,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| e.to_string())?;
+        let ticket = self.ticket_header(id)?;
+        if ticket.id != id || ticket.revision != revision || ticket.owner != owner {
+            return Err("This task changed. Review it before starting.".into());
+        }
+        if !ticket.can_start() {
+            return Err("This task is no longer waiting to start.".into());
+        }
+        self.dependencies_ready(&ticket)?;
+        let roster = Roster::load(self)?;
+        let bot = roster
+            .of_session(session)
+            .filter(|b| b.id == owner)
+            .ok_or("The owner’s chat changed. Reopen this task and try again.")?;
+        if self.bot_question(session)?.is_some() {
+            return Err(format!(
+                "Answer {}’s open question before starting another task.",
+                bot.label()
+            ));
+        }
+        if bot.asks.iter().any(|ask| {
+            ask.ticket.as_deref() == Some(id) && ask.state != crate::bot::AskState::Finished
+        }) || bot.tasks.iter().any(|s| {
+            s.ticket.as_deref() == Some(id) && s.result.as_ref().is_none_or(|r| !r.delivered)
+        }) {
+            return Err(format!(
+                "{} is already handling {id}. Check their chat for progress.",
+                bot.label()
+            ));
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     /// The person's way out of a session that is still waiting to start.
     pub fn cancel_queued_session(&self, session: i64) -> Result<Roster, String> {
         let tx = self.write_transaction()?;

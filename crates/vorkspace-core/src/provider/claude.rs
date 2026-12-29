@@ -2,6 +2,7 @@ use super::*;
 use std::collections::HashSet;
 
 mod commands;
+pub(super) mod context;
 
 pub(super) fn missing_resume(result: &Value, resumed_id: &str) -> bool {
     result["type"] == "result"
@@ -169,14 +170,7 @@ impl Protocol {
                 if let Some(error) = v["error"].as_str() {
                     return Err(self.claude_error(error, &v));
                 }
-                if v["parent_tool_use_id"].is_null() {
-                    if let Some(used) = crate::context::claude_used(&v["message"]["usage"]) {
-                        events.push(Event::Context {
-                            used: Some(used),
-                            window: None,
-                        });
-                    }
-                }
+                events.extend(context::reading(&v["message"]["usage"], None));
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_use" {
                         let id = block["id"].as_str().unwrap_or("");
@@ -400,13 +394,16 @@ impl Protocol {
                 .then(|| read as f64 / (input + read + write) as f64 * 100.),
         };
         if metrics.reported() {
+            events.push(Event::ModelUsage(crate::agent::usage::Meter::claude(
+                v, metrics,
+            )));
             events.push(Event::Metrics(metrics));
         }
-        let last = v["usage"]["iterations"]
+        let last = usage["iterations"]
             .as_array()
             .and_then(|iterations| iterations.last())
-            .unwrap_or(&v["usage"]);
-        let used = crate::context::claude_used(last);
+            .or_else(|| (v["num_turns"].as_u64().unwrap_or(1) <= 1).then_some(usage))
+            .unwrap_or(&Value::Null);
         let window = v["modelUsage"]
             .as_object()
             .into_iter()
@@ -414,9 +411,7 @@ impl Protocol {
             .filter_map(|model| model["contextWindow"].as_u64())
             .filter(|w| *w > 0)
             .max();
-        if used.is_some() || window.is_some() {
-            events.push(Event::Context { used, window });
-        }
+        events.extend(context::reading(last, window));
         if v["is_error"] == true {
             let error = v["result"]
                 .as_str()

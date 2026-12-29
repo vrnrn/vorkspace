@@ -47,7 +47,7 @@ fn recover_habit(
         "settled" => {
             let ok = receipt.outcome.as_deref() == Some("completed");
             let report = if ok {
-                habits::report(&crate::response::prose(&db.load(session)?.rows))
+                habits::run_report(&db.load(session)?.rows)
             } else {
                 None
             };
@@ -57,6 +57,25 @@ fn recover_habit(
             "Provider completion was unconfirmed".into()
         }))),
     }
+}
+
+fn habit_output(
+    store: &Database,
+    habit: &Habit,
+    run: &Run,
+) -> Result<Option<crate::files::FileSnapshot>, String> {
+    let Some(session) = habit.running_session else {
+        return Ok(None);
+    };
+    if matches!(run.outcome.as_str(), "posted" | "quiet")
+        && habit
+            .only_when_changed
+            .as_ref()
+            .is_some_and(|c| c.in_flight.is_some())
+    {
+        return locked(store)?.habit_output(session, habit.submission_id(session, run.at));
+    }
+    Ok(None)
 }
 
 fn publish_habit_report(
@@ -133,7 +152,8 @@ pub fn scan(store: &Database, root: &Path, ids: Vec<String>, now: u64) -> Scan {
                 return Ok(None);
             };
             if publish_habit_report(store, &id, habit, &run)? {
-                Ok(Some(run))
+                let output = habit_output(store, habit, &run)?;
+                Ok(Some((run, output)))
             } else {
                 needs_chat = true;
                 Ok(None)
@@ -294,7 +314,7 @@ pub fn finish(
             return Ok(());
         };
         if publish_habit_report(store, bot, h, &result)? {
-            h.finish(result.clone());
+            h.finish(result.clone(), habit_output(store, h, &result)?);
         }
         Ok(())
     })
@@ -357,7 +377,7 @@ mod tests {
             all.iter_mut()
                 .find(|habit| habit.id == ordinary.id)
                 .unwrap()
-                .finish(Run::settled(now, now + 10, true, None, None));
+                .finish(Run::settled(now, now + 10, true, None, None), None);
             all.iter_mut()
                 .find(|habit| habit.id == conditional.id)
                 .unwrap()
@@ -506,6 +526,42 @@ mod tests {
     }
 
     #[test]
+    fn a_habit_only_reports_the_final_reply_after_progress_messages() {
+        for (reply, expected) in [
+            ("NOTHING_TO_REPORT", None),
+            ("The index failed.", Some("The index failed.")),
+        ] {
+            let (store, habit, now, session, attempt) =
+                dispatched_habit(std::path::Path::new(":memory:"));
+            let mut history = crate::transcript::Transcript::default();
+            history.begin("assistant");
+            history.append("I’ll run the index check.");
+            history.begin("tool");
+            history.append(r#"{"id":"check","name":"shell","input":"{}","state":"completed"}"#);
+            history.begin("assistant");
+            history.append(reply);
+            {
+                let mut db = locked(&store).unwrap();
+                db.write_rows(session, 0, &history.rows).unwrap();
+                db.settle_local_submission(&attempt, "completed", None)
+                    .unwrap();
+            }
+            let result = recover_habit(&store, &habit, now, now + 3000)
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.report.as_deref(), expected);
+            assert_eq!(
+                result.outcome,
+                if expected.is_some() {
+                    "posted"
+                } else {
+                    "quiet"
+                }
+            );
+        }
+    }
+
+    #[test]
     fn a_report_recovers_acknowledged_cards_once_after_reopening() {
         use crate::store::AppCommandAdmission;
         use crate::transcript::{Row, Transcript};
@@ -641,7 +697,7 @@ mod tests {
             .release(&attempt);
         let check = || {
             habits::check_schedule(root.path(), id, now + 1000, |habit, at| {
-                recover_habit(&store, habit, at, now + 1000)
+                Ok(recover_habit(&store, habit, at, now + 1000)?.map(|run| (run, None)))
             })
             .unwrap()
         };

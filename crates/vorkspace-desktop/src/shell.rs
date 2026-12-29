@@ -13,6 +13,7 @@ mod task_panel;
 mod titlebar;
 mod workspace_commands;
 pub(crate) use app_core::{AppCore, PreparedCore, bot_write_barriers};
+mod analytics;
 mod app_panes;
 mod board;
 pub(crate) mod bots;
@@ -35,6 +36,7 @@ mod load_tests;
 #[cfg(test)]
 mod navigation_tests;
 mod notifications;
+mod page;
 #[cfg(test)]
 mod perf_tests;
 mod quick_open;
@@ -189,6 +191,7 @@ pub(crate) enum MenuTarget {
     /// The sidebar project header's menu.
     Header,
     SessionFilter,
+    CostPeriod,
     Project(String),
 }
 pub(crate) struct ShellMenu {
@@ -331,7 +334,7 @@ pub(crate) struct Shell {
     bots: Option<Entity<crate::bots::Bots>>,
     quick_open: Option<quick_open::Open>,
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
-    /// On-demand running-work dialog.
+    /// On-demand sampling for Analytics → Execution.
     resources: Entity<ResourceMonitor>,
     sidebar_frame: Entity<Chrome>,
     project_rail_frame: Entity<Chrome>,
@@ -745,10 +748,7 @@ impl Shell {
                 if this.pending_home_count() != waiting {
                     this.invalidate_chrome(cx);
                     cx.notify();
-                } else if waiting > 0
-                    && this.workspace.active.is_none()
-                    && this.pages.settings.is_none()
-                {
+                } else if waiting > 0 && this.showing_home() {
                     // A replacement can keep the same badge count. Refresh the
                     // row and its click target together on the visible page.
                     cx.notify();
@@ -756,27 +756,38 @@ impl Shell {
                 this.sync_settings_context(cx);
                 this.reconcile_main_bot(cx);
                 let pruned = deleted && this.prune_deleted_bot_tabs(cx);
-                this.refresh_home_work(deleted, cx);
+                this.refresh_request_history(deleted, cx);
                 if included || pruned {
                     this.invalidate_chrome(cx);
                     this.publish_layout(cx);
                     cx.notify();
                 }
             }));
-        this.observations.push(
-            cx.subscribe(&roster, |this, _, _: &crate::bots::WorkChanged, cx| {
-                this.refresh_board(cx)
-            }),
-        );
-        this.observations.push(
-            cx.subscribe(&roster, |this, _, _: &crate::bots::BoardChanged, cx| {
-                this.refresh_board(cx)
-            }),
-        );
+        this.observations.push(cx.subscribe(
+            &roster,
+            |this, _, _: &crate::bots::WorkChanged, cx| {
+                this.refresh_board(cx);
+                this.refresh_dashboard(cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &roster,
+            |this, _, _: &crate::bots::BoardChanged, cx| {
+                this.refresh_board(cx);
+                this.refresh_dashboard(cx);
+            },
+        ));
         this.observations.push(cx.subscribe(
             &roster,
             |this, _, saved: &crate::bots::DocumentSaved, cx| {
                 this.refresh_bot_document(saved, cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &roster,
+            |this, _, changed: &crate::bots::DashboardChanged, cx| match changed {
+                crate::bots::DashboardChanged::Home => this.refresh_home_cards(cx),
+                crate::bots::DashboardChanged::Usage => this.refresh_analytics(cx),
             },
         ));
         this.bot_conversations = bots.read(cx).conversation_views.clone();
@@ -897,7 +908,6 @@ impl Shell {
     }
 
     fn update_chat_visibility(&mut self, cx: &mut Context<Self>) {
-        self.sync_home_visibility(cx);
         if let Some(manager) = self.bots.clone() {
             let context = self.workspace_bot_context();
             manager.update(cx, |manager, cx| {
@@ -1206,12 +1216,12 @@ impl Shell {
             }
             return;
         }
-        if self.workspace.active.is_none() {
-            window.focus(&self.home_focus(cx), cx);
-            return;
-        }
         if let Some(search) = &self.pages.search {
             window.focus(&search.view.focus_handle(cx), cx);
+            return;
+        }
+        if self.workspace.active.is_none() {
+            window.focus(&self.home_focus(cx), cx);
             return;
         }
         if let Some(crate::workspace::AppPane::Bot(id)) = self
@@ -1401,7 +1411,7 @@ impl Shell {
             self.focus_workspace(window, cx);
         }
         self.set_sidebar_visible(!self.workspace.sidebar_visible);
-        self.publish_layout(cx);
+        self.refresh_layout(cx);
         cx.notify();
     }
     fn set_sidebar_visible(&mut self, visible: bool) {
@@ -1415,9 +1425,6 @@ impl Shell {
         });
         self.sidebar.resize = None;
         self.workspace.sidebar_visible = visible;
-    }
-    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_app_search(window, cx);
     }
 
     pub(crate) fn select_project(
@@ -1759,7 +1766,6 @@ impl Render for Shell {
         self.sync_shell_panels(window, cx);
         let covers_html = self.menu.is_some()
             || self.quick_open.is_some()
-            || self.resources.read(cx).is_open()
             || self.notification_state.whats_new.is_some()
             || self.image_lightbox.is_some();
         for pane in self.files.mounted.values() {
@@ -1875,6 +1881,7 @@ impl Shell {
         if focus_changed {
             cx.set_reduce_motion(vorkspace_macos::accessibility::reduce_motion());
             if active {
+                self.refresh_dashboard(cx);
                 self.refresh_files(cx);
                 for id in self.session_history.selected() {
                     if let Some(view) = self.sessions.get(id) {
@@ -1899,8 +1906,6 @@ impl Shell {
     fn observe_shell_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.window.observed {
             self.window.observed = true;
-            self.resources
-                .update(cx, |monitor, cx| monitor.attach(window, cx));
             self.window.native_window = window.window_handle().downcast();
             self.window.shortcuts = Some(shortcuts::install(cx.weak_entity(), window, cx));
             self.observations
@@ -1995,6 +2000,11 @@ impl Shell {
     ) -> vorkui::Div {
         workspace
             .on_action(
+                cx.listener(|this, event: &crate::transcript::OpenTicket, window, cx| {
+                    this.show_work_ticket(event.0.clone(), window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|this, event: &crate::file_link::OpenPath, window, cx| {
                     this.open_file_link(event, window, cx);
                 }),
@@ -2050,6 +2060,10 @@ impl Shell {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if this.pages.settings.is_some() {
                     this.close_settings(window, cx);
+                    return;
+                }
+                if this.workspace.active.is_none() && this.pages.search.is_some() {
+                    this.close_app_search(window, cx);
                     return;
                 }
                 // A focused file pane closes its tab first, as a focused file pane does.
@@ -2117,14 +2131,14 @@ impl Shell {
                     this.close_quick_open(window, cx);
                     return;
                 }
-                if this.pages.search.is_some() {
-                    this.close_app_search(window, cx);
-                    return;
-                }
                 if let Some(settings) = this.pages.settings.clone() {
                     if !settings.update(cx, |s, cx| s.dismiss_transient(window, cx)) {
                         this.close_settings(window, cx);
                     }
+                    return;
+                }
+                if this.pages.search.is_some() {
+                    this.close_app_search(window, cx);
                     return;
                 }
                 if let Some(bots) = this.bots.clone()
@@ -2134,6 +2148,9 @@ impl Shell {
                 }
                 if this.rail.search_open {
                     this.close_rail_search(window, cx);
+                    return;
+                }
+                if this.menu.is_none() && this.showing_home() && this.dismiss_home_controls(cx) {
                     return;
                 }
                 // `Session: Stop` when no menu is open to close.
@@ -2301,7 +2318,6 @@ impl Shell {
                     .clone()
                     .and_then(|bots| bots.read(cx).creation_surface()),
             )
-            .children(self.resource_modal(window, cx))
             .children(self.quick_open_modal(window, cx))
             .children(self.notice_modals(window, cx))
             .children(crate::accounts::get(cx))
@@ -2358,7 +2374,7 @@ mod app_menu_tests {
     fn menus_restore_native_commands_and_share_live_workspace_owners() {
         let cx = &mut vorkui::TestAppContext::new();
         cx.update(crate::app_menu::init);
-        let (window, _, _) = crate::shell::tests::window(cx);
+        let (window, _, _) = crate::shell::tests::window_with_explorer(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let menus = build(&Preferences::default());

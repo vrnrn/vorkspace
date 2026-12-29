@@ -163,7 +163,7 @@ pub(super) fn run_using(
                         Event::SessionId(id) if id != thread => {
                             return Err("The provider changed sessions during compaction.".into());
                         }
-                        Event::Context { used, window } => context.merge(used, window),
+                        Event::Context { used, window, .. } => context.merge(used, window),
                         Event::Commands(discovered) => commands = Some(discovered),
                         _ => {}
                     }

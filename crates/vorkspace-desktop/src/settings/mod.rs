@@ -126,6 +126,7 @@ pub(crate) struct SettingsView {
     model_filter: Entity<Input>,
     model_active: Option<String>,
     model_scroll: ScrollHandle,
+    profile_name: Entity<Input>,
     search: Entity<Input>,
     search_query: String,
     search_active: usize,
@@ -149,13 +150,20 @@ impl Focusable for SettingsView {
 }
 
 struct SettingsInputs {
+    profile_name: Entity<Input>,
     search: Entity<Input>,
     keybinding_filter: Entity<Input>,
     model_filter: Entity<Input>,
 }
 
 impl SettingsInputs {
-    fn create(cx: &mut Context<SettingsView>) -> Self {
+    fn create(prefs: &Preferences, cx: &mut Context<SettingsView>) -> Self {
+        let profile_name = cx.new_entity(|cx| {
+            let mut input = Input::field("Name", "Your name", content(0.5), cx);
+            input.set_max_chars(80);
+            input.set_text(prefs.profile_name.clone(), cx);
+            input
+        });
         let search = cx.new_entity(|cx| {
             let mut input = Input::field("Search settings", "Search settings", content(0.35), cx);
             input.set_font_size(12.);
@@ -172,6 +180,7 @@ impl SettingsInputs {
             input
         });
         Self {
+            profile_name,
             search,
             keybinding_filter,
             model_filter,
@@ -185,6 +194,13 @@ impl SettingsInputs {
             ..
         } = self;
         let mut subscriptions = vec![
+            cx.subscribe(&self.profile_name, |this, field, _: &input::Changed, cx| {
+                let name = field.read(cx).content.trim();
+                if this.prefs.profile_name != name {
+                    let name = name.to_owned();
+                    this.update(cx, |prefs| prefs.profile_name = name);
+                }
+            }),
             cx.subscribe(model_filter, |this, _, _: &input::Changed, cx| {
                 this.model_active = None;
                 this.model_scroll.set_offset(vorkui::point(px(0.), px(0.)));
@@ -225,9 +241,10 @@ impl SettingsView {
         ctx: SettingsContext,
         cx: &mut Context<Self>,
     ) -> Self {
-        let inputs = SettingsInputs::create(cx);
+        let inputs = SettingsInputs::create(&prefs, cx);
         let subscriptions = inputs.subscribe(cx);
         let SettingsInputs {
+            profile_name,
             search,
             keybinding_filter,
             model_filter,
@@ -235,6 +252,7 @@ impl SettingsView {
         let mut this = Self {
             section,
             prefs,
+            profile_name,
             notification_state: notification_preferences::State::default(),
             ctx,
             save_error: None,
@@ -360,6 +378,11 @@ impl SettingsView {
     }
     pub(crate) fn set_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
         if &self.prefs != prefs {
+            if self.prefs.profile_name != prefs.profile_name {
+                self.profile_name.update(cx, |field, cx| {
+                    field.set_text(prefs.profile_name.clone(), cx)
+                });
+            }
             self.prefs = prefs.clone();
             cx.notify();
         }
@@ -470,7 +493,8 @@ impl SettingsView {
     }
 
     /// The breadcrumb, Restore defaults action, and settings search.
-    pub(crate) fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn header(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let compact = width < 520.;
         let results = self.search_results();
         let open = !self.search_query.trim().is_empty();
         let weak = cx.weak_entity();
@@ -491,15 +515,18 @@ impl SettingsView {
                     .gap_2()
                     .text_size(px(13.))
                     .px_3()
+                    .when(!compact, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(content(0.6))
+                                .child("Settings"),
+                        )
+                        .child(div().flex_shrink_0().text_color(content(0.4)).child("/"))
+                    })
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .text_color(content(0.45))
-                            .child("Settings"),
-                    )
-                    .child(div().flex_shrink_0().text_color(content(0.25)).child("/"))
-                    .child(
-                        div()
+                            .debug_selector(|| "settings-breadcrumb".into())
                             .min_w_0()
                             .truncate()
                             .text_color(content(1.))
@@ -514,16 +541,23 @@ impl SettingsView {
                     .gap(px(6.))
                     .pr_2()
                     .when(self.section == Section::Appearance, |d| {
-                        d.child(self.settings_restore_button(cx))
+                        d.child(self.settings_restore_button(compact, cx))
                     })
-                    .child(self.settings_search_field(results, open, weak, cx)),
+                    .child(self.settings_search_field(width, results, open, weak, cx)),
             )
             .into_any_element()
     }
 
-    fn settings_restore_button(&self, cx: &mut Context<Self>) -> vorkui::Div {
+    fn settings_restore_button(&self, compact: bool, cx: &mut Context<Self>) -> vorkui::Div {
+        if compact {
+            return crate::controls::icon_button("restore-defaults", "Restore defaults", true)
+                .debug_selector(|| "settings-restore".into())
+                .child(icon("rotate-ccw", 14.))
+                .on_click(cx.listener(|this, _, _, cx| this.restore_defaults(cx)));
+        }
         div()
             .id("restore-defaults")
+            .debug_selector(|| "settings-restore".into())
             .role(Role::Button)
             .map(vorkspace_ui::theme::tab_reachable)
             .aria_label("Restore defaults")
@@ -553,6 +587,7 @@ impl SettingsView {
 
     fn settings_search_field(
         &self,
+        width: f32,
         results: Vec<model::SearchResult>,
         open: bool,
         weak: vorkui::WeakEntity<Self>,
@@ -560,12 +595,13 @@ impl SettingsView {
     ) -> vorkui::Div {
         div()
             .id("settings-search")
+            .debug_selector(|| "settings-search".into())
             .relative()
             .flex_shrink_0()
             .child(self.search_anchor.probe())
             .child(
                 crate::controls::page::search_frame(&self.search.focus_handle(cx))
-                    .w(px(192.))
+                    .w(px((width - 155.).clamp(112., 192.)))
                     .child(icon("search-01", 14.).text_color(content(0.45)))
                     .child(div().min_w_0().flex_1().child(self.search.clone()))
                     .when(!self.search_query.is_empty(), |d| {
@@ -723,26 +759,30 @@ impl SettingsView {
 /// SettingsNav: the rail body while Settings is open.
 pub(crate) fn nav(
     section: Section,
+    short: bool,
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
     back: impl Fn(&mut Window, &mut App) + 'static,
-    trailing: impl IntoElement,
+    actions: impl IntoElement,
 ) -> AnyElement {
     div()
         .id("settings-nav")
         .debug_selector(|| "settings-nav".into())
         .role(Role::Navigation)
         .aria_label("Settings")
-        .size_full()
+        .w_full()
+        .min_h_0()
+        .flex_1()
         .flex()
         .flex_col()
-        .child(nav_sections(section, select))
+        .child(nav_sections(section, short, select))
         .child(
             div()
                 .flex_shrink_0()
                 .flex()
-                .items_center()
+                .flex_col()
                 .gap_1()
                 .p_2()
+                .child(actions)
                 .child(
                     nav_row(
                         "settings-nav-back".into(),
@@ -751,18 +791,15 @@ pub(crate) fn nav(
                         false,
                         false,
                     )
-                    .min_w_0()
-                    .flex_1()
-                    .h(px(32.))
                     .on_click(move |_, window, cx| back(window, cx)),
-                )
-                .child(trailing),
+                ),
         )
         .into_any_element()
 }
 
 fn nav_sections(
     section: Section,
+    short: bool,
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
 ) -> AnyElement {
     div()
@@ -770,10 +807,11 @@ fn nav_sections(
         .min_h_0()
         .flex_1()
         .overflow_y_scroll()
+        .reveal_focus()
         .flex()
         .flex_col()
         .px_2()
-        .py_3()
+        .py(px(if short { 4. } else { 12. }))
         .child({
             let order: Vec<Section> = model::GROUPS
                 .iter()
@@ -784,7 +822,11 @@ fn nav_sections(
             vorkspace_ui::glide::GlideList::new(
                 "settings-nav-glide",
                 selected,
-                div().flex().flex_col().gap_5(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .gap(px(if short { 8. } else { 20. })),
                 content(0.1),
                 radius::CONTROL,
                 move |glide| {
@@ -803,7 +845,7 @@ fn nav_sections(
                                         .text_size(px(12.))
                                         .line_height(px(16.))
                                         .font_weight(vorkui::FontWeight::SEMIBOLD)
-                                        .text_color(content(0.35))
+                                        .text_color(content(0.6))
                                         .child(*group),
                                 )
                                 .children(sections.iter().map(|&item| {
@@ -819,6 +861,7 @@ fn nav_sections(
                                         item == section,
                                         ready,
                                     )
+                                    .when(short, |d| d.h(px(28.)))
                                     .child(glide.probe(index))
                                     .on_click(move |_, window, cx| select(item, window, cx))
                                 }))
@@ -852,7 +895,8 @@ fn nav_row(
         .gap_2()
         .rounded(px(radius::CONTROL))
         .px_2()
-        .py(px(6.))
+        .min_w_0()
+        .h(px(32.))
         .cursor_pointer()
         .map(|d| {
             if active {
@@ -860,7 +904,7 @@ fn nav_row(
                 d.when(!ready, |d| d.bg(content(0.1)))
                     .text_color(content(1.))
             } else {
-                d.text_color(content(0.5)).hover(|s| {
+                d.text_color(content(0.75)).hover(|s| {
                     s.bg(vorkspace_ui::fluid::hover(0.08))
                         .text_color(content(1.))
                 })
@@ -871,8 +915,7 @@ fn nav_row(
                 .path(path)
                 .size(px(16.))
                 .flex_shrink_0()
-                .opacity(0.7)
-                .text_color(if active { content(1.) } else { content(0.5) }),
+                .text_color(content(if active { 0.85 } else { 0.5 })),
         )
         .child(
             div()
@@ -880,7 +923,7 @@ fn nav_row(
                 .flex_1()
                 .truncate()
                 .text_size(px(14.))
-                .line_height(px(17.5))
+                .line_height(px(20.))
                 .font_weight(vorkui::FontWeight::MEDIUM)
                 .child(label),
         )

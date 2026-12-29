@@ -19,7 +19,11 @@ Tell Chief the outcome you want. Chief can keep the task or give it to a teammat
 | **Tasks → Epics** | Related tasks and overall progress. Cancelled tasks are counted separately. Open an epic to see its tasks or add one. |
 | **Sessions** | Provider conversations across folders. Filter by Bot or provider, search for a session or task ID, and use the task ID beside a session to return to the task. |
 
-A task records an outcome and has one owner. Open it to see its description, acceptance criteria, dependencies, linked sessions, artifacts and work log. **Mark done** closes it. **Edit** changes the task. **Add note** records a comment and can include an artifact reference. You can add one at any time, even while a Bot is working. **New task** creates a record without starting a provider. Ask Chief to begin the work when you want it carried out.
+**New task** saves the work for later. Choose an owner, add requirements and list any tasks that must finish first. Open the saved task and click **Start** to ask its owner to begin. Vorkspace sends the task number to the owner’s chat and leaves any unsent draft there. If a dependency is unfinished, the task shows what it is waiting for. Open that dependency to see its progress.
+
+**Edit** changes the task. **Add note** records a comment and can include an artifact reference, even while a Bot is working. The work log opens at the newest entries. Use **Show older activity** to read earlier pages. You can switch to Home and return to the open Tasks tab without losing your place. **Mark done** closes the task once its dependencies are complete and its running sessions have stopped.
+
+When a Bot delegates work, the session starts with a compact assignment. Click the task number to open its requirements and work log. If the task editor is open, the link waits until you save or cancel your edits. Expand **Instructions from** the Bot to read the brief it sent for that session. **Copy instructions** copies the complete instructions sent to the provider, including the working rules.
 
 A session is a provider conversation, such as a Codex or Claude Code session. You can open an independent conversation with **New session** or **⌘N**. A session ending leaves the task open for its owner to verify. A teammate then moves it to **In review**. You or Chief mark it done. Removing a conversation keeps its task and log.
 
@@ -32,6 +36,8 @@ A queued session is already reserved for the Bot. Its row says what it is waitin
 Select a step in the conversation to see a diff, full command or arguments. **Output** shows the result. Finished steps fold under **Worked for**. To leave them expanded, turn on **Settings → Chat → Keep finished work open**. The same page lets you change the chat width.
 
 Pin conversations for quick access, or use their folder action to group them. Conversation folders are saved per working directory and organize chats inside Vorkspace. They do not move files or change shared access.
+
+Under **Analytics → Execution** or **View → Running Work**, expand a session to inspect its tools, CPU and memory. **Stop tool** stops that tool and its children. **Stop** ends the turn and keeps the chat. The monitor stops sampling when you leave Execution.
 
 ## Tabs and splits
 

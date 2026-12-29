@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::rc::Rc;
 use vorkspace_core::{
     bot::{BotTask, TaskOutcome, TaskResult, api::text, bridge::Call, tasks},
+    response::last_message,
     time::now_ms,
 };
 use vorkspace_runtime::runtime::TurnOutcome;
@@ -35,21 +36,6 @@ fn state(outcome: TaskOutcome) -> TaskState {
         TaskOutcome::Failed => TaskState::Failed,
         TaskOutcome::Stopped => TaskState::Stopped,
     }
-}
-
-/// The last message the task wrote, which is its report.
-pub(super) fn last_message(rows: &[vorkspace_core::transcript::Row]) -> String {
-    // A continuation that produced no answer must not reuse an older turn.
-    let after = rows
-        .iter()
-        .rposition(|row| row.first && row.is_prompt())
-        .map_or(0, |idx| idx + 1);
-    let rows = &rows[after..];
-    let start = rows
-        .iter()
-        .rposition(|row| row.first && row.role == "assistant" && !row.text.trim().is_empty())
-        .unwrap_or(rows.len());
-    vorkspace_core::response::prose(&rows[start..])
 }
 
 fn answer(store: &Database, session: i64) -> Result<String, String> {

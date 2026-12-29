@@ -184,10 +184,15 @@ impl Input {
         let caret = self.position(self.cursor());
         if self.single_line {
             self.scroll_y = px(0.);
+            // A shorter replacement or wider field can leave the old
+            // offset beyond the end of the text, hiding the entire value.
+            let line_end = self.lines.first().map_or(px(0.), |line| line.width());
+            let available = (bounds.size.width - px(2.)).max(px(0.));
             self.scroll_x = self
                 .scroll_x
                 .min(caret.x)
-                .max(caret.x + px(2.) - bounds.size.width)
+                .min(line_end - available)
+                .max(caret.x - available)
                 .max(px(0.));
         } else {
             let total = self.lines.iter().fold(px(0.), |height, line| {

@@ -395,7 +395,7 @@ fn display_path(path: &str, cwd: Option<&str>) -> String {
         .into()
 }
 /// Render argv faithfully enough to preserve quoted filenames in details.
-fn command_value(value: &Value) -> Option<String> {
+pub(super) fn command_value(value: &Value) -> Option<String> {
     if let Some(text) = value.as_str() {
         return Some(text.into());
     }

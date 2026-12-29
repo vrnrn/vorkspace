@@ -11,6 +11,22 @@ pub(super) type ChatReady = async_channel::Sender<ChatPreparation>;
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(10);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(35);
 
+// Stop waiting at the same deadline for the chat, its history and any
+// shared folder checks. A slow filesystem check can finish in the background,
+// but it must never dispatch a message after the user sees a timeout.
+async fn prepare_until<T>(
+    executor: &vorkui::BackgroundExecutor,
+    deadline: Instant,
+    operation: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    use futures::future::{Either, select};
+    let timeout = executor.timer(deadline.saturating_duration_since(Instant::now()));
+    match select(std::pin::pin!(operation), timeout).await {
+        Either::Left((result, _)) => Some(result),
+        Either::Right(_) => None,
+    }
+}
+
 fn sibling_status(
     roster: &bot::Roster,
     asker: &str,
@@ -331,6 +347,183 @@ impl Bots {
         self.notification_entity(session, cx)
     }
 
+    /// A user starting a ticket and a teammate sending a message both need
+    /// the actual owner chat, including when it has never been opened.
+    fn prepare_recipient(
+        &mut self,
+        id: &str,
+        label: String,
+        followup: Option<u64>,
+        deadline: Instant,
+        cx: &mut Context<Self>,
+    ) -> Result<vorkui::Task<ChatPreparation>, String> {
+        let (opened, waiting) = if let Some(view) = self.chats.get(id) {
+            (Some(view.clone()), None)
+        } else {
+            if self.loading_chats.contains(id) || self.awaiting_creation.contains(id) {
+                return Err(format!("{label} is still opening its conversation"));
+            }
+            let (ready, waiting) = async_channel::bounded(1);
+            self.load_bot_chat(id, Some(ready), cx);
+            (None, Some(waiting))
+        };
+        Ok(cx.spawn(async move |this, cx| {
+            let view = match (opened, waiting) {
+                (Some(view), _) => view,
+                (_, Some(waiting)) => {
+                    prepare_until(cx.background_executor(), deadline, waiting.recv())
+                        .await
+                        .and_then(Result::ok)
+                        .ok_or_else(|| format!("{label} could not open its conversation"))??
+                }
+                _ => return Err("Recipient conversation is unavailable".into()),
+            };
+
+            let waiting = this
+                .update(cx, |_, cx| {
+                    if let Some(status) = view.read(cx).peer_delivery_status(followup) {
+                        return status.map(|_| None);
+                    }
+                    let (ready, loaded) = async_channel::bounded(1);
+                    let watch = cx.observe(&view, move |_, view, cx| {
+                        if let Some(result) = view.read(cx).peer_delivery_status(followup) {
+                            let _ = ready.try_send(result);
+                        }
+                    });
+                    Ok(Some((loaded, watch)))
+                })
+                .map_err(|error| error.to_string())??;
+            if let Some((loaded, _watch)) = waiting {
+                prepare_until(cx.background_executor(), deadline, loaded.recv())
+                    .await
+                    .and_then(Result::ok)
+                    .ok_or_else(|| format!("{label} could not load its conversation"))??;
+            }
+
+            Ok(view)
+        }))
+    }
+
+    /// The selected item is a normal human request. Prepare the recipient
+    /// just as for a ticket, without changing the user's checklist or draft.
+    pub(crate) fn send_home_item(
+        &mut self,
+        owner: String,
+        item: vorkspace_core::store::ActionItem,
+        cx: &mut Context<Self>,
+    ) -> Result<vorkui::Task<Result<i64, String>>, String> {
+        let bot = self
+            .roster
+            .get(&owner)
+            .ok_or("This Bot is no longer available.")?;
+        let label = bot.label();
+        let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        let ready = self.prepare_recipient(&owner, label.clone(), None, deadline, cx)?;
+        let db = self.store.clone();
+        Ok(cx.spawn(async move |this, cx| {
+            let view = ready.await?;
+            let (session, generation) = cx.update(|cx| {
+                let chat = view.read(cx);
+                (chat.summary.id, chat.submission_generation)
+            });
+            let check_owner = owner.clone();
+            let check = cx.background_executor().spawn(async move {
+                let db = locked(&db)?;
+                if !db.action_items()?.contains(&item)
+                    || bot::Roster::load(&db)?
+                        .get(&check_owner)
+                        .and_then(|b| b.session_id)
+                        != Some(session)
+                {
+                    return Err(
+                        "The item or conversation changed. Check it before sending.".to_owned()
+                    );
+                }
+                Ok(match item.due {
+                    Some(due) => format!("{}\n\nDue {due}", item.title),
+                    None => item.title,
+                })
+            });
+            let prompt = prepare_until(cx.background_executor(), deadline, check)
+                .await
+                .ok_or("Couldn’t open this item in time. Please try again.")??;
+            this.update(cx, |this, cx| {
+                if cx.has_global::<crate::Exit>()
+                    || Instant::now() >= deadline
+                    || this.chats.get(&owner) != Some(&view)
+                    || this.roster.get(&owner).and_then(|b| b.session_id) != Some(session)
+                    || view.read(cx).submission_generation != generation
+                {
+                    return Err(format!("{label}’s chat changed. Check it before sending."));
+                }
+                if this.waiting_for_user(&owner, cx) {
+                    return Err(format!(
+                        "Answer {label}’s question before sending another request."
+                    ));
+                }
+                view.update(cx, |chat, cx| chat.send_home_item(prompt, &label, cx))?;
+                Ok(session)
+            })
+            .map_err(|e| e.to_string())?
+        }))
+    }
+
+    /// Start is a direct request from the person. It follows the same
+    /// ownership, reporting and execution limits as a request typed in chat.
+    pub(crate) fn start_board_task(
+        &mut self,
+        id: String,
+        revision: u64,
+        owner: String,
+        cx: &mut Context<Self>,
+    ) -> Result<vorkui::Task<Result<i64, String>>, String> {
+        let bot = self
+            .roster
+            .get(&owner)
+            .ok_or("Choose a current Bot to own this task.")?;
+        let label = bot.label();
+        let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        let ready = self.prepare_recipient(&owner, label.clone(), None, deadline, cx)?;
+        let db = self.store.clone();
+        Ok(cx.spawn(async move |this, cx| {
+            let view = ready.await?;
+            let (session, generation) = cx.update(|cx| {
+                let chat = view.read(cx);
+                (chat.summary.id, chat.submission_generation)
+            });
+            let task = id.clone();
+            let bot = owner.clone();
+            let check = cx.background_executor().spawn(async move {
+                let folders = locked(&db)?.shared_folders()?;
+                folders.first_available()?;
+                locked(&db)?.check_task_start(&task, revision, &bot, session)
+            });
+            prepare_until(cx.background_executor(), deadline, check)
+                .await
+                .ok_or("Couldn’t check the task and shared folders in time. Please try again.")??;
+            this.update(cx, |this, cx| {
+                if cx.has_global::<crate::Exit>()
+                    || Instant::now() >= deadline
+                    || this.chats.get(&owner) != Some(&view)
+                    || this.roster.get(&owner).and_then(|b| b.session_id) != Some(session)
+                    || view.read(cx).submission_generation != generation
+                {
+                    return Err(format!(
+                        "{label}’s chat changed. Check the task before starting it."
+                    ));
+                }
+                if this.waiting_for_user(&owner, cx) {
+                    return Err(format!(
+                        "Answer {label}’s open question before starting another task."
+                    ));
+                }
+                view.update(cx, |chat, cx| chat.start_board_task(&id, &label, cx))?;
+                Ok(session)
+            })
+            .map_err(|e| e.to_string())?
+        }))
+    }
+
     pub(super) fn send_peer(&mut self, call: Call, sender: &Bot, cx: &mut Context<Self>) {
         let prepared = (|| {
             let source = self.operator_view(&call, cx)?;
@@ -361,85 +554,19 @@ impl Bots {
             Err(error) => return self.finish_call(call, Err(error), cx),
         };
         let label = target.label();
-        let (opened, waiting) = if let Some(view) = self.chats.get(&target.id) {
-            (Some(view.clone()), None)
-        } else {
-            if self.loading_chats.contains(&target.id)
-                || self.awaiting_creation.contains(&target.id)
-            {
-                return self.finish_call(
-                    call,
-                    Err(format!("{label} is still opening its conversation")),
-                    cx,
-                );
-            }
-            let (ready, waiting) = async_channel::bounded(1);
-            self.load_bot_chat(&target.id, Some(ready), cx);
-            (None, Some(waiting))
-        };
-        let followup = opened.as_ref().and_then(|view| {
+        let followup = self.chats.get(&target.id).and_then(|view| {
             let chat = view.read(cx);
             (main && chat.turn_in_flight()).then_some(chat.submission_generation)
         });
         let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        let ready = match self.prepare_recipient(&target.id, label.clone(), followup, deadline, cx)
+        {
+            Ok(ready) => ready,
+            Err(error) => return self.finish_call(call, Err(error), cx),
+        };
         cx.spawn(async move |this, cx| {
             let result = async {
-                let (view, opening) = match (opened, waiting) {
-                    (Some(view), _) => (view, false),
-                    (_, Some(waiting)) => {
-                        let timer = cx
-                            .background_executor()
-                            .timer(deadline.saturating_duration_since(Instant::now()));
-                        let close = waiting.clone();
-                        let _timeout = cx.background_executor().spawn(async move {
-                            timer.await;
-                            close.close();
-                        });
-                        let view = waiting
-                            .recv()
-                            .await
-                            .map_err(|_| format!("{label} could not open its conversation"))??;
-                        (view, true)
-                    }
-                    _ => return Err("Recipient conversation is unavailable".into()),
-                };
-
-                let (loaded, watch) = this
-                    .update(cx, |_, cx| {
-                        let status = view.read(cx).peer_delivery_status(followup);
-                        let watch =
-                            (status.is_none() && (opening || followup.is_some())).then(|| {
-                                let (ready, loaded) = async_channel::bounded(1);
-                                let watch = cx.observe(&view, move |_, view, cx| {
-                                    if let Some(result) =
-                                        view.read(cx).peer_delivery_status(followup)
-                                    {
-                                        let _ = ready.try_send(result);
-                                    }
-                                });
-                                (loaded, watch)
-                            });
-                        (status, watch)
-                    })
-                    .map_err(|error| error.to_string())?;
-                if let Some(loaded) = loaded {
-                    loaded?;
-                } else if let Some((loaded, _watch)) = watch {
-                    let timer = cx
-                        .background_executor()
-                        .timer(deadline.saturating_duration_since(Instant::now()));
-                    let close = loaded.clone();
-                    let _timeout = cx.background_executor().spawn(async move {
-                        timer.await;
-                        close.close();
-                    });
-                    loaded
-                        .recv()
-                        .await
-                        .map_err(|_| format!("{label} could not load its conversation"))??;
-                } else {
-                    return Err(format!("{label} is still opening its conversation"));
-                }
+                let view = ready.await?;
 
                 // Publish the obligation before the provider can see the request.
                 // A fast completion and recovery both use this same saved ask.
@@ -815,7 +942,7 @@ impl Bots {
                 cx,
             );
         }
-        let said = tasks::last_message(&rows[turn..]);
+        let said = vorkspace_core::response::last_message(&rows[turn..]);
         let outcome = chat.external_outcome(cx).1;
         let status = outcome.lines().next().unwrap_or_default();
         let completed = matches!(
@@ -1181,6 +1308,28 @@ mod delivery_tests {
         sync::{Arc, Mutex},
     };
     use vorkspace_core::store::{Store, SubmissionInput};
+
+    #[test]
+    fn a_stalled_folder_check_cannot_send_after_the_preparation_deadline() {
+        let mut cx = vorkui::TestAppContext::new();
+        let executor = cx.background_executor();
+        let (finish, waiting) = async_channel::bounded::<()>(1);
+        let (result, received) = async_channel::bounded(1);
+        let deadline = Instant::now() + PREPARATION_TIMEOUT;
+        executor
+            .clone()
+            .spawn(async move {
+                let checked = prepare_until(&executor, deadline, waiting.recv()).await;
+                result.try_send(checked).unwrap();
+            })
+            .detach();
+        cx.run_until_parked();
+        assert!(received.is_empty());
+        cx.advance_clock(PREPARATION_TIMEOUT);
+        cx.run_until_parked();
+        assert!(received.try_recv().unwrap().is_none());
+        assert!(finish.try_send(()).is_err());
+    }
 
     fn fixture() -> (Database, i64, i64) {
         let store = Store::test(Path::new(":memory:")).unwrap();

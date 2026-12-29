@@ -270,6 +270,7 @@ fn hidden_workspace_panes_do_not_leave_a_resize_hitbox_over_global_surfaces() {
         })
         .unwrap();
     visual.run_until_parked();
+    vorkspace_ui::clock::settle_animations(window, visual);
     let sash = visual.debug_bounds("sidebar-resize").unwrap().center();
     let width = window
         .update(visual, |shell, _, _| shell.workspace.right_panel_width)
@@ -351,8 +352,7 @@ fn hidden_workspace_panes_do_not_leave_a_resize_hitbox_over_global_surfaces() {
 #[test]
 fn folder_header_stays_inside_the_resized_sidebar() {
     let cx = &mut vorkui::TestAppContext::new();
-    vorkspace_ui::clock::use_test_clock(cx);
-    let (window, _, _) = window(cx);
+    let (window, _, _) = crate::shell::tests::window_with_explorer(cx);
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(vorkui::size(px(1600.), px(900.)));
     for width in [200., 260., 420., 560., 260.] {

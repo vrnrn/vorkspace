@@ -1,10 +1,7 @@
 use vorkspace_ui::radius;
 // Project rail and sidebar on the left, then the conversation workspace.
 use super::Shell;
-use crate::{
-    popover::{Anchor, popover},
-    resource_pressure::{SessionInfo, StopSession},
-};
+use crate::resource_pressure::{SessionInfo, StopSession};
 use std::collections::HashMap;
 use vorkspace_ui::theme::*;
 use vorkui::{
@@ -208,15 +205,7 @@ impl Shell {
             ),
         )
     }
-    /// A small modal fitted to the viewport: 420px, centred.
-    pub(super) fn resource_modal(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.resources.read(cx).is_open() {
-            return None;
-        }
+    pub(super) fn execution_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let sessions: HashMap<i64, SessionInfo> = self
             .resources
@@ -247,42 +236,12 @@ impl Shell {
                 Some((id, info))
             })
             .collect();
-        let content = self
-            .resources
-            .update(cx, |monitor, cx| monitor.dialog(&sessions, window, cx));
-        let viewport = window.viewport_size();
-        let width = 420f32.min(viewport.width.as_f32() - 24.);
-        let height = (self.resources.read(cx).measured_height().unwrap_or(240.) + 2.)
-            .min(viewport.height.as_f32() - 32.);
-        let anchor = Anchor::Point(vorkui::point(
-            px((viewport.width.as_f32() - width) / 2.),
-            px((viewport.height.as_f32() - height) / 2.),
-        ));
-        let monitor = self.resources.downgrade();
-        Some(
-            div()
-                .absolute()
-                .size_full()
-                .bg(vorkspace_ui::fluid::scrim(0.4))
-                .child(
-                    popover("running-work-modal", anchor)
-                        .modal_surface()
-                        .width(width)
-                        .gap(0.)
-                        .max_height(viewport.height.as_f32() - 32.)
-                        .priority(60)
-                        .on_dismiss(move |window, cx| {
-                            let _ = monitor.update(cx, |monitor, cx| monitor.close(window, cx));
-                        })
-                        .child(content),
-                )
-                .into_any_element(),
-        )
+        self.resources
+            .update(cx, |monitor, cx| monitor.panel(&sessions, window, cx))
     }
 
     pub(crate) fn show_running_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.resources
-            .update(cx, |resources, cx| resources.open(window, cx));
+        self.show_analytics(super::analytics::Page::Execution, window, cx);
     }
 
     pub(super) fn stop_resource_turn(&self, request: &StopSession, cx: &mut Context<Self>) {

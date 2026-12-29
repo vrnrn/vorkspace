@@ -91,6 +91,7 @@ unsafe extern "C" {
     fn vk_show(host: *mut c_void);
     fn vk_ui_scale(host: *mut c_void, scale: f32);
     fn vk_order_out(host: *mut c_void);
+    fn vk_start_dictation(host: *mut c_void);
     fn vk_focus_content(host: *mut c_void);
     fn vk_background(host: *mut c_void, appearance: u8);
     fn vk_toggle_fullscreen(host: *mut c_void);
@@ -329,6 +330,9 @@ impl NativeWindow {
     }
     pub fn hide(&self) {
         unsafe { vk_order_out(self.ptr()) }
+    }
+    pub fn start_dictation(&self) {
+        unsafe { vk_start_dictation(self.ptr()) }
     }
     pub fn focus_content(&self) {
         unsafe { vk_focus_content(self.ptr()) }

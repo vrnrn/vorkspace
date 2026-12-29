@@ -163,6 +163,16 @@ fn settled_turn_receipt_persists_without_a_view_and_keeps_newer_picker_settings(
                 started_at: Some(started_at),
                 duration_ms: Some(9000),
                 completed_at: Some(started_at + 9000),
+                context_breakdown: Some(Box::new(vorkspace_core::context::Breakdown {
+                    categories: vec![vorkspace_core::context::Category {
+                        name: "Output".into(),
+                        tokens: 5,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })),
+                billing: vec![],
+                habit_output: None,
                 metrics: Some(vorkspace_core::agent::TurnMetrics {
                     output_tokens: 5,
                     ..Default::default()
@@ -175,6 +185,7 @@ fn settled_turn_receipt_persists_without_a_view_and_keeps_newer_picker_settings(
     let saved = store.agent_preferences(id).unwrap().unwrap();
     assert_eq!(saved.revision, 42);
     assert_eq!(saved.model.as_deref(), Some("next-turn-model"));
+    assert_eq!(turns[&1].context_breakdown.as_ref().unwrap().used(), 5);
     assert_eq!(turns[&1].model, "Turn Model");
     assert_eq!(turns[&1].duration_ms, Some(9000));
     assert_eq!(turns[&1].provider_turn_id.as_deref(), Some("turn-id"));

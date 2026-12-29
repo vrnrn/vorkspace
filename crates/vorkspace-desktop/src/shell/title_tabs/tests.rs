@@ -27,7 +27,7 @@ fn command_w_closes_search_and_restores_conversation() {
     let strip = window
         .update(cx, |shell, w, cx| {
             let strip = shell.workspace.tabs.clone();
-            shell.open_app_search(w, cx);
+            shell.focus_search(w, cx);
             if let Some(search) = &shell.pages.search {
                 search
                     .view
@@ -42,10 +42,10 @@ fn command_w_closes_search_and_restores_conversation() {
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            let opened = shell.workspace.active_tab().unwrap();
-            assert_ne!(opened, session);
-            assert!(shell.workspace.tabs.contains(&opened));
-            assert!(shell.visible_tabs(cx).contains(&opened));
+            assert!(shell.workspace.active_tab().is_none());
+            assert!(shell.pages.search.is_some());
+            assert_eq!(shell.workspace.tabs, strip);
+            assert!(shell.visible_tabs(cx).contains(&session));
         })
         .unwrap();
     cx.simulate_keystrokes(window.into(), "cmd-w");

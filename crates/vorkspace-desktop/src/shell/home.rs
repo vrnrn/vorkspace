@@ -1,11 +1,14 @@
 //! Home is the absence of a selected pane. Its rows point back to the
 //! conversation or saved work that owns them. It never creates a session.
+use super::page::{self, GAP, quiet};
 use super::*;
 use crate::controls::{button, primary_button, secondary_button};
 use crate::notifications::delivery::Target;
 use vorkspace_ui::{fluid, radius};
 use vorkui::Div;
 
+mod actions;
+mod cards;
 mod decisions;
 #[cfg(test)]
 pub(super) mod fixtures;
@@ -13,16 +16,17 @@ mod hiring;
 mod main_bot;
 #[cfg(test)]
 pub(super) mod tests;
-mod work;
 
 #[derive(Default)]
 pub(super) struct Home {
     scroll: ScrollHandle,
-    work: work::Work,
+    greeting: Greeting,
     inbox_focus: Option<FocusHandle>,
     feedback: Option<&'static str>,
     main_bot_picker: bool,
-    show_activity: bool,
+    pub(super) period_anchor: AnchorSlot,
+    cards: cards::Cards,
+    actions: actions::Actions,
     hiring: hiring::Hiring,
 }
 
@@ -32,7 +36,7 @@ impl Shell {
     }
 
     pub(super) fn home_focus(&mut self, cx: &mut Context<Self>) -> FocusHandle {
-        if self.pending_home_count() > 0 {
+        if !self.pages.analytics.open && self.pending_home_count() > 0 {
             self.pages
                 .home
                 .inbox_focus
@@ -43,7 +47,14 @@ impl Shell {
         }
     }
 
-    pub(crate) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn showing_home(&self) -> bool {
+        !self.pages.analytics.open
+            && self.workspace.active.is_none()
+            && self.pages.search.is_none()
+            && self.pages.settings.is_none()
+    }
+
+    pub(super) fn prepare_static_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.remember_title_tab_file_focus();
         self.remember_active_title_tab();
         self.prepare_app_selection(None, cx);
@@ -56,20 +67,39 @@ impl Shell {
         self.tabs.hover = None;
         self.files.slide = None;
         self.workspace.active = None;
+    }
+
+    /// A mouse-opened picker leaves focus on the previous control. Handle
+    /// Escape at the workspace boundary even when the card lacks focus.
+    pub(super) fn dismiss_home_controls(&mut self, cx: &mut Context<Self>) -> bool {
+        let home = &mut self.pages.home;
+        if home.actions.picker.is_some() {
+            self.cancel_action(cx);
+        } else if std::mem::take(&mut home.main_bot_picker) {
+            cx.notify();
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.showing_home() {
+            self.pages.home.greeting.rotate();
+        }
+        self.prepare_static_page(window, cx);
         self.pages.home.scroll.set_offset(Default::default());
         self.pages.home.main_bot_picker = false;
-        self.pages.home.show_activity = false;
+        self.pages.home.actions.picker = None;
         self.pages.home.feedback = None;
         self.finish_navigation(window, cx);
     }
 
     pub(super) fn home_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let width = self.pane_available_width();
-        let compact = width < 490.;
-        let activity = self.pages.home.show_activity;
+        let inner = page::inner_width(width);
         let waiting = self.pending_home_count() > 0;
         let first_run = !waiting
-            && !activity
             && self.workspace.projects.is_empty()
             && self.workspace.project.is_empty()
             && self.directory.ordered().is_empty()
@@ -84,128 +114,48 @@ impl Shell {
                         || matches!(roster.bots.as_slice(), [bot]
                     if Some(&bot.id) == self.workspace.main_bot.as_ref() && bot.projects.is_empty())
                 });
-        let header = div()
-            .flex()
+        // Only one route to a waiting Bot. The conversation owns the decision.
+        let main_bot = self.main_bot_controls(cx);
+        let greeting = self
+            .pages
+            .home
+            .greeting
+            .text(&self.workspace.preferences.profile_name);
+        let header = page::row()
+            .w_full()
             .flex_wrap()
-            .items_center()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(78.))
-                    .text_size(px(24.))
-                    .line_height(px(32.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(content(1.))
-                    .child("Home"),
+                    .min_w(px(inner.min(if waiting { 200. } else { 272. })))
+                    .flex()
+                    .when(inner >= 800., |d| d.items_end().gap_3())
+                    .when(inner < 800., |d| d.flex_col().gap_0p5())
+                    .child(
+                        page::heading(greeting)
+                            .debug_selector(|| "home-greeting".into())
+                            .truncate(),
+                    )
+                    .child(
+                        quiet(chrono::Local::now().format("%A, %B %-d").to_string())
+                            .debug_selector(|| "home-date".into())
+                            .when(inner >= 800., |d| d.pb(px(3.)))
+                            .flex_shrink_0()
+                            .truncate(),
+                    ),
             )
-            .when(activity, |d| d.child(self.activity_actions(compact, cx)))
-            .child(
-                secondary_button("home-activity", "Team and activity", false, false)
-                    .debug_selector(|| "home-activity".into())
-                    .aria_expanded(activity)
-                    .child("Activity")
-                    .child(icon(
-                        if activity {
-                            "chevron-up"
-                        } else {
-                            "chevron-down"
-                        },
-                        12.,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_home_activity(!this.pages.home.show_activity, cx);
-                    })),
-            );
-        // While someone is waiting their chat is the primary action.
-        // Don't repeat the same Bot as a second, unrelated shortcut.
-        let main_bot = if !waiting || activity {
-            self.main_bot_controls(cx)
-        } else {
-            None
-        };
-        let body = div()
-            .mx_auto()
-            .w_full()
-            .max_w(px(COLUMN))
-            .pt(px(if compact { 22. } else { 40. }))
-            .pb(px(48.))
+            .children(main_bot);
+        let body = page::page_frame(width)
             .flex()
             .flex_col()
-            .gap(px(24.))
-            .child(header)
-            .when(!first_run, |d| d.child(self.inbox(compact, cx)))
-            .children(main_bot)
-            .when(first_run, |d| d.child(self.home_start(cx)))
-            .when(activity, |d| {
-                d.children(self.team_history(cx))
-                    .children(self.work_section(compact, cx))
-                    .children(self.recent_sessions(cx))
-            });
-        div()
-            .id("workspace-home")
-            .debug_selector(|| "workspace-home".into())
-            .role(Role::Group)
-            .aria_label("Home")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.pages.home.scroll)
-            .reveal_focus()
-            .bg(pane_fill())
-            .text_color(content(0.9))
-            .text_size(px(14.))
-            .px(px(if compact { 16. } else { 32. }))
+            .gap(px(GAP))
+            .child(header.mb_2())
+            .children(self.main_bot_picker(cx))
+            .child(self.home_cards(inner, first_run, cx));
+        page::surface("workspace-home", "Home", width, &self.pages.home.scroll)
             .child(body)
             .into_any_element()
-    }
-
-    fn set_home_activity(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if self.pages.home.show_activity == visible {
-            return;
-        }
-        self.pages.home.show_activity = visible;
-        if !visible {
-            self.pages.home.main_bot_picker = false;
-        }
-        self.sync_home_visibility(cx);
-        cx.notify();
-    }
-
-    fn activity_actions(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        let create = if self.workspace.project.is_empty() {
-            "Add folder…"
-        } else {
-            "New session"
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                secondary_button("home-tasks", "View tasks", false, false)
-                    .debug_selector(|| "home-tasks".into())
-                    .child(icon("list-todo", 14.))
-                    .when(!compact, |d| d.child("Tasks"))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_board(None, window, cx))),
-            )
-            .child(
-                (if self.workspace.main_bot.is_some() {
-                    secondary_button("home-new-task", create, false, false)
-                } else {
-                    primary_button("home-new-task", create, false)
-                })
-                .debug_selector(|| "home-new-task".into())
-                .child(
-                    icon("plus", 13.).text_color(if self.workspace.main_bot.is_some() {
-                        content(0.86)
-                    } else {
-                        fluid::on_ink()
-                    }),
-                )
-                .child(create)
-                .on_click(cx.listener(|this, _, _, cx| this.create(this.default_kind(), cx))),
-            )
     }
 
     fn home_start(&self, cx: &mut Context<Self>) -> Div {
@@ -228,101 +178,46 @@ impl Shell {
                     )
                     .child(icon("chevron-right", 12.).text_color(content(0.5)))
             };
-        div()
+        section("Get started", None)
             .debug_selector(|| "home-start".into())
-            .flex()
-            .flex_col()
-            .gap(px(24.))
-            .child(
-                div()
-                    .text_color(content(0.65))
-                    .child(if self.workspace.main_bot.is_some() { "Tell your main Bot what you need. If anything needs your input, you’ll see it here." } else { "If a Bot or session needs you, open it here to answer." }),
-            )
-            .child(
-                section("Get started", None)
-                    .child(
-                        entry(
-                            "home-new-task",
-                            "folder",
-                            "Choose shared folders…",
-                            "Choose which folders your Bots and sessions can use.",
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(crate::settings::Section::Filesystem, window, cx))),
+            // With Chief, the header already offers Add folder.
+            .when(self.workspace.main_bot.is_none(), |d| {
+                d.child(
+                    entry(
+                        "home-new-task",
+                        "folder",
+                        "Choose shared folders…",
+                        "Choose which folders your Bots and sessions can use.",
                     )
-                    .when_some(self.bots.clone(), |d, manager| {
-                        d.child(
-                            entry(
-                                "home-new-bot",
-                                "bot",
-                                "Create a Bot",
-                                "Give it a name, choose a provider and set up its work.",
-                            )
-                            .on_click(move |_, window, cx| {
-                                manager.update(cx, |bots, cx| bots.create(window, cx));
-                            }),
-                        )
-                    })
-                    .child(
-                        entry(
-                            "home-providers",
-                            "settings",
-                            "Set up providers",
-                            "Check your command line tools and choose a default model.",
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_settings(crate::settings::Section::Providers, window, cx)
-                        })),
-                    ),
-            )
-    }
-
-    fn recent_sessions(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let recent = self
-            .directory
-            .ordered()
-            .iter()
-            .copied()
-            .filter_map(|id| {
-                let summary = self.session_summary(id, cx)?;
-                if !summary.has_messages
-                    || self.deleting.contains(&id)
-                    || !self.session_available_here(id, cx)
-                    || self.task_owner(id, cx).is_some()
-                {
-                    return None;
-                }
-                let title = if summary.title.trim().is_empty() {
-                    "Untitled session"
-                } else {
-                    &summary.title
-                };
-                let project = project_name(&summary.cwd);
-                Some(
-                    button(
-                        ("home-recent", id as usize),
-                        format!("Open {title} in {project}"),
-                        true,
-                    )
-                    .debug_selector(move || format!("home-recent-{id}"))
-                    .map(list_row)
-                    .py_2()
-                    .child(provider_icon(&summary.provider, 16.))
-                    .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
-                    .child(
-                        div()
-                            .max_w(vorkui::relative(0.35))
-                            .truncate()
-                            .text_color(content(0.55))
-                            .text_size(px(12.))
-                            .child(project),
-                    )
-                    .child(icon("chevron-right", 12.))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open(id, window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(crate::settings::Section::Filesystem, window, cx)
+                    })),
                 )
             })
-            .take(5)
-            .collect::<Vec<_>>();
-        (!recent.is_empty()).then(|| section("Recent sessions", None).children(recent))
+            .child(
+                entry(
+                    "home-providers",
+                    "settings",
+                    "Set up providers",
+                    "Check your command line tools and choose a default model.",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings(crate::settings::Section::Providers, window, cx)
+                })),
+            )
+            .when_some(self.bots.clone(), |d, manager| {
+                d.child(
+                    entry(
+                        "home-new-bot",
+                        "bot",
+                        "Create a Bot",
+                        "Give it a name, choose a provider and set up its work.",
+                    )
+                    .on_click(move |_, window, cx| {
+                        manager.update(cx, |bots, cx| bots.create(window, cx));
+                    }),
+                )
+            })
     }
 
     fn home_chat(&mut self, session: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -331,32 +226,6 @@ impl Shell {
             cx.notify();
         }
     }
-}
-
-fn history_controls(
-    previous: Option<(&'static str, &'static str)>,
-    next: Option<(&'static str, &'static str)>,
-    step: fn(&mut Shell, bool, &mut Context<Shell>),
-    cx: &Context<Shell>,
-) -> Option<Div> {
-    (previous.is_some() || next.is_some()).then(|| {
-        let controls = [(false, previous), (true, next)];
-        div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .pt_1()
-            .children(controls.into_iter().filter_map(|(forward, control)| {
-                let (id, label) = control?;
-                Some(
-                    secondary_button(id, label, false, false)
-                        .debug_selector(move || id.into())
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| step(this, forward, cx))),
-                )
-            }))
-    })
 }
 
 fn section(title: &'static str, count: Option<usize>) -> Div {
@@ -369,27 +238,22 @@ fn section(title: &'static str, count: Option<usize>) -> Div {
 }
 
 fn section_header(title: &'static str, count: Option<usize>) -> Div {
-    div()
+    page::card_header()
         .w_full()
-        .flex()
-        .items_center()
-        .gap_2()
+        .justify_start()
         .mb_1()
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(content(0.95))
-        .child(title)
+        .child(page::title(title))
         .when_some(count.filter(|n| *n != 0), |d, count| {
             d.child(fluid::badge(count.to_string(), content(0.65)))
         })
 }
 
-fn list_row(row: Div) -> Div {
+pub(super) fn list_row(row: Div) -> Div {
     row.w_full()
         .flex()
         .items_center()
         .gap(px(12.))
-        .px(px(10.))
+        .px_1()
         .py(px(10.))
         .min_w_0()
         .rounded(px(radius::CONTROL))
@@ -397,10 +261,38 @@ fn list_row(row: Div) -> Div {
         .hover(|s| s.bg(fluid::hover(0.07)))
 }
 
-fn quiet(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .text_color(content(0.55))
-        .child(text.into())
+/// Choose once per visit. A refresh of a task or usage card must not
+/// change the salutation while the user reads Home.
+struct Greeting(usize);
+
+impl Default for Greeting {
+    fn default() -> Self {
+        Self(rand::random_range(0..Self::OPTIONS.len()))
+    }
+}
+
+impl Greeting {
+    const OPTIONS: [(&'static str, &'static str); 4] = [
+        ("Hello", ""),
+        ("Welcome back", ""),
+        ("What are we building today", "?"),
+        ("Hey", ""),
+    ];
+
+    fn rotate(&mut self) {
+        let n = Self::OPTIONS.len();
+        self.0 = (self.0 + rand::random_range(1..n)) % n;
+    }
+
+    fn text(&self, name: &str) -> String {
+        let (greeting, punctuation) = Self::OPTIONS[self.0];
+        let mut text = greeting.to_owned();
+        let name = name.trim();
+        if !name.is_empty() {
+            text.push_str(", ");
+            text.push_str(name);
+        }
+        text.push_str(punctuation);
+        text
+    }
 }

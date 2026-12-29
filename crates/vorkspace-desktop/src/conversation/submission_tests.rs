@@ -42,6 +42,41 @@ fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exa
 }
 
 #[test]
+fn dictation_focuses_the_composer_and_preserves_the_selection_without_sending() {
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
+    let draft = "Review this patch";
+    window
+        .update(cx, |view, w, cx| {
+            w.set_ui_scale(0.8, cx);
+            view.input.update(cx, |field, cx| {
+                field.set_text(draft.into(), cx);
+                field.select_range(7..11, cx);
+            });
+            w.blur(cx);
+        })
+        .unwrap();
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(490.), px(520.)));
+    visual.run_until_parked();
+    let mic = visual.debug_bounds("composer-dictation").unwrap();
+    let send = visual.debug_bounds("composer-send").unwrap();
+    assert!(mic.right() <= send.left());
+    let center = visual.update(|w, _| w.logical_to_platform_bounds(mic).center());
+    visual.simulate_click(center, Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |view, w, cx| {
+            assert!(view.input.focus_handle(cx).is_focused(w));
+            let field = view.input.read(cx);
+            assert_eq!(field.content, draft);
+            assert_eq!(field.selection_range(), 7..11);
+            assert!(!view.turn_in_flight());
+        })
+        .unwrap();
+}
+
+#[test]
 fn changing_a_waiting_review_to_a_follow_up_restores_the_send_button() {
     let cx = &mut TestAppContext::new();
     let window = loaded_conversation(cx);

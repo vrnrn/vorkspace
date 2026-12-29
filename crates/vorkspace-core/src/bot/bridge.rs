@@ -23,6 +23,7 @@ const ACTIONS: &str = r#"models.list {}
 bots.list {}: specialties, seats, availability
 bots.create {name,specialty,reason,evidence?}: Chief proposes a hire in this chat with a short role label
 user.ask {question,ticket?}: Chief asks in this chat, then ends the turn
+home.add_item {title,date?,time?}: Chief on direct request only
 bots.send {to,message,details?,ticket?}: to is a Bot ID or name
 epics.create {title,description?}
 epics.update {id,title?,description?,revision?}
@@ -38,7 +39,7 @@ sessions.read {id}
 sessions.send {id,message}
 sessions.stop {id}
 workspace.list {}: tabs with panes and sashes, activePaneId, Bots and documents
-workspace.open {kind,placement?,targetPaneId?}: tasks, sessions, session {id}, bot {bot}, botDocument {bot,document}, file {path} or search. Split right or down, else new tab
+workspace.open {kind,placement?,targetPaneId?}: tasks, sessions, session {id}, bot {bot}, botDocument {bot,document}, file {path} or search. Split right or down, else open a tab. Search without a split opens the fixed view and returns no pane ID.
 workspace.focus {paneId}
 workspace.close {paneId}
 workspace.move {paneId|tabId,targetPaneId,edge}: left|right|top|bottom|tab

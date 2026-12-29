@@ -8,6 +8,13 @@ pub use detail::{CommandRun, DiffLine, FileChange, LineKind, ToolDetail};
 pub use presentation::{CommandStep, ToolPresentation};
 pub use todos::{is_todo_row, Todo, TodoState, Todos};
 
+/// Unwrap actual command arguments only, without display metadata or output.
+pub(crate) fn command_script(input: &serde_json::Value) -> Option<String> {
+    let argv = input.get("command").or_else(|| input.get("cmd"))?;
+    let command = presentation::command_value(argv)?;
+    Some(presentation::shell_command(&command))
+}
+
 pub(crate) const OUTPUT_LIMIT: usize = 64 * 1024;
 pub(crate) const OUTPUT_OMISSION: &str = "… earlier output omitted …\n";
 

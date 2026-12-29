@@ -491,7 +491,7 @@ impl Bots {
                 condition.path,
                 condition.project,
                 if condition.in_flight.is_some() {
-                    "Its contents changed since the last successfully handled snapshot. The file may have changed again since this run was admitted; read its current contents as needed."
+                    "The file changed. Read its current contents as needed. If this work requires changing that file, prefer a direct file edit or a command that names the output path so Vorkspace can recognize your edit."
                 } else {
                     "This was an explicit manual run; the file condition was bypassed and its baseline will be left unchanged."
                 }
@@ -593,11 +593,7 @@ impl Bots {
             text = error;
         }
         let report = ok
-            .then(|| {
-                habits::report(&vorkspace_core::response::prose(
-                    run.view.read(cx).bot_rows(cx),
-                ))
-            })
+            .then(|| habits::run_report(run.view.read(cx).bot_rows(cx)))
             .flatten();
         let result = Run::settled(run.launched, now_ms(), ok, report, (!ok).then_some(text));
         self.save_habit_result(run.bot, run.habit, result, cx);

@@ -1,6 +1,7 @@
 //! UI-independent services for the native desktop app.
 pub mod accounts;
 pub mod agent;
+pub mod analytics;
 pub mod bot;
 pub(crate) mod bot_model;
 pub mod catalog;

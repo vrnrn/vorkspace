@@ -64,17 +64,21 @@ pub(super) struct WorkPages {
     expanded: [usize; 4],
     log_count: usize,
     log: Option<LoadedLog>,
-    log_read: Option<((String, u64, u64), vorkui::Task<()>)>,
+    /// A session link followed while the task editor held a draft.
+    after_edit: Option<String>,
     edit: Option<editor::Draft>,
     sessions: sessions::Browser,
 }
 
 /// The latest part of one ticket's history. The board itself has none.
+#[derive(Default)]
 struct LoadedLog {
     ticket: String,
     entries: u64,
     from: u64,
     log: Vec<vorkspace_core::work::Entry>,
+    read: Option<vorkui::Task<()>>,
+    error: Option<String>,
 }
 
 impl WorkPages {
@@ -117,6 +121,18 @@ impl WorkPages {
         self.reset_position();
     }
 
+    fn finish_edit(&mut self, saved: Option<Detail>) {
+        self.edit = None;
+        if let Some(detail) = saved {
+            self.visit(detail);
+        } else {
+            self.reset_position();
+        }
+        if let Some(id) = self.after_edit.take() {
+            self.visit(Detail::Ticket(id));
+        }
+    }
+
     fn back(&mut self) {
         self.reset_position();
         if let Some(previous) = self.trail.pop() {
@@ -156,7 +172,6 @@ impl Shell {
             // is cheap to re-read and can include substantial activity history.
             work.data = None;
             work.log = None;
-            work.log_read = None;
         }
     }
 
@@ -164,60 +179,89 @@ impl Shell {
     /// scrolled further back.
     fn ensure_ticket_log(&mut self, cx: &mut Context<Self>) {
         let work = &mut self.pages.board;
-        let Some(Detail::Ticket(id)) = work.path().next_back() else {
+        let Some(Detail::Ticket(id)) = work.trail.last().map(|v| &v.item) else {
+            work.log = None;
             return;
         };
         let Some(ticket) = work
             .data
             .as_ref()
-            .and_then(|data| data.tickets.iter().find(|t| t.id == *id))
+            .and_then(|data| data.tickets.iter().find(|t| &t.id == id))
         else {
+            work.log = None;
             return;
         };
+        if work.edit.is_some() {
+            return;
+        }
         // A queued and a running entry can fold into one row. Read enough to
         // fill the page and to know whether there is more.
         let wanted = 2 * (work.log_count.max(PAGE) as u64 + 1);
         let entries = ticket.entries;
         let from = entries.saturating_sub(wanted);
-        let id = ticket.id.clone();
         if work
             .log
             .as_ref()
-            .is_some_and(|log| log.ticket == id && log.entries == entries && log.from <= from)
+            .is_none_or(|log| log.ticket != *id || log.entries > entries)
         {
+            // Changing tickets drops the old read and its error together.
+            work.log = Some(LoadedLog {
+                ticket: id.clone(),
+                entries: from,
+                from,
+                ..Default::default()
+            });
+        }
+        let log = work.log.as_mut().unwrap();
+        if log.read.is_some() || log.error.is_some() {
             return;
         }
-        let key = (id.clone(), entries, from);
-        if work.log_read.as_ref().is_some_and(|(read, _)| *read == key) {
+        // Saved entries never change. Fetch the missing end first, then the
+        // older prefix if a request for more arrived during the same read.
+        let (start, end) = if log.entries < entries {
+            (log.entries.max(from), entries)
+        } else {
+            (from, log.from)
+        };
+        if start >= end {
             return;
         }
         let db = self.store.clone();
         let ticket = id.clone();
-        let read = cx
-            .background_executor()
-            .spawn(async move { locked(&db)?.ticket_log(&ticket, from, entries) });
-        let task = cx.spawn(async move |shell, cx| {
+        let read = cx.background_executor().spawn(async move {
+            let rows = locked(&db)?.ticket_log(&ticket, start, end)?;
+            if rows.len() as u64 != end - start {
+                return Err("Some entries are missing.".to_owned());
+            }
+            Ok(rows)
+        });
+        log.read = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
             let _ = shell.update(cx, |shell, cx| {
-                let work = &mut shell.pages.board;
+                let Some(log) = &mut shell.pages.board.log else {
+                    return;
+                };
+                log.read = None;
                 match result {
-                    Ok(log) => {
-                        work.log = Some(LoadedLog {
-                            ticket: id,
-                            entries,
-                            from,
-                            log,
-                        });
-                        work.log_read = None;
+                    Ok(mut rows) if end == log.from => {
+                        rows.append(&mut log.log);
+                        log.log = rows;
+                        log.from = start;
                     }
-                    // Keep the key so that a failing read is not repeated
-                    // on every frame. The next change tries again.
-                    Err(error) => work.error = Some(error),
+                    Ok(rows) => {
+                        // Keep only the requested window, even if a burst of
+                        // updates overtook our entire previous page.
+                        let drop = from.saturating_sub(log.from) as usize;
+                        log.log.drain(..drop.min(log.log.len()));
+                        log.from = from.max(log.from);
+                        log.log.extend(rows);
+                        log.entries = end;
+                    }
+                    Err(error) => log.error = Some(error),
                 }
                 cx.notify();
             });
-        });
-        work.log_read = Some((key, task));
+        }));
     }
 
     /// Coalesce a burst of Bot reports into at most one in-flight SQLite read
@@ -317,13 +361,16 @@ impl Shell {
                         if work.visible {
                             work.data = Some(data);
                         }
-                        work.edit = None;
-                        let detail = if action.starts_with("epics.") {
-                            Detail::Epic(id)
-                        } else {
-                            Detail::Ticket(id)
-                        };
-                        work.visit(detail);
+                        // A quick Mark done updates the data in place. It must
+                        // never reopen a ticket the person already left.
+                        if work.edit.is_some() {
+                            let detail = if action.starts_with("epics.") {
+                                Detail::Epic(id)
+                            } else {
+                                Detail::Ticket(id)
+                            };
+                            work.finish_edit(Some(detail));
+                        }
                     }
                     Err(error) => {
                         work.error = Some(error);
@@ -403,6 +450,23 @@ impl Shell {
         self.open_work_page(AppPane::Board, window, cx);
     }
 
+    pub(super) fn show_work_ticket(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let board = &mut self.pages.board;
+        if board.edit.is_some() {
+            // Keep the unfinished fields and any validation error in place.
+            board.after_edit = Some(id);
+            board.scroll.set_offset(Default::default());
+        } else {
+            board.visit(Detail::Ticket(id));
+        }
+        self.open_work_page(AppPane::Board, window, cx);
+    }
+
     fn work_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_open_session(id, None, cx) {
             self.error = Some("This session is no longer available.".into());
@@ -455,12 +519,27 @@ impl Shell {
         self.ensure_ticket_log(cx);
         let width = self.work_width(id);
         let work = &self.pages.board;
+        // A short loading frame clamps a tracked offset to zero. Leave the
+        // real handle untouched until the restored page can fit its content.
+        if work.edit.is_none()
+            && work.read_error.is_none()
+            && work.scroll.offset().y != px(0.)
+            && (work.data.is_none()
+                || work
+                    .log
+                    .as_ref()
+                    .is_some_and(|log| log.log.is_empty() && log.read.is_some()))
+        {
+            return surface("work-board", "Tasks", width, &ScrollHandle::new())
+                .child(page_frame(width).child(quiet("Loading tasks…")))
+                .into_any_element();
+        }
         let mut page = column(18.);
         if let Some(error) = &work.read_error {
             page = page.child(self.read_failure(error, cx));
         }
         if let Some(error) = &work.error {
-            page = page.child(message(error.clone()));
+            page = page.child(message(error.clone()).debug_selector(|| "work-error".into()));
         }
         let body = match (&work.data, &work.edit, work.path().next_back()) {
             (_, Some(draft), _) => self.work_editor(draft, cx),
@@ -485,32 +564,7 @@ impl Shell {
     }
 }
 
-fn surface(id: &'static str, label: &'static str, width: f32, scroll: &ScrollHandle) -> Div {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .role(Role::Group)
-        .aria_label(label)
-        .size_full()
-        .min_w_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
-        .reveal_focus()
-        .bg(pane_fill())
-        .text_color(content(0.9))
-        .text_size(px(14.))
-        .px(px(if width < 520. { 14. } else { 30. }))
-}
-
-fn page_frame(width: f32) -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .mx_auto()
-        .max_w(px(1060.))
-        .pt(px(if width < 520. { 20. } else { 34. }))
-        .pb(px(50.))
-}
+use super::page::{page_frame, quiet, surface};
 
 fn column(gap: f32) -> Div {
     div().w_full().min_w_0().flex().flex_col().gap(px(gap))
@@ -521,14 +575,7 @@ fn row() -> Div {
 }
 
 fn title(label: impl Into<SharedString>) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .text_size(px(23.))
-        .line_height(px(30.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(content(1.))
-        .child(label.into())
+    super::page::heading(label).flex_1()
 }
 
 fn heading(label: impl Into<SharedString>) -> Div {
@@ -537,15 +584,6 @@ fn heading(label: impl Into<SharedString>) -> Div {
         .text_size(px(14.))
         .line_height(px(20.))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(label.into())
-}
-
-fn quiet(label: impl Into<SharedString>) -> Div {
-    div()
-        .min_w_0()
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .text_color(content(0.57))
         .child(label.into())
 }
 

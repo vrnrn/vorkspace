@@ -20,7 +20,7 @@ impl SettingsView {
 
     fn general_workspace_rows(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
-            self.row(
+            self.switch_row(
                 Some("file-word-wrap"),
                 true,
                 "Word wrap",

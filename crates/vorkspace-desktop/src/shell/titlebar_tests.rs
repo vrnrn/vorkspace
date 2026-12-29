@@ -46,6 +46,7 @@ fn assert_titlebar(
 ) {
     let scale = percent as f32 / 100.;
     let toggle = platform_bounds(window, visual, "toggle-sidebar");
+    let search = platform_bounds(window, visual, "titlebar-search");
     let explorer = platform_bounds(window, visual, "toggle-explorer");
     let nav = platform_bounds(window, visual, "titlebar-navigation");
     // Hit areas snap to device pixels. At 90%, for example, a 21.6pt
@@ -57,7 +58,7 @@ fn assert_titlebar(
     let native = !fullscreen;
     let safe = if native { 78. } else { 10. * scale };
     near(toggle.left(), safe);
-    for button in [toggle, explorer] {
+    for button in [toggle, search, explorer] {
         near(button.size.width, 24. * scale);
         near(button.size.height, 24. * scale);
         near(button.center().y, 20. * scale);
@@ -65,7 +66,8 @@ fn assert_titlebar(
             assert!(button.left() >= px(66. + 12. - 0.02));
         }
     }
-    assert!(toggle.right() <= explorer.left() + px(0.02));
+    assert!(toggle.right() <= search.left() + px(0.02));
+    assert!(search.right() <= explorer.left() + px(0.02));
     assert!(
         explorer.right() <= nav.right() + px(0.02),
         "{percent}% fullscreen={fullscreen}: explorer={explorer:?} nav={nav:?}"

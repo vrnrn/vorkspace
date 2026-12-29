@@ -15,6 +15,15 @@ use crate::shell_env::expand_home;
 use crate::shell_env::path_to_js;
 pub use paths::{display_path, is_equal_or_inside, join_path, parent_path, path_key};
 
+/// Identity of observed file contents, without the file path or contents.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSnapshot {
+    pub digest: String,
+    pub bytes: u64,
+    pub observed_at: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirEntry {
     pub name: String,

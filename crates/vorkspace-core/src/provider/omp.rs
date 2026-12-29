@@ -448,6 +448,7 @@ impl Protocol {
             "native-stats" => {
                 let usage = &v["data"]["contextUsage"];
                 events.push(Event::Context {
+                    breakdown: None,
                     used: usage["tokens"].as_u64(),
                     window: usage["contextWindow"].as_u64().or(self.omp.window),
                 });
@@ -582,6 +583,7 @@ impl Protocol {
             events.push(Event::Metrics(self.metrics));
         }
         events.push(Event::Context {
+            breakdown: None,
             used: Some(input + output + read + write),
             window: self.omp.window,
         });
@@ -980,6 +982,7 @@ mod tests {
         let events = p.frame(json!({"type":"response","id":"native-stats","success":true,"data":{"contextUsage":{"tokens":50,"contextWindow":200000}}}),&mut out).unwrap();
         assert!(events.contains(&Event::Done));
         assert!(events.contains(&Event::Context {
+            breakdown: None,
             used: Some(50),
             window: Some(200000)
         }));

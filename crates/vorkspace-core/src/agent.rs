@@ -1,4 +1,6 @@
 //! Composer settings and approval decisions shared by the native view and transports.
+pub mod usage;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -250,7 +252,16 @@ pub struct TurnInfo {
     pub duration_ms: Option<u64>,
     pub started_at: Option<u64>,
     pub completed_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_breakdown: Option<Box<crate::context::Breakdown>>,
     pub metrics: Option<TurnMetrics>,
+    /// Separate requests for tiered rates, or separate models for a multi-model result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub billing: Vec<usage::Meter>,
+    /// Contents produced by this occurrence, captured before its receipt settles.
+    /// Only the digest, length and observation time leave the runner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub habit_output: Option<Box<crate::files::FileSnapshot>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {

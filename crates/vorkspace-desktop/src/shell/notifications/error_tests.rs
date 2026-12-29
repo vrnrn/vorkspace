@@ -97,9 +97,9 @@ fn error_cards_share_top_right_stack_and_dismiss_independently() {
     visual.refresh().unwrap();
     let app = visual.debug_bounds("app-error").unwrap();
     let file = visual.debug_bounds("file-action-error").unwrap();
-    let viewport = window.update(visual, |_, w, _| w.viewport_size()).unwrap();
-    assert_eq!(app.top(), px(12.));
-    assert_eq!(app.right(), viewport.width - px(12.));
+    let panel = visual.debug_bounds("task-panel-frame").unwrap();
+    assert_eq!(app.top(), px(TITLE_BAR_HEIGHT + 12.));
+    assert_eq!(app.right(), panel.left() - px(12.));
     assert_eq!(app.size.width, px(360.));
     assert_eq!(file.size.width, app.size.width);
     assert_eq!(file.right(), app.right());
@@ -113,8 +113,17 @@ fn error_cards_share_top_right_stack_and_dismiss_independently() {
     assert!(visual.debug_bounds("app-error").is_none());
     assert_eq!(
         visual.debug_bounds("file-action-error").unwrap().top(),
-        px(12.)
+        px(TITLE_BAR_HEIGHT + 12.)
     );
+
+    let toggle = visual.debug_bounds("task-panel-toggle").unwrap();
+    visual.simulate_click(toggle.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("task-panel-frame").is_none());
+    let viewport = window.update(visual, |_, w, _| w.viewport_size()).unwrap();
+    let file = visual.debug_bounds("file-action-error").unwrap();
+    assert_eq!(file.right(), viewport.width - px(12.));
 
     visual.simulate_resize(vorkui::size(px(300.), px(800.)));
     visual.run_until_parked();

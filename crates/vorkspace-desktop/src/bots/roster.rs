@@ -587,6 +587,9 @@ impl SharedRoster {
     ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
         self.write(cx, move |db| match db.publish_main_action(&owner, &call) {
             Ok((roster, result)) => {
+                if call.action == "home.add_item" {
+                    return Ok((None, result));
+                }
                 let change = if call.action == "user.ask" {
                     Change::Question {
                         session: call.session,

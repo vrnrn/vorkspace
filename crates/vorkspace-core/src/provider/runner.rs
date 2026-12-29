@@ -135,6 +135,9 @@ pub enum SessionStep<'a> {
     MissingSession,
     Prompt(&'a Settings, Option<&'a str>),
     Input(&'a crate::agent::LiveInput),
+    /// Observe timing before the display batch can combine both ends of a
+    /// fast edit. Consumers must not do file IO in this callback.
+    HabitTool(&'a ToolCall, &'a std::path::Path, Option<u64>),
     Events(Vec<Event>),
 }
 
@@ -685,6 +688,22 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                 if interrupted {
                     return Err("Stopped".into());
                 }
+                if protocol.request.kind == Kind::Claude
+                    && protocol.claude_result_seen
+                    && !protocol.compact
+                    && protocol.pending_input.is_none()
+                {
+                    if let Some(context) = self.claude_context() {
+                        // Publish the snapshot and Done in one batch, in that order.
+                        let at = self
+                            .pending
+                            .events
+                            .iter()
+                            .rposition(|e| matches!(e, Event::Done))
+                            .unwrap_or(self.pending.events.len());
+                        self.pending.events.insert(at, context);
+                    }
+                }
                 return Ok(protocol.catalog_result.take());
             }
             // A visual can arrive while its provider is blocked awaiting the
@@ -708,6 +727,36 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                 return Err("Model discovery timed out".into());
             }
         }
+    }
+
+    /// Only after a successful result. A slow, unsupported or closed control
+    /// stream leaves the original usage intact and cannot fail the turn.
+    fn claude_context(&mut self) -> Option<Event> {
+        let until = Instant::now() + Duration::from_millis(200);
+        if !self.wire.stdin.try_final_request(json!({
+            "type": "control_request", "request_id": claude::context::REQUEST_ID,
+            "request": {"subtype": "get_context_usage", "detail": "summary"}
+        })) {
+            return None;
+        }
+        while !self.cancel.load(Ordering::Acquire) {
+            let left = until.checked_duration_since(Instant::now())?;
+            let line = match self.wire.recv_timeout(left.min(TICK)) {
+                Ok(Ok(line)) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => return None,
+            };
+            let value = Self::parse_line(&line).ok()??;
+            let reply = &value["response"];
+            if value["type"] == "control_response"
+                && reply["request_id"] == claude::context::REQUEST_ID
+            {
+                return (reply["subtype"] == "success")
+                    .then(|| claude::context::summary(&reply["response"]))
+                    .flatten();
+            }
+        }
+        None
     }
 
     fn finish(
@@ -899,6 +948,19 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                 }
                 Kind::Unsupported => false,
             };
+        // Codex records item times independently of when the reader was
+        // scheduled. Synthetic tool snapshots at turn end have no new timing.
+        let item_at = if protocol.request.settings.habit_run_id.is_some()
+            && protocol.request.kind == Kind::Codex
+        {
+            match value["method"].as_str() {
+                Some("item/started") => value["params"]["startedAtMs"].as_u64(),
+                Some("item/completed") => value["params"]["completedAtMs"].as_u64(),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let events = match protocol.decode_frame(value, &mut stdin) {
             Ok(DecodedFrame::Events(events)) => events,
             Ok(DecodedFrame::ToolOutput { id, bytes }) => {
@@ -916,7 +978,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
             }
         };
 
-        self.deliver_events(protocol, events, interrupted)?;
+        self.deliver_events(protocol, events, interrupted, item_at)?;
         if !interrupted {
             self.send_prompt(protocol)?;
         }
@@ -928,6 +990,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
         protocol: &mut Protocol,
         events: Vec<Event>,
         interrupted: bool,
+        item_at: Option<u64>,
     ) -> Result<(), String> {
         let mut stdin = &mut self.wire.stdin;
         for event in events {
@@ -954,8 +1017,12 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
             if interrupted && !event.is_receipt() {
                 continue;
             }
-            if let Event::SessionId(id) = &event {
-                protocol.request.provider_id = Some(id.clone());
+            match &event {
+                Event::SessionId(id) => protocol.request.provider_id = Some(id.clone()),
+                Event::Tool(tool) if protocol.request.settings.habit_run_id.is_some() => {
+                    (self.emit)(SessionStep::HabitTool(tool, &protocol.request.cwd, item_at))?;
+                }
+                _ => {}
             }
             self.pending.push(event);
         }
@@ -1089,6 +1156,71 @@ mod tests {
                 }
                 assert_eq!(observed, expected);
             }
+        }
+    }
+
+    #[test]
+    fn claude_context_summary_is_optional_and_never_replaces_the_result() {
+        use std::os::unix::fs::PermissionsExt;
+        for (subtype, expected) in [("success", 900), ("error", 525)] {
+            let directory = tempfile::tempdir().unwrap();
+            let binary = directory.path().join("claude-fixture");
+            let reply = json!({"type":"control_response","response":{
+                "request_id":"native-context","subtype":subtype,"response":{
+                    "totalTokens":900,"maxTokens":20000,
+                    "categories":[{"kind":"used","id":"messages","name":"Messages","tokens":900}]
+                }
+            }});
+            std::fs::write(&binary,format!(r#"#!/bin/sh
+IFS= read -r initialize || exit 1
+printf '%s\n' '{{"type":"control_response","response":{{"request_id":"native-init","subtype":"success"}}}}'
+IFS= read -r prompt || exit 2
+printf '%s\n' '{{"type":"result","result":"Complete","usage":{{"input_tokens":500,"output_tokens":25}},"modelUsage":{{"model":{{"contextWindow":20000}}}}}}'
+IFS= read -r request || exit 3
+printf '%s' "$request" > request.json
+printf '%s\n' '{reply}'
+"#)).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mut seen = Vec::new();
+            run(
+                Request {
+                    kind: Kind::Claude,
+                    binary,
+                    cwd: directory.path().to_owned(),
+                    prompt: "Check the work".into(),
+                    provider_id: None,
+                    model: None,
+                    settings: Settings::default(),
+                },
+                Arc::new(AtomicBool::new(false)),
+                |events| {
+                    seen.extend(events);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let request: Value = serde_json::from_slice(
+                &std::fs::read(directory.path().join("request.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                request["request"],
+                json!({"subtype":"get_context_usage","detail":"summary"})
+            );
+            assert!(seen
+                .iter()
+                .any(|e| matches!(e,Event::Text(text) if text=="Complete")));
+            assert!(matches!(seen.last(), Some(Event::Done)));
+            let reading = seen
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    Event::Context { breakdown, .. } => breakdown.as_deref(),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(reading.used(), expected);
+            assert_eq!(reading.estimated, subtype == "success");
         }
     }
 

@@ -1,5 +1,6 @@
 //! Bot habit schedules, run claiming and run-history policy.
 use super::files;
+use crate::files::FileSnapshot;
 use chrono::{DateTime, Datelike, Duration, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
@@ -275,12 +276,13 @@ impl Habit {
         self.runs.truncate(20);
     }
 
-    pub fn finish(&mut self, run: Run) {
+    pub fn finish(&mut self, run: Run, output: Option<FileSnapshot>) {
         if let Some(change) = &mut self.only_when_changed {
             change.finish(
                 matches!(run.outcome.as_str(), "posted" | "quiet"),
                 run.at.saturating_add(run.duration_ms),
                 run.error.as_deref(),
+                output,
             );
         }
         self.last_run_at = Some(run.at);
@@ -381,6 +383,7 @@ pub fn retry_change(root: &Path, bot: &str, id: &str, now: u64) -> Result<(), St
             .as_mut()
             .ok_or("This Habit has no file condition")?;
         if condition.blocked.take().is_some() {
+            condition.changed_during_run = false;
             habit.next_run_at = now;
         }
         Ok(())
@@ -504,7 +507,7 @@ pub fn check_schedule(
     root: &Path,
     id: &str,
     now: u64,
-    mut recover: impl FnMut(&Habit, u64) -> Result<Option<Run>, String>,
+    mut recover: impl FnMut(&Habit, u64) -> Result<Option<(Run, Option<FileSnapshot>)>, String>,
 ) -> Result<ScheduleCheck, String> {
     let snapshot = load(root, id)?;
     let expired = |habit: &Habit| habit.enabled && now.saturating_sub(habit.next_run_at) > GRACE_MS;
@@ -522,11 +525,11 @@ pub fn check_schedule(
                 .map(|at| recover(habit, at))
                 .transpose()?
                 .flatten();
-            if let Some(run) = run {
+            if let Some((run, output)) = run {
                 if let Some(session) = habit.running_session {
                     recovered.push((session, run.clone()));
                 }
-                habit.finish(run);
+                habit.finish(run, output);
             }
             if expired(habit) {
                 habit.record_missed(now);
@@ -609,7 +612,12 @@ pub fn update<T>(
     }
     Err("Habits kept changing; try again".into())
 }
-pub fn report(text: &str) -> Option<String> {
+/// A quiet final reply must suppress earlier progress messages too.
+pub fn run_report(rows: &[crate::transcript::Row]) -> Option<String> {
+    report(&crate::response::last_message(rows))
+}
+
+pub(super) fn report(text: &str) -> Option<String> {
     let t = text.trim();
     let simple = t
         .chars()
@@ -784,14 +792,17 @@ mod tests {
 
     fn finish_change(root: &Path, now: u64, outcome: &str) {
         update(root, "bot", |all| {
-            all[0].finish(Run {
-                at: now,
-                duration_ms: 100,
-                outcome: outcome.into(),
-                report: None,
-                error: (outcome == "failed" || outcome == "interrupted")
-                    .then(|| "Review this attempt".into()),
-            });
+            all[0].finish(
+                Run {
+                    at: now,
+                    duration_ms: 100,
+                    outcome: outcome.into(),
+                    report: None,
+                    error: (outcome == "failed" || outcome == "interrupted")
+                        .then(|| "Review this attempt".into()),
+                },
+                None,
+            );
             Ok(())
         })
         .unwrap();
@@ -851,6 +862,72 @@ mod tests {
     }
 
     #[test]
+    fn unexplained_edits_during_consecutive_runs_pause_without_consuming_the_change() {
+        use std::time::{Duration, UNIX_EPOCH};
+        for edit_between_checks in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let project = tempfile::tempdir().unwrap();
+            let now = 1_792_411_200_000;
+            let path = project.path().join("status.txt");
+            let write = |text: &str, time| {
+                std::fs::write(&path, text).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(UNIX_EPOCH + Duration::from_millis(time))
+                    .unwrap();
+            };
+            let (habit, projects) = conditional(root.path(), project.path(), now);
+            let claim = |time| {
+                claim_due_with_projects(root.path(), "bot", time, || Ok(projects.clone())).unwrap()
+            };
+            write("A", now - 100);
+            assert!(claim(now).is_none());
+            write("B", now + 500);
+            force_due(root.path(), now + 1000);
+            assert!(claim(now + 1000).is_some());
+            write("C", now + 1050);
+            finish_change(root.path(), now + 1000, "quiet");
+
+            // A single overlapping edit still gets processed on the next check.
+            force_due(root.path(), now + 2000);
+            let second = claim(now + 2000).unwrap().only_when_changed.unwrap();
+            let handled = second.in_flight;
+            write("D", now + 2050);
+            finish_change(root.path(), now + 2000, "posted");
+            force_due(root.path(), now + 3000);
+            if edit_between_checks {
+                write("E", now + 2101);
+                assert!(
+                    claim(now + 3000).is_some(),
+                    "a later change breaks the cycle"
+                );
+                continue;
+            }
+            assert!(claim(now + 3000).is_none());
+            let paused = load(root.path(), "bot")
+                .unwrap()
+                .remove(0)
+                .only_when_changed
+                .unwrap();
+            assert!(paused.blocked.unwrap().contains("triggering itself"));
+            assert_eq!(paused.attempts, 2);
+            assert_eq!(paused.baseline, handled);
+            assert!(paused.pending.is_some());
+            assert!(paused.in_flight.is_none());
+            force_due(root.path(), now + 4000);
+            assert!(claim(now + 4000).is_none());
+            retry_change(root.path(), "bot", &habit.id, now + 5000).unwrap();
+            let retry = claim(now + 5000).unwrap().only_when_changed.unwrap();
+            assert_eq!(
+                retry.in_flight.unwrap().digest,
+                paused.pending.unwrap().digest
+            );
+        }
+    }
+
+    #[test]
     fn failed_and_interrupted_changes_survive_reopen_and_require_explicit_retry() {
         for outcome in ["failed", "interrupted"] {
             let root = tempfile::tempdir().unwrap();
@@ -869,13 +946,16 @@ mod tests {
             assert!(configure_change(root.path(), "bot", &habit.id, None, &projects).is_err());
             // The same recovery path is used after reopening an interrupted run.
             check_schedule(root.path(), "bot", now + 2000, |_, at| {
-                Ok(Some(Run {
-                    at,
-                    duration_ms: 1000,
-                    outcome: outcome.into(),
-                    report: None,
-                    error: Some("Review this attempt".into()),
-                }))
+                Ok(Some((
+                    Run {
+                        at,
+                        duration_ms: 1000,
+                        outcome: outcome.into(),
+                        report: None,
+                        error: Some("Review this attempt".into()),
+                    },
+                    None,
+                )))
             })
             .unwrap();
             let reopened = load(root.path(), "bot").unwrap().remove(0);
@@ -1035,13 +1115,16 @@ mod tests {
         let now = 1_792_411_200_000;
         let mut habit =
             Habit::new("Digest".into(), "Read".into(), Schedule::default(), now).unwrap();
-        habit.finish(Run {
-            at: now - 1000,
-            duration_ms: 100,
-            outcome: "posted".into(),
-            report: Some("Saved report".into()),
-            error: None,
-        });
+        habit.finish(
+            Run {
+                at: now - 1000,
+                duration_ms: 100,
+                outcome: "posted".into(),
+                report: Some("Saved report".into()),
+                error: None,
+            },
+            None,
+        );
         habit.running_since = Some(now);
         habit.running_session = Some(7);
         let habit = add(root.path(), "bot", habit).unwrap();

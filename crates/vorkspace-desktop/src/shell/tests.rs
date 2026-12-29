@@ -173,17 +173,17 @@ fn hovering_rail_rows_keeps_the_gap_and_stays_on_the_current_chat() {
         .unwrap();
 }
 #[test]
-fn opening_settings_keeps_running_work_aligned_beside_back() {
+fn opening_settings_keeps_analytics_aligned_above_back() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = window(cx);
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     let rail = visual.debug_bounds("classic-project-rail").unwrap();
     let settings = visual.debug_bounds("classic-rail-settings").unwrap();
-    let search = visual.debug_bounds("sidebar-search-field").unwrap();
-    assert_eq!(search.left() - rail.left(), px(8.));
-    assert_eq!(rail.right() - search.right(), px(8.));
-    let running = visual.debug_bounds("running-work-button").unwrap();
+    let search = visual.debug_bounds("titlebar-search").unwrap();
+    assert!(search.left() >= rail.left() && search.right() <= rail.right());
+    assert!(search.bottom() <= rail.top() + px(TITLE_BAR_HEIGHT));
+    let running = visual.debug_bounds("rail-analytics").unwrap();
     visual.simulate_click(
         vorkui::point(settings.right() - px(18.), settings.center().y),
         Default::default(),
@@ -191,60 +191,65 @@ fn opening_settings_keeps_running_work_aligned_beside_back() {
     visual.run_until_parked();
     let back = visual.debug_bounds("settings-nav-back").unwrap();
     assert_eq!(back, settings);
-    assert_eq!(visual.debug_bounds("running-work-button"), Some(running));
+    assert_eq!(visual.debug_bounds("rail-analytics"), Some(running));
 }
 
 #[test]
-fn running_work_button_opens_the_dialog_and_escape_closes_it() {
+fn analytics_is_static_and_only_samples_while_execution_is_visible() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = window(cx);
-    cx.update(crate::popover::bind);
     cx.update(bind_keys);
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("resource-dialog").is_none());
-    let chip = visual.debug_bounds("running-work-button").unwrap();
-    let rail = visual.debug_bounds("classic-project-rail").unwrap();
-    assert!(
-        chip.top() >= rail.top()
-            && chip.bottom() <= rail.bottom()
-            && chip.left() >= rail.left()
-            && chip.right() <= rail.right(),
-        "the running-work button stays within the project rail"
-    );
-    visual.simulate_click(chip.center(), Default::default());
-    visual.run_until_parked();
-    let dialog = visual.debug_bounds("resource-dialog").unwrap();
-    assert_eq!(dialog.size.width, px(418.));
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("resource-dialog").is_none());
-    assert!(visual.debug_bounds("running-work-button").is_some());
-    window
-        .update(visual, |shell, _, cx| shell.toggle_project_rail(cx))
+    let tabs = window
+        .update(visual, |shell, _, _| shell.workspace.tabs.clone())
         .unwrap();
-    visual.run_until_parked();
-    let chip = visual.debug_bounds("running-work-button").unwrap();
-    let rail = visual.debug_bounds("classic-project-rail").unwrap();
-    assert!(chip.left() >= rail.left() && chip.right() <= rail.right());
-    visual.simulate_click(chip.center(), Default::default());
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("resource-dialog").is_some());
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("resource-dialog").is_none());
+    let click = |visual: &mut vorkui::VisualTestContext, id: &str| {
+        visual.simulate_click(
+            visual
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("Missing {id}"))
+                .center(),
+            Default::default(),
+        );
+        visual.run_until_parked();
+    };
+    let check = |visual: &mut vorkui::VisualTestContext, open: bool, sampling: bool| {
+        assert_eq!(visual.debug_bounds("execution-monitor").is_some(), sampling);
+        assert_eq!(visual.debug_bounds("analytics").is_some(), open);
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.showing_analytics(), open);
+                assert_eq!(shell.resources.read(cx).is_open(), sampling);
+                assert_eq!(shell.workspace.tabs, tabs);
+            })
+            .unwrap();
+    };
+    check(visual, false, false);
+    click(visual, "rail-analytics");
+    check(visual, true, false);
+    click(visual, "analytics-execution");
+    check(visual, true, true);
+    click(visual, "analytics-usage");
+    check(visual, true, false);
+    click(visual, "analytics-pricing");
+    check(visual, true, false);
+    click(visual, "rail-home");
+    check(visual, false, false);
     window
         .update(visual, |shell, window, cx| {
-            shell.open_settings(crate::settings::Section::General, window, cx);
+            shell.show_running_work(window, cx)
         })
         .unwrap();
     visual.run_until_parked();
-    let chip = visual.debug_bounds("running-work-button").unwrap();
-    let rail = visual.debug_bounds("classic-project-rail").unwrap();
-    assert!(
-        chip.bottom() <= rail.bottom(),
-        "settings keep running work available"
-    );
+    check(visual, true, true);
+    click(visual, "classic-rail-settings");
+    check(visual, false, false);
+    click(visual, "rail-analytics");
+    check(visual, true, false);
+    click(visual, "analytics-execution");
+    click(visual, "rail-home");
+    check(visual, false, false);
 }
 #[test]
 fn context_menu_click_does_not_activate_the_tab_beneath_it() {
@@ -770,8 +775,8 @@ fn resizing_project_rail_with_working_session_marks_keeps_cached_paint_valid() {
 #[test]
 fn rail_and_task_panel_buttons_keep_window_bounds_for_single_and_double_clicks() {
     let cx = &mut vorkui::TestAppContext::new();
-    let (window, _, _) = window(cx);
-    vorkspace_ui::clock::use_test_clock(cx);
+    // Keep the chat narrow enough for the Sessions panel to float.
+    let (window, _, _) = window_with_explorer(cx);
     let cx = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     cx.simulate_resize(vorkui::size(px(1040.), px(800.)));
     window
@@ -854,6 +859,17 @@ fn toggling_explorer_leaves_the_open_file_mounted() {
     visual.simulate_resize(vorkui::size(px(1500.), px(900.)));
     visual.run_until_parked();
     vorkspace_ui::clock::settle_animations(window, visual);
+    assert!(visual.debug_bounds("sidebar-frame").is_none());
+    window
+        .read_with(visual, |shell, _| {
+            assert!(!shell.workspace.sidebar_visible);
+            assert!(shell.explorer.is_none());
+            assert!(shell.files.mounted.contains_key(&active));
+        })
+        .unwrap();
+    let toggle = visual.debug_bounds("toggle-explorer").unwrap();
+    visual.simulate_click(toggle.center(), Default::default());
+    vorkspace_ui::clock::settle_animations(window, visual);
     let sidebar = visual.debug_bounds("sidebar-frame").unwrap();
     let tool = visual.debug_bounds("explorer-header").unwrap();
     let file_pane = visual.debug_bounds("file-tab-strip").unwrap();
@@ -882,7 +898,7 @@ fn toggling_explorer_leaves_the_open_file_mounted() {
 #[test]
 fn crowded_tabs_fit_and_open_or_close_without_moving_the_new_tab_button() {
     let cx = &mut vorkui::TestAppContext::new();
-    let (window, _, _) = window(cx);
+    let (window, _, _) = window_with_explorer(cx);
     let cx = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     window
         .update(cx, |shell, _, cx| {
@@ -961,7 +977,7 @@ fn crowded_tabs_fit_and_open_or_close_without_moving_the_new_tab_button() {
     assert!((cx.debug_bounds("new-tab").unwrap().left() - settled.left()).abs() < px(0.5));
 }
 #[test]
-fn project_rail_toggle_holds_still_and_history_follows_the_rail() {
+fn titlebar_search_stays_between_toggles_as_the_rail_collapses() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = window(cx);
     vorkspace_ui::clock::use_test_clock(cx);
@@ -970,8 +986,10 @@ fn project_rail_toggle_holds_still_and_history_follows_the_rail() {
     let toggle = visual.debug_bounds("toggle-sidebar").unwrap();
     assert_eq!(toggle.left(), px(traffic_light_inset(1., false)));
     assert!(visual.debug_bounds("classic-project-rail").is_some());
+    let search = visual.debug_bounds("titlebar-search").unwrap();
     let explorer = visual.debug_bounds("toggle-explorer").unwrap();
-    assert_eq!(explorer.left(), toggle.right());
+    assert_eq!(search.left(), toggle.right());
+    assert_eq!(explorer.left(), search.right());
     visual.simulate_click(toggle.center(), Default::default());
     visual.run_until_parked();
     assert_eq!(visual.debug_bounds("toggle-sidebar").unwrap(), toggle);
@@ -983,12 +1001,12 @@ fn project_rail_toggle_holds_still_and_history_follows_the_rail() {
             .width,
         px(48.)
     );
-    // Both toggles hold still as the rail collapses.
+    assert_eq!(visual.debug_bounds("titlebar-search").unwrap(), search);
     assert_eq!(visual.debug_bounds("toggle-explorer").unwrap(), explorer);
     window
         .update(visual, |shell, _, _| {
             assert!(!shell.workspace.project_rail_open);
-            assert!(shell.workspace.sidebar_visible);
+            assert!(!shell.workspace.sidebar_visible);
         })
         .unwrap();
     window
@@ -1005,7 +1023,7 @@ fn project_rail_toggle_holds_still_and_history_follows_the_rail() {
     );
     assert_eq!(
         visual.debug_bounds("toggle-explorer").unwrap().right(),
-        px(NO_TRAFFIC_LIGHTS + 48.)
+        px(NO_TRAFFIC_LIGHTS + 72.)
     );
 }
 #[test]
@@ -1021,7 +1039,8 @@ fn compact_rail_opens_the_global_session_browser_without_creating_a_blank_chat()
         .unwrap();
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    let search = visual.debug_bounds("sidebar-navigation-Search").unwrap();
+    assert!(visual.debug_bounds("sidebar-navigation-Search").is_none());
+    let search = visual.debug_bounds("titlebar-search").unwrap();
     let sessions = visual.debug_bounds("classic-compact-tasks").unwrap();
     assert!(search.bottom() <= sessions.top());
     // Project tools live in the sidebar; the icon rail has no tab buttons.
@@ -1052,8 +1071,7 @@ fn compact_rail_opens_the_global_session_browser_without_creating_a_blank_chat()
 fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
     let cx = &mut vorkui::TestAppContext::new();
     vorkspace_ui::theme::configure(&vorkspace_ui::preferences::Preferences::default());
-    vorkspace_ui::clock::use_test_clock(cx);
-    let (window, a, b) = window(cx);
+    let (window, a, b) = window_with_explorer(cx);
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(vorkui::size(px(1600.), px(1000.)));
     visual.run_until_parked();
@@ -1184,7 +1202,7 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
                     restored.project_rail_open,
                     shell.workspace.project_rail_open
                 );
-                assert_eq!(restored.sidebar_visible, visible);
+                assert!(!restored.sidebar_visible);
                 assert_eq!(restored.layout(b).leaf_ids(), [b, a]);
             })
             .unwrap();
@@ -1194,7 +1212,7 @@ fn original_layout_keeps_project_rail_sidebar_and_workspace_independent() {
 #[test]
 fn toggling_the_sidebar_after_its_cached_frames_does_not_replay_stale_paint() {
     let cx = &mut vorkui::TestAppContext::new();
-    let (window, a, b) = window(cx);
+    let (window, a, b) = window_with_explorer(cx);
     let draw = |cx: &mut TestAppContext| {
         cx.update_window(window.into(), |_, w, cx| {
             w.simulate_next_frame(cx);
@@ -1234,7 +1252,7 @@ fn toggling_the_sidebar_after_its_cached_frames_does_not_replay_stale_paint() {
 fn sidebar_transition_uses_executor_frames_and_retargets_without_jumping() {
     let cx = &mut vorkui::TestAppContext::new();
     use std::time::Duration;
-    let (window, _, _) = window(cx);
+    let (window, _, _) = window_with_explorer(cx);
     let draw = |cx: &mut TestAppContext| {
         cx.update_window(window.into(), |_, w, cx| {
             w.simulate_next_frame(cx);
@@ -1287,7 +1305,7 @@ fn sidebar_transition_uses_executor_frames_and_retargets_without_jumping() {
 fn main_pane_covers_a_fixed_sidebar_with_a_clipped_fade() {
     let cx = &mut vorkui::TestAppContext::new();
     use std::time::Duration;
-    let (window, _, active) = window(cx);
+    let (window, _, active) = window_with_explorer(cx);
     window
         .update(cx, |shell, _, cx| {
             shell.sessions[&active].update(cx, |session, _| {
@@ -1722,7 +1740,7 @@ fn hovering_sidebar_navigation_does_not_rebuild_the_chat() {
     let transcript = root.read_with(cx, |s, cx| s.sessions[&active].read(cx).transcript.clone());
     let before = transcript.read_with(cx, |t, _| t.render_passes);
     let search = vorkui::VisualTestContext::from_window(window.into(), cx)
-        .debug_bounds("sidebar-search-field")
+        .debug_bounds("titlebar-search")
         .unwrap();
     cx.update_window(window.into(), |_, w, cx| {
         w.simulate_mouse_move(search.center(), cx)
@@ -2224,6 +2242,16 @@ pub(crate) fn window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64)
     window_with_scale(cx, 100)
 }
 
+pub(super) fn window_with_explorer(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
+    vorkspace_ui::clock::use_test_clock(cx);
+    let (window, a, b) = window(cx);
+    window
+        .update(cx, |shell, w, cx| shell.toggle_sidebar(w, cx))
+        .unwrap();
+    vorkspace_ui::clock::settle_animations(window, cx);
+    (window, a, b)
+}
+
 #[test]
 fn escape_closes_shared_file_search_before_stopping_a_turn() {
     let cx = &mut vorkui::TestAppContext::new();
@@ -2538,8 +2566,7 @@ fn tab_delete_confirms_and_targets_the_original_session() {
 fn sidebar_and_file_surfaces_keep_their_width_during_motion() {
     let cx = &mut vorkui::TestAppContext::new();
     use std::time::Duration;
-    vorkspace_ui::clock::use_test_clock(cx);
-    let (window, _, id) = window(cx);
+    let (window, _, id) = window_with_explorer(cx);
     window
         .update(cx, |shell, w, cx| {
             shell.open(id, w, cx);
@@ -2659,8 +2686,8 @@ fn sidebar_and_file_surfaces_keep_their_width_during_motion() {
 #[ignore = "Manual CoreText CPU frame-cost measurement; opens no native window"]
 fn pane_motion_frame_cost_with_long_history() {
     let cx = &mut vorkui::TestAppContext::new();
-    use std::time::Duration;
-    use vorkspace_ui::clock::Instant;
+    // Animation time is frozen per sample. Measure each draw in real time.
+    use std::time::{Duration, Instant};
     let (window, _, id) = window(cx);
     let transcript = window.update(cx, |shell, w, cx| {
             shell.open(id, w, cx);
@@ -2684,7 +2711,7 @@ fn pane_motion_frame_cost_with_long_history() {
     .unwrap();
     let mut frames = Vec::new();
     let mut rendered_frames = 0;
-    for opening in [false, true] {
+    for opening in [true, false] {
         window
             .update(cx, |shell, w, cx| shell.toggle_sidebar(w, cx))
             .unwrap();
@@ -2731,7 +2758,7 @@ fn pane_motion_frame_cost_with_long_history() {
     }
     frames.sort_by(f64::total_cmp);
     eprintln!(
-        "CoreText, 10,000 messages, {} simulated 120Hz samples / {rendered_frames} rendered frames: CPU p50={:.2}ms p95={:.2}ms max={:.2}ms (workspace sidebar motion; excludes presentation/GPU)",
+        "CoreText, 10,000 messages, {} simulated 120Hz samples / {rendered_frames} rendered frames: elapsed p50={:.2}ms p95={:.2}ms max={:.2}ms (workspace sidebar motion; excludes presentation/GPU)",
         frames.len(),
         frames[frames.len() / 2],
         frames[frames.len() * 95 / 100],
@@ -3688,7 +3715,7 @@ fn closing_and_reopening_tabs_preserves_neighbor_focus_busy_draft_and_history() 
 #[test]
 fn chat_edits_and_catalog_refreshes_do_not_rebuild_sidebar_or_tabs() {
     let cx = &mut vorkui::TestAppContext::new();
-    let (window, _, b) = window(cx);
+    let (window, _, b) = window_with_explorer(cx);
     let root = window.root(cx).unwrap();
     let chrome = root.read_with(cx, |s, _| (s.sidebar_frame.clone(), s.tabs_frame.clone()));
     let before = (

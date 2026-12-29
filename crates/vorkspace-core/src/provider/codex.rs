@@ -396,9 +396,39 @@ impl Protocol {
         Ok(events.into())
     }
 
+    fn codex_breakdown(last: &Value) -> Option<Box<crate::context::Breakdown>> {
+        let total = last["totalTokens"].as_u64()?;
+        let input = last["inputTokens"].as_u64()?;
+        let output = last["outputTokens"].as_u64()?;
+        let cached = last["cachedInputTokens"].as_u64().unwrap_or(0);
+        let written = last["cacheWriteInputTokens"].as_u64().unwrap_or(0);
+        let reasoning = last["reasoningOutputTokens"].as_u64().unwrap_or(0);
+        // Cache reads and reasoning are subsets. Only break out cache writes
+        // when the provider counts them separately from input.
+        let extra = total.checked_sub(input.checked_add(output)?)?;
+        crate::context::Breakdown::from_counts(
+            total,
+            &[
+                (
+                    if cached > 0 {
+                        "Uncached input"
+                    } else {
+                        "Input"
+                    },
+                    input.checked_sub(cached)?,
+                ),
+                ("Cached input", cached),
+                ("Cache writes", if extra == written { written } else { 0 }),
+                ("Output", output.checked_sub(reasoning)?),
+                ("Reasoning", reasoning),
+            ],
+        )
+    }
+
     fn codex_usage(&mut self, p: &Value, events: &mut Vec<Event>) {
         let usage = &p["tokenUsage"];
         events.push(Event::Context {
+            breakdown: Self::codex_breakdown(&usage["last"]),
             used: usage["last"]["totalTokens"].as_u64(),
             window: usage["modelContextWindow"].as_u64().filter(|w| *w > 0),
         });
@@ -406,6 +436,9 @@ impl Protocol {
         if usage["last"].is_object() && (total == 0 || total != self.usage_total) {
             self.usage_total = total;
             let last = &usage["last"];
+            if let Some(meter) = crate::agent::usage::Meter::codex(last) {
+                events.push(Event::RequestUsage(meter));
+            }
             self.metrics.input_tokens += last["inputTokens"].as_u64().unwrap_or(0);
             self.metrics.output_tokens += last["outputTokens"].as_u64().unwrap_or(0);
             self.metrics.cache_read_tokens += last["cachedInputTokens"].as_u64().unwrap_or(0);

@@ -54,6 +54,15 @@ use vorkui::{
     AvailableSpace, Bounds, ClipboardItem, Context, ListAlignment, ListOffset, ListState, Pixels,
     Role, SharedString, Window, canvas, div, list, prelude::*, px, rgb, size,
 };
+vorkui::action_type!(transcript, OpenTicket);
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenTicket(pub String);
+
+struct Assignment {
+    title: String,
+    ticket: Option<SharedString>,
+}
+
 pub struct QuoteBotResponse {
     pub text: String,
     pub window: vorkui::AnyWindowHandle,
@@ -102,7 +111,7 @@ struct Message {
     turn: usize,
     attachments: Arc<[attachments::Attachment]>,
     peer: Option<vorkspace_core::bot::peers::Origin>,
-    assignment: Option<vorkspace_core::bot::tasks::AssignmentPresentation>,
+    assignment: Option<Assignment>,
     main_report: bool,
     main_request: bool,
 }
@@ -465,6 +474,8 @@ pub struct TranscriptView {
     hovered_action: Option<(usize, &'static str)>,
     pub target_action: Option<usize>,
     document: bool,
+    /// Display name of the Bot that started this working session.
+    pub assignment_owner: Option<SharedString>,
     pub file_source: crate::file_link::Origin,
     expanded: HashSet<usize>,
     todo_lists: Vec<vorkspace_core::tool::Todos>,
@@ -474,7 +485,7 @@ pub struct TranscriptView {
     tool_details: HashSet<usize>,
     /// Opened steps whose output is open too.
     tool_outputs: HashSet<usize>,
-    /// User messages opened past their four-line clamp, by start.
+    /// Expanded prompts, reports and assignments by message start.
     expanded_prompts: HashSet<usize>,
     /// Collapsed user messages whose later chunks are hidden, by start.
     clamped_prompts: HashSet<usize>,
@@ -627,6 +638,22 @@ impl TranscriptView {
             cx.notify();
         }
     }
+    /// Reuse the parsed tool rows. Inspecting the context meter must not
+    /// deserialize the transcript or cause a read of earlier history.
+    pub fn last_compaction(&self) -> Option<u64> {
+        self.rows.iter().rev().find_map(|row| {
+            let Body::Tool(tool) = &row.body else {
+                return None;
+            };
+            if !tool.is_compaction() || tool.state != vorkspace_core::tool::ToolState::Completed {
+                return None;
+            }
+            self.source
+                .get(self.messages.get(row.message)?.start)?
+                .sent_at
+        })
+    }
+
     pub fn source_rows(&self) -> &[Row] {
         &self.source
     }
@@ -763,6 +790,7 @@ impl TranscriptView {
             hovered_action: None,
             target_action: None,
             document: false,
+            assignment_owner: None,
             file_source: None,
             expanded: HashSet::new(),
             todo_lists: Vec::new(),

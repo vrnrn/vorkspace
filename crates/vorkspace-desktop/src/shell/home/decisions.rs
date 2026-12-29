@@ -145,7 +145,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn inbox(&mut self, compact: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn inbox(&mut self, cx: &mut Context<Self>) -> Div {
         let focus = self
             .pages
             .home
@@ -225,18 +225,19 @@ impl Shell {
                 )
                 .debug_selector(move || key.clone())
                 .map(list_row)
+                .border_t_1()
+                .border_color(content(0.055))
                 .child(avatar)
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
                         .flex()
-                        .when(compact, |d| d.flex_col().gap(px(2.)))
-                        .when(!compact, |d| d.items_center().gap_2())
+                        .flex_col()
+                        .gap(px(2.))
                         .child(
                             div()
                                 .min_w_0()
-                                .when(!compact, |d| d.flex_1())
                                 .truncate()
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(source),
@@ -277,9 +278,8 @@ impl Shell {
                         .items_center()
                         .gap_2()
                         .py(px(14.))
-                        .px(px(10.))
+                        .px_1()
                         .rounded(px(radius::CONTROL))
-                        .bg(content(0.035))
                         .child(icon("check-circle", 16.).text_color(content(0.55)))
                         .child(quiet("No one needs your input.")),
                 )

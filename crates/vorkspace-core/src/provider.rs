@@ -75,8 +75,11 @@ pub enum Event {
     Context {
         used: Option<u64>,
         window: Option<u64>,
+        breakdown: Option<Box<crate::context::Breakdown>>,
     },
     Metrics(TurnMetrics),
+    RequestUsage(crate::agent::usage::Meter),
+    ModelUsage(Vec<crate::agent::usage::Meter>),
     Approval(Approval),
     ApprovalResolved(String),
     Question(crate::agent::Question),

@@ -367,8 +367,7 @@ impl Shell {
                     .when(!busy, |d| {
                         d.on_click(cx.listener(|this, _, window, cx| {
                             if !this.pages.board.saving {
-                                this.pages.board.edit = None;
-                                this.pages.board.reset_position();
+                                this.pages.board.finish_edit(None);
                                 window.focus(&this.focus, cx);
                                 cx.notify();
                             }
@@ -392,6 +391,12 @@ impl Shell {
             );
         let mut body = column(16.)
             .child(bar)
+            .when_some(work.after_edit.as_ref(), |d, id| {
+                d.child(
+                    quiet(format!("Save or cancel these edits to open {id}."))
+                        .debug_selector(|| "work-follow-link".into()),
+                )
+            })
             .when_some(newer, |d, latest| {
                 d.child(self.work_edit_conflict(
                     draft,

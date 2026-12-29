@@ -260,7 +260,7 @@ impl Bots {
                 );
                 return;
             }
-            "bots.create" | "user.ask" => {
+            "bots.create" | "user.ask" | "home.add_item" => {
                 self.main_action(call, bot, cx);
                 return;
             }

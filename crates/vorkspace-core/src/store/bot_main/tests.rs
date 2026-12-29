@@ -643,6 +643,108 @@ fn queued_commands_cannot_apply_a_stale_question_after_confirmed_live_input() {
 }
 
 #[test]
+fn chief_can_only_append_an_item_and_get_a_receipt_once() {
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (session, owner) = setup(&db);
+    db.edit_action_item(crate::store::ActionEdit::Add {
+        title: "Personal".into(),
+        due: None,
+    })
+    .unwrap();
+    let before = db.action_items().unwrap();
+    let action = "home.add_item";
+    let input = json!({"title":"Check release branch","date":"2028-02-29","time":"2:30 pm"});
+    assert!(!crate::bot::api::is_read_only(action));
+    let call = command(&db, session, "add", action, input.clone());
+    let (_, receipt) = db.publish_main_action(&owner, &call).unwrap();
+    assert_eq!(receipt, json!({"added":true}));
+    assert_eq!(
+        db.admit_app_command(session, "add", action, &input)
+            .unwrap(),
+        AppCommandAdmission::Completed(Ok(receipt))
+    );
+    // Even a second execution with a spent admission must roll back.
+    assert!(db.publish_main_action(&owner, &call).is_err());
+    let saved = db.action_items().unwrap();
+    assert_eq!(&saved[1..], before);
+    assert_eq!(saved[0].title, "Check release branch");
+    assert_eq!(saved[0].due.as_deref(), Some("2028-02-29 14:30"));
+    assert!(!saved[0].done);
+    for extra in ["id", "done", "send", "owner", "ticket"] {
+        let mut bad = input.clone();
+        bad[extra] = json!("other");
+        let call = command(&db, session, extra, action, bad);
+        assert!(db.publish_main_action(&owner, &call).is_err());
+    }
+    for (n, invalid) in [
+        json!({}),
+        json!({"title":"bad\nitem"}),
+        json!({"title":"a".repeat(241)}),
+        json!({"title":"a","date":"2028-02-30"}),
+        json!({"title":"a","date":"2028-02-29 14:00"}),
+        json!({"title":"a","time":null}),
+        json!({"title":"a","time":""}),
+        json!({"title":"a","time":"24:01"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = command(&db, session, &format!("bad-{n}"), action, invalid);
+        assert!(db.publish_main_action(&owner, &call).is_err());
+    }
+    for name in ["list", "read", "update", "delete", "toggle", "send"] {
+        let other = format!("home.{name}");
+        assert!(crate::bot::api::validate(&other, &json!({})).is_err());
+    }
+    assert_eq!(db.action_items().unwrap(), saved);
+}
+
+#[test]
+fn personal_items_require_a_current_direct_writable_request_to_chief() {
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (session, owner) = setup(&db);
+    let mut call = command(
+        &db,
+        session,
+        "check",
+        "home.add_item",
+        json!({"title":"Review"}),
+    );
+    assert!(db.publish_main_action("other", &call).is_err());
+    call.peer_request = Some("peer".into());
+    assert!(db.publish_main_action(&owner, &call).is_err());
+    call.peer_request = None;
+    for settings in [
+        Settings {
+            plan: true,
+            ..Default::default()
+        },
+        Settings {
+            access: AccessMode::ReadOnly,
+            ..Default::default()
+        },
+    ] {
+        db.save_agent_preferences(session, &settings).unwrap();
+        assert!(db.publish_main_action(&owner, &call).is_err());
+    }
+    db.save_agent_preferences(session, &Settings::default())
+        .unwrap();
+    db.settle_local_submission("original", "completed", None)
+        .unwrap();
+    submit(&db, session, "report", true, true);
+    db.check_main_request(call.request_origin.as_ref().unwrap())
+        .unwrap();
+    assert!(db.publish_main_action(&owner, &call).is_err());
+    assert!(db.action_items().unwrap().is_empty());
+    db.settle_local_submission("report", "completed", None)
+        .unwrap();
+    submit(&db, session, "user", false, true);
+    call.request_origin.as_mut().unwrap().message_id = "user".into();
+    db.publish_main_action(&owner, &call).unwrap();
+    assert_eq!(db.action_items().unwrap()[0].due, None);
+}
+
+#[test]
 fn published_actions_recheck_the_current_role_request_and_access() {
     let db = Store::test(std::path::Path::new(":memory:")).unwrap();
     let (session, owner) = setup(&db);

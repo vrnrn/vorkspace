@@ -50,6 +50,14 @@ impl SharedFolders {
             .is_ok_and(|actual| actual == root)
     }
 
+    pub fn first_available(&self) -> Result<&str, String> {
+        self.saved
+            .iter()
+            .find(|root| self.still_granted(root))
+            .map(String::as_str)
+            .ok_or_else(|| "Add an available folder in Settings → Filesystem.".into())
+    }
+
     /// A missing folder stays visible in Settings but is never forwarded to
     /// a provider.
     pub fn available(mut self) -> AvailableFolders {
@@ -243,16 +251,8 @@ impl Store {
     /// may be an unambiguous top-level name or a directory nested in a grant.
     pub fn working_directory(&self, requested: Option<&str>) -> Result<String, String> {
         let folders = self.shared_folders()?;
-        let first = || {
-            folders
-                .saved
-                .iter()
-                .find(|root| folders.still_granted(root))
-                .cloned()
-                .ok_or("Add an available folder in Settings → Filesystem.")
-        };
         let Some(requested) = requested else {
-            return Ok(first()?);
+            return folders.first_available().map(str::to_owned);
         };
         let path = Path::new(requested);
         if !path.is_absolute() {
@@ -278,7 +278,7 @@ impl Store {
             return Ok(resolved);
         }
         if folders.saved.is_empty() {
-            first()?;
+            folders.first_available()?;
         }
         Err("This directory is outside the folders in Settings → Filesystem.".into())
     }

@@ -44,6 +44,9 @@ impl Update {
             context,
             metrics
         );
+        if next.context.is_some() {
+            self.context_breakdown.clone_from(&next.context_breakdown);
+        }
         self.approvals.retain(|old| {
             !next.approvals_resolved.contains(&old.id)
                 && !next.approvals.iter().any(|a| a.id == old.id)

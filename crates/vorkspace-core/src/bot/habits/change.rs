@@ -1,5 +1,6 @@
 //! An optional, bounded file observation on the existing Habit schedule.
 //! Hashes are cursors, not permission to replay a provider action.
+use crate::files::FileSnapshot;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,16 +12,19 @@ use std::{
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Component, Path},
+    time::{SystemTime, UNIX_EPOCH},
 };
+
+mod writes;
 
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Snapshot {
-    pub digest: String,
-    pub bytes: u64,
-    pub observed_at: u64,
+impl FileSnapshot {
+    fn valid(&self) -> bool {
+        self.digest.len() == 64
+            && self.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && self.bytes <= MAX_FILE_BYTES
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,11 +33,11 @@ pub struct FileChange {
     pub project: String,
     pub path: String,
     #[serde(default)]
-    pub baseline: Option<Snapshot>,
+    pub baseline: Option<FileSnapshot>,
     #[serde(default)]
-    pub pending: Option<Snapshot>,
+    pub pending: Option<FileSnapshot>,
     #[serde(default)]
-    pub in_flight: Option<Snapshot>,
+    pub in_flight: Option<FileSnapshot>,
     #[serde(default)]
     pub blocked: Option<String>,
     #[serde(default)]
@@ -42,6 +46,9 @@ pub struct FileChange {
     pub last_check_at: Option<u64>,
     #[serde(default)]
     pub last_handled_at: Option<u64>,
+    /// The input of the last scheduled turn changed during its predecessor.
+    #[serde(default)]
+    pub(super) changed_during_run: bool,
     #[serde(default)]
     pub checks: u64,
     #[serde(default)]
@@ -64,6 +71,7 @@ impl FileChange {
             last_error: None,
             last_check_at: None,
             last_handled_at: None,
+            changed_during_run: false,
             checks: 0,
             skipped: 0,
             attempts: 0,
@@ -92,10 +100,7 @@ impl FileChange {
             .into_iter()
             .flatten()
         {
-            if snapshot.digest.len() != 64
-                || !snapshot.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-                || snapshot.bytes > MAX_FILE_BYTES
-            {
+            if !snapshot.valid() {
                 return Err("The file condition has an invalid saved snapshot".into());
             }
         }
@@ -119,8 +124,8 @@ impl FileChange {
         self.last_check_at = Some(now);
         let snapshot = self
             .assigned_project(projects)
-            .and_then(|project| read(project, &self.path, now));
-        let snapshot = match snapshot {
+            .and_then(|project| read_with_time(project, &self.path, now));
+        let (snapshot, modified) = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 self.last_error = Some(error.chars().take(500).collect());
@@ -135,22 +140,62 @@ impl FileChange {
             return false;
         };
         if baseline.digest == snapshot.digest {
+            self.changed_during_run = false;
             self.pending = None;
             self.skipped = self.skipped.saturating_add(1);
             return false;
         }
+        // A script can write the file without ever naming it in the tool
+        // request. Do not swallow an unrecognized edit. Let it trigger once,
+        // then ask for review if that run also generates its next input.
+        let overlaps = self
+            .last_handled_at
+            .zip(modified)
+            .is_some_and(|(end, modified)| {
+                modified.duration_since(UNIX_EPOCH).is_ok_and(|time| {
+                    (baseline.observed_at..=end).contains(&(time.as_millis() as u64))
+                })
+            });
         self.pending = Some(snapshot.clone());
+        if overlaps && self.changed_during_run {
+            self.blocked = Some(
+                "The file changed during two runs in a row. This Habit may be triggering itself. Check what writes to the file before retrying.".into(),
+            );
+            return false;
+        }
+        self.changed_during_run = overlaps;
         self.in_flight = Some(snapshot);
         true
     }
 
-    pub(super) fn finish(&mut self, success: bool, at: u64, error: Option<&str>) {
+    /// A qualifying write must still be the latest version when the runner
+    /// settles. Later changes, even before the report, belong to the next check.
+    pub fn written_during(
+        &self,
+        projects: &[String],
+        now: u64,
+        wrote: impl FnOnce(SystemTime) -> bool,
+    ) -> Option<FileSnapshot> {
+        let claimed = self.in_flight.as_ref()?;
+        let project = self.assigned_project(projects).ok()?;
+        let (snapshot, modified) = read_with_time(project, &self.path, now).ok()?;
+        (snapshot.digest != claimed.digest && wrote(modified?)).then_some(snapshot)
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        success: bool,
+        at: u64,
+        error: Option<&str>,
+        output: Option<FileSnapshot>,
+    ) {
         // Manual runs do not move the file cursor or resolve an uncertain run.
         let Some(snapshot) = self.in_flight.take() else {
             return;
         };
         if success {
-            self.baseline = Some(snapshot.clone());
+            // Clear the work that launched the run, but compare future checks
+            // against its own output when the runner witnessed a write.
             if self
                 .pending
                 .as_ref()
@@ -158,6 +203,12 @@ impl FileChange {
             {
                 self.pending = None;
             }
+            self.baseline = Some(if let Some(output) = output.filter(FileSnapshot::valid) {
+                self.changed_during_run = false;
+                output
+            } else {
+                snapshot
+            });
             self.blocked = None;
             self.last_handled_at = Some(at);
             self.handled = self.handled.saturating_add(1);
@@ -188,7 +239,16 @@ impl FileChange {
     }
 }
 
-fn read(project: &str, relative: &str, now: u64) -> Result<Snapshot, String> {
+#[cfg(test)]
+fn read(project: &str, relative: &str, now: u64) -> Result<FileSnapshot, String> {
+    read_with_time(project, relative, now).map(|(snapshot, _)| snapshot)
+}
+
+fn read_with_time(
+    project: &str,
+    relative: &str,
+    now: u64,
+) -> Result<(FileSnapshot, Option<SystemTime>), String> {
     // Hold directory descriptors and open every component without following
     // symlinks. Replacing a parent folder cannot redirect a later path lookup.
     let mut file = OpenOptions::new()
@@ -249,11 +309,14 @@ fn read(project: &str, relative: &str, now: u64) -> Result<Snapshot, String> {
     if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
         return Err("Choose a UTF-8 text file".into());
     }
-    Ok(Snapshot {
-        digest: format!("{:x}", Sha256::digest(&bytes)),
-        bytes: bytes.len() as u64,
-        observed_at: now,
-    })
+    Ok((
+        FileSnapshot {
+            digest: format!("{:x}", Sha256::digest(&bytes)),
+            bytes: bytes.len() as u64,
+            observed_at: now,
+        },
+        after.modified().ok(),
+    ))
 }
 
 #[cfg(test)]

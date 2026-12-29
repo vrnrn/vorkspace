@@ -12,6 +12,7 @@ use vorkspace_core::{
 };
 use vorkspace_core::{bot, process};
 mod events;
+mod habit_edits;
 struct RunningTurn {
     input: TurnInput,
     transcript: Transcript,
@@ -26,8 +27,12 @@ struct RunningTurn {
     provider_reset: bool,
     base: usize,
     turn_info: Option<(usize, TurnInfo)>,
+    // A provider may resolve its default while opening the thread, before
+    // accepting the prompt. Keep that identity scoped to this run.
+    reported_model: Option<String>,
     bot_context: Option<BotContextReceipt>,
     bot: Option<BotContext>,
+    habit_edits: Option<Box<habit_edits::Edits>>,
     discovery: Option<visual_discovery::Discovery>,
     handoff: Option<Handoff>,
     configuration: Option<ProviderConfiguration>,
@@ -85,8 +90,10 @@ impl RunningTurn {
             provider_reset: false,
             base: 0,
             turn_info: None,
+            reported_model: None,
             bot_context: None,
             bot: settings.bot.clone(),
+            habit_edits: None,
             discovery: None,
             handoff: None,
             configuration: None,
@@ -159,7 +166,14 @@ impl RunningTurn {
             model_id: settings.model.clone(),
             ..Default::default()
         });
+        if info.model_id.is_none() {
+            info.model_id = settings
+                .model
+                .clone()
+                .or_else(|| self.reported_model.take());
+        }
         info.started_at = info.started_at.or(started_at);
+        info.habit_output = None;
         if let Some(id) = &settings.native_prompt_id {
             info.provider_turn_id = Some(id.clone());
         }
@@ -259,6 +273,11 @@ impl RunningTurn {
         let folders = folders.available();
         locked(&self.store)?.bind_filesystem(summary, settings, folders)?;
         self.bot.clone_from(&settings.bot);
+        if let Some(key) = settings.habit_run_id.as_deref()
+            && let Some(bot) = &self.bot
+        {
+            self.habit_edits = habit_edits::Edits::for_run(bot, summary.id, key);
+        }
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.
         let prompt = self.input.prompt.clone();
@@ -462,6 +481,11 @@ impl RunningTurn {
             && let Some((turn, mut info)) = self.turn_info.take()
         {
             let completed = vorkspace_core::time::now_ms();
+            if *outcome == TurnOutcome::Completed
+                && let Some(edits) = self.habit_edits.take()
+            {
+                info.habit_output = edits.output(&self.store, completed).map(Box::new);
+            }
             info.duration_ms = info.started_at.map(|at| completed.saturating_sub(at));
             info.completed_at = info.started_at.map(|_| completed);
             settled_provider_turn_id = info.provider_turn_id.clone();
@@ -486,6 +510,7 @@ impl RunningTurn {
         } else {
             TurnOutcome::Failed
         };
+        let finishing_change = self.habit_edits.is_some() && outcome == TurnOutcome::Completed;
         let final_start = self.settle_tools(&result, cancelled);
         let (start, mut status, settled_provider_turn_id) =
             self.finish_history(&result, cancelled, final_start, &mut outcome);
@@ -498,7 +523,11 @@ impl RunningTurn {
         if let Err(error) = self.retire_handoff() {
             status = format!("{status} · Could not retire the recap. {error}");
         }
-        let submission_save = if self.pending.unsaved_rows() && self.provider_completed {
+        // Recovery must not advance a file condition when its output failed
+        // to persist, even if every transcript row and provider call succeeded.
+        let submission_save = if (self.pending.unsaved_rows() && self.provider_completed)
+            || (finishing_change && outcome == TurnOutcome::Failed)
+        {
             self.submissions.accepted();
             self.submissions.finish(&Err(status.clone()), false)
         } else {
@@ -632,6 +661,12 @@ pub(super) fn run_turn_using(
                     }
                     turn.last_input = None;
                     turn.submissions.dispatch_input(input)
+                }
+                provider::SessionStep::HabitTool(tool, cwd, item_at) => {
+                    if let Some(edits) = &mut turn.habit_edits {
+                        edits.observe(tool, cwd, item_at);
+                    }
+                    Ok(())
                 }
                 provider::SessionStep::Events(events) => {
                     turn.events(events, kind, visual_bridge.as_ref())
@@ -945,4 +980,82 @@ fn output_before_a_silent_command_is_saved_on_schedule() {
     turn.pending.changed(1);
     turn.events(Vec::new(), kind, None).unwrap();
     assert_eq!(saved(), "Building now");
+}
+
+#[test]
+fn resolved_default_and_request_usage_reach_the_original_prompt() {
+    use vorkspace_core::agent::{TurnMetrics, usage::Meter};
+
+    for (early, explicit) in [(true, false), (false, false), (true, true)] {
+        let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/demo").unwrap();
+        store.share_for_test(&[&summary.cwd]).unwrap();
+        let id = summary.id;
+        let db = Arc::new(Mutex::new(store));
+        let (tx, _rx) = async_channel::unbounded();
+        let settings = Settings {
+            model: explicit.then(|| "gpt-6.1-sol".to_owned()),
+            ..Default::default()
+        };
+        let mut turn = RunningTurn::new(
+            TurnInput {
+                compact: false,
+                summary,
+                settings: settings.clone(),
+                prompt: "Check the build".into(),
+                message_id: "check".into(),
+            },
+            db.clone(),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+        );
+        let kind = turn.prepare_history().unwrap();
+        turn.submissions.claim().unwrap();
+        let model = || Event::Model("gpt-6.3-astra".into());
+        if early {
+            turn.events(vec![model()], kind, None).unwrap();
+        }
+        turn.record_prompt(&settings, None).unwrap();
+        if !early {
+            turn.events(vec![model()], kind, None).unwrap();
+        }
+        let parts = [[60, 40, 0, 3], [10, 90, 0, 2]].map(|tokens| Meter {
+            tokens,
+            ..Default::default()
+        });
+        turn.events(
+            vec![
+                Event::RequestUsage(parts[0].clone()),
+                Event::RequestUsage(parts[1].clone()),
+                Event::Metrics(TurnMetrics {
+                    input_tokens: 200,
+                    cache_read_tokens: 130,
+                    output_tokens: 5,
+                    ..Default::default()
+                }),
+                Event::Text("All clear".into()),
+                Event::Done,
+            ],
+            kind,
+            None,
+        )
+        .unwrap();
+        turn.finish(Ok(()));
+        let db = locked(&db).unwrap();
+        let saved = db.turn_receipts(id).unwrap();
+        assert_eq!(saved[&1].billing, parts);
+        let expected = if explicit {
+            "gpt-6.1-sol"
+        } else {
+            "gpt-6.3-astra"
+        };
+        assert_eq!(saved[&1].model_id.as_deref(), Some(expected));
+        let (usage, _) = db.usage_history(&Default::default()).unwrap();
+        let rows = usage.iter().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1.model, expected);
+        assert_eq!(rows[0].2.tokens, [70, 130, 0, 5]);
+        assert_eq!(rows[0].2.unpriced, 0);
+        assert!(rows[0].2.usd() > 0.);
+    }
 }

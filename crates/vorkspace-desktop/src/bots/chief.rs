@@ -43,6 +43,7 @@ impl Bots {
                 cx,
             );
         }
+        let home = (call.action == "home.add_item").then(|| self.shared_roster.clone());
         let reply = call.reply.clone();
         let saved = self.shared_roster.update(cx, |shared, cx| {
             shared.publish_main_action(bot.id, call, cx)
@@ -55,10 +56,14 @@ impl Bots {
                 )
             });
             if result.is_ok() {
-                let _ = this.update(cx, |this, cx| {
-                    this.sync_shared_roster(cx);
-                    this.changed(cx);
-                });
+                if let Some(shared) = home {
+                    cx.update(|cx| shared.update(cx, |_, cx| cx.emit(DashboardChanged::Home)));
+                } else {
+                    let _ = this.update(cx, |this, cx| {
+                        this.sync_shared_roster(cx);
+                        this.changed(cx);
+                    });
+                }
             }
             let _ = reply.send(result);
         })

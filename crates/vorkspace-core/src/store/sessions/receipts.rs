@@ -55,6 +55,15 @@ fn complete(saved: &mut TurnInfo, info: &TurnInfo) {
     saved.started_at = saved.started_at.or(info.started_at);
     saved.completed_at = saved.completed_at.or(info.completed_at);
     saved.duration_ms = saved.duration_ms.or(info.duration_ms);
+    if saved.context_breakdown.is_none() {
+        saved.context_breakdown.clone_from(&info.context_breakdown);
+    }
+    if saved.habit_output.is_none() {
+        saved.habit_output.clone_from(&info.habit_output);
+    }
+    if saved.billing.is_empty() && saved.metrics.is_none() {
+        saved.billing.clone_from(&info.billing);
+    }
     saved.metrics = saved
         .metrics
         .or(info.metrics.filter(|metrics| metrics.reported()));

@@ -8,23 +8,89 @@ impl TranscriptView {
     pub(super) fn assignment_message_body(
         &self,
         start: usize,
-        first: bool,
-        body: AnyElement,
+        ticket: Option<SharedString>,
+        title: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !first {
-            return body;
-        }
-        let end = (start + 1..self.source.len())
-            .find(|&index| self.source[index].first)
-            .unwrap_or(self.source.len());
-        let saved: String = self.source[start..end]
-            .iter()
-            .map(|row| row.text.as_str())
-            .collect();
-        let instructions = vorkspace_core::bot::tasks::assignment_presentation(&saved)
-            .map(|(_, instructions)| instructions.to_owned())
-            .unwrap_or(saved);
+        let open = self.expanded_prompts.contains(&start);
+        let label = self.assignment_owner.as_ref().map_or_else(
+            || "Instructions".to_owned(),
+            |name| format!("Instructions from {name}"),
+        );
+        let byline = div()
+            .debug_selector(|| "app-assignment-byline".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .pb_1()
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(content(0.55))
+            .child("Task assignment")
+            .when_some(ticket, |d, ticket| {
+                d.child(
+                    div()
+                        .id(("open-assignment-ticket", start))
+                        .debug_selector(|| "open-assignment-ticket".into())
+                        .role(Role::Button)
+                        .map(vorkspace_ui::theme::tab_reachable)
+                        .aria_label(format!("Open task {ticket}"))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_color(accent_color())
+                        .hover(|s| s.text_color(content(1.)))
+                        .child(ticket.clone())
+                        .child(icon("external-link", 11.))
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(OpenTicket(ticket.to_string())), cx);
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .id(("copy-app-instructions", start))
+                    .debug_selector(|| "copy-app-instructions".into())
+                    .role(Role::Button)
+                    .map(vorkspace_ui::theme::tab_reachable)
+                    .aria_label("Copy complete session instructions")
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(content(1.)))
+                    .child("Copy instructions")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Only reconstruct the original payload on demand.
+                        if let Some(text) = this.assignment_instructions(start) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                    })),
+            );
+        let disclosure = div()
+            .id(("assignment-instructions", start))
+            .debug_selector(|| "assignment-instructions".into())
+            .role(Role::Button)
+            .map(vorkspace_ui::theme::tab_reachable)
+            .aria_label(label.clone())
+            .aria_expanded(open)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(content(0.65))
+            .hover(|s| s.text_color(content(1.)))
+            .child(icon(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                13.,
+            ))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_prompt(start, cx)));
         div()
             .id(("app-assignment", start))
             .debug_selector(|| "app-assignment".into())
@@ -32,37 +98,32 @@ impl TranscriptView {
             .w_full()
             .flex()
             .flex_col()
-            .when(first, |d| {
-                d.pt_3().child(
-                    div()
-                        .debug_selector(|| "app-assignment-byline".into())
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .pb_1()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(content(0.55))
-                        .child("Task assignment")
-                        .child(
-                            div()
-                                .id(("copy-app-instructions", start))
-                                .role(Role::Button)
-                                .map(vorkspace_ui::theme::tab_reachable)
-                                .aria_label("Copy exact machine instructions")
-                                .cursor_pointer()
-                                .hover(|style| style.text_color(content(1.)))
-                                .child("Copy instructions")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        instructions.clone(),
-                                    ));
-                                })),
-                        ),
-                )
-            })
-            .child(body)
+            .pt_3()
+            .child(byline)
+            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .pt_1()
+                    .when(open, |d| d.pb_2())
+                    .child(disclosure),
+            )
             .into_any_element()
+    }
+
+    pub(super) fn assignment_instructions(&self, start: usize) -> Option<String> {
+        let rows = self.source.get(start..)?;
+        if rows.first()?.role != "bot-system" || !rows[0].first {
+            return None;
+        }
+        let saved: String = rows
+            .iter()
+            .enumerate()
+            .take_while(|(i, row)| *i == 0 || !row.first)
+            .map(|(_, row)| row.text.as_str())
+            .collect();
+        let (_, instructions) = vorkspace_core::bot::tasks::assignment_presentation(&saved)?;
+        Some(instructions.to_owned())
     }
 
     pub(super) fn main_report_body(

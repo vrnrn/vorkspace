@@ -1,17 +1,20 @@
 //! One small page of delegated requests, or one request's runs and replies.
-//! SQLite reads are off the UI thread and only run while Activity is open.
+//! SQLite reads are off the UI thread and only run while Execution is visible.
 use super::*;
+use crate::shell::home::list_row;
 use vorkspace_core::bot::{AskState, RequestOrigin, TaskOutcome};
 use vorkspace_core::store::{
     BotRequestCursor, BotRequestPage, BotRequestProgress, BotRequestSummary, BotWorkDelivery,
     BotWorkEvidence, BotWorkKind, BotWorkPage, BotWorkRecord, Store,
 };
+use vorkspace_ui::{fluid, radius};
 
 const PAGE: usize = 6;
 
 #[derive(Default)]
-pub(super) struct Work {
-    pub(super) visible: bool,
+pub(in crate::shell) struct Work {
+    pub(in crate::shell) visible: bool,
+    pub(in crate::shell) feedback: Option<&'static str>,
     // Keep only navigation coordinates between visits. The page, especially
     // evidence text, is read again on return and never saved to layout.
     before: Vec<BotRequestCursor>,
@@ -74,26 +77,24 @@ impl Work {
 }
 
 impl Shell {
-    pub(in crate::shell) fn sync_home_visibility(&mut self, cx: &mut Context<Self>) {
-        // The last tab can close back to Home without calling show_home.
-        // Leave the next visit focused on requests, even on that path.
-        if self.workspace.active.is_some() && self.pages.home.show_activity {
-            self.pages.home.show_activity = false;
-            self.pages.home.main_bot_picker = false;
-            self.pages.home.scroll.set_offset(Default::default());
+    pub(super) fn sync_request_history(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let work = &mut self.pages.analytics.work;
+        if work.visible != visible {
+            work.visible = visible;
+            work.feedback = None;
+            work.jump = None;
+            self.refresh_request_history(true, cx);
         }
-        let visible = self.pages.home.show_activity && self.pages.settings.is_none();
-        if self.pages.home.work.visible == visible {
-            return;
-        }
-        self.pages.home.work.visible = visible;
-        self.refresh_home_work(true, cx);
     }
 
     /// Roster publication is the event that changes the index. No polling,
     /// and streaming conversation updates do not restart a history query.
-    pub(in crate::shell) fn refresh_home_work(&mut self, clear: bool, cx: &mut Context<Self>) {
-        let work = &mut self.pages.home.work;
+    pub(in crate::shell) fn refresh_request_history(
+        &mut self,
+        clear: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let work = &mut self.pages.analytics.work;
         if clear {
             work.clear_read();
         }
@@ -110,7 +111,7 @@ impl Shell {
         work.read = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |shell, cx| {
-                let work = &mut shell.pages.home.work;
+                let work = &mut shell.pages.analytics.work;
                 if work.generation != generation
                     || !work.visible
                     || shell.workspace.active.is_some()
@@ -135,7 +136,7 @@ impl Shell {
     ) {
         match self
             .pages
-            .home
+            .analytics
             .work
             .page
             .as_ref()
@@ -147,23 +148,29 @@ impl Shell {
                 self.select_work(Some(page.requests[0].origin.clone()), cx)
             }
             Page::Detail { tasks, .. } if detail => {
-                self.pages.home.work.preview = Some(tasks.work[0].id.clone());
-                self.refresh_home_work(true, cx);
+                self.pages.analytics.work.preview = Some(tasks.work[0].id.clone());
+                self.refresh_request_history(true, cx);
             }
             _ => panic!("missing request fixture"),
         }
     }
 
     fn select_work(&mut self, request: Option<RequestOrigin>, cx: &mut Context<Self>) {
-        self.pages.home.work.request = request;
-        self.pages.home.work.after.clear();
-        self.pages.home.work.preview = None;
-        self.refresh_home_work(true, cx);
+        self.pages.analytics.work.request = request;
+        self.pages.analytics.work.after.clear();
+        self.pages.analytics.work.preview = None;
+        self.refresh_request_history(true, cx);
     }
 
     pub(super) fn work_section(&self, compact: bool, cx: &mut Context<Self>) -> Option<Div> {
-        let work = &self.pages.home.work;
-        let mut panel = section("Bot requests", None).debug_selector(|| "home-requests".into());
+        let work = &self.pages.analytics.work;
+        let mut panel = card()
+            .gap_1()
+            .child(title("Bot requests"))
+            .debug_selector(|| "home-requests".into())
+            .when_some(work.feedback, |d, msg| {
+                d.child(quiet(msg).text_color(warning()))
+            });
         if work.request.is_some() {
             panel = panel.child(
                 div().flex().items_center().gap_2().mb_1().child(
@@ -187,9 +194,9 @@ impl Shell {
                         div().flex().child(
                             secondary_button("home-retry", "Try again", false, false)
                                 .child("Try again")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.refresh_home_work(true, cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_request_history(true, cx)
+                                })),
                         ),
                     ),
             ),
@@ -280,13 +287,13 @@ impl Shell {
 
     /// Editing older messages can shift or replace an on-screen row.
     /// Resolve the exact source again at activation.
-    pub(super) fn resolve_home_link(
+    pub(in crate::shell) fn resolve_home_link(
         &mut self,
         session: i64,
         read: impl FnOnce(&Database) -> Result<Option<BotWorkEvidence>, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        if !self.pages.home.work.visible
+        if !self.pages.analytics.work.visible
             || self.workspace.active.is_some()
             || self.pages.settings.is_some()
         {
@@ -297,26 +304,26 @@ impl Shell {
         let store = self.store.clone();
         let db = store.clone();
         let lookup = cx.background_executor().spawn(async move { read(&db) });
-        self.pages.home.feedback = None;
-        self.pages.home.work.jump = Some(cx.spawn(async move |this, cx| {
+        self.pages.analytics.work.feedback = None;
+        self.pages.analytics.work.jump = Some(cx.spawn(async move |this, cx| {
             let answer = lookup.await;
             let _ = this.update_in(cx, |shell, w, cx| {
-                if !shell.pages.home.work.visible
+                if !shell.pages.analytics.work.visible
                     || !Arc::ptr_eq(&store, &shell.store)
                     || shell.navigation_revision != revision
                 {
                     return;
                 }
-                shell.pages.home.work.jump = None;
+                shell.pages.analytics.work.jump = None;
                 if let Ok(Some(evidence)) = answer
                     && evidence.session == session
                     && shell.can_open_session(session, None, cx)
                 {
                     shell.open_work_source(session, Some(evidence.start_row), w, cx);
                 } else {
-                    shell.pages.home.feedback =
+                    shell.pages.analytics.work.feedback =
                         Some("This saved message changed or is no longer available.");
-                    shell.refresh_home_work(false, cx);
+                    shell.refresh_request_history(false, cx);
                     cx.notify();
                 }
             });
@@ -410,14 +417,14 @@ impl Shell {
     ) -> Div {
         let id = record.id.clone();
         let session = record.session;
-        let selected = self.pages.home.work.preview.as_ref() == Some(&id);
+        let selected = self.pages.analytics.work.preview.as_ref() == Some(&id);
         let (status, summary, delivery) = record_progress(record);
         let key = format!("home-work-{id}");
         let linked = selected && result.is_some();
         let loading = selected
             && record.evidence.is_some()
             && result.is_none()
-            && self.pages.home.work.read.is_some();
+            && self.pages.analytics.work.read.is_some();
         let needs_input = self
             .notification_state
             .pending_input_sessions
@@ -484,14 +491,14 @@ impl Shell {
             12.,
         ))
         .on_click(cx.listener(move |this, _, _, cx| {
-            let work = &mut this.pages.home.work;
+            let work = &mut this.pages.analytics.work;
             work.jump = None;
             work.preview = (!selected).then(|| id.clone());
             // Keep the list stable while the selected result loads.
             if let Some(Ok(Page::Detail { result, .. })) = &mut work.page {
                 *result = None
             }
-            this.refresh_home_work(false, cx);
+            this.refresh_request_history(false, cx);
             cx.notify();
         }));
         div()
@@ -554,7 +561,7 @@ impl Shell {
     }
 
     fn work_pages(&self, more: bool, cx: &mut Context<Self>) -> Option<Div> {
-        let work = &self.pages.home.work;
+        let work = &self.pages.analytics.work;
         let tasks = work.request.is_some();
         let back = if tasks {
             !work.after.is_empty()
@@ -575,7 +582,7 @@ impl Shell {
     }
 
     fn step_work(&mut self, next: bool, cx: &mut Context<Self>) {
-        let work = &mut self.pages.home.work;
+        let work = &mut self.pages.analytics.work;
         match work.page.as_ref() {
             Some(Ok(Page::Requests(page))) if next => {
                 let Some(cursor) = page.before.clone() else {
@@ -598,8 +605,34 @@ impl Shell {
             _ => return,
         }
         work.preview = None;
-        self.refresh_home_work(true, cx);
+        self.refresh_request_history(true, cx);
     }
+}
+
+fn history_controls(
+    previous: Option<(&'static str, &'static str)>,
+    next: Option<(&'static str, &'static str)>,
+    step: fn(&mut Shell, bool, &mut Context<Shell>),
+    cx: &Context<Shell>,
+) -> Option<Div> {
+    (previous.is_some() || next.is_some()).then(|| {
+        let controls = [(false, previous), (true, next)];
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .pt_1()
+            .children(controls.into_iter().filter_map(|(forward, control)| {
+                let (id, label) = control?;
+                Some(
+                    secondary_button(id, label, false, false)
+                        .debug_selector(move || id.into())
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| step(this, forward, cx))),
+                )
+            }))
+    })
 }
 
 fn counted_progress(done: usize, total: usize, label: &str) -> String {

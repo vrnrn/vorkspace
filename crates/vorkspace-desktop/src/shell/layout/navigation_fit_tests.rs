@@ -17,7 +17,7 @@ fn the_open_rail_holds_navigation_at_low_zoom() {
                 shell.workspace.preferences.ui_scale = scale;
                 cx.set_global(shell.workspace.preferences.clone());
                 w.set_ui_scale(scale as f32 / 100., cx);
-                shell.open_app_search(w, cx);
+                shell.focus_search(w, cx);
                 shell.invalidate_chrome(cx);
                 cx.notify();
             })

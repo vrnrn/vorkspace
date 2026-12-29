@@ -1,4 +1,4 @@
-//! Archived teammates and previous team decisions remain available from Activity.
+//! The main Bot picker also provides access to past decisions and archived teammates.
 //! Current recommendations are reviewed in the Bot's own chat.
 use super::*;
 use vorkspace_core::store::TeamSize;
@@ -7,7 +7,6 @@ use vorkspace_core::store::TeamSize;
 pub(super) struct Hiring {
     busy: bool,
     error: Option<String>,
-    show_history: bool,
 }
 
 impl Shell {
@@ -22,7 +21,10 @@ impl Shell {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = saved.recv().await.unwrap_or_else(|_| {
-                Err("Couldn’t confirm the team change. Check Home before retrying.".into())
+                Err(
+                    "Couldn’t confirm the team change. Check the team history before retrying."
+                        .into(),
+                )
             });
             let _ = this.update(cx, |this, cx| {
                 let state = &mut this.pages.home.hiring;
@@ -37,61 +39,25 @@ impl Shell {
     pub(super) fn team_history(&self, cx: &Context<Self>) -> Option<Div> {
         let shared = self.app_core.read(cx).bot_roster.read(cx);
         let team = shared.team();
-        let size = team.size(shared.committed()?, self.workspace.main_bot.as_deref());
         let state = &self.pages.home.hiring;
-        if team.archived.is_empty()
-            && team.history.is_empty()
-            && state.error.is_none()
-            && size.headcount == 0
-        {
+        if team.archived.is_empty() && team.history.is_empty() && state.error.is_none() {
             return None;
         }
-        let expanded = state.show_history;
+        let size = team.size(shared.committed()?, self.workspace.main_bot.as_deref());
         let mut section = div()
+            .debug_selector(|| "home-team-history".into())
             .w_full()
             .flex()
             .flex_col()
+            .border_t_1()
+            .border_color(content(0.1))
+            .pt_2()
+            .mt_1()
             .gap_1()
+            .child(div().font_weight(FontWeight::MEDIUM).child("Team history"))
             .when_some(state.error.clone(), |d, msg| {
                 d.child(quiet(msg).text_color(warning()))
-            })
-            .child(
-                button("home-team-history", "Review team changes", true)
-                    .debug_selector(|| "home-team-history".into())
-                    .map(list_row)
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Team"))
-                    .child(
-                        quiet(format!(
-                            "{} of {} seats in use",
-                            size.headcount, size.budget
-                        ))
-                        .flex_1(),
-                    )
-                    .when(!team.archived.is_empty(), |d| {
-                        d.child(quiet(format!("{} archived", team.archived.len())))
-                    })
-                    .child(
-                        icon(
-                            if expanded {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            12.,
-                        )
-                        .text_color(content(0.5)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.home.hiring.show_history = !expanded;
-                        cx.notify();
-                    })),
-            );
-        if !expanded {
-            return Some(section);
-        }
-        section = section.child(quiet(
-            "Your main Bot doesn’t use a teammate seat. You approve every hire.",
-        ));
+            });
         for archive in &team.archived {
             let id = archive.id.clone();
             let name = archive.name.clone();
@@ -247,10 +213,14 @@ mod tests {
         })
         .unwrap();
         assert!(visual.debug_bounds("home-main-bot-open").is_none());
-        click(visual, "home-activity");
+        assert!(visual.debug_bounds("home-team-history").is_none());
         click(visual, "home-main-bot-choose");
         click(visual, &format!("home-main-bot-select-{other}"));
         assert!(visual.debug_bounds(&row).is_none());
+        assert!(visual.debug_bounds("home-team-history").is_none());
+        click(visual, "home-main-bot-choose");
+        assert!(visual.debug_bounds("home-team-history").is_some());
+        click(visual, "home-main-bot-cancel");
         win.update(visual, |shell, _, cx| {
             assert_eq!(shell.pending_home_count(), 0);
             assert_eq!(shell.dock_badge(), 0);

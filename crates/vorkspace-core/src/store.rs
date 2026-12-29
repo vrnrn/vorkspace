@@ -12,8 +12,11 @@ mod bot_evidence;
 mod bot_main;
 pub use bot_evidence::{BotEvidenceSource, BotWorkEvidence};
 pub use bot_main::team::{HireDecision, HireProposal, Team, TeamSize};
+mod action_items;
 mod bot_work;
 mod work;
+pub use action_items::{ActionEdit, ActionItem};
+mod usage;
 pub use bot_work::{
     BotRequestCursor, BotRequestPage, BotRequestProgress, BotRequestSummary, BotWorkDelivery,
     BotWorkKind, BotWorkPage, BotWorkRecord,

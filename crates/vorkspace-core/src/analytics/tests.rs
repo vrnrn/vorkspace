@@ -1,0 +1,328 @@
+use super::*;
+use crate::agent::TurnMetrics;
+use crate::store::Store;
+use serde_json::json;
+
+#[test]
+fn pricing_keeps_cache_reads_writes_and_output_disjoint_and_prices_each_request() {
+    let book = Book::bundled();
+    let usage = Meter::codex(
+        &json!({"totalTokens":272300,"inputTokens":272000,"cachedInputTokens":204000,
+        "outputTokens":300,"reasoningOutputTokens":280}),
+    )
+    .unwrap();
+    let standard = book.quote("codex", "gpt-6.1-sol", &usage, true);
+    assert_eq!(standard.count(), 272300);
+    assert_eq!(standard.hit_rate(), Some(0.75));
+    assert!((standard.usd() - 0.1594).abs() < 1e-10);
+    let mut longer = usage.clone();
+    longer.tokens[INPUT] += 1;
+    let long = book.quote("codex", "gpt-6.1-sol", &longer, true);
+    assert!((long.usd() - 0.317304).abs() < 1e-10);
+    let ambiguous = book.quote("codex", "gpt-6.1-sol", &longer, false);
+    assert!(ambiguous.uncertain_tier);
+    assert!((ambiguous.usd() - 0.159402).abs() < 1e-10);
+    let unknown = book.quote("codex", "test-model", &usage, true);
+    assert_eq!(unknown.unpriced, unknown.count());
+    let included = Meter::codex(
+        &json!({"inputTokens":200,"cachedInputTokens":40,"cacheWriteInputTokens":25,
+        "outputTokens":10,"totalTokens":210}),
+    )
+    .unwrap();
+    assert_eq!(included.tokens, [135, 40, 25, 10]);
+    let additional = Meter::codex(
+        &json!({"inputTokens":200,"cachedInputTokens":40,"cacheWriteInputTokens":25,
+        "outputTokens":10,"totalTokens":235}),
+    )
+    .unwrap();
+    assert_eq!(additional.tokens, [160, 40, 25, 10]);
+}
+
+#[test]
+fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
+    let metrics = TurnMetrics {
+        input_tokens: 10,
+        cache_read_tokens: 50,
+        cache_write_tokens: 40,
+        output_tokens: 15,
+        ..Default::default()
+    };
+    let frame = json!({"usage":{"cache_creation":{"ephemeral_1h_input_tokens":30}},"modelUsage":{
+        "claude-sonnet-5-6":{"inputTokens":6,"cacheReadInputTokens":50,"outputTokens":10},
+        "claude-opus-5-6":{"inputTokens":4,"cacheCreationInputTokens":40,"outputTokens":5}}});
+    let parts = Meter::claude(&frame, metrics);
+    let mut total = Total::default();
+    let book = Book::bundled();
+    for p in parts {
+        total.merge(&book.quote("claude", &p.model, &p, true));
+    }
+    assert_eq!(total.count(), 115);
+    assert_eq!(total.hit_rate(), Some(0.5));
+    assert!((total.cost[WRITE] - 290. / 1e6).abs() < 1e-10);
+    assert_eq!(total.unpriced, 0);
+    let mut changed = frame;
+    changed["modelUsage"]["claude-opus-5-6"]["inputTokens"] = json!(999);
+    let mismatch = Meter::claude(&changed, metrics);
+    assert_eq!(mismatch.len(), 1);
+    assert_eq!(mismatch[0].tokens, [10, 50, 40, 15]);
+    assert_eq!(
+        book.quote("claude", &mismatch[0].model, &mismatch[0], true)
+            .unpriced,
+        115
+    );
+}
+
+#[test]
+fn history_reuses_unchanged_sessions_tracks_late_metrics_and_reprices_without_reading_chat_bodies()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.db");
+    let mut db = Store::open_vorkspace(&path).unwrap();
+    let a = db.create("codex", "/repo").unwrap().id;
+    let b = db.create("claude", "/repo").unwrap().id;
+    db.seed_blocks(a,&[json!({"role":"user","id":"a","text":"test","turn":{"provider":"codex",
+        "started_at":1769132000000_i64,"model_id":"gpt-6.1-sol","metrics":{"inputTokens":40,"cacheReadTokens":30,"outputTokens":10}}})]).unwrap();
+    db.seed_blocks(
+        b,
+        &[
+            json!({"role":"user","id":"b","text":"more","turn":{"provider":"claude",
+        "started_at":1769132000000_i64,"model_id":"claude-sonnet-5-6"}}),
+        ],
+    )
+    .unwrap();
+    let reader = Store::read_vorkspace(&path).unwrap();
+    let (initial, _) = reader.usage_history(&History::default()).unwrap();
+    assert_eq!(initial.iter().count(), 1);
+    let (_, _, total) = initial.iter().next().unwrap();
+    assert_eq!(total.tokens, [10, 30, 0, 10]);
+    db.seed_turn(
+        b,
+        1,
+        crate::agent::TurnInfo {
+            metrics: Some(TurnMetrics {
+                input_tokens: 5,
+                output_tokens: 3,
+                ..Default::default()
+            }),
+            billing: vec![Meter {
+                model: "claude-sonnet-5-6".into(),
+                tokens: [5, 0, 0, 3],
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (second, _) = reader.usage_history(&initial).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &initial.sessions[&a],
+        &second.sessions[&a]
+    ));
+    assert!(!std::sync::Arc::ptr_eq(
+        &initial.sessions[&b],
+        &second.sessions[&b]
+    ));
+    assert_eq!(second.iter().map(|(_, _, t)| t.count()).sum::<u64>(), 58);
+    let at = db.begin_price_check(false).unwrap().unwrap();
+    assert_eq!(db.begin_price_check(false).unwrap(), None);
+    let mut price: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../pricing/models.json")).unwrap();
+    price["models"]["gpt-6.1-sol"]["input"] = json!(3);
+    db.save_prices(at, &price.to_string()).unwrap();
+    let (changed, rates) = reader.usage_history(&second).unwrap();
+    assert!(rates.updated.is_some());
+    assert!(!std::sync::Arc::ptr_eq(
+        &changed.sessions[&a],
+        &second.sessions[&a]
+    ));
+    assert!((changed.iter().next().unwrap().2.usd() - total.usd() - 10. / 1e6).abs() < 1e-9);
+    price["models"]["gpt-6.1-sol"]["output"] = json!(-1);
+    assert!(db.save_prices(at, &price.to_string()).is_err());
+    assert!(db.save_prices(at, "{}").is_err());
+    assert_eq!(db.price_source().unwrap().book, rates.book);
+    db.delete(a).unwrap();
+    let (rest, _) = reader.usage_history(&changed).unwrap();
+    assert_eq!(rest.iter().next().unwrap().0, b);
+    assert_eq!(rest.iter().count(), 1);
+}
+
+#[test]
+fn today_compares_local_calendar_days_across_new_year_and_respects_each_filter() {
+    let today = chrono::NaiveDate::from_ymd_opt(2028, 1, 1).unwrap();
+    let mut usage = Usage::default();
+    for (offset, provider, tokens) in [
+        (-2, "codex", 1),
+        (-1, "codex", 2),
+        (-1, "claude", 4),
+        (0, "codex", 8),
+        (0, "claude", 16),
+        (1, "codex", 32),
+    ] {
+        usage.days.insert(
+            Key {
+                date: today + chrono::Duration::days(offset),
+                provider: provider.into(),
+                model: "model".into(),
+                ticket: None,
+            },
+            Total {
+                tokens: [tokens, 0, 0, 0],
+                cost: [tokens as f64, 0., 0., 0.],
+                ..Default::default()
+            },
+        );
+    }
+    let mut history = History::default();
+    history.sessions.insert(5, std::sync::Arc::new(usage));
+    let r = Report::build(
+        &history,
+        &Book::bundled(),
+        &crate::work::Board::default(),
+        std::iter::empty(),
+        Period::Today,
+        Filter::Claude,
+        today,
+    );
+    assert_eq!(r.rows(Group::Days).len(), 1);
+    assert_eq!(r.rows(Group::Days)["2028-01-01"].total.count(), 16);
+    assert_eq!(r.total.usd(), 16.);
+    assert_eq!(r.prior(r.filter).usd(), 4.);
+    assert_eq!(r.prior(Filter::All).usd(), 6.);
+    assert_eq!(r.by_provider[0].usd(), 8.);
+    assert_eq!(r.year, [24]);
+}
+
+#[test]
+fn reports_link_exact_originating_messages_and_workers_without_charging_the_whole_chat() {
+    use crate::{
+        bot::{RequestOrigin, Roster},
+        work::{Status, WorkSession},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("direct.db");
+    let db = Store::open_vorkspace(&path).unwrap();
+    db.initialize_main_bot(Some("/repo")).unwrap();
+    let mut roster = Roster::load(&db).unwrap();
+    let main = db.create("codex", "/repo").unwrap().id;
+    let worker = db.create("claude", "/repo").unwrap().id;
+    let owner = roster.bots[0].id.clone();
+    roster.bots[0].session_id = Some(main);
+    roster.save(&db).unwrap();
+    let now = crate::time::now_ms();
+    let prompt = |id: &str, provider: &str, model: &str, input: u64, at: u64| {
+        json!({"id":id,"text":"Same words","role":"user","turn":{
+            "provider":provider,"model_id":model,"started_at":at,"metrics":{"inputTokens":input,"outputTokens":4}
+        }})
+    };
+    db.seed_blocks(
+        main,
+        &[
+            prompt("billable", "codex", "gpt-6.1-sol", 100, now),
+            prompt("unrelated", "codex", "gpt-6.1-sol", 30, now),
+            prompt("prior", "codex", "gpt-6.1-sol", 15, now - 9 * 86400000),
+        ],
+    )
+    .unwrap();
+    db.seed_blocks(
+        worker,
+        &[prompt("test", "claude", "claude-sonnet-5-6", 200, now)],
+    )
+    .unwrap();
+    let reader = Store::read_vorkspace(&path).unwrap();
+    let (empty, _, r) = reader
+        .usage_report(&History::default(), Period::Week, Filter::All)
+        .unwrap();
+    assert_eq!(r.rows(Group::Tasks)[""].total.count(), 342);
+    assert_eq!(r.prior(r.filter).count(), 19);
+    let (_, epic) = db
+        .edit_work_item("epics.create", &json!({"title":"Storage"}))
+        .unwrap();
+    let (mut board, id) = db
+        .edit_work_item(
+            "tasks.create",
+            &json!({"title":"Recovery","epic":epic,"owner":owner}),
+        )
+        .unwrap();
+    let mut ticket = board.tickets.remove(0);
+    ticket.status = Status::Done;
+    ticket.origin = Some(RequestOrigin {
+        session: main,
+        message_id: "create".into(),
+    });
+    ticket.sessions.push(WorkSession {
+        id: worker,
+        bot: owner.clone(),
+        title: "Test".into(),
+        provider: "claude".into(),
+        state: "Completed".into(),
+    });
+    db.save_setting(&format!("accepted-prompt/{main}/create"), "billable")
+        .unwrap();
+    db.save_setting(
+        &format!("work/ticket/{id}"),
+        &serde_json::to_string(&ticket).unwrap(),
+    )
+    .unwrap();
+    let (updated, _, r) = reader
+        .usage_report(&empty, Period::Week, Filter::All)
+        .unwrap();
+    assert_eq!(r.rows(Group::Tasks)[&id].total.count(), 308);
+    assert_eq!(r.rows(Group::Tasks)[""].total.count(), 34);
+    assert_eq!(r.rows(Group::Epics)[&epic].total.count(), 308);
+    assert_eq!(r.rows(Group::Bots)[&owner].total.count(), 342);
+    assert_eq!(r.completed, 1);
+    assert_eq!(r.cost_per_task, Some(r.rows(Group::Tasks)[&id].total.usd()));
+    for group in Group::ALL {
+        let rows = r.rows(group);
+        assert_eq!(rows.values().map(|row| row.total.count()).sum::<u64>(), 342);
+        assert!(
+            (rows.values().map(|row| row.total.usd()).sum::<f64>() - r.total.usd()).abs() < 1e-12
+        );
+    }
+    let (_, _, r) = reader
+        .usage_report(&updated, Period::Week, Filter::Claude)
+        .unwrap();
+    assert_eq!(r.total.count(), 204);
+    assert_eq!(r.rows(Group::Tasks)[&id].total.count(), 204);
+    assert_eq!(r.prior(r.filter).count(), 0);
+    assert_eq!(r.rows(Group::Days).len(), 7);
+    // A second ticket with the same origin makes the user's direct
+    // request ambiguous. Only the actual worker remains attributable.
+    ticket.id = "T-2".into();
+    ticket.sessions.clear();
+    db.save_setting("work/ticket/T-2", &serde_json::to_string(&ticket).unwrap())
+        .unwrap();
+    let (_, _, r) = reader
+        .usage_report(&updated, Period::Month, Filter::All)
+        .unwrap();
+    assert_eq!(r.total.count(), 361);
+    assert_eq!(r.rows(Group::Tasks)[&id].total.count(), 204);
+    assert_eq!(r.rows(Group::Tasks)[""].total.count(), 157);
+}
+
+#[test]
+fn prices_keep_newer_bundled_rates_and_reject_invalid_out_of_order_replies() {
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let mut values: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../pricing/models.json")).unwrap();
+    let raw = values.to_string();
+    values["asOf"] = json!("2020-01-01");
+    db.save_setting("analytics/model-pricing", &values.to_string())
+        .unwrap();
+    db.save_setting("analytics/pricing-updated", "22").unwrap();
+    let source = db.price_source().unwrap();
+    assert_eq!(*source.book, Book::bundled());
+    assert!(source.updated.is_none());
+    let at = db.begin_price_check(false).unwrap().unwrap();
+    assert!(db.begin_price_check(false).unwrap().is_none());
+    assert!(db.save_prices(at, &values.to_string()).is_err());
+    let next = db.begin_price_check(true).unwrap().unwrap();
+    let latest = db.begin_price_check(true).unwrap().unwrap();
+    assert!(at < next && next < latest);
+    assert_eq!(db.begin_price_check(false).unwrap(), None);
+    assert!(db.save_prices(at, &raw).is_err());
+    assert!(db.save_prices(next, &raw).is_err());
+    db.save_prices(latest, &raw).unwrap();
+    assert_eq!(db.price_source().unwrap().updated, Some(latest));
+    assert!(Book::parse(&" ".repeat(256 * 1024 + 1)).is_err());
+}

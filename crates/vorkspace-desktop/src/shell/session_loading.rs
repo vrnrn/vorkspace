@@ -57,6 +57,9 @@ impl Shell {
             self.directory.set(view.summary.clone(), draft);
         }
 
+        if matches!(change, SessionChanged::Settled) {
+            self.refresh_dashboard(cx);
+        }
         use SessionChanged::*;
         let run_changed = matches!(change, Turn | Settled | Loaded);
         if matches!(change, Settled)
@@ -220,6 +223,16 @@ impl Shell {
             view.draft_hint = draft;
             view.assignment = self.directory.assignment(id);
             view.transcript.update(cx, |transcript, cx| {
+                // Use the Bot that delegated this exact session. The task
+                // itself may already have a different owner.
+                transcript.assignment_owner = self
+                    .app_core
+                    .read(cx)
+                    .bot_roster
+                    .read(cx)
+                    .committed()
+                    .and_then(|team| team.of_task(id))
+                    .map(|bot| bot.label().into());
                 transcript.apply_preferences(&self.workspace.preferences, cx);
                 if new_view {
                     transcript.visible(false, cx);

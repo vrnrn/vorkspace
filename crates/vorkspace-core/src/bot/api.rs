@@ -26,6 +26,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.create" => "name specialty reason evidence",
         "bots.send" => "to message details ticket",
         "user.ask" => "question ticket",
+        "home.add_item" => "title date time",
         "folders.list" => "cwd project",
         "workspace.list" => "cwd project",
         "workspace.open" => "cwd project kind id bot document path placement targetPaneId",
@@ -86,6 +87,14 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         .is_some_and(|value| !matches!(value.as_str(), Some("tab" | "right" | "down")))
     {
         return Err("placement must be tab, right or down".into());
+    }
+    if action == "home.add_item" {
+        text(input, "title", 240 * 4)?;
+        for key in ["date", "time"] {
+            if input.get(key).is_some() {
+                text(input, key, 32)?;
+            }
+        }
     }
     if action == "sessions.start" {
         text(input, "ticket", 50)?;

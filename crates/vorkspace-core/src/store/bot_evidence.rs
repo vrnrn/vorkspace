@@ -41,7 +41,7 @@ pub struct BotWorkEvidence {
     pub truncated: bool,
 }
 
-fn key(origin: &RequestOrigin) -> String {
+pub(super) fn key(origin: &RequestOrigin) -> String {
     format!("{PROMPT}{}/{}", origin.session, origin.message_id)
 }
 
@@ -248,6 +248,34 @@ impl Store {
             return Ok(None);
         };
         self.read_bot_result_source(session, &source, max_chars)
+    }
+
+    /// Only the accepted prompt for this occurrence can identify its output.
+    /// Reading the file here would consume edits made while the app was closed.
+    pub(crate) fn habit_output(
+        &self,
+        session: i64,
+        occurrence: String,
+    ) -> Result<Option<crate::files::FileSnapshot>, String> {
+        let origin = RequestOrigin {
+            session,
+            message_id: occurrence,
+        };
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(b.block_json,'$.turn.habit_output')
+             FROM settings p JOIN session_blocks b ON b.session_id=?1 AND b.block_id=p.value
+             WHERE p.key=?2 AND octet_length(b.block_json)<=?3 AND b.turn_key IS NOT NULL
+             AND json_extract(b.block_json,'$.internal')=1",
+                params![session, key(&origin), BLOCK_BYTES],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        raw.map(|data| serde_json::from_str(&data).map_err(|e| e.to_string()))
+            .transpose()
     }
 
     /// Direct, accepted user text only. Edited, internal, deleted and legacy

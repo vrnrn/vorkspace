@@ -596,6 +596,17 @@ impl Window {
             host.focus_content();
         }
     }
+    /// Let macOS dictate into the active text client once its selection is ready.
+    pub fn start_dictation(&mut self, editor: FocusHandle) {
+        self.on_next_frame(move |window, _| {
+            if editor.is_focused(window)
+                && let Some(host) = &window.native
+            {
+                host.focus_content();
+                host.start_dictation();
+            }
+        });
+    }
     pub fn activate_window(&mut self) {
         if let Some(host) = &self.native {
             // Only AppKit can confirm that a requested window became key

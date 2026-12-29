@@ -247,6 +247,20 @@ impl Input {
         self.broken
     }
 
+    /// A small last request must not hold up completion behind a full pipe.
+    /// This pipe is nonblocking and there are no subsequent writes.
+    pub(super) fn try_final_request(&mut self, request: Value) -> bool {
+        if self.broken || self.cancelled() {
+            return false;
+        }
+        let Ok(bytes) = encode_frame(&request) else {
+            return false;
+        };
+        self.pipe
+            .as_mut()
+            .is_some_and(|pipe| pipe.write(&bytes).ok() == Some(bytes.len()))
+    }
+
     fn frame(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         let deadline = self
             .stop_at

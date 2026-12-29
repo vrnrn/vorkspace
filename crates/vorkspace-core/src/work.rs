@@ -157,6 +157,19 @@ impl WorkSession {
 }
 
 impl Ticket {
+    /// The board asks the owner to begin work. Additional sessions on a
+    /// running task are coordinated by the owner in the original conversation.
+    pub fn can_start(&self) -> bool {
+        match self.status {
+            Status::Todo => !self.sessions.iter().any(WorkSession::active),
+            Status::InProgress => self
+                .sessions
+                .iter()
+                .all(|s| matches!(s.state.as_str(), "Failed" | "Stopped" | "Removed")),
+            _ => false,
+        }
+    }
+
     /// Why a queued session on this ticket cannot start yet.
     pub fn waiting_on(&self, tickets: &[Ticket]) -> Option<String> {
         match self.status {
@@ -164,6 +177,11 @@ impl Ticket {
             Status::NeedsInput => return Some("Waiting for your reply".into()),
             _ => {}
         }
+        self.waiting_on_dependency(tickets)
+    }
+
+    /// A dependency must be complete before a task can start or close.
+    pub fn waiting_on_dependency(&self, tickets: &[Ticket]) -> Option<String> {
         self.dependencies.iter().find_map(|id| {
             match tickets.iter().find(|t| t.id == *id).map(|t| t.status) {
                 Some(Status::Done) => None,

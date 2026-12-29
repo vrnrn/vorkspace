@@ -42,6 +42,7 @@ fn app_tool(name: &str) -> Option<AppTool> {
 // The original arguments and reply remain available in the expanded call.
 fn app_caption(action: Option<&str>) -> (&'static str, &'static str) {
     match action {
+        Some("home.add_item") => ("Add", "Action item"),
         Some("models.list") => ("List", "Models"),
         Some("workspace.list") => ("List", "Open panes"),
         Some("workspace.open") => ("Open", "Pane"),

@@ -317,6 +317,27 @@ fn multiline_line_and_document_selection_preserve_the_anchor() {
 }
 
 #[test]
+fn replacing_a_scrolled_single_line_or_widening_it_reveals_the_whole_value() {
+    let cx = &mut TestAppContext::new();
+    let window = field(cx, true);
+    let input = window.root(cx).unwrap();
+    let long = "A long search query with several words and a surname".repeat(2);
+    replace(window, &long, cx);
+    assert!(input.read_with(cx, |i, _| i.scroll_x) > px(0.));
+    replace(window, "Jamie", cx);
+    input.read_with(cx, |i, _| {
+        assert_eq!(i.scroll_x, px(0.));
+        assert_eq!(i.content, "Jamie");
+    });
+    replace(window, &long, cx);
+    assert!(input.read_with(cx, |i, _| i.scroll_x) > px(0.));
+    let v = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    v.simulate_resize(size(px(1300.), px(100.)));
+    v.run_until_parked();
+    assert_eq!(input.read_with(v, |i, _| i.scroll_x), px(0.));
+}
+
+#[test]
 fn search_repaints_keep_placeholder_still_and_long_queries_scroll_horizontally() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = field(cx, true);

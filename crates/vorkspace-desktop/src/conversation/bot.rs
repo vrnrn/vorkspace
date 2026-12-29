@@ -101,12 +101,14 @@ impl Conversation {
     }
 
     pub(crate) fn peer_configuration_status(&self) -> Option<Result<(), String>> {
-        if self.turn_in_flight() || self.loaded {
-            Some(Ok(()))
-        } else if !self.history_loading() {
-            Some(Err(self.status.clone()))
-        } else {
+        // An unread conversation can still be loading older messages after
+        // the first page has set `loaded`. Wait until it can accept a send.
+        if !self.turn_in_flight() && self.history_loading() {
             None
+        } else if self.turn_in_flight() || self.loaded {
+            Some(Ok(()))
+        } else {
+            Some(Err(self.status.clone()))
         }
     }
 

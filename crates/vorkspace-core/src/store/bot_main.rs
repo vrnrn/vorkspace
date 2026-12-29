@@ -127,6 +127,17 @@ impl Store {
     /// confirmed steer supersedes older calls within its enclosing turn.
     /// Replies that arrive on a later, internal turn retain their own root.
     pub fn check_main_request(&self, origin: &crate::bot::RequestOrigin) -> Result<(), String> {
+        self.verify_main_request(origin, false)
+    }
+
+    // A personal checklist addition needs the current human turn or a
+    // confirmed steer. An automatic report can retain an earlier root only
+    // for ordinary team coordination.
+    fn verify_main_request(
+        &self,
+        origin: &crate::bot::RequestOrigin,
+        direct: bool,
+    ) -> Result<(), String> {
         let valid: bool = self
             .conn
             .query_row(
@@ -137,6 +148,7 @@ impl Store {
             SELECT EXISTS(
                 SELECT 1 FROM local_submissions root, active
                 WHERE root.session_id=?1 AND root.user_turn_id=?2
+                  AND (NOT ?3 OR root.rowid>=active.first_row)
                   AND (root.phase='accepted' OR root.outcome='completed')
                   AND root.user_turn_json IS NOT NULL
                   AND COALESCE(json_extract(root.user_turn_json,'$.internal'),0)=0
@@ -150,7 +162,7 @@ impl Store {
                       AND COALESCE(json_extract(later.user_turn_json,'$.internal'),0)=0
                   )
             )",
-                params![origin.session, origin.message_id],
+                params![origin.session, origin.message_id, direct],
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
@@ -160,9 +172,12 @@ impl Store {
         Ok(())
     }
 
-    pub fn publish_main_action(&self, owner: &str, call: &Call) -> Result<(Roster, Value), String> {
-        let tx = self.write_transaction()?;
-        let roster = Roster::load(self)?;
+    fn main_request<'a>(
+        &self,
+        owner: &str,
+        roster: &'a Roster,
+        call: &'a Call,
+    ) -> Result<(&'a crate::bot::Bot, &'a crate::bot::RequestOrigin), String> {
         let main = roster
             .get(owner)
             .filter(|bot| bot.session_id == Some(call.session))
@@ -176,7 +191,14 @@ impl Store {
             .as_ref()
             .filter(|origin| origin.valid() && origin.session == call.session)
             .ok_or("The original request is unavailable")?;
-        self.check_main_request(origin)?;
+        self.verify_main_request(origin, call.action == "home.add_item")?;
+        Ok((main, origin))
+    }
+
+    pub fn publish_main_action(&self, owner: &str, call: &Call) -> Result<(Roster, Value), String> {
+        let tx = self.write_transaction()?;
+        let roster = Roster::load(self)?;
+        let (main, origin) = self.main_request(owner, &roster, call)?;
         let (binding, settings) = self
             .agent_configuration(call.session)?
             .ok_or("The main Bot is no longer available")?;
@@ -189,6 +211,20 @@ impl Store {
         let result = match call.action.as_str() {
             "bots.create" => {
                 self.propose_hire(&roster, main, call, origin, &binding.provider, &settings)?
+            }
+            "home.add_item" => {
+                let input = &call.input;
+                crate::bot::api::validate(&call.action, input)?;
+                let due = super::ActionItem::deadline(
+                    input["date"].as_str().unwrap_or_default(),
+                    input["time"].as_str().unwrap_or_default(),
+                    chrono::Local::now().date_naive(),
+                )?;
+                self.apply_action_edit(super::ActionEdit::Add {
+                    title: text(input, "title", 240 * 4)?,
+                    due,
+                })?;
+                json!({"added":true})
             }
             "user.ask" => {
                 let question = text(&call.input, "question", 2048)?;

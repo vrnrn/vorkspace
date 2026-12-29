@@ -136,8 +136,7 @@ fn create_an_epic_assign_a_task_and_log_progress_without_starting_a_session() {
     let visual = &mut VisualTestContext::from_window(win.into(), cx);
     visual.simulate_resize(vorkui::size(px(1320.), px(1040.)));
     visual.run_until_parked();
-    click(visual, "home-activity");
-    click(visual, "home-tasks");
+    click(visual, "home-all-tasks");
     click(visual, "work-view-Epics");
     click(visual, "work-create");
     visual.simulate_input("Improve offline editing");
@@ -537,6 +536,63 @@ fn work_log_reopens_the_original_history_from_disk_before_the_session_index_arri
 }
 
 #[test]
+fn a_ticket_link_while_editing_waits_for_save_or_cancel_and_keeps_the_draft() {
+    for save in [false, true] {
+        let cx = &mut TestAppContext::new();
+        let (win, session, _) = populated(cx);
+        let visual = &mut VisualTestContext::from_window(win.into(), cx);
+        visual.simulate_resize(vorkui::size(px(1320.), px(1020.)));
+        click(visual, "rail-board");
+        click(visual, "work-ticket-T-2");
+        click(visual, "work-edit");
+        click(visual, "work-field-description");
+        visual.simulate_input("Show the timestamp after a save.");
+        visual.run_until_parked();
+        click(visual, "rail-tasks");
+        click(visual, &format!("sessions-task-{session}"));
+        assert!(visual.debug_bounds("work-follow-link").is_some());
+        assert!(visual.debug_bounds("work-field-description").is_some());
+        click(visual, if save { "work-save" } else { "work-cancel" });
+        assert!(visual.debug_bounds("work-follow-link").is_none());
+        assert!(
+            visual
+                .debug_bounds(&format!("work-session-{session}"))
+                .is_some()
+        );
+        win.update(visual, |shell, _, _| {
+            assert_eq!(
+                shell.pages.board.path().next_back(),
+                Some(&Detail::Ticket("T-4".into()))
+            );
+            let db = locked(&shell.store).unwrap();
+            assert_eq!(
+                db.ticket("T-2").unwrap().description,
+                if save {
+                    "Show the timestamp after a save."
+                } else {
+                    ""
+                }
+            );
+            assert!(
+                db.ticket("T-4")
+                    .unwrap()
+                    .description
+                    .starts_with("Restore the latest")
+            );
+        })
+        .unwrap();
+        click(visual, "work-back");
+        win.update(visual, |shell, _, _| {
+            assert_eq!(
+                shell.pages.board.path().next_back(),
+                Some(&Detail::Ticket("T-2".into()))
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn session_and_ticket_links_keep_both_providers_and_the_owners_main_conversation_separate() {
     let cx = &mut TestAppContext::new();
     let (win, a, b) = populated(cx);
@@ -642,6 +698,30 @@ fn marking_a_task_done_saves_it_and_removes_the_button() {
 }
 
 #[test]
+fn a_late_mark_done_does_not_reopen_the_ticket_after_going_back() {
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = populated(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-4");
+    win.update(visual, |shell, _, cx| {
+        shell.save_work("tasks.update", json!({"id":"T-4", "status":"done"}), cx);
+        assert!(shell.pages.board.saving);
+        shell.pages.board.back();
+    })
+    .unwrap();
+    visual.run_until_parked();
+    win.update(visual, |shell, _, _| {
+        assert!(shell.pages.board.trail.is_empty());
+        assert!(!shell.pages.board.saving);
+        let ticket = locked(&shell.store).unwrap().ticket("T-4").unwrap();
+        assert_eq!(ticket.status, Status::Done);
+    })
+    .unwrap();
+    assert!(visual.debug_bounds("work-ticket-T-4").is_some());
+}
+
+#[test]
 fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
     let cx = &mut TestAppContext::new();
     let (win, _, _) = populated(cx);
@@ -671,11 +751,108 @@ fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
     };
     let first = loaded(visual);
     assert!(first < 300, "only the recent part is read, got {first}");
+    let bottom = |visual: &mut VisualTestContext| {
+        let bounds = visual.debug_bounds("work-board").unwrap();
+        let position =
+            visual.update(|window, _| window.logical_to_platform_bounds(bounds).center());
+        visual.simulate_event(vorkui::ScrollWheelEvent {
+            position,
+            delta: vorkui::ScrollDelta::Pixels(vorkui::point(px(0.), px(-12_000.))),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        let older = visual.debug_bounds("work-older-log").unwrap();
+        assert!(older.top() > bounds.top() && older.bottom() <= bounds.bottom());
+    };
+    for _ in 0..2 {
+        bottom(visual);
+        click(visual, "work-older-log");
+    }
+    assert!(loaded(visual) > first);
+    let (tab, position) = win
+        .update(visual, |shell, _, _| {
+            let work = &shell.pages.board;
+            assert_eq!(work.log_count, PAGE * 3);
+            assert!(work.scroll.offset().y < px(-1_000.));
+            (shell.workspace.active.unwrap(), work.scroll.offset())
+        })
+        .unwrap();
+    click(visual, "rail-home");
+    win.update(visual, |shell, _, _| {
+        assert!(shell.pages.board.log.is_none());
+        assert!(shell.pages.board.data.is_none());
+    })
+    .unwrap();
+    click(visual, &format!("title-tab-{tab}"));
+    win.update(visual, |shell, _, _| {
+        assert_eq!(shell.pages.board.scroll.offset(), position);
+        assert_eq!(shell.pages.board.log_count, PAGE * 3);
+    })
+    .unwrap();
+    assert!(loaded(visual) > first);
+}
+
+#[test]
+fn a_failed_log_can_be_retried_or_left_and_appended_rows_do_not_reread_history() {
+    let cx = &mut TestAppContext::new();
+    let (win, _) = work_window(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(900.)));
+    const FIRST: &str = "work-log/T-1/000000000000";
+    let saved = win
+        .update(visual, |shell, _, _| {
+            let db = locked(&shell.store).unwrap();
+            db.edit_work("tasks.create", &json!({"title":"Verify recovery"}))
+                .unwrap();
+            db.edit_work("tasks.create", &json!({"title":"Check result"}))
+                .unwrap();
+            let saved = db.setting(FIRST).unwrap().unwrap();
+            db.save_setting(FIRST, "broken").unwrap();
+            saved
+        })
+        .unwrap();
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-1");
+    assert!(visual.debug_bounds("work-retry-log").is_some());
+    click(visual, "work-back");
+    click(visual, "work-ticket-T-2");
+    assert!(visual.debug_bounds("work-retry-log").is_none());
+    click(visual, "work-back");
+    click(visual, "work-ticket-T-1");
     win.update(visual, |shell, _, cx| {
-        shell.pages.board.log_count += PAGE;
+        locked(&shell.store)
+            .unwrap()
+            .save_setting(FIRST, &saved)
+            .unwrap();
         cx.notify();
     })
     .unwrap();
     visual.run_until_parked();
-    assert!(loaded(visual) > first);
+    // A repaint alone must not start an endless read loop.
+    click(visual, "work-retry-log");
+    assert!(visual.debug_bounds("work-retry-log").is_none());
+    win.update(visual, |shell, _, cx| {
+        {
+            let db = locked(&shell.store).unwrap();
+            // A deliberately unreadable older row would break a full reread.
+            db.save_setting(FIRST, "broken").unwrap();
+            db.edit_work("tasks.log", &json!({"id":"T-1","note":"Verified startup."}))
+                .unwrap();
+        }
+        shell.refresh_board(cx);
+    })
+    .unwrap();
+    visual.run_until_parked();
+    win.update(visual, |shell, _, _| {
+        let log = shell.pages.board.log.as_ref().unwrap();
+        assert!(log.error.is_none());
+        assert_eq!(log.log.len(), 2);
+        assert_eq!(serde_json::to_string(&log.log[0]).unwrap(), saved);
+        assert_eq!(log.log[1].text, "Verified startup.");
+        locked(&shell.store)
+            .unwrap()
+            .save_setting(FIRST, &saved)
+            .unwrap();
+    })
+    .unwrap();
 }

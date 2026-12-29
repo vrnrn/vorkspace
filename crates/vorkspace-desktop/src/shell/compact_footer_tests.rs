@@ -1,4 +1,4 @@
-//! Compact rail resources and Settings share the same footer.
+//! Compact rail Analytics and Settings share the same footer.
 use super::*;
 use vorkspace_core::store::Store;
 use vorkui::{TestAppContext, VisualTestContext, WindowHandle, size};
@@ -55,24 +55,24 @@ fn compact_footer_centers_controls_through_zoom_and_expansion() {
         near(settings.center().x, rail.center().x);
         near(settings.size.width, px(32.));
         near(settings.size.height, px(32.));
-        let running = visual.debug_bounds("running-work-button").unwrap();
-        near(running.center().x, rail.center().x);
-        near(running.size.width, px(32.));
-        near(running.size.height, px(32.));
-        near(settings.top() - running.bottom(), px(4.));
+        let analytics = visual.debug_bounds("rail-analytics").unwrap();
+        near(analytics.center().x, rail.center().x);
+        near(analytics.size.width, px(32.));
+        near(analytics.size.height, px(32.));
+        near(settings.top() - analytics.bottom(), px(4.));
         window
             .update(visual, |shell, _, cx| shell.toggle_project_rail(cx))
             .unwrap();
         settle(visual);
         let settings = visual.debug_bounds("classic-rail-settings").unwrap();
-        let running = visual.debug_bounds("running-work-button").unwrap();
+        let analytics = visual.debug_bounds("rail-analytics").unwrap();
         let rail = visual.debug_bounds("classic-project-rail").unwrap();
         near(settings.left() - rail.left(), px(8.));
-        near(rail.right() - running.right(), px(8.));
-        near(running.left() - settings.right(), px(4.));
-        near(running.center().y, settings.center().y);
-        near(running.size.width, px(32.));
-        near(running.size.height, settings.size.height);
+        near(rail.right() - analytics.right(), px(8.));
+        near(settings.top() - analytics.bottom(), px(4.));
+        near(analytics.left(), settings.left());
+        near(analytics.size.width, settings.size.width);
+        near(analytics.size.height, settings.size.height);
     }
 }
 
@@ -100,29 +100,28 @@ fn compact_footer_keeps_click_and_keyboard_activation() {
         .unwrap();
     visual.simulate_resize(size(px(1400.), px(1000.)));
     settle(visual);
-    let running = visual.debug_bounds("running-work-button").unwrap();
-    visual.simulate_click(running.center(), Default::default());
+    let analytics = visual.debug_bounds("rail-analytics").unwrap();
+    visual.simulate_click(analytics.center(), Default::default());
     settle(visual);
-    window
-        .update(visual, |shell, window, cx| {
-            assert!(shell.resources.read(cx).is_open());
-            shell
-                .resources
-                .update(cx, |monitor, cx| monitor.close(window, cx));
-        })
-        .unwrap();
-    settle(visual);
-    activate(visual, "space");
-    window
-        .update(visual, |shell, window, cx| {
-            assert!(shell.resources.read(cx).is_open());
-            shell
-                .resources
-                .update(cx, |monitor, cx| monitor.close(window, cx));
-        })
-        .unwrap();
-    settle(visual);
-    activate(visual, "tab");
+    for key in ["space", "tab"] {
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(shell.showing_analytics());
+                assert!(!shell.resources.read(cx).is_open());
+                shell.show_home(window, cx);
+            })
+            .unwrap();
+        settle(visual);
+        for _ in 0..40 {
+            if visual.update(|w, _| w.debug_focused("rail-analytics")) {
+                break;
+            }
+            activate(visual, "tab");
+        }
+        assert!(visual.update(|w, _| w.debug_focused("rail-analytics")));
+        activate(visual, key);
+    }
+    assert!(visual.update(|w, _| w.debug_focused("classic-rail-settings")));
     activate(visual, "enter");
     window
         .update(visual, |shell, _, _| {

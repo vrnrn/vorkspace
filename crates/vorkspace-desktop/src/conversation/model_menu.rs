@@ -351,6 +351,7 @@ impl Conversation {
             self.close_menu(window, cx);
             return;
         }
+        self.context_panel.close();
         // Another menu gives way at once rather than overlapping this one.
         self.menu = None;
         self.completion

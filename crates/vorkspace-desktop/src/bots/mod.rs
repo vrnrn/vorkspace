@@ -99,6 +99,11 @@ pub(crate) enum Changed {
     Display,
     Conversation(i64),
 }
+pub(crate) enum DashboardChanged {
+    Home,
+    Usage,
+}
+impl EventEmitter<DashboardChanged> for SharedRoster {}
 pub(crate) struct WorkChanged;
 impl EventEmitter<WorkChanged> for SharedRoster {}
 
@@ -832,6 +837,10 @@ impl Bots {
             if self.report_reloads.remove(id) {
                 self.refresh_report_chat(id, cx);
             }
+        }
+        if matches!(event, SessionChanged::Settled) {
+            self.shared_roster
+                .update(cx, |_, cx| cx.emit(DashboardChanged::Usage));
         }
         if matches!(
             event,

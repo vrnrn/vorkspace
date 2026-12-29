@@ -65,7 +65,7 @@ impl Shell {
         }
     }
 
-    fn task_panel_floating(&self) -> bool {
+    pub(super) fn task_panel_floating(&self) -> bool {
         self.task_panel.floating && self.pages.settings.is_none() && !self.task_panel_fits()
     }
 
@@ -329,17 +329,15 @@ impl Shell {
             .cached(StyleRefinement::default().size_full())
     }
 
-    /// Beside the panes, under the title row. Its tint and curved edge set it
-    /// apart from them, as the left sidebar's do.
+    /// The docked panel shares the workspace background. Only its floating
+    /// counterpart needs a separate surface.
     pub(super) fn docked_task_panel(&self) -> Option<AnyElement> {
         (self.docked_task_panel_width() > 0.).then(|| {
             div()
                 .debug_selector(|| "task-panel-frame".into())
                 .w(px(WIDTH))
-                .rounded_l(px(radius::SURFACE))
-                .bg(content(0.03))
                 .border_l_1()
-                .border_color(crate::panel_kit::divider())
+                .border_color(crate::panel_kit::stroke())
                 .h_full()
                 .flex_shrink_0()
                 .child(self.task_panel_view())

@@ -304,6 +304,7 @@ old call sites at it, instead of copying it.
 | Text input | `input::Input::field` and its variants (`multiline_field`, `commit_message`) |
 | Menu, dropdown, flyout | `popover::popover` with `MenuAction` items; pick the closest `MenuStyle` |
 | Sidebar section header | `theme::section_label` |
+| Home, Tasks, Sessions and Analytics | `shell/page.rs` for page insets, headings, cards and row spacing |
 | Settings card and row | `SettingsView::group`, `SettingsView::row` |
 | Tab plate | `theme::title_tab_plate` |
 | Attachment preview | `theme::attachment_thumbnail` |

@@ -926,7 +926,7 @@ impl Bots {
                 .when_some(condition.pending.as_ref(), |d, snapshot| d.child(property("Pending", format!("{} · {} bytes · {}", when(snapshot.observed_at, now_ms()), snapshot.bytes, &snapshot.digest[..8]))))
                 .when_some(condition.last_handled_at, |d, at| d.child(property("Handled", when(at, now_ms()))))
                 .child(div().px_2().text_size(px(11.)).line_height(px(17.)).text_color(content(0.45))
-                    .child("Checks compare the contents present at the scheduled time. Run now ignores this condition and leaves its baseline unchanged."));
+                    .child("Scheduled checks skip unchanged files and edits Vorkspace can trace to this Habit. Run now bypasses the check and leaves the baseline alone."));
             if let Some(error) = condition.blocked.as_ref().or(condition.last_error.as_ref()) {
                 section = section.child(
                     div()

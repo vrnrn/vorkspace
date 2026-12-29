@@ -5,7 +5,7 @@ use crate::shell::tests::window;
 fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session() {
     let cx = &mut vorkui::TestAppContext::new();
     cx.update(super::super::bind_keys);
-    let (window, _, active) = window(cx);
+    let (window, _, active) = crate::shell::tests::window_with_explorer(cx);
     window
         .update(cx, |shell, w, cx| {
             w.resize(vorkui::size(px(1280.), px(1080.)));
@@ -40,6 +40,7 @@ fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session() {
     assert!(visual.debug_bounds("sidebar-content").is_none());
     let selectors = [
         "settings-nav-general",
+        "settings-nav-profile",
         "settings-nav-appearance",
         "settings-nav-keybindings",
         "settings-nav-chat",

@@ -10,6 +10,7 @@ mod find;
 mod notices;
 
 mod composer_view;
+mod context_panel;
 mod history;
 mod local_submissions;
 mod model_menu;
@@ -238,13 +239,12 @@ pub(crate) struct Conversation {
         Vec<Subscription>,
     )>,
     context: Option<vorkspace_core::context::Usage>,
-    context_hovered: bool,
+    context_panel: context_panel::Panel,
     menu: Option<OpenMenu>,
     requested_menu: Option<ComposerMenu>,
     add_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
-    context_anchor: AnchorSlot,
     compact_anchor: AnchorSlot,
     compact_focus: vorkui::FocusHandle,
     composer_anchor: AnchorSlot,
@@ -478,13 +478,12 @@ impl Conversation {
             approval_ui: Default::default(),
             questions: Default::default(),
             context: None,
-            context_hovered: false,
+            context_panel: context_panel::Panel::new(cx),
             menu: None,
             requested_menu: None,
             add_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
-            context_anchor: AnchorSlot::default(),
             compact_anchor: AnchorSlot::default(),
             compact_focus: cx.focus_handle(),
             composer_anchor: AnchorSlot::default(),

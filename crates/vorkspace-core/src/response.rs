@@ -63,6 +63,21 @@ pub fn clip_body(text: &str) -> String {
     clipped.push('…');
     clipped
 }
+/// Only the final assistant message of the latest turn is a report.
+pub fn last_message(rows: &[Row]) -> String {
+    // A continuation that produced no answer must not reuse an older turn.
+    let after = rows
+        .iter()
+        .rposition(|row| row.first && row.is_prompt())
+        .map_or(0, |idx| idx + 1);
+    let rows = &rows[after..];
+    let start = rows
+        .iter()
+        .rposition(|row| row.first && row.role == "assistant" && !row.text.trim().is_empty())
+        .unwrap_or(rows.len());
+    prose(&rows[start..])
+}
+
 pub fn prose(rows: &[Row]) -> String {
     let mut messages: Vec<String> = Vec::new();
     let mut previous = false;
@@ -188,6 +203,22 @@ mod tests {
         assert_eq!(handoff(&rows), expected);
     }
     #[test]
+    fn the_final_message_includes_split_lines_but_never_reuses_an_earlier_turn() {
+        let mut transcript = crate::transcript::Transcript::default();
+        transcript.begin("bot-system");
+        transcript.append("Check the index.");
+        transcript.begin("assistant");
+        transcript.append("I’ll start checking.");
+        transcript.begin("assistant");
+        let result = "長い結果".repeat(1024);
+        transcript.append(&result);
+        assert_eq!(last_message(&transcript.rows), result);
+        transcript.begin("bot-system");
+        transcript.append("Check it again.");
+        assert!(last_message(&transcript.rows).is_empty());
+    }
+
+    #[test]
     fn copied_prose_and_transfer_recaps_keep_message_boundaries() {
         let rows = vec![
             Row {
@@ -231,6 +262,7 @@ mod tests {
             prose(&rows),
             "I’ll inspect the footer.\n\n**The footer is ready.**\n\n```rust\nlet ready = true;\n```"
         );
+        assert_eq!(last_message(&rows), rows.last().unwrap().text);
         let recap = handoff(&rows);
         assert!(recap.contains("User: Check the footer"));
         assert!(recap.contains("**The footer is ready.**"));

@@ -191,10 +191,7 @@ impl Shell {
                             chip(format!("sessions-task-{id}"), target.clone(), true)
                                 .aria_label(format!("Open task {target}"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.pages.board.edit.is_none() && !this.pages.board.saving {
-                                        this.pages.board.visit(Detail::Ticket(target.clone()));
-                                    }
-                                    this.open_work_page(AppPane::Board, window, cx);
+                                    this.show_work_ticket(target.clone(), window, cx);
                                 })),
                         )
                     })

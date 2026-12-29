@@ -176,26 +176,80 @@ fn context_reports_use_the_latest_request_and_include_cached_tokens() {
     assert_eq!(
         events,
         vec![Event::Context {
+            breakdown: None,
             used: Some(4200),
             window: Some(272000)
         }]
     );
     let mut claude = protocol(Kind::Claude);
     let events = claude.frame(json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":100,"cache_read_input_tokens":9000,"cache_creation_input_tokens":500,"output_tokens":25}}}),&mut Vec::new()).unwrap();
-    assert_eq!(
-        events,
-        vec![Event::Context {
-            used: Some(9625),
-            window: None
-        }]
-    );
+    let [Event::Context {
+        used: Some(9625),
+        window: None,
+        breakdown: Some(reading),
+    }] = events.as_slice()
+    else {
+        panic!("expected a last-message breakdown: {events:?}");
+    };
+    assert_eq!(reading.used(), 9625);
+    assert_eq!(reading.categories.len(), 4);
     assert!(claude.frame(json!({"type":"assistant","parent_tool_use_id":"subagent","message":{"content":[],"usage":{"input_tokens":999999}}}),&mut Vec::new()).unwrap().is_empty());
     let events = claude.frame(json!({"type":"result","usage":{"input_tokens":90000,"iterations":[{"input_tokens":1000},{"input_tokens":2000,"output_tokens":50}]},"modelUsage":{"model":{"contextWindow":200000}}}),&mut Vec::new()).unwrap();
-    assert!(events.contains(&Event::Context {
-        used: Some(2050),
-        window: Some(200000)
-    }));
+    assert!(events.iter().any(|event| matches!(event, Event::Context {
+        used: Some(2050), window: Some(200000), breakdown: Some(reading)
+    } if reading.used()==2050)));
 }
+#[test]
+fn codex_context_keeps_cache_and_reasoning_inside_the_latest_total() {
+    let mut codex = protocol(Kind::Codex);
+    for (last, expected) in [
+        (
+            json!({"inputTokens":900,"cachedInputTokens":700,"outputTokens":100,
+            "reasoningOutputTokens":40,"totalTokens":1000}),
+            vec![
+                ("Cached input", 700),
+                ("Uncached input", 200),
+                ("Output", 60),
+                ("Reasoning", 40),
+            ],
+        ),
+        (
+            json!({"inputTokens":900,"outputTokens":100,"cacheWriteInputTokens":10,"totalTokens":1010}),
+            vec![("Input", 900), ("Output", 100), ("Cache writes", 10)],
+        ),
+        (
+            json!({"inputTokens":900,"cachedInputTokens":1200,"outputTokens":100,"totalTokens":1000}),
+            vec![],
+        ),
+    ] {
+        let events = codex
+            .frame(
+                json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{
+            "last":last, "total":{"totalTokens":996000}, "modelContextWindow":475000}}}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let Event::Context {
+            used: Some(total),
+            window: Some(475000),
+            breakdown,
+        } = &events[0]
+        else {
+            panic!()
+        };
+        let actual: Vec<_> = breakdown
+            .iter()
+            .flat_map(|b| {
+                assert_eq!(b.used(), *total);
+                b.categories
+                    .iter()
+                    .map(|row| (row.name.as_str(), row.tokens))
+            })
+            .collect();
+        assert_eq!(actual, expected);
+    }
+}
+
 #[test]
 fn codex_handshake_stream_snapshot_and_resume() {
     let mut p = protocol(Kind::Codex);

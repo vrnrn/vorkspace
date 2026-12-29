@@ -22,7 +22,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_app_search(cx);
+        if self.workspace.active.is_some() {
+            self.leave_app_search(cx);
+        }
         self.menu = None;
         if self.pages.settings.is_some() {
             self.select_settings(section, cx);
@@ -183,6 +185,12 @@ impl Shell {
         } else {
             0.
         };
+        if let Some(search) = &self.pages.search
+            && !self.search_available(search, &self.workspace.project, cx)
+        {
+            self.focus_search(window, cx);
+            return;
+        }
         // Settings parks search with its draft. Rebuild a visible search
         // against the updated folder selection before resuming its index.
         if let Some(active) = self.workspace.active

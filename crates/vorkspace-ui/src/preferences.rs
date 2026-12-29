@@ -5,6 +5,8 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    /// Local display name for the greeting on Home.
+    pub profile_name: String,
     // General
     pub sounds: bool,
     pub notifications: bool,
@@ -67,6 +69,7 @@ fn deserialize_ui_scale<'de, D: serde::Deserializer<'de>>(
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            profile_name: String::new(),
             sounds: true,
             notifications: false,
             file_word_wrap: true,
