@@ -732,6 +732,51 @@ fn board_capture() {
 }
 
 #[test]
+fn a_task_can_open_folder_settings_without_sending_or_losing_its_place() {
+    let cx = &mut TestAppContext::new();
+    let (win, owner) = work_window(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    let folder = win
+        .update(visual, |shell, _, cx| {
+            locked(&shell.store)
+                .unwrap()
+                .edit_work(
+                    "tasks.create",
+                    &json!({"title":"Check recovery","owner":owner}),
+                )
+                .unwrap();
+            let folder = shell.workspace.projects[0].clone();
+            shell.change_folders(vec![], Some(folder.clone()), cx);
+            folder
+        })
+        .unwrap();
+    visual.run_until_parked();
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-1");
+    assert!(visual.debug_bounds("work-start").is_none());
+    click(visual, "work-start-folder");
+    assert!(visual.debug_bounds("settings-add-folders").is_some());
+    win.update(visual, |shell, _, cx| {
+        assert!(shell.workspace.projects.is_empty());
+        shell.change_folders(vec![folder.into()], None, cx);
+    })
+    .unwrap();
+    visual.run_until_parked();
+    win.update(visual, |shell, window, cx| shell.close_settings(window, cx))
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("work-start").is_some());
+    assert!(visual.debug_bounds("work-start-folder").is_none());
+    win.update(visual, |shell, _, _| {
+        let store = locked(&shell.store).unwrap();
+        assert!(store.sessions().unwrap().is_empty());
+        assert!(store.ticket("T-1").unwrap().sessions.is_empty());
+        assert!(shell.pages.board.error.is_none());
+    })
+    .unwrap();
+}
+
+#[test]
 fn waiting_tasks_explain_disabled_buttons_without_starting_or_finishing_work() {
     let cx = &mut TestAppContext::new();
     let (win, _, _) = populated(cx);

@@ -12,7 +12,7 @@ Open **Tasks** on the left. A task is something you want done, like saving edits
 - **Board** groups tasks by what’s happening. Open a waiting task to read what’s blocking it.
 - **Epics** group tasks that belong together. An offline editing epic could include saving drafts, merging edits and testing reconnects.
 
-Choose **New task** to write down the work. When you’re ready, click **Start** on the task. Its owner gets a message in chat. Anything you were typing stays in the box. If another task has to finish first, click its name to see what’s left.
+Choose **New task** to write down the work. If you see **Add folder to start…**, choose a folder for the team and go back to your task. When you’re ready, click **Start**. Its owner gets a message in chat. Anything you were typing stays in the box. If another task has to finish first, click its name to see what’s left.
 
 Choose **Show older activity** at the bottom of a long log to keep reading. Switch to Home and back to the Tasks tab to pick up where you left off.
 

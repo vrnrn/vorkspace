@@ -126,26 +126,7 @@ impl Shell {
         };
         let mut buttons = Vec::new();
         if ticket.can_start() {
-            let (id, owner, revision) = (ticket.id.clone(), ticket.owner.clone(), ticket.revision);
-            let bot = self.work_bot(&owner, cx);
-            let label = bot.map_or_else(|| "the owner".into(), |bot| bot.label());
-            let reason =
-                waiting.or_else(|| bot.is_none().then_some("The task owner is unavailable"));
-            buttons.push(
-                primary_button(
-                    "work-start",
-                    format!("Ask {label} to start {id}"),
-                    reason.is_some(),
-                )
-                .debug_selector(|| "work-start".into())
-                .child("Start")
-                .when_some(reason, explain_disabled)
-                .when(reason.is_none(), |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.start_work_ticket(id.clone(), owner.clone(), revision, cx)
-                    }))
-                }),
-            );
+            buttons.push(self.start_task_button(ticket, waiting, cx));
         }
         // Teammates stop at In review. The person and the main Bot accept
         // work after any running sessions and prerequisites have finished.
@@ -169,6 +150,38 @@ impl Shell {
                 }),
         );
         buttons
+    }
+
+    fn start_task_button(&self, ticket: &Ticket, waiting: Option<&str>, cx: &Context<Self>) -> Div {
+        let bot = self.work_bot(&ticket.owner, cx);
+        // A new workspace can hold tickets before it has any shared folders.
+        // Opening Settings must not create a conversation or queue a start.
+        if waiting.is_none() && bot.is_some_and(|b| b.projects.is_empty()) {
+            return primary_button("work-start-folder", "Choose a shared folder", false)
+                .debug_selector(|| "work-start-folder".into())
+                .child(icon("folder", 13.).text_color(fluid::on_ink()))
+                .child("Add folder to start…")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings(crate::settings::Section::Filesystem, window, cx)
+                }));
+        }
+
+        let label = bot.map_or_else(|| "the owner".into(), |bot| bot.label());
+        let reason = waiting.or_else(|| bot.is_none().then_some("The task owner is unavailable"));
+        primary_button(
+            "work-start",
+            format!("Ask {label} to start {}", ticket.id),
+            reason.is_some(),
+        )
+        .debug_selector(|| "work-start".into())
+        .child("Start")
+        .when_some(reason, explain_disabled)
+        .when(reason.is_none(), |d| {
+            let (id, owner, revision) = (ticket.id.clone(), ticket.owner.clone(), ticket.revision);
+            d.on_click(cx.listener(move |this, _, _, cx| {
+                this.start_work_ticket(id.clone(), owner.clone(), revision, cx)
+            }))
+        })
     }
 
     fn start_work_ticket(
