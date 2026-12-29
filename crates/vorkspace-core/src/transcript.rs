@@ -6,6 +6,7 @@ use std::borrow::{Borrow, Cow};
 pub mod attachments;
 
 pub const ROW_BYTES: usize = 2048;
+pub const SESSION_BOUNDARY: &str = "session-boundary";
 const ROW_LINES: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,12 @@ pub struct Row {
 impl Row {
     pub fn is_prompt(&self) -> bool {
         matches!(self.role.as_str(), "user" | "bot-system")
+    }
+
+    /// A missing-session divider ends the previous reply without starting
+    /// a new prompt. Leave it outside the reply's actions and exports.
+    pub fn ends_response(&self) -> bool {
+        self.is_prompt() || self.role == SESSION_BOUNDARY
     }
 }
 

@@ -176,7 +176,9 @@ impl TranscriptView {
     ) -> vorkui::AnyElement {
         let mut row = self.rows[ix].clone();
         let message = &self.messages[row.message];
-        if message.role == "session-boundary" {
+        if message.role == SESSION_BOUNDARY
+            && let Body::Plain(text) = &row.body
+        {
             let line = || div().flex_1().h(px(1.)).bg(content(0.1));
             return div()
                 .flex()
@@ -189,7 +191,7 @@ impl TranscriptView {
                     div()
                         .text_size(px(11.))
                         .text_color(content(0.58))
-                        .child(self.source[message.start].text.clone()),
+                        .child(text.clone()),
                 )
                 .child(line())
                 .into_any_element();

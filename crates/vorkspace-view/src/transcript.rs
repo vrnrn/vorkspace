@@ -44,7 +44,7 @@ use std::{
     sync::Arc,
 };
 use vorkspace_core::tool::{ToolCall, ToolState};
-use vorkspace_core::transcript::Row;
+use vorkspace_core::transcript::{Row, SESSION_BOUNDARY};
 use vorkspace_model::markdown_model::MarkdownParser;
 use vorkspace_ui::clock::Instant;
 use vorkspace_ui::{
@@ -662,7 +662,7 @@ impl TranscriptView {
     // explicit transfer leaves this view, never for each action-strip repaint.
     pub fn response_slices(&self, turn: usize) -> (&[Row], &[Row]) {
         let end = (turn..self.source.len())
-            .find(|&i| self.source[i].is_prompt())
+            .find(|&i| self.source[i].ends_response())
             .unwrap_or(self.source.len());
         let mut start = self.source[..turn.min(self.source.len())]
             .iter()

@@ -33,9 +33,6 @@ fn proportion(r: &Breakdown, row: &Row, group: Group) -> Option<f64> {
         row.total.hit_rate()
     }
 }
-fn portion(r: &Breakdown, row: &Row) -> Option<f64> {
-    (r.total.usd() > 0.).then(|| row.total.usd() / r.total.usd())
-}
 
 impl Shell {
     pub(super) fn breakdown(&self, r: &Breakdown, width: f32, cx: &mut Context<Self>) -> Div {
@@ -193,7 +190,7 @@ impl Shell {
                             .child(div().truncate().child(item.label.clone()))
                             .when(!hint.is_empty(), |d| d.child(quiet(hint).truncate())),
                     );
-                    let fraction = portion(r, item);
+                    let fraction = cost_share(&item.total, &r.total);
                     let toggle =
                         button(
                             ("usage-row", index),

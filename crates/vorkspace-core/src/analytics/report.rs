@@ -268,8 +268,12 @@ impl Report {
             }
             details.total.merge(total);
             if total.unpriced > 0 {
-                for (sum, t) in unpriced[index].iter_mut().zip(total.tokens) {
-                    *sum = sum.saturating_add(t);
+                // Each history entry is for one model. Its published rates
+                // are positive and cover the same buckets in both tiers.
+                for (i, sum) in unpriced[index].iter_mut().enumerate() {
+                    if total.cost[i] == 0. {
+                        *sum = sum.saturating_add(total.tokens[i]);
+                    }
                 }
             }
             let mut add = |group, id: &str, label: &str, hint: &str| {

@@ -253,10 +253,16 @@ fn codex_context_keeps_cache_and_reasoning_inside_the_latest_total() {
 #[test]
 fn codex_cache_writes_count_once_across_context_billing_and_turn_metrics() {
     let mut codex = protocol(Kind::Codex);
+    codex
+        .frame(
+            json!({"method":"turn/started","params":{"turn":{"id":"current"}}}),
+            &mut Vec::new(),
+        )
+        .unwrap();
     // One request includes writes in input, the next reports them separately.
     let frame = |input, running| {
         json!({
-            "method":"thread/tokenUsage/updated","params":{"tokenUsage":{
+            "method":"thread/tokenUsage/updated","params":{"turnId":"current","tokenUsage":{
                 "last":{"inputTokens":input,"cachedInputTokens":40,"cacheWriteInputTokens":25,
                         "outputTokens":10,"totalTokens":210},
                 "total":{"totalTokens":running}
@@ -285,6 +291,47 @@ fn codex_cache_writes_count_once_across_context_billing_and_turn_metrics() {
         let replay = codex.frame(usage, &mut Vec::new()).unwrap();
         assert!(matches!(replay.as_slice(), [Event::Context { .. }]));
     }
+}
+
+#[test]
+fn codex_resume_restores_context_without_charging_the_last_request_again() {
+    let mut codex = protocol(Kind::Codex);
+    codex.request.provider_id = Some("saved".into());
+    let mut send = |frame| codex.frame(frame, &mut Vec::new()).unwrap();
+    send(json!({"id":1,"result":{}}));
+    send(json!({"id":2,"result":{"thread":{"id":"saved"}}}));
+    let usage = |turn: &str, input: u64, running: u64| {
+        json!({
+            "method":"thread/tokenUsage/updated","params":{
+                "threadId":"saved","turnId":turn,
+                "tokenUsage":{"last":{"inputTokens":input,"outputTokens":13,"totalTokens":input+13},
+                              "total":{"totalTokens":running},"modelContextWindow":258400}
+            }
+        })
+    };
+    let replay = usage("old", 200, 213);
+    assert!(matches!(
+        send(replay.clone()).as_slice(),
+        [Event::Context {
+            used: Some(213),
+            ..
+        }]
+    ));
+    send(json!({"id":3,"result":{"turn":{"id":"new"}}}));
+    let events = send(usage("new", 400, 626));
+    let [Event::Context {
+        used: Some(413), ..
+    }, Event::RequestUsage(part), Event::Metrics(total)] = events.as_slice()
+    else {
+        panic!("Expected only the new request, got {events:?}");
+    };
+    assert_eq!(part.tokens, [400, 0, 0, 13]);
+    assert_eq!((total.input_tokens, total.output_tokens), (400, 13));
+    assert!(send(replay).is_empty());
+    let more = send(usage("new", 600, 1239));
+    assert!(
+        matches!(more.last(),Some(Event::Metrics(total)) if total.input_tokens==1000 && total.output_tokens==26)
+    );
 }
 
 #[test]

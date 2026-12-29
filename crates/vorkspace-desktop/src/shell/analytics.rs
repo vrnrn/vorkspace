@@ -332,8 +332,8 @@ fn pct(value: Option<f64>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("{:.1}%", n * 100.))
 }
 fn dollars(n: f64) -> String {
-    if n > 0. && n < 0.005 {
-        "<$0.01".into()
+    if n > 0. && n < 0.01 {
+        prices::rate(n)
     } else {
         format!("${n:.2}")
     }
@@ -341,11 +341,15 @@ fn dollars(n: f64) -> String {
 fn estimate(t: &Total) -> String {
     if t.count() == 0 || t.unpriced == t.count() {
         "—".into()
-    } else if t.unpriced > 0 {
+    } else if t.unpriced > 0 && t.usd() >= 0.0001 {
         format!("{}+", dollars(t.usd()))
     } else {
         dollars(t.usd())
     }
+}
+fn cost_share(part: &Total, total: &Total) -> Option<f64> {
+    // Unknown rates must not look like free usage.
+    (total.usd() > 0. && (part.unpriced == 0 || part.usd() > 0.)).then(|| part.usd() / total.usd())
 }
 fn change(report: &Report, total: &Total, filter: Filter) -> String {
     if report.period == Period::Year {
@@ -682,6 +686,28 @@ mod tests {
     use super::*;
     use crate::shell::{home::tests::click, tests::window_with_scale};
     use vorkui::{TestAppContext, VisualTestContext};
+
+    #[test]
+    fn small_charges_keep_distinct_axis_labels_and_unknown_costs_have_no_share() {
+        assert_eq!(dollars(0.01), "$0.01");
+        assert_eq!(dollars(0.005), "$0.005");
+        assert_eq!(dollars(0.00228), "$0.0023");
+        assert_eq!(dollars(0.000005), "<$0.0001");
+        let mut total = Total {
+            tokens: [1, 0, 0, 0],
+            unpriced: 1,
+            ..Total::default()
+        };
+        let missing = total;
+        total.merge(&Total {
+            tokens: [0, 0, 0, 1],
+            cost: [0., 0., 0., 0.000005],
+            ..Total::default()
+        });
+        assert_eq!(estimate(&total), "<$0.0001");
+        assert_eq!(cost_share(&missing, &total), None);
+        assert_eq!(cost_share(&total, &total), Some(1.));
+    }
 
     #[test]
     fn execution_metrics_stay_in_pairs_at_high_zoom() {

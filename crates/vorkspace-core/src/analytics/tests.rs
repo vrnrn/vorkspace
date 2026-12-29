@@ -39,6 +39,68 @@ fn pricing_keeps_cache_reads_writes_and_output_disjoint_and_prices_each_request(
 }
 
 #[test]
+fn models_without_a_write_rate_still_price_input_reads_and_output() {
+    let book = Book::bundled();
+    let model = "gpt-5.4";
+    let mut meter = Meter {
+        tokens: [600, 600, 0, 42],
+        ..Default::default()
+    };
+    let priced = book.quote("codex", model, &meter, true);
+    assert_eq!(priced.count(), 1242);
+    assert_eq!(priced.unpriced, 0);
+    assert!((priced.usd() - 0.00228).abs() < 1e-10);
+    meter.tokens[WRITE] = 7;
+    let partial = book.quote("codex", model, &meter, true);
+    assert_eq!(partial.unpriced, 7);
+    assert_eq!(partial.cost, priced.cost);
+
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap();
+    let mut usage = Usage::default();
+    usage.days.insert(
+        Key {
+            date,
+            provider: "codex".into(),
+            model: model.into(),
+            ticket: None,
+        },
+        partial,
+    );
+    let mut history = History::default();
+    history.sessions.insert(1, std::sync::Arc::new(usage));
+    let report = Report::build(
+        &history,
+        &book,
+        &crate::work::Board::default(),
+        std::iter::empty(),
+        Period::Today,
+        Filter::All,
+        date,
+    );
+    let breakdown = report.breakdown.unwrap();
+    let cache = breakdown.rows(Group::Cache);
+    assert_eq!(cache[&WRITE.to_string()].total.unpriced, 7);
+    assert_eq!(cache[&READ.to_string()].total.unpriced, 0);
+    assert_eq!(cache[&INPUT.to_string()].total.unpriced, 0);
+    assert_eq!(cache[&OUTPUT.to_string()].total.unpriced, 0);
+}
+
+#[test]
+fn both_context_tiers_must_agree_on_which_writes_are_priced() {
+    let mut file: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../pricing/models.json")).unwrap();
+    let key = "gpt-5.5";
+    file["models"][key]["cacheWrite"] = json!({"30m":5.});
+    assert!(Book::parse(&file.to_string()).is_err());
+    file["models"][key]["cacheWrite"] = json!({"30m":5.,"12h":10.});
+    assert!(Book::parse(&file.to_string()).is_err());
+    file["models"][key]["longContext"]["cacheWrite"] = json!({"30m":10.,"12h":20.});
+    assert!(Book::parse(&file.to_string()).is_ok());
+    file["models"]["claude-sonnet-5-6"]["cacheWrite"] = json!({});
+    assert!(Book::parse(&file.to_string()).is_err());
+}
+
+#[test]
 fn claude_prices_use_the_resolved_model_and_only_known_request_tiers() {
     let book = Book::bundled();
     let mut usage = Meter {

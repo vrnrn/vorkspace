@@ -82,7 +82,7 @@ impl Store {
         let changed = self.bind_session(source, None, true)?;
         if changed {
             rows.push(super::Row {
-                role: "session-boundary".into(),
+                role: crate::transcript::SESSION_BOUNDARY.into(),
                 text: "The previous session is gone. Your next message starts a fresh session."
                     .into(),
                 first: true,

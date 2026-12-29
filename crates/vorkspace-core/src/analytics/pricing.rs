@@ -17,6 +17,7 @@ pub struct Rates {
     pub input: f64,
     pub cached_input: f64,
     pub output: f64,
+    /// Empty for OpenAI models without separate cache write prices.
     pub cache_write: BTreeMap<String, f64>,
 }
 
@@ -67,24 +68,27 @@ impl Model {
     fn valid(&self) -> bool {
         let valid = |r: &Rates| {
             let price = |v: f64| v.is_finite() && v > 0. && v <= 10000.;
-            price(r.input)
-                && price(r.cached_input)
-                && price(r.output)
-                && r.cache_write.len() == 2
-                && self
-                    .write_keys()
-                    .iter()
-                    .all(|k| r.cache_write.get(*k).is_some_and(|&v| price(v)))
+            let writes = if r.cache_write.is_empty() {
+                self.provider == "openai"
+            } else {
+                r.cache_write.len() == 2
+                    && self
+                        .write_keys()
+                        .iter()
+                        .all(|k| r.cache_write.get(*k).is_some_and(|&v| price(v)))
+            };
+            price(r.input) && price(r.cached_input) && price(r.output) && writes
         };
         matches!(self.provider.as_str(), "openai" | "anthropic")
             && !self.name.trim().is_empty()
             && self.name.len() <= 90
             && !self.name.chars().any(char::is_control)
             && valid(&self.rates)
-            && self
-                .long_context
-                .as_ref()
-                .is_none_or(|t| t.above_input_tokens > 0 && valid(&t.rates))
+            && self.long_context.as_ref().is_none_or(|t| {
+                t.above_input_tokens > 0
+                    && valid(&t.rates)
+                    && self.rates.cache_write.is_empty() == t.rates.cache_write.is_empty()
+            })
     }
 }
 
@@ -158,14 +162,22 @@ impl Book {
             }
             _ => &model.rates,
         };
-        let [short, long] = model.write_keys();
         let [input, read, write, output] = usage.tokens;
-        let extended = usage.extended_writes.min(write);
+        let write_cost = if write == 0 {
+            0.
+        } else if rates.cache_write.is_empty() {
+            total.unpriced = write;
+            0.
+        } else {
+            let [short, long] = model.write_keys();
+            let extended = usage.extended_writes.min(write);
+            rates.cache_write[short] * (write - extended) as f64
+                + rates.cache_write[long] * extended as f64
+        };
         total.cost = [
             rates.input * input as f64,
             rates.cached_input * read as f64,
-            rates.cache_write[short] * (write - extended) as f64
-                + rates.cache_write[long] * extended as f64,
+            write_cost,
             rates.output * output as f64,
         ]
         .map(|v| v / self.unit_tokens as f64);

@@ -12,7 +12,7 @@ fn stack_cache_writes(inner: f32) -> bool {
     page::card_content_width(inner) < 5. * 80. + 4. * RATE_GAP
 }
 
-fn rate(v: f64) -> String {
+pub(super) fn rate(v: f64) -> String {
     if v > 0. && v < 0.0001 {
         return "<$0.0001".into();
     }
@@ -91,11 +91,17 @@ impl Shell {
                     .gap(px(RATE_GAP))
                     .children(
                         [
-                            ("Input".to_owned(), r.input),
-                            ("Output".to_owned(), r.output),
-                            ("Cache read".to_owned(), r.cached_input),
-                            (format!("Write · {}", keys[0]), r.cache_write[keys[0]]),
-                            (format!("Write · {}", keys[1]), r.cache_write[keys[1]]),
+                            ("Input".to_owned(), Some(r.input)),
+                            ("Output".to_owned(), Some(r.output)),
+                            ("Cache read".to_owned(), Some(r.cached_input)),
+                            (
+                                format!("Write · {}", keys[0]),
+                                r.cache_write.get(keys[0]).copied(),
+                            ),
+                            (
+                                format!("Write · {}", keys[1]),
+                                r.cache_write.get(keys[1]).copied(),
+                            ),
                         ]
                         .into_iter()
                         .map(|(label, value)| {
@@ -104,7 +110,7 @@ impl Shell {
                                 .whitespace_nowrap()
                                 .flex_1()
                                 .child(quiet(label))
-                                .child(rate(value))
+                                .child(value.map(rate).unwrap_or_else(|| "—".into()))
                         }),
                     )
             };

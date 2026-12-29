@@ -376,7 +376,7 @@ impl Shell {
                     )
                     .children((0..displayed).map(|i| {
                         let t = &r.by_provider[i];
-                        let share = (total.usd() > 0.).then(|| t.usd() / total.usd());
+                        let share = cost_share(t, &total);
                         row()
                             .text_size(px(13.))
                             .when(i < 2, |d| {
@@ -464,7 +464,7 @@ impl Shell {
             peak = peak.max(value(&sum));
             bins.push((bars, label, tip));
         }
-        peak = peak.max(if tokens { 1. } else { 0.01 });
+        peak = peak.max(if tokens { 2. } else { 0.01 });
         let len = bins.len();
         let tick = len.div_ceil(if width < 640. { 3 } else { 8 });
         let graph =

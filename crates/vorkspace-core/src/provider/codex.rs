@@ -430,6 +430,16 @@ impl Protocol {
     }
 
     fn codex_usage(&mut self, p: &Value, events: &mut Vec<Event>) {
+        // Resuming a thread replays its previous turn's last request. Until
+        // the new turn starts this restores context only. A late replay
+        // must not overwrite the new reading or add to the bill.
+        if self
+            .active_turn
+            .as_deref()
+            .is_some_and(|turn| p["turnId"] != turn)
+        {
+            return;
+        }
         let usage = &p["tokenUsage"];
         let last = &usage["last"];
         let meter = Meter::codex(last);
@@ -438,7 +448,7 @@ impl Protocol {
             used: last["totalTokens"].as_u64(),
             window: usage["modelContextWindow"].as_u64().filter(|w| *w > 0),
         });
-        let Some(meter) = meter else {
+        let (Some(_), Some(meter)) = (&self.active_turn, meter) else {
             return;
         };
         let total = usage["total"]["totalTokens"].as_u64().unwrap_or(0);

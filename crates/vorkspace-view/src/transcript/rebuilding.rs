@@ -637,7 +637,10 @@ impl TranscriptView {
                 row.first
                     && !matches!(
                         row.role.as_str(),
-                        "bot-card" | "visual" | vorkspace_core::transcript::attachments::ROLE
+                        "bot-card"
+                            | "visual"
+                            | SESSION_BOUNDARY
+                            | vorkspace_core::transcript::attachments::ROLE
                     )
                     && !(self.bot && row.text.trim().starts_with("<reaction>"))
             });
@@ -993,7 +996,6 @@ impl TranscriptView {
             parser,
             stable_prose,
             message,
-            is_prompt,
             reaction,
             attachments,
             peer_origin,
@@ -1023,17 +1025,14 @@ impl TranscriptView {
         });
         self.rows.extend(building.cards.rows(at, message));
         if !self.document
-            && !is_prompt
+            && !self.source[at].ends_response()
             && self.source[at].role != "bot-card"
             && self.source[at].role != vorkspace_core::transcript::attachments::ROLE
             && !reaction
-            && end == building.turn_end
+            && self.source.get(end).is_none_or(Row::ends_response)
             && !(self.bot
-                && self
-                    .source
-                    .get(building.turn_end)
-                    .is_some_and(|r| r.role == "bot-system")
-                && !self.bot_opens_stretch(building.turn_end))
+                && self.source.get(end).is_some_and(|r| r.role == "bot-system")
+                && !self.bot_opens_stretch(end))
         {
             self.rows.push(UiRow {
                 key: (at, usize::MAX - 1),
