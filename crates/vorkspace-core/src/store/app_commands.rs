@@ -58,26 +58,44 @@ fn validate(request: &str, action: &str, input: &Value) -> Result<(), String> {
     Ok(())
 }
 impl Store {
-    /// Classification is read from durable owners, not the sidebar's partial
-    /// list. Call this again at the effect boundary after any deferred work.
-    pub fn check_app_target(&self, caller: i64, target: i64, project: &str) -> Result<(), String> {
+    /// Check both ends of a folder move against the saved roster in the same
+    /// transaction. A caller can lose its chat while the command is queued.
+    pub(super) fn check_app_target(
+        &self,
+        owner: &str,
+        caller: i64,
+        target: i64,
+        project: &str,
+    ) -> Result<(), String> {
         if target == caller {
             return Err("App commands cannot target the calling session".into());
         }
-        let session = self.session(target)?.ok_or("Session is unavailable")?;
-        if crate::files::path_key(&session.cwd) != crate::files::path_key(project) {
+        let folder: String = self
+            .conn
+            .query_row(
+                "SELECT target.cwd FROM sessions AS target
+             JOIN sessions AS caller ON caller.id=?1 WHERE target.id=?2",
+                params![caller, target],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or("Session is unavailable")?;
+        if crate::files::path_key(&folder) != crate::files::path_key(project) {
             return Err("Session is outside the selected folder".into());
         }
         let roster = crate::bot::Roster::load(self)?;
         if roster.internal_session_ids().any(|id| id == target) {
             return Err("Bot, habit and hidden sessions are protected from app commands".into());
         }
-        if let Some(bot) = roster.of_session(caller) {
-            if !bot.works_on(project) {
-                return Err(
-                    "This folder is outside the shared folders in Settings → Filesystem".into(),
-                );
-            }
+        let bot = roster
+            .get(owner)
+            .filter(|bot| bot.owns_internal_session(caller))
+            .ok_or("This session no longer belongs to the Bot")?;
+        if !bot.works_on(project) {
+            return Err(
+                "This folder is outside the shared folders in Settings → Filesystem".into(),
+            );
         }
         Ok(())
     }

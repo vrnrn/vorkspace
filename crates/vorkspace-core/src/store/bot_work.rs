@@ -244,10 +244,10 @@ impl Store {
         if !record.origin.valid() || !source_exists {
             return Ok(());
         }
-        let owner = roster.bots.iter().find(|bot| {
-            bot.session_id == Some(record.origin.session)
-                || bot.habit_sessions.contains(&record.origin.session)
-        });
+        let owner = roster
+            .bots
+            .iter()
+            .find(|bot| bot.owns_internal_session(record.origin.session));
         let owner_id = if let Some(raw) = self.setting(&root_key(&record.origin))? {
             let saved: Header = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
             // Resetting a Bot replaces its main chat, not the origin of work

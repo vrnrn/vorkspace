@@ -403,7 +403,6 @@ impl Bots {
                 return;
             }
         };
-        let caller = call.session;
         let destination = vorkspace_core::session_groups::FolderDestination::from_parts(
             call.input["folderId"].as_str(),
             call.input["newFolderName"].as_str(),
@@ -412,8 +411,14 @@ impl Bots {
             call,
             target,
             view,
-            move |_, _, store| {
-                locked(store)?.move_bot_folder_member(caller, session, &project, destination)?;
+            move |call, owner, store| {
+                locked(store)?.move_bot_folder_member(
+                    owner,
+                    call.session,
+                    session,
+                    &project,
+                    destination,
+                )?;
                 Ok((json!({"moved":true}), Effect::Groups(project)))
             },
             cx,

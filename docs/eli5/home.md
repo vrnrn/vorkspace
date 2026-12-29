@@ -40,9 +40,9 @@ Choose **Tasks** to see progress or **Sessions** to read the conversations. By d
 
 You do. Chief starts with room for five teammates. If Chief thinks you’ll need someone regularly, you’ll see the suggestion in Chief’s chat. Read why Chief wants to hire them. Choose **Hire** or **Keep current team**. Chief can keep working while you decide. Adding someone beyond the budget requires an explanation and a separate choice to **Add a seat and hire**.
 
-Choose **Archive Bot…** in a Bot’s settings to remove it from the active team. Once you confirm, open Tasks go back to your main Bot. Check **Home → … → Team history** to review recent changes or restore a Bot with its memory, chat and documents. Restoring can start its scheduled habits again.
+Choose **Archive Bot…** in a Bot’s settings to remove it from the active team. Open tasks go to your main Bot. If you want to archive the main Bot and it has open tasks, pick a new main Bot first. Check **Home → … → Team history** to review recent changes or restore a Bot with its memory, chat and documents. Restoring can start its scheduled habits again.
 
-On **Home**, you can pick another main Bot in the **…** menu at the top. Changing your main Bot or resetting its chat clears its old hiring suggestions. You can see what expired in **Team history**.
+On **Home**, you can pick another main Bot in the **…** menu at the top. When no main Bot is selected, look for **Choose main Bot**, **Main Bot and team history** or **Team history** at the top of Home. Changing your main Bot or resetting its chat clears its old hiring suggestions. You can see what expired in **Team history**.
 
 ## What needs an answer?
 

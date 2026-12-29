@@ -199,7 +199,7 @@ impl Store {
             let owner = roster
                 .get(&bot.id)
                 .ok_or("This Bot is no longer available.")?;
-            if owner.session_id != Some(session.id) && !owner.habit_sessions.contains(&session.id) {
+            if !owner.owns_internal_session(session.id) {
                 return Err("This conversation no longer belongs to this Bot.".into());
             }
             let root = super::root(self);

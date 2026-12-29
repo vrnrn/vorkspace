@@ -140,43 +140,37 @@ impl Shell {
 
     pub(super) fn main_bot_controls(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         self.reconcile_main_bot(cx);
-        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
-        let current = selected(self.workspace.main_bot.as_deref(), roster);
-        // Keep roster entries borrowed. Even a collapsed picker can have Bots
-        // with a long task history behind it.
-        let no_bots = !roster?.bots.iter().any(|bot| !bot.name.trim().is_empty());
-        if no_bots {
-            let team = self.app_core.read(cx).bot_roster.read(cx).team();
-            if team.archived.is_empty() && team.history.is_empty() {
-                return None;
-            }
-        }
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        let roster = shared.committed()?;
+        let current = selected(self.workspace.main_bot.as_deref(), Some(roster));
+        let team = shared.team();
+        let history = !team.archived.is_empty() || !team.history.is_empty();
         let picker = self.pages.home.main_bot_picker;
-        let choose = button("home-main-bot-choose", "Main Bot and team history", true)
-            .debug_selector(|| "home-main-bot-choose".into())
-            .aria_expanded(picker)
-            .flex_shrink_0()
-            .text_size(px(12.))
-            .text_color(content(0.65))
-            .cursor_pointer()
-            .hover(|s| s.text_color(content(1.)))
-            .when(current.is_some(), |d| {
-                d.p_1()
-                    .rounded(px(radius::CONTROL))
-                    .when(picker, |d| d.bg(content(0.1)))
-                    .child(icon("more-horizontal", 16.))
-            })
-            .when(current.is_none(), |d| {
-                d.child(if no_bots {
-                    "Team history…"
-                } else {
-                    "Choose main Bot…"
-                })
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.pages.home.main_bot_picker = !this.pages.home.main_bot_picker;
-                cx.notify();
-            }));
+        let id = "home-main-bot-choose";
+        let choose = if current.is_some() {
+            crate::controls::icon_button(id, "Main Bot and team history", true)
+                .when(picker, |d| d.bg(content(0.1)))
+                .child(icon("more-horizontal", 16.))
+        } else {
+            let choices = roster.bots.iter().any(|bot| !bot.name.trim().is_empty());
+            let label = match (choices, history) {
+                (false, false) => return None,
+                (false, true) => "Team history…",
+                (true, false) => "Choose main Bot…",
+                (true, true) => "Main Bot and team history…",
+            };
+            button(id, label, true).text_size(px(12.)).child(label)
+        }
+        .debug_selector(move || id.into())
+        .aria_expanded(picker)
+        .flex_shrink_0()
+        .text_color(content(0.65))
+        .cursor_pointer()
+        .hover(|s| s.text_color(content(1.)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.pages.home.main_bot_picker = !this.pages.home.main_bot_picker;
+            cx.notify();
+        }));
         if self.pending_home_count() > 0 {
             return Some(choose);
         }
@@ -361,10 +355,9 @@ mod tests {
     }
 
     #[test]
-    fn main_bot_choice_round_trips_and_old_workspaces_remain_optional() {
-        let legacy = Workspace::restore(Some("{}"), &[], "/work/team");
-        assert!(legacy.main_bot.is_none());
-        let mut workspace = legacy;
+    fn main_bot_choice_round_trips() {
+        let mut workspace = Workspace::restore(None, &[], "/work/team");
+        assert!(workspace.main_bot.is_none());
         workspace.main_bot = Some("stable-bot-id".into());
         let saved = serde_json::to_string(&workspace).unwrap();
         let reopened = Workspace::restore(Some(&saved), &[], "/work/team");

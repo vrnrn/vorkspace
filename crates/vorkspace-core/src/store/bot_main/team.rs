@@ -475,7 +475,7 @@ impl Store {
         let mut bot: Bot =
             serde_json::from_value(saved["bot"].clone()).map_err(|e| e.to_string())?;
         if bot.id != id || saved["at"].as_u64() != Some(at) {
-            return Err("The archive changed. Open Activity on Home to review it again.".into());
+            return Err("The archive changed. Check Team history on Home and try again.".into());
         }
         let mut roster = Roster::load(self)?;
         self.confirm_seat(&roster, self.team_lead()?.as_deref(), size)?;

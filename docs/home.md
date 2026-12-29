@@ -44,7 +44,7 @@ Bots use separate working sessions so you can keep talking to Chief. The default
 
 Chief can send a ticket owner a short request and separate technical notes. **Show details** expands those notes. Replies return to Chief automatically. **Show report** expands a long reply and **Copy** copies its full text. Open **Teammates** in Chief’s Sessions panel to inspect a participating Bot’s chat. The menu beside **Ask Chief** shows pending teammate replies. While a request has outstanding sessions or teammate replies, Vorkspace keeps routine progress notifications quiet. Questions, failures and replies to unrelated requests stay visible. Use the Task itself to check verification and completion. A session can return a report while the ticket remains open.
 
-Open **Home** and use the **…** menu at the top to pick another main Bot or **Clear main Bot**. **Choose main Bot** restores the shortcut. Renaming preserves identity. Changing the main Bot leaves earlier conversations and drafts with their original owners.
+Open **Home** and use the **…** menu at the top to pick another main Bot or **Clear main Bot**. When no main Bot is selected, use **Choose main Bot** or **Main Bot and team history** to select one. If everyone is archived, **Team history** still lets you restore a Bot. Renaming preserves identity. Changing the main Bot leaves earlier conversations and drafts with their original owners.
 
 ## Review a proposed hire
 

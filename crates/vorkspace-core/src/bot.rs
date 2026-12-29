@@ -52,6 +52,12 @@ impl Bot {
             .as_ref()
             .and_then(|config| config.soul.as_deref())
     }
+    /// Bot actions come from the main chat or a scheduled habit. A separate
+    /// working session can contribute to a ticket without acting as this Bot.
+    pub(crate) fn owns_internal_session(&self, id: i64) -> bool {
+        self.session_id == Some(id) || self.habit_sessions.contains(&id)
+    }
+
     /// Fast check for UI projections. Before work starts, the Store resolves
     /// the folder again against current grants and follows filesystem links.
     pub fn works_on(&self, project: &str) -> bool {
