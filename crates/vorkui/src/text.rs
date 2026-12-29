@@ -193,18 +193,17 @@ impl WindowTextSystem {
         let mut at = 0;
         let mut available = clamp.unwrap_or(usize::MAX).max(1);
         for part in text.split('\n') {
-            let spans = if part.len() == text.len() {
-                runs.to_vec()
+            // Most labels are a single line. shape_line already owns a
+            // copy of its runs, so only slice when splitting a paragraph.
+            let mut line = if part.len() == text.len() {
+                self.shape_line(text.clone(), em, runs, None)
             } else {
-                slice_runs(runs, at..at + part.len())
+                let spans = slice_runs(runs, at..at + part.len());
+                self.shape_line(part.into(), em, &spans, None)
             };
-            let source = if part.len() == text.len() {
-                text.clone()
-            } else {
-                part.into()
-            };
-            let mut line = self.shape_line(source, em, &spans, None);
-            if let Some(limit) = width {
+            if let Some(limit) = width
+                && line.width() > limit
+            {
                 line.reflow(limit, available);
             }
             available = available.saturating_sub(line.rows.len());

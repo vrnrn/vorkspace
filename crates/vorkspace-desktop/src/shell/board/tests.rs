@@ -732,6 +732,43 @@ fn board_capture() {
 }
 
 #[test]
+fn waiting_tasks_explain_disabled_buttons_without_starting_or_finishing_work() {
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = populated(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    win.update(visual, |shell, _, _| {
+        locked(&shell.store)
+            .unwrap()
+            .edit_work("tasks.update", &json!({"id":"T-2","dependencies":["T-1"]}))
+            .unwrap();
+    })
+    .unwrap();
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-2");
+    for action in ["work-start", "work-done"] {
+        let bounds = visual.debug_bounds(action).unwrap();
+        let center = visual.update(|w, _| w.logical_to_platform_bounds(bounds).center());
+        visual.simulate_mouse_move(center, None, Default::default());
+        visual.run_until_parked();
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("control-tooltip").is_some(), "{action}");
+        click(visual, action);
+    }
+    win.update(visual, |shell, _, _| {
+        let ticket = locked(&shell.store).unwrap().ticket("T-2").unwrap();
+        assert_eq!(ticket.status, Status::Todo);
+        assert!(ticket.sessions.is_empty());
+        assert!(!shell.pages.board.saving);
+        assert!(shell.pages.board.error.is_none());
+    })
+    .unwrap();
+}
+
+#[test]
 fn marking_a_task_done_saves_it_and_removes_the_button() {
     let cx = &mut TestAppContext::new();
     let (win, _, _) = populated(cx);

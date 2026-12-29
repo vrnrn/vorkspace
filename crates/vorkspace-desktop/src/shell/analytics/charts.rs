@@ -186,7 +186,7 @@ impl Shell {
         let target = anchors.clone();
         let tip = a.calendar_tip.clone();
         let active = tip.clone();
-        let height = (((width - 42.) / chart.cols as f32) * 7.).clamp(53., 110.);
+        let height = ((page::card_content_width(width) / chart.cols as f32) * 7.).clamp(53., 110.);
         let total = r.year.iter().copied().fold(0, u64::saturating_add);
         let months = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",

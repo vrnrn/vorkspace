@@ -432,7 +432,7 @@ impl Shell {
             Page::Execution => body
                 .child(self.execution_stats(compact, window, cx))
                 .children(self.work_section(compact, cx)),
-            Page::Prices => body.child(self.price_list(compact, cx)),
+            Page::Prices => body.child(self.price_list(width, cx)),
             Page::Usage => body.child(self.usage_report(width, compact, cx)),
         };
         page::surface("analytics", "Analytics", width, &a.scroll)

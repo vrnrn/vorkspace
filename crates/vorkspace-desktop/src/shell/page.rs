@@ -6,6 +6,13 @@ use vorkui::Div;
 
 const MAX_WIDTH: f32 = 1160.;
 pub(super) const GAP: f32 = 16.;
+pub(super) const SPLIT_WIDTH: f32 = 748.;
+const CARD_PADDING: f32 = 20.;
+
+pub(super) fn card_content_width(width: f32) -> f32 {
+    // The border and padding both sit inside the card.
+    (width - 2. * (CARD_PADDING + 1.)).max(0.)
+}
 
 fn gutter(width: f32) -> f32 {
     if width < 690. { 16. } else { 32. }
@@ -38,11 +45,14 @@ pub(super) fn surface(
 }
 
 pub(super) fn page_frame(width: f32) -> Div {
+    // A definite preferred width lets the layout engine size the page
+    // without probing every nested card for its intrinsic width. The
+    // percentage cap still follows the available space during a resize.
     div()
-        .w_full()
+        .w(px(MAX_WIDTH))
+        .max_w_full()
         .min_w_0()
         .mx_auto()
-        .max_w(px(MAX_WIDTH))
         .pt(px(gutter(width)))
         .pb(px(48.))
 }
@@ -63,7 +73,7 @@ pub(super) fn card() -> Div {
         .flex()
         .flex_col()
         .flex_shrink_0()
-        .p(px(20.))
+        .p(px(CARD_PADDING))
         .rounded(px(radius::SURFACE))
         .bg(content(0.05))
         .border_1()

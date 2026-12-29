@@ -24,6 +24,14 @@ fn visible_log(log: &[Entry]) -> impl Iterator<Item = (usize, &Entry)> {
     })
 }
 
+fn explain_disabled(button: Div, reason: &str) -> Div {
+    let tip = SharedString::from(reason.to_owned());
+    button.aria_description(reason).tooltip(move |_, cx| {
+        cx.new_entity(|_| crate::controls::Tooltip(tip.clone()))
+            .into()
+    })
+}
+
 impl Shell {
     pub(super) fn work_details(
         &self,
@@ -106,33 +114,55 @@ impl Shell {
             return Vec::new();
         }
         let work = &self.pages.board;
-        let busy = work.saving || work.read_error.is_some() || work.edit.is_some();
-        let dependent = ticket.waiting_on_dependency(&data.tickets).is_some();
+        let dependency = ticket.waiting_on_dependency(&data.tickets);
+        let waiting = if work.saving {
+            Some("Saving changes…")
+        } else if work.read_error.is_some() {
+            Some("Reload the task before continuing")
+        } else if work.edit.is_some() {
+            Some("Finish editing this task first")
+        } else {
+            dependency.as_deref()
+        };
         let mut buttons = Vec::new();
         if ticket.can_start() {
             let (id, owner, revision) = (ticket.id.clone(), ticket.owner.clone(), ticket.revision);
-            let label = self.work_actor(&owner, cx);
-            let disabled = busy || dependent || self.work_bot(&owner, cx).is_none();
+            let bot = self.work_bot(&owner, cx);
+            let label = bot.map_or_else(|| "the owner".into(), |bot| bot.label());
+            let reason =
+                waiting.or_else(|| bot.is_none().then_some("The task owner is unavailable"));
             buttons.push(
-                primary_button("work-start", format!("Ask {label} to start {id}"), disabled)
-                    .debug_selector(|| "work-start".into())
-                    .child("Start")
-                    .when(!disabled, |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_work_ticket(id.clone(), owner.clone(), revision, cx)
-                        }))
-                    }),
+                primary_button(
+                    "work-start",
+                    format!("Ask {label} to start {id}"),
+                    reason.is_some(),
+                )
+                .debug_selector(|| "work-start".into())
+                .child("Start")
+                .when_some(reason, explain_disabled)
+                .when(reason.is_none(), |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.start_work_ticket(id.clone(), owner.clone(), revision, cx)
+                    }))
+                }),
             );
         }
         // Teammates stop at In review. The person and the main Bot accept
         // work after any running sessions and prerequisites have finished.
-        let disabled = busy || dependent || ticket.sessions.iter().any(|s| s.state == "Running");
-        let input = json!({"id": ticket.id, "revision": ticket.revision, "status": Status::Done});
+        let reason = waiting.or_else(|| {
+            ticket
+                .sessions
+                .iter()
+                .any(|s| s.state == "Running")
+                .then_some("Wait for the running session to finish")
+        });
         buttons.push(
-            secondary_button("work-done", "Mark this task done", false, disabled)
+            secondary_button("work-done", "Mark this task done", false, reason.is_some())
                 .debug_selector(|| "work-done".into())
                 .child("Mark done")
-                .when(!disabled, |d| {
+                .when_some(reason, explain_disabled)
+                .when(reason.is_none(), |d| {
+                    let input = json!({"id": ticket.id, "revision": ticket.revision, "status": Status::Done});
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.save_work("tasks.update", input.clone(), cx)
                     }))

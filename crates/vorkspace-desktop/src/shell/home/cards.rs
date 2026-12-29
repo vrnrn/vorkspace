@@ -211,7 +211,7 @@ impl Shell {
         first_run: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let split = inner >= 748.;
+        let split = inner >= page::SPLIT_WIDTH;
         let inbox = card().child(self.inbox(cx));
         let left = stack(GAP)
             .child(inbox)

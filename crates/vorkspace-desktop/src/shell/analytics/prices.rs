@@ -1,17 +1,32 @@
 use super::*;
 use vorkspace_core::analytics::PRICE_URL;
 
+// A definite height avoids repeatedly measuring every label while the
+// row wraps. The label occupies 18 px and the value uses the 20 px card line.
+const CELL_HEIGHT: f32 = 18. + 1. + 20.;
+const RATE_GAP: f32 = 8.;
+
+fn stack_cache_writes(inner: f32) -> bool {
+    // Keep both cache-write durations together. Even the narrowest
+    // supported window can show the three basic rates on one line.
+    page::card_content_width(inner) < 5. * 80. + 4. * RATE_GAP
+}
+
 fn rate(v: f64) -> String {
-    format!(
-        "${}",
-        format!("{v:.4}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-    )
+    if v > 0. && v < 0.0001 {
+        return "<$0.0001".into();
+    }
+    let mut text = format!("${v:.4}");
+    text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+    text
 }
 
 impl Shell {
-    pub(super) fn price_list(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn price_list(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        // Move model names above their rates before the last rate wraps.
+        let inner = page::inner_width(width);
+        let compact = inner < page::SPLIT_WIDTH;
+        let stacked = stack_cache_writes(inner);
         let a = &self.pages.analytics;
         let Some(source) = &a.prices else {
             return quiet("Waiting for model pricing…");
@@ -70,23 +85,28 @@ impl Shell {
         let rows = book.models.iter().map(|(id, model)| {
             let keys = model.write_keys();
             let rates = |r: &vorkspace_core::analytics::Rates| {
-                row().flex_wrap().gap(px(12.)).children(
-                    [
-                        ("Input".to_owned(), r.input),
-                        ("Cache read".to_owned(), r.cached_input),
-                        (format!("Write · {}", keys[0]), r.cache_write[keys[0]]),
-                        (format!("Write · {}", keys[1]), r.cache_write[keys[1]]),
-                        ("Output".to_owned(), r.output),
-                    ]
-                    .into_iter()
-                    .map(|(label, value)| {
-                        stack(1.)
-                            .min_w(px(78.))
-                            .flex_1()
-                            .child(quiet(label))
-                            .child(rate(value))
-                    }),
-                )
+                row()
+                    .w_full()
+                    .when(stacked, |d| d.grid().grid_cols(3))
+                    .gap(px(RATE_GAP))
+                    .children(
+                        [
+                            ("Input".to_owned(), r.input),
+                            ("Output".to_owned(), r.output),
+                            ("Cache read".to_owned(), r.cached_input),
+                            (format!("Write · {}", keys[0]), r.cache_write[keys[0]]),
+                            (format!("Write · {}", keys[1]), r.cache_write[keys[1]]),
+                        ]
+                        .into_iter()
+                        .map(|(label, value)| {
+                            stack(1.)
+                                .h(px(CELL_HEIGHT))
+                                .whitespace_nowrap()
+                                .flex_1()
+                                .child(quiet(label))
+                                .child(rate(value))
+                        }),
+                    )
             };
             let provider = if model.provider == "openai" {
                 "codex"
@@ -116,6 +136,9 @@ impl Shell {
                 .flex()
                 .when(compact, |d| d.flex_col())
                 .gap_3()
+                .w_full()
+                .flex_shrink_0()
+                .min_h_0()
                 .py_3()
                 .text_size(px(13.))
                 .border_b_1()
@@ -124,8 +147,18 @@ impl Shell {
                 .child(values)
         });
         stack(14.)
+            .w_full()
+            .flex_shrink_0()
             .debug_selector(|| "model-prices".into())
             .child(intro)
             .child(card().child(title("Models")).children(rows))
     }
+}
+
+#[test]
+fn model_price_labels_keep_significant_digits_and_never_round_a_cost_to_zero() {
+    assert_eq!(rate(0.00001), "<$0.0001");
+    assert_eq!(rate(0.0125), "$0.0125");
+    assert_eq!(rate(0.20), "$0.2");
+    assert_eq!(rate(10000.), "$10000");
 }
