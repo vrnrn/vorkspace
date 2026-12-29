@@ -127,18 +127,15 @@ impl Wire {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    // omp saves the native session on stdin EOF. Keep draining RPC output
-    // while it closes. Drop still enforces teardown if the CLI gets stuck.
-    pub(super) fn finish_omp(&mut self) -> Result<(), String> {
+    // Let the CLI flush its session on stdin EOF. Drain RPC output while
+    // it closes. Drop still enforces teardown if it gets stuck.
+    pub(super) fn close_input(&mut self, timeout: Duration) -> bool {
         self.stdin.pipe.take();
-        let until = Instant::now() + Duration::from_secs(2);
+        let until = Instant::now() + timeout;
         while !process::exited(&self.child) {
-            if self.stdin.cancelled() {
-                return Err("Stopped".into());
-            }
             let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err("omp did not confirm saving its session before exit.".into());
+            if self.stdin.cancelled() || left.is_zero() {
+                return false;
             }
             let wait = left.min(Duration::from_millis(50));
             if matches!(
@@ -147,6 +144,16 @@ impl Wire {
             ) {
                 process::wait_for_exit(&self.child, wait);
             }
+        }
+        true
+    }
+
+    pub(super) fn finish_omp(&mut self) -> Result<(), String> {
+        if !self.close_input(Duration::from_secs(2)) {
+            if self.stdin.cancelled() {
+                return Err("Stopped".into());
+            }
+            return Err("omp did not confirm saving its session before exit.".into());
         }
         let diagnostic = self.exit_diagnostic();
         let status =

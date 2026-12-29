@@ -284,8 +284,16 @@ pub(super) fn drive(
         .startup(&mut protocol)
         .and_then(|()| operation.run(&mut protocol));
     let result = operation.finish(&mut protocol, result);
-    if result.is_ok() && protocol.request.kind == Kind::Omp && !probe && !command_probe {
-        wire.finish_omp()?;
+    if result.is_ok() && !probe && !command_probe {
+        match protocol.request.kind {
+            Kind::Omp => wire.finish_omp()?,
+            Kind::Claude => {
+                // Claude saves cumulative usage on normal exit. Give it time
+                // to flush without undoing an already confirmed result.
+                wire.close_input(Duration::from_secs(2));
+            }
+            _ => {}
+        }
     }
     result
 }

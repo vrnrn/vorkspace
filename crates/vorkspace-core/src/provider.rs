@@ -79,7 +79,12 @@ pub enum Event {
     },
     Metrics(TurnMetrics),
     RequestUsage(crate::agent::usage::Meter),
-    ModelUsage(Vec<crate::agent::usage::Meter>),
+    /// Claude reports lifetime counters for the whole session and separate
+    /// main-loop counts for just this result. Never sum these two readings.
+    ClaudeUsage {
+        totals: Option<Vec<crate::agent::usage::Meter>>,
+        turn: crate::agent::usage::Meter,
+    },
     Approval(Approval),
     ApprovalResolved(String),
     Question(crate::agent::Question),

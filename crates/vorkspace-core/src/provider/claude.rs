@@ -386,26 +386,9 @@ impl Protocol {
             }
         }
         let usage = &v["usage"];
-        let input = usage["input_tokens"].as_u64().unwrap_or(0);
-        let output = usage["output_tokens"].as_u64().unwrap_or(0);
-        let read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
-        let write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
-        let prompt = input as f64 + read as f64 + write as f64;
-        let metrics = TurnMetrics {
-            input_tokens: input,
-            output_tokens: output,
-            cache_read_tokens: read,
-            cache_write_tokens: write,
-            cache_hit_percent: ((usage.get("cache_read_input_tokens").is_some()
-                || usage.get("cache_creation_input_tokens").is_some())
-                && prompt > 0.)
-                .then(|| read as f64 / prompt * 100.),
-        };
-        if metrics.reported() {
-            events.push(Event::ModelUsage(crate::agent::usage::Meter::claude(
-                v, metrics,
-            )));
-            events.push(Event::Metrics(metrics));
+        let (totals, turn) = crate::agent::usage::Meter::claude(v);
+        if totals.is_some() || turn.tokens != [0; 4] {
+            events.push(Event::ClaudeUsage { totals, turn });
         }
         let last = usage["iterations"]
             .as_array()

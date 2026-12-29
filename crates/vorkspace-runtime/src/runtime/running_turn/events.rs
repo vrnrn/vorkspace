@@ -91,9 +91,23 @@ impl RunningTurn {
                         info.billing.push(usage);
                     }
                 }
-                Event::ModelUsage(usage) => {
-                    if let Some((_, info)) = &mut self.turn_info {
-                        info.billing = usage;
+                Event::ClaudeUsage { totals, turn } => {
+                    if let (Some((_, info)), Some(writer)) =
+                        (&mut self.turn_info, &mut self.pending.writer)
+                    {
+                        let thread = self.unsaved_session.as_deref().or(self
+                            .submissions
+                            .source
+                            .provider_id
+                            .as_deref());
+                        // A rejected binding must never change another thread’s counters.
+                        let mut unbound = Vec::new();
+                        let previous = match thread {
+                            Some(id) => locked(&self.store)?.claude_totals(writer, id)?,
+                            None => &mut unbound,
+                        };
+                        info.record_claude_usage(previous, totals, turn);
+                        self.update.metrics = info.metrics;
                     }
                 }
                 Event::Metrics(reading) => self.metrics(reading),

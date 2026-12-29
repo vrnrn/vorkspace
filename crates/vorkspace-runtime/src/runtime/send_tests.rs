@@ -402,3 +402,94 @@ for line in sys.stdin:
         }
     }
 }
+
+#[test]
+fn claude_bills_background_results_and_only_the_increment_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("sessions.db");
+    let store = Store::open_vorkspace(&path).unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let summary = store.create("claude", cwd.to_str().unwrap()).unwrap();
+    let id = summary.id;
+    store.share_for_test(&[&summary.cwd]).unwrap();
+    drop(store);
+    let binary = root.path().join("mock-claude");
+    std::fs::write(&binary, r#"#!/bin/sh
+IFS= read -r init || exit 1
+echo '{"type":"control_response","response":{"request_id":"native-init","subtype":"success"}}'
+IFS= read -r prompt || exit 2
+case " $* " in
+*" --resume "*)
+test -e wrote-totals || exit 4
+echo '{"type":"result","result":"Resumed","usage":{"input_tokens":80,"output_tokens":20},"modelUsage":{"claude-opus-5-6":{"inputTokens":100500,"outputTokens":20100},"claude-sonnet-5-6":{"inputTokens":80,"outputTokens":20}}}'
+;;
+*)
+echo '{"type":"system","subtype":"task_started","task_id":"helper","is_backgrounded":true}'
+echo '{"type":"result","result":"Checking","usage":{"input_tokens":100000,"output_tokens":20000},"modelUsage":{"claude-opus-5-6":{"inputTokens":100000,"outputTokens":20000}}}'
+echo '{"type":"system","subtype":"task_notification","task_id":"helper","status":"completed"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Verified"}]}}'
+echo '{"type":"result","usage":{"input_tokens":500,"output_tokens":100},"modelUsage":{"claude-opus-5-6":{"inputTokens":100500,"outputTokens":20100}}}'
+;;
+esac
+IFS= read -r context || exit 3
+echo '{"type":"control_response","response":{"request_id":"native-context","subtype":"error"}}'
+# Claude persists cumulative usage only when it can exit normally.
+if IFS= read -r unexpected; then exit 5; fi
+touch wrote-totals
+"#).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (input, output) in [(100_500, 20_100), (80, 20)] {
+        let store = Store::open_vorkspace(&path).unwrap();
+        let summary = store.session(id).unwrap().unwrap();
+        let (updates, receive) = async_channel::unbounded();
+        let (_controls, control_rx) = std::sync::mpsc::channel();
+        run_turn_using(
+            TurnInput {
+                compact: false,
+                message_id: vorkspace_core::session::new_id(),
+                summary,
+                prompt: "Check the build".into(),
+                settings: Settings::default(),
+            },
+            control_rx,
+            Arc::new(Mutex::new(store)),
+            Arc::new(AtomicBool::new(false)),
+            updates,
+            |_| Some(binary.clone()),
+        );
+        let mut metrics = None;
+        let mut completed = false;
+        while let Ok(update) = receive.try_recv() {
+            metrics = update.metrics.or(metrics);
+            if let Some(settled) = update.settlement() {
+                assert_eq!(settled.outcome, TurnOutcome::Completed, "{}", update.status);
+                completed = true;
+            }
+        }
+        assert!(completed);
+        let metrics = metrics.unwrap();
+        assert_eq!(
+            (metrics.input_tokens, metrics.output_tokens),
+            (input, output)
+        );
+        let db = Store::open_vorkspace(&path).unwrap();
+        let receipts = db.turn_receipts(id).unwrap();
+        assert_eq!(
+            receipts[receipts.keys().max().unwrap()].metrics,
+            Some(metrics)
+        );
+    }
+    let store = Store::open_vorkspace(&path).unwrap();
+    let (history, _) = store.usage_history(&Default::default()).unwrap();
+    let model = |id: &str| {
+        history
+            .iter()
+            .find(|(_, key, _)| key.model == id)
+            .unwrap()
+            .2
+    };
+    let opus = model("claude-opus-5-6");
+    assert_eq!(opus.tokens, [100500, 0, 0, 20100]);
+    assert!((opus.usd() - 0.804).abs() < 1e-10);
+    assert_eq!(model("claude-sonnet-5-6").tokens, [80, 0, 0, 20]);
+}

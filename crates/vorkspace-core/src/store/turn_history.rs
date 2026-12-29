@@ -26,6 +26,8 @@ pub struct TurnHistory {
     pub offset: usize,
     pub(super) ids: Vec<String>,
     pub(super) rows: Vec<[u8; 32]>,
+    /// Loaded once on the first Claude result and committed with its prompt.
+    pub(super) claude_totals: Option<(String, Vec<crate::agent::usage::Meter>)>,
     pub refresh: bool,
 }
 

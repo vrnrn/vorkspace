@@ -120,22 +120,23 @@ fn claude_prices_use_the_resolved_model_and_only_known_request_tiers() {
     assert!((turn.usd() - 0.0010001).abs() < 1e-10);
 }
 
+fn claude_result(previous: &mut Vec<Meter>, frame: serde_json::Value) -> crate::agent::TurnInfo {
+    let (totals, turn) = Meter::claude(&frame);
+    let mut info = crate::agent::TurnInfo::default();
+    info.record_claude_usage(previous, totals, turn);
+    info
+}
+
 #[test]
 fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
-    let metrics = TurnMetrics {
-        input_tokens: 10,
-        cache_read_tokens: 50,
-        cache_write_tokens: 40,
-        output_tokens: 15,
-        ..Default::default()
-    };
-    let frame = json!({"usage":{"cache_creation":{"ephemeral_1h_input_tokens":30}},"modelUsage":{
+    let frame = json!({"usage":{"input_tokens":10,"cache_read_input_tokens":50,"output_tokens":15,
+        "cache_creation_input_tokens":40,"cache_creation":{"ephemeral_1h_input_tokens":30}},"modelUsage":{
         "claude-sonnet-5-6":{"inputTokens":6,"cacheReadInputTokens":50,"outputTokens":10},
         "claude-opus-5-6":{"inputTokens":4,"cacheCreationInputTokens":40,"outputTokens":5}}});
-    let parts = Meter::claude(&frame, metrics);
+    let first = claude_result(&mut Vec::new(), frame.clone());
     let mut total = Total::default();
     let book = Book::bundled();
-    for p in parts {
+    for p in first.billing {
         total.merge(&book.quote("claude", &p.model, &p, true));
     }
     assert_eq!(total.count(), 115);
@@ -146,19 +147,103 @@ fn claude_uses_resolved_models_only_once_and_honors_explicit_cache_lifetimes() {
     changed["usage"]["cache_creation"]["ephemeral_1h_input_tokens"] = json!(40);
     changed["modelUsage"]["claude-sonnet-5-6"]["cacheCreationInputTokens"] = json!(12);
     changed["modelUsage"]["claude-opus-5-6"]["cacheCreationInputTokens"] = json!(28);
-    let split = Meter::claude(&changed, metrics);
+    let split = claude_result(&mut Vec::new(), changed).billing;
     assert_eq!(split.len(), 2);
     assert!(split.iter().all(|m| m.extended_writes == m.tokens[WRITE]));
     assert_eq!(split.iter().map(|m| m.extended_writes).sum::<u64>(), 40);
+}
 
-    changed["modelUsage"]["claude-opus-5-6"]["inputTokens"] = json!(999);
-    let mismatch = Meter::claude(&changed, metrics);
-    assert_eq!(mismatch.len(), 1);
-    assert_eq!(mismatch[0].tokens, [10, 50, 40, 15]);
+#[test]
+fn claude_counts_helpers_on_the_same_model_and_only_new_work_after_switching_models() {
+    let mut previous = Vec::new();
+    let book = Book::bundled();
+    let first = claude_result(
+        &mut previous,
+        json!({
+            "usage":{"input_tokens":1000,"output_tokens":1000},
+            "modelUsage":{"claude-opus-5-6":{"inputTokens":1000,"outputTokens":10000}}
+        }),
+    );
+    assert_eq!(first.metrics.unwrap().output_tokens, 10_000);
+    assert_eq!(first.billing.len(), 1);
+    let m = &first.billing[0];
+    assert!((book.quote("claude", &m.model, m, false).usd() - 0.204).abs() < 1e-10);
+
+    let mixed = json!({
+        "usage":{"input_tokens":1000,"output_tokens":1000},
+        "modelUsage":{
+            "claude-opus-5-6":{"inputTokens":2000,"outputTokens":11000},
+            "claude-haiku-5-5":{"inputTokens":300,"outputTokens":20}
+        }
+    });
+    let next = claude_result(&mut previous, mixed.clone());
+    assert_eq!(next.billing.len(), 2);
+    let mut total = Total::default();
+    for m in next.billing {
+        total.merge(&book.quote("claude", &m.model, &m, false));
+    }
+    assert_eq!(total.count(), 2320);
+    assert_eq!(total.unpriced, 0);
+    let repeated = claude_result(&mut previous, mixed);
+    assert!(repeated.billing.is_empty() && repeated.metrics.is_none());
+    let switched = claude_result(
+        &mut previous,
+        json!({"modelUsage":{
+            "claude-opus-5-6":{"inputTokens":2000,"outputTokens":11000},
+            "claude-haiku-5-5":{"inputTokens":310,"outputTokens":23}
+        }}),
+    );
+    assert_eq!(switched.billing.len(), 1);
+    assert_eq!(switched.billing[0].model, "claude-haiku-5-5");
+    assert_eq!(switched.billing[0].tokens, [10, 0, 0, 3]);
+}
+
+#[test]
+fn claude_differences_cache_lifetimes_and_restarts_after_a_counter_reset() {
+    let mut previous = Vec::new();
+    let report = |input, writes, long| {
+        json!({"modelUsage":{"claude-opus-5-6":{
+            "inputTokens":input,"cacheCreationInputTokens":writes,"cacheCreationEphemeral1hInputTokens":long
+        }}})
+    };
+    claude_result(&mut previous, report(15, 20, 10));
+    let next = claude_result(&mut previous, report(30, 50, 31));
+    assert_eq!(next.billing[0].tokens, [15, 0, 30, 0]);
+    assert_eq!(next.billing[0].extended_writes, 21);
+    let reset = claude_result(&mut previous, report(20, 55, 33));
+    assert_eq!(reset.billing[0].tokens, [20, 0, 55, 0]);
+    assert_eq!(reset.billing[0].extended_writes, 33);
+    claude_result(&mut previous, json!({"modelUsage":{}}));
     assert_eq!(
-        book.quote("claude", &mismatch[0].model, &mismatch[0], true)
-            .unpriced,
-        115
+        claude_result(&mut previous, report(100, 70, 55)).billing[0].tokens,
+        [100, 0, 70, 0]
+    );
+}
+
+#[test]
+fn claude_fallback_results_and_unrestored_counters_do_not_drop_or_repeat_usage() {
+    let mut previous = Vec::new();
+    let report = |turn, snapshot| {
+        json!({
+            "usage":{"input_tokens":turn},
+            "modelUsage":{"claude-opus-5-6":{"inputTokens":snapshot}}
+        })
+    };
+    claude_result(&mut previous, report(10, 10));
+    let restarted = claude_result(&mut previous, report(15, 15));
+    assert_eq!(restarted.metrics.unwrap().input_tokens, 15);
+    let fallback = claude_result(
+        &mut previous,
+        json!({
+            "usage":{"input_tokens":20},
+            "modelUsage":{"claude-opus-5-6":{"contextWindow":200000}}
+        }),
+    );
+    assert_eq!(fallback.billing[0].model, "claude-opus-5-6");
+    assert_eq!(fallback.billing[0].tokens, [20, 0, 0, 0]);
+    assert_eq!(
+        claude_result(&mut previous, report(30, 65)).billing[0].tokens,
+        [30, 0, 0, 0]
     );
 }
 

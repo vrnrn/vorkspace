@@ -402,6 +402,7 @@ impl Store {
             offset,
             ids: Vec::new(),
             rows: Vec::new(),
+            claude_totals: None,
             refresh: false,
         })
     }
