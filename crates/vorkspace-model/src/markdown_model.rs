@@ -9,13 +9,9 @@ pub struct InlineStyle {
     pub code: bool,
     pub strikethrough: bool,
     pub link: Option<Arc<str>>,
-    pub task: Option<TaskMarker>,
+    pub checkbox: bool,
     pub math: bool,
     pub search: Option<bool>,
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct TaskMarker {
-    pub checked: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineRun {
@@ -579,8 +575,13 @@ fn append_run(out: &mut Vec<InlineRun>, event: Event<'_>, mut style: InlineStyle
         Event::SoftBreak => " ".into(),
         Event::HardBreak => "\n".into(),
         Event::TaskListMarker(checked) => {
-            style.task = Some(TaskMarker { checked });
-            "\u{200b}".into()
+            // Keep one text representation for display, search and selection.
+            style.checkbox = true;
+            if checked {
+                "☑ ".into()
+            } else {
+                "☐ ".into()
+            }
         }
         Event::InlineMath(text) => {
             style.math = true;
@@ -593,7 +594,7 @@ fn append_run(out: &mut Vec<InlineRun>, event: Event<'_>, mut style: InlineStyle
     // Code chips, math and checkboxes keep their own boundaries.
     if !style.code
         && !style.math
-        && style.task.is_none()
+        && !style.checkbox
         && let Some(last) = out.last_mut()
         && last.style == style
     {

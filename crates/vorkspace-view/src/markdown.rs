@@ -342,13 +342,17 @@ fn flatten(block: &Block, indent: usize, quote: usize, out: &mut Vec<MarkdownRow
         } => {
             for (ix, children) in items.iter().enumerate() {
                 let start = out.len();
-                let bullet =
-                    ordered_start.map_or_else(|| "•".into(), |n| format!("{}.", n + ix as u64));
                 for child in children {
                     flatten(child, indent + 1, quote, out);
                 }
                 if let Some(row) = out.get_mut(start) {
-                    row.marker = Some(bullet);
+                    let checkbox = matches!(&row.part, Part::Text { runs, .. }
+                        if runs.first().is_some_and(|r| r.style.checkbox));
+                    row.marker = match ordered_start {
+                        Some(n) => Some(format!("{}.", n + ix as u64)),
+                        None if checkbox => None,
+                        None => Some("•".into()),
+                    };
                     row.gap = if ix == 0 { 8. } else { 4. };
                 }
             }
@@ -470,9 +474,6 @@ fn inline_selected(
     for run in runs {
         let start = text.len();
         let style = &run.style;
-        if let Some(task) = &style.task {
-            text.push_str(if task.checked { "☑ " } else { "☐ " });
-        }
         text.push_str(&run.text);
         let range = start..text.len();
         let color = if style.link.is_some() {
@@ -1053,7 +1054,7 @@ fn svg_source_preview(source: &str) -> AnyElement {
 fn runs_text(runs: &[InlineRun]) -> Cow<'_, str> {
     match runs {
         [] => return Cow::Borrowed(""),
-        [run] if run.style.task.is_none() => return Cow::Borrowed(&run.text),
+        [run] => return Cow::Borrowed(&run.text),
         _ => {}
     }
     let mut text = String::new();
@@ -1061,13 +1062,8 @@ fn runs_text(runs: &[InlineRun]) -> Cow<'_, str> {
     Cow::Owned(text)
 }
 
-// Keep byte offsets in sync with inline_selected and rich_inline.
 fn append_runs(text: &mut String, runs: &[InlineRun]) {
-    let rich = runs.iter().any(|run| run.style.code);
     for run in runs {
-        if !rich && let Some(task) = &run.style.task {
-            text.push_str(if task.checked { "☑ " } else { "☐ " });
-        }
         text.push_str(&run.text);
     }
 }

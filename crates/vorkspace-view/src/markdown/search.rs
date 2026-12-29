@@ -11,7 +11,7 @@ pub(crate) fn search_background(current: bool) -> vorkui::Hsla {
 }
 pub(crate) fn row_text(row: &MarkdownRow) -> String {
     match &row.part {
-        Part::Text { runs, .. } => runs.iter().map(|r| r.text.as_str()).collect(),
+        Part::Text { runs, .. } => runs_text(runs).into_owned(),
         Part::Table { cells, .. } => cells
             .iter()
             .flatten()
@@ -142,6 +142,23 @@ pub(crate) fn mark_styles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checklist_text_survives_code_chips_search_and_copy() {
+        let source = "- [ ] Recheck `src/scan.rs`\n- [x] Run **tests**\n- [x] `cargo fmt`";
+        let tree = vorkspace_model::markdown_model::parse_full(source);
+        let mut items = rows(&tree.blocks[0].block);
+        let query = vorkspace_core::search::literal("scan").unwrap();
+        let expected = ["☐ Recheck src/scan.rs", "☑ Run tests", "☑ cargo fmt"];
+        assert_eq!(items.len(), expected.len());
+        assert_eq!(report_text(source), expected.join("\n"));
+        for (item, expected) in items.iter_mut().zip(expected) {
+            assert_eq!(row_text(item), expected);
+            mark_row(item, &query, true);
+            assert_eq!(selection_text(item), expected);
+        }
+    }
+
     #[test]
     fn matches_span_inline_styles_and_preserve_utf8_and_syntax() {
         let mut row = MarkdownRow {
