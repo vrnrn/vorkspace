@@ -53,39 +53,39 @@ pub(super) fn configure(command: &mut Command, request: &Request, probe: bool) {
 /// with a blank line where it left some out.
 fn omp_display(details: &Value) -> Option<Value> {
     if let Some(diff) = details["diff"].as_str().filter(|diff| !diff.is_empty()) {
-        let mut patch = String::new();
-        let (mut old, mut new) = (0u32, 0u32);
-        for line in diff.lines() {
-            let Some((sign, rest)) = line.split_at_checked(1) else {
-                continue;
-            };
-            let Some((number, text)) = rest.split_once('|') else {
-                continue;
-            };
-            let Ok(number) = number.trim().parse::<u32>() else {
-                continue;
-            };
-            let expected = if sign == "-" { old } else { new };
-            if number != expected {
-                // Both sides move together across lines left out.
-                let shift = i64::from(number) - i64::from(expected);
-                let moved = |at: u32| (i64::from(at) + shift).max(1) as u32;
-                (old, new) = if old == 0 {
-                    (number, number)
-                } else {
-                    (moved(old), moved(new))
+        let mut patches = crate::tool::FilePatches::default();
+        patches.add(details["path"].as_str()?, false, |out| {
+            let (mut old, mut new) = (0u32, 0u32);
+            for line in diff.lines() {
+                let Some((sign, rest)) = line.split_at_checked(1) else {
+                    continue;
                 };
-                patch += &format!("@@ -{old} +{new} @@\n");
+                let Some((number, text)) = rest.split_once('|') else {
+                    continue;
+                };
+                let Ok(number) = number.trim().parse::<u32>() else {
+                    continue;
+                };
+                let expected = if sign == "-" { old } else { new };
+                if number != expected {
+                    // Both sides move together across lines left out.
+                    let shift = i64::from(number) - i64::from(expected);
+                    let moved =
+                        |at: u32| (i64::from(at) + shift).clamp(1, i64::from(u32::MAX)) as u32;
+                    (old, new) = if old == 0 {
+                        (number, number)
+                    } else {
+                        (moved(old), moved(new))
+                    };
+                    writeln!(out, "@@ -{old} +{new} @@")?;
+                }
+                writeln!(out, "{sign}{text}")?;
+                old = old.saturating_add(u32::from(sign != "+"));
+                new = new.saturating_add(u32::from(sign != "-"));
             }
-            patch += &format!("{sign}{text}\n");
-            old += u32::from(sign != "+");
-            new += u32::from(sign != "-");
-        }
-        return Some(crate::tool::file_patches([(
-            details["path"].as_str()?.to_owned(),
-            patch,
-            false,
-        )]));
+            Ok(())
+        });
+        return patches.finish();
     }
     details["wallTimeMs"]
         .is_number()
@@ -613,17 +613,21 @@ impl Protocol {
             }
             tool.input = serde_json::to_string_pretty(&previous).unwrap_or_default();
         }
-        let output = custom_message_text(
-            &v[if kind == "tool_execution_end" {
-                "result"
-            } else {
-                "partialResult"
-            }]["content"],
-        );
-        if !output.is_empty() {
-            tool.output = output;
+        let content = &v[if kind == "tool_execution_end" {
+            "result"
+        } else {
+            "partialResult"
+        }]["content"];
+        if let Some(text) = content.as_str() {
+            if !text.is_empty() {
+                tool.set_output(text);
+            }
+        } else {
+            let output = output::join_lines(text_parts(content));
+            if !output.is_empty() {
+                tool.output = output;
+            }
         }
-        tool.bound_output();
         if let Some(display) = omp_display(&v["result"]["details"]) {
             tool.display = Some(display);
         }
@@ -764,18 +768,20 @@ fn is_thinking_level(level: &str) -> bool {
     )
 }
 
-fn custom_message_text(content: &Value) -> String {
-    if let Some(text) = content.as_str() {
-        return text.into();
-    }
+fn text_parts(content: &Value) -> impl Iterator<Item = &str> {
     content
         .as_array()
         .into_iter()
         .flatten()
         .filter(|part| part["type"].is_null() || part["type"] == "text")
         .filter_map(|part| part["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+}
+
+fn custom_message_text(content: &Value) -> String {
+    if let Some(text) = content.as_str() {
+        return text.into();
+    }
+    text_parts(content).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

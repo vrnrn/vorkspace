@@ -22,19 +22,17 @@ fn claude_changes(result: &Value) -> Option<Value> {
     let hunks = result["structuredPatch"]
         .as_array()
         .filter(|hunks| !hunks.is_empty())?;
-    let mut patch = String::new();
-    for hunk in hunks {
-        patch += &format!("@@ -{} +{} @@\n", hunk["oldStart"], hunk["newStart"]);
-        for line in hunk["lines"].as_array().into_iter().flatten() {
-            patch += line.as_str().unwrap_or_default();
-            patch.push('\n');
+    let mut patches = crate::tool::FilePatches::default();
+    patches.add(result["filePath"].as_str()?, false, |out| {
+        for hunk in hunks {
+            writeln!(out, "@@ -{} +{} @@", hunk["oldStart"], hunk["newStart"])?;
+            for line in hunk["lines"].as_array().into_iter().flatten() {
+                writeln!(out, "{}", line.as_str().unwrap_or_default())?;
+            }
         }
-    }
-    Some(crate::tool::file_patches([(
-        result["filePath"].as_str()?.to_owned(),
-        patch,
-        false,
-    )]))
+        Ok(())
+    });
+    patches.finish()
 }
 
 impl attachments::Content<'_> {
@@ -319,8 +317,7 @@ impl Protocol {
             self.claude_pending.remove(id);
             if let Some(summary) = frame["summary"].as_str() {
                 let mut tool = ToolCall::new(&format!("native:{id}"), "Background task");
-                tool.output = summary.to_owned();
-                tool.bound_output();
+                tool.set_output(summary);
                 tool.state = match frame["status"].as_str() {
                     Some("failed" | "error") => ToolState::Failed,
                     Some("stopped" | "cancelled" | "canceled") => ToolState::Cancelled,
@@ -338,20 +335,17 @@ impl Protocol {
                     .as_str()
                     .and_then(|id| self.tools.get_mut(id))
                 {
-                    tool.output =
-                        block["content"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                block["content"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|b| b["text"].as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            });
-                    tool.bound_output();
+                    if let Some(text) = block["content"].as_str() {
+                        tool.set_output(text);
+                    } else {
+                        tool.output = output::join_lines(
+                            block["content"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|b| b["text"].as_str()),
+                        );
+                    }
                     if let Some(display) = claude_changes(&v["tool_use_result"]) {
                         tool.display = Some(display);
                     }

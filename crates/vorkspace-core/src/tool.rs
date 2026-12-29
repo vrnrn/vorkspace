@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 mod detail;
 mod presentation;
 mod todos;
-pub(crate) use detail::file_patches;
+pub(crate) use detail::FilePatches;
 pub use detail::{CommandRun, DiffLine, FileChange, LineKind, ToolDetail};
 pub use presentation::{CommandStep, ToolPresentation};
 pub use todos::{is_todo_row, Todo, TodoState, Todos};
@@ -52,25 +52,15 @@ impl ToolCall {
     pub fn is_compaction(&self) -> bool {
         self.name == "contextCompaction"
     }
-    #[cfg(test)]
-    pub(crate) fn append_output(&mut self, delta: &str) {
-        self.output.push_str(delta);
-        self.bound_output();
-    }
-    pub(crate) fn bound_output(&mut self) {
-        if let Some(tail) = self.output_tail() {
-            self.output = format!("{OUTPUT_OMISSION}{tail}");
-        }
-    }
-
-    fn output_tail(&self) -> Option<&str> {
-        if self.output.len() <= OUTPUT_LIMIT {
-            return None;
-        }
-        let at = self
-            .output
-            .ceil_char_boundary(self.output.len() - OUTPUT_LIMIT);
-        Some(&self.output[at..])
+    /// Copy just the retained UTF-8 tail when a provider already owns a large result.
+    pub(crate) fn set_output<'a>(&mut self, output: impl Into<std::borrow::Cow<'a, str>>) {
+        let output = output.into();
+        self.output = if output.len() <= OUTPUT_LIMIT {
+            output.into_owned()
+        } else {
+            let at = output.ceil_char_boundary(output.len() - OUTPUT_LIMIT);
+            format!("{OUTPUT_OMISSION}{}", &output[at..])
+        };
     }
     pub fn summary(&self) -> (String, String) {
         let shown = self.presentation();

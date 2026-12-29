@@ -291,8 +291,7 @@ impl Protocol {
                     .unwrap_or("turn");
                 let mut plan = ToolCall::new(&format!("plan:{turn}"), "update_plan");
                 plan.state = ToolState::Completed;
-                plan.output = p["plan"].to_string();
-                plan.bound_output();
+                plan.set_output(p["plan"].to_string());
                 events.push(Event::Tool(Box::new(plan)));
             }
             "thread/tokenUsage/updated" => {
@@ -463,15 +462,18 @@ impl Protocol {
 
     fn codex_output(&mut self, p: &Value) -> DecodedFrame {
         let id = p["itemId"].as_str().unwrap_or("");
-        let tool = self
-            .tools
-            .entry(id.into())
-            .or_insert_with(|| ToolCall::new(id, "commandExecution"));
         let delta = p["delta"].as_str().unwrap_or("");
-        self.tool_output
-            .entry(id.into())
-            .or_insert_with(|| output::OutputTail::from_output(std::mem::take(&mut tool.output)))
-            .append(delta);
+        if let Some(tail) = self.tool_output.get_mut(id) {
+            tail.append(delta);
+        } else {
+            let tool = self
+                .tools
+                .entry(id.into())
+                .or_insert_with(|| ToolCall::new(id, "commandExecution"));
+            let mut tail = output::OutputTail::from_output(std::mem::take(&mut tool.output));
+            tail.append(delta);
+            self.tool_output.insert(id.into(), tail);
+        }
         DecodedFrame::ToolOutput {
             id: id.into(),
             bytes: delta.len(),
@@ -576,19 +578,18 @@ impl Protocol {
         if name == "mcpToolCall" {
             tool.name = format!("{}:{}", item["server"].as_str().unwrap_or("mcp"), tool.name);
         }
-        if let Some(output) = self.tool_output.remove(id) {
-            tool.output = output.snapshot();
-        }
+        let streamed = self.tool_output.remove(id);
         Self::codex_tool_input(tool, item, name);
         if let Some(output) = item["aggregatedOutput"]
             .as_str()
             .or_else(|| item["output"].as_str())
         {
-            tool.output = output.to_owned();
+            tool.set_output(output);
         } else if let Some(result) = item.get("result").or_else(|| item.get("agentsStates")) {
-            tool.output = serde_json::to_string_pretty(result).unwrap_or_default();
+            tool.set_output(serde_json::to_string_pretty(result).unwrap_or_default());
+        } else if let Some(output) = streamed {
+            tool.output = output.snapshot();
         }
-        tool.bound_output();
         tool.state = match item["status"].as_str().unwrap_or(if completed {
             "completed"
         } else {
@@ -630,36 +631,34 @@ impl Protocol {
         } else if name == "fileChange" {
             // The arguments keep only the affected paths. Their patches are
             // bounded, unlike the provider's copy of every edited file.
-            let patches: Vec<_> = item["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|change| {
-                    let kind = change["kind"]["type"].as_str().or(change["kind"].as_str());
-                    let diff = change["diff"].as_str()?;
-                    let created = kind == Some("add");
-                    // A new or deleted file arrives as its plain content.
-                    let patch = if diff.contains("@@ ") {
-                        diff.to_owned()
-                    } else {
-                        let sign = if kind == Some("delete") { '-' } else { '+' };
-                        diff.lines()
-                            .fold("@@ -1 +1 @@\n".to_owned(), |patch, line| {
-                                format!("{patch}{sign}{line}\n")
-                            })
-                    };
-                    Some((change["path"].as_str()?.to_owned(), patch, created))
-                })
-                .collect();
-            if !patches.is_empty() {
-                tool.display = Some(crate::tool::file_patches(patches));
+            let mut patches = crate::tool::FilePatches::default();
+            let mut paths = Vec::new();
+            for change in item["changes"].as_array().into_iter().flatten() {
+                let Some(path) = change["path"].as_str() else {
+                    continue;
+                };
+                paths.push(path);
+                let Some(diff) = change["diff"].as_str() else {
+                    continue;
+                };
+                let kind = change["kind"]["type"].as_str().or(change["kind"].as_str());
+                patches.add(path, kind == Some("add"), |out| {
+                    // Added and deleted files carry plain content, which can
+                    // itself be a patch or contain a hunk marker.
+                    if !matches!(kind, Some("add" | "delete")) && diff.contains("@@ ") {
+                        return out.write_str(diff);
+                    }
+                    let sign = if kind == Some("delete") { '-' } else { '+' };
+                    out.write_str("@@ -1 +1 @@\n")?;
+                    for line in diff.lines() {
+                        writeln!(out, "{sign}{line}")?;
+                    }
+                    Ok(())
+                });
             }
-            let paths: Vec<_> = item["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|change| change["path"].as_str())
-                .collect();
+            if let Some(display) = patches.finish() {
+                tool.display = Some(display);
+            }
             let mut input = json!({"path": paths.first().copied().unwrap_or("Files")});
             if paths.len() > 1 {
                 input["paths"] = json!(paths);

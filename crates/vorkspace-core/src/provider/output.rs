@@ -21,7 +21,7 @@ impl OutputTail {
 
     pub(super) fn append(&mut self, delta: &str) {
         if delta.len() >= OUTPUT_LIMIT {
-            let head = boundary(delta, delta.len() - OUTPUT_LIMIT);
+            let head = delta.ceil_char_boundary(delta.len() - OUTPUT_LIMIT);
             self.omitted |= head > 0 || self.text.len() > self.head;
             self.text.clear();
             self.text.push_str(&delta[head..]);
@@ -29,10 +29,9 @@ impl OutputTail {
             return;
         }
         self.text.push_str(delta);
-        let head = boundary(
-            &self.text,
-            self.text.len().saturating_sub(OUTPUT_LIMIT).max(self.head),
-        );
+        let head = self
+            .text
+            .ceil_char_boundary(self.text.len().saturating_sub(OUTPUT_LIMIT).max(self.head));
         self.omitted |= head > self.head;
         self.head = head;
         if self.head >= OUTPUT_LIMIT {
@@ -53,16 +52,49 @@ impl OutputTail {
     }
 }
 
-fn boundary(text: &str, mut start: usize) -> usize {
-    while !text.is_char_boundary(start) {
-        start += 1;
+/// Join text blocks with the same separators as the provider, keeping only
+/// the part that can be shown in the transcript.
+pub(super) fn join_lines<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut tail = OutputTail::default();
+    for (index, line) in lines.enumerate() {
+        if index != 0 {
+            tail.append("\n");
+        }
+        tail.append(line);
     }
-    start
+    if tail.omitted {
+        tail.snapshot()
+    } else {
+        tail.text
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_blocks_have_the_same_bounded_tail_as_one_combined_result() {
+        use crate::tool::ToolCall;
+        let text = "🙂 aβ".repeat(OUTPUT_LIMIT / 4);
+        for lines in [
+            vec![],
+            vec!["", "", "last"],
+            vec![&text[..], "done"],
+            vec!["", &text, "", &text],
+        ] {
+            let full = lines.join("\n");
+            let mut tool = ToolCall::new("call", "read");
+            tool.set_output(full.as_str());
+            let actual = join_lines(lines.into_iter());
+            assert_eq!(actual, tool.output);
+            assert!(actual.len() <= OUTPUT_LIMIT + OUTPUT_OMISSION.len());
+            if full.len() > OUTPUT_LIMIT {
+                assert!(actual.starts_with(OUTPUT_OMISSION));
+                assert!(full.ends_with(&actual[OUTPUT_OMISSION.len()..]));
+            }
+        }
+    }
 
     #[test]
     fn a_stream_keeps_the_latest_complete_utf8_tail() {

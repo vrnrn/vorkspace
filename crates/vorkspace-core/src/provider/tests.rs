@@ -648,6 +648,44 @@ fn codex_tool_deltas_settle_to_one_completed_snapshot() {
     assert_eq!(p.tools.len(), 1);
 }
 #[test]
+fn codex_file_changes_preserve_raw_content_and_number_unified_edits() {
+    use crate::tool::{LineKind, ToolDetail};
+
+    let mut events = Vec::new();
+    protocol(Kind::Codex).codex_tool(
+        &json!({"id":"edit","type":"fileChange","changes":[
+            {"kind":{"type":"add"},"path":"new.diff","diff":"@@ -1 +2 @@\n++ value\n"},
+            {"kind":"delete","path":"old.diff","diff":"-- value\n"},
+            {"kind":"update","path":"src/lib.rs","diff":"--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4 +7 @@\n-old\n+new"},
+            {"path":"empty"}
+        ]}),
+        true,
+        &mut events,
+    );
+    let [Event::Tool(call)] = events.as_slice() else {
+        panic!("missing tool")
+    };
+    let Some(ToolDetail::Changes(files)) = call.detail() else {
+        panic!("missing changes")
+    };
+    assert_eq!(files.len(), 3);
+    assert!(files[0].created);
+    assert_eq!(files[0].added, 2);
+    assert_eq!(files[0].lines[0].text, "@@ -1 +2 @@");
+    assert_eq!(files[0].lines[1].text, "++ value");
+    assert_eq!(files[1].removed, 1);
+    assert_eq!(files[1].lines[0].text, "-- value");
+    assert_eq!((files[2].added, files[2].removed), (1, 1));
+    assert_eq!(files[2].lines[1].kind, LineKind::Removed);
+    assert_eq!(files[2].lines[1].number, Some(4));
+    assert_eq!(files[2].lines[2].number, Some(7));
+    assert_eq!(
+        serde_json::from_str::<Value>(&call.input).unwrap()["paths"][3],
+        "empty"
+    );
+}
+
+#[test]
 fn codex_live_tool_preserves_argv_and_semantic_rollout_metadata() {
     let mut protocol = protocol(Kind::Codex);
     let mut out = Vec::new();

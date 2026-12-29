@@ -2282,6 +2282,7 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "memchr",
  "rand",
  "regex",
  "rquickjs",

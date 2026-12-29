@@ -52,23 +52,62 @@ pub enum ToolDetail {
     },
 }
 
-/// Providers attach patches in this form when a call finishes.
-pub(crate) fn file_patches(files: impl IntoIterator<Item = (String, String, bool)>) -> Value {
-    let mut room = PATCH_LIMIT;
-    json!({"files": files
-        .into_iter()
-        .map(|(path, mut patch, created)| {
-            if patch.len() > room {
-                let end = patch[..patch.floor_char_boundary(room)]
-                    .rfind('\n')
-                    .unwrap_or(0);
-                patch.truncate(end);
-                patch.push_str("\n@@ @@");
-            }
-            room = room.saturating_sub(patch.len());
-            json!({"path": path, "patch": patch, "created": created})
-        })
-        .collect::<Vec<_>>()})
+/// All files in one tool call share a preview budget. Stop the producer on
+/// overflow, before it builds a second copy of a large file or a whole patch.
+#[derive(Default)]
+pub(crate) struct FilePatches {
+    files: Vec<Value>,
+    used: usize,
+}
+
+impl FilePatches {
+    pub(crate) fn add(
+        &mut self,
+        path: &str,
+        created: bool,
+        render: impl FnOnce(&mut dyn std::fmt::Write) -> std::fmt::Result,
+    ) {
+        let room = PATCH_LIMIT.saturating_sub(self.used);
+        if room == 0 {
+            return;
+        }
+        let mut patch = PatchBuffer {
+            text: String::new(),
+            room,
+        };
+        if render(&mut patch).is_err() {
+            let end = patch.text.rfind('\n').unwrap_or(0);
+            patch.text.truncate(end);
+            patch.text.push_str("\n@@ @@");
+            self.used = PATCH_LIMIT;
+        } else {
+            self.used += patch.text.len();
+        }
+        self.files
+            .push(json!({"path": path, "patch": patch.text, "created": created}));
+    }
+
+    pub(crate) fn finish(self) -> Option<Value> {
+        (!self.files.is_empty()).then(|| json!({"files": self.files}))
+    }
+}
+
+struct PatchBuffer {
+    text: String,
+    room: usize,
+}
+
+impl std::fmt::Write for PatchBuffer {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        if text.len() > self.room {
+            self.text
+                .push_str(&text[..text.floor_char_boundary(self.room)]);
+            return Err(std::fmt::Error);
+        }
+        self.text.push_str(text);
+        self.room -= text.len();
+        Ok(())
+    }
 }
 
 /// Arguments as `name: value` lines, with text left as it was written.
@@ -121,7 +160,10 @@ fn parse_patch(path: &str, patch: &str, created: bool) -> FileChange {
             }
             continue;
         }
-        if line.starts_with("--- ") || line.starts_with("+++ ") || line.starts_with('\\') {
+        // Inside a hunk, "+++ " can be an added line whose content starts with "++ ".
+        if line.starts_with('\\')
+            || (numbers.is_none() && (line.starts_with("--- ") || line.starts_with("+++ ")))
+        {
             continue;
         }
         let (kind, text) = match line.split_at_checked(1) {
@@ -136,8 +178,8 @@ fn parse_patch(path: &str, patch: &str, created: bool) -> FileChange {
             } else {
                 *new
             };
-            *old += u32::from(kind != LineKind::Added);
-            *new += u32::from(kind != LineKind::Removed);
+            *old = old.saturating_add(u32::from(kind != LineKind::Added));
+            *new = new.saturating_add(u32::from(kind != LineKind::Removed));
             number
         });
         change.push(kind, number, text);
@@ -339,11 +381,11 @@ mod tests {
     fn a_patch_numbers_each_side_and_marks_what_it_skips() {
         use LineKind::*;
         let mut edit = call("Edit", json!({"file_path":"/p/a.rs"}));
-        edit.display = Some(file_patches([(
-            "/p/a.rs".into(),
-            "@@ -36,3 +36,3 @@\n keep\n-old\n+new\n last\n@@ -90 +90 @@\n+end".into(),
-            false,
-        )]));
+        let mut patches = FilePatches::default();
+        patches.add("/p/a.rs", false, |out| {
+            out.write_str("@@ -36,3 +36,3 @@\n keep\n-old\n+new\n last\n@@ -90 +90 @@\n+end")
+        });
+        edit.display = patches.finish();
         let Some(ToolDetail::Changes(changes)) = edit.detail() else {
             panic!("expected changes");
         };
@@ -429,9 +471,29 @@ mod tests {
     }
 
     #[test]
+    fn files_share_a_budget_and_stop_producing_after_the_last_complete_line() {
+        let mut patches = FilePatches::default();
+        patches.add("one", false, |out| {
+            out.write_str(&"x".repeat(PATCH_LIMIT - 8))
+        });
+        patches.add("two", true, |out| {
+            out.write_str("+ok\n")?;
+            out.write_str("+🙂🙂")?;
+            panic!("rendered beyond the budget")
+        });
+        patches.add("three", true, |_| panic!("no space left"));
+        let value = patches.finish().unwrap();
+        let files = value["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1]["patch"], "+ok\n@@ @@");
+    }
+
+    #[test]
     fn a_huge_patch_is_cut_at_a_line() {
         let patch = format!("@@ -1 +1 @@\n{}", "+line of text\n".repeat(20_000));
-        let value = file_patches([("big".into(), patch, false)]);
+        let mut patches = FilePatches::default();
+        patches.add("big", false, |out| out.write_str(&patch));
+        let value = patches.finish().unwrap();
         let kept = value["files"][0]["patch"].as_str().unwrap();
         assert!(kept.len() <= PATCH_LIMIT + 8);
         assert!(kept.ends_with("+line of text\n@@ @@"));

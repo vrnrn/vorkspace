@@ -1330,7 +1330,7 @@ printf '%s\n' '{refusal}'
             settings: Settings::default(),
         });
         let mut call = ToolCall::new("running", "commandExecution");
-        call.append_output("latest output");
+        call.set_output("latest output");
         protocol.tools.insert(call.id.clone(), call.clone());
         let mut batch = Batch::default();
         batch.push(Event::Text("before".into()));
