@@ -70,7 +70,7 @@ impl Store {
                 "SELECT row_start,block_json FROM session_blocks
                  WHERE session_id=?1 AND row_count>0 ORDER BY position",
             ))?;
-            if let Some(pattern) = crate::search::literal(query) {
+            if let Some(pattern) = crate::search::message_pattern(query) {
                 'sessions: for summary in summaries.iter().filter(|s| s.has_messages) {
                     let mut records = sql(statement.query([summary.id]))?;
                     while let Some(row) = sql(records.next())? {

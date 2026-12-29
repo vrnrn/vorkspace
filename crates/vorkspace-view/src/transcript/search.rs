@@ -18,7 +18,7 @@ impl TranscriptView {
             self.load_older_history(cx);
             return;
         }
-        let pattern = vorkspace_core::search::literal(query);
+        let pattern = vorkspace_core::search::message_pattern(query);
         self.flush_live_rebuild();
         let end = self.messages.partition_point(|m| m.start <= row);
         let (start, turn) = self.messages[..end]

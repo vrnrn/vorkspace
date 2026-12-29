@@ -114,7 +114,7 @@ impl Conversation {
         self.pending_search = None;
         self.transcript
             .update(cx, |view, cx| view.clear_search_match(cx));
-        let Some(pattern) = search::literal(&query) else {
+        let Some(pattern) = search::message_pattern(&query) else {
             find.task = None;
             find.hits.clear();
             find.results = Results::Idle;

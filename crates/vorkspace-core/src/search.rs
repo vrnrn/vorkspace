@@ -433,11 +433,36 @@ pub fn filenames(files: &[ProjectFile], query: &str, recent: &[String]) -> Vec<H
         )
         .collect()
 }
+/// Checklist rows are stored as Markdown but displayed and copied as symbols.
+/// Match either at the start of a query. A symbol should not hit an array
+/// subscript like index[x], only a marker at the start of a list item.
+pub fn message_pattern(query: &str) -> Option<regex::Regex> {
+    let (prefix, rest) = if let Some(rest) = query.strip_prefix('☑') {
+        (r"(?m:☑|^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[x\])", rest)
+    } else if let Some(rest) = query.strip_prefix('☐') {
+        (r"(?m:☐|^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[ \])", rest)
+    } else if let Some(rest) = query
+        .strip_prefix("[x]")
+        .or_else(|| query.strip_prefix("[X]"))
+    {
+        (r"(?:☑|\[x\])", rest)
+    } else if let Some(rest) = query.strip_prefix("[ ]") {
+        (r"(?:☐|\[ \])", rest)
+    } else {
+        return literal(query);
+    };
+    compile(&format!("{prefix}{}", regex::escape(rest)))
+}
+
 pub fn literal(query: &str) -> Option<regex::Regex> {
     if query.is_empty() {
         return None;
     }
-    regex::RegexBuilder::new(&regex::escape(query))
+    compile(&regex::escape(query))
+}
+
+fn compile(expression: &str) -> Option<regex::Regex> {
+    regex::RegexBuilder::new(expression)
         .case_insensitive(true)
         .build()
         .ok()

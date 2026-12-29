@@ -5,6 +5,22 @@ use crate::{
 };
 use std::sync::{atomic::AtomicBool, Arc};
 
+#[test]
+fn checklist_find_matches_source_and_display_without_expanding_other_literals() {
+    let rows = [
+        row("assistant", "Review\n- [X] Build v1.2", true),
+        row("assistant", "  1. [ ] Review", true),
+        row("assistant", "index[x] = [ ]", true),
+        row("assistant", "☑ Build v1x2", true),
+    ];
+    let find = |q| matching_rows(&rows, &message_pattern(q).unwrap(), &AtomicBool::new(false));
+    assert_eq!(find("☑ Build v1.2"), [0]);
+    assert_eq!(find("☐"), [1]);
+    assert_eq!(find("☑"), [0, 3]);
+    assert_eq!(find("[x] Build"), [0, 3]);
+    assert_eq!(find("index[x]"), [2]);
+}
+
 fn row(role: &str, text: &str, first: bool) -> Row {
     Row {
         role: role.into(),

@@ -152,6 +152,9 @@ mod tests {
         let expected = ["☐ Recheck src/scan.rs", "☑ Run tests", "☑ cargo fmt"];
         assert_eq!(items.len(), expected.len());
         assert_eq!(report_text(source), expected.join("\n"));
+        let raw_marker = vorkspace_core::search::message_pattern("[X]").unwrap();
+        assert!(raw_marker.is_match(&row_text(&items[1])));
+        assert!(!raw_marker.is_match(&row_text(&items[0])));
         for (item, expected) in items.iter_mut().zip(expected) {
             assert_eq!(row_text(item), expected);
             mark_row(item, &query, true);

@@ -405,7 +405,7 @@ impl SearchView {
         let flag = self.cancel.clone();
         cx.background_executor().spawn(async move {
             let mut results = Vec::new();
-            let Some(pattern) = search::literal(&query) else {
+            let Some(pattern) = search::message_pattern(&query) else {
                 return results;
             };
             for (session, rows) in inputs {
