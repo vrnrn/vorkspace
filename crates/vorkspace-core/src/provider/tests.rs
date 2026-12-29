@@ -665,7 +665,7 @@ fn codex_file_changes_preserve_raw_content_and_number_unified_edits() {
     let [Event::Tool(call)] = events.as_slice() else {
         panic!("missing tool")
     };
-    let Some(ToolDetail::Changes(files)) = call.detail() else {
+    let Some(ToolDetail::Changes(files)) = call.detail(&call.presentation()) else {
         panic!("missing changes")
     };
     assert_eq!(files.len(), 3);

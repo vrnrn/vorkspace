@@ -885,6 +885,7 @@ impl TranscriptView {
         }
         self.visible = visible;
         if !visible {
+            self.tool_bodies.clear();
             self.highlights.pause();
         }
         self.sync_streaming_clock(cx);
@@ -1057,6 +1058,7 @@ impl Render for TranscriptView {
         }
         self.update_follow(window, cx);
         self.rendered = 0;
+        self.retain_visible_tools();
         self.render_passes += 1;
         let view = cx.entity().downgrade();
         let after = cx.entity().downgrade();

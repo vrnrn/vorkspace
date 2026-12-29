@@ -119,6 +119,37 @@ fn every_step_is_one_line_that_opens_to_its_call_and_then_its_output() {
 }
 
 #[test]
+fn open_output_updates_in_place_even_when_the_byte_count_stays_the_same() {
+    let cx = &mut TestAppContext::new();
+    let result = |text: &str| {
+        call(
+            "Bash",
+            json!({"command":"cargo test"}),
+            text,
+            ToolState::Running,
+        )
+    };
+    let window = open(cx, vec![row("user", "Go"), result("abcdefghij")]);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(900.), px(800.)));
+    visual.run_until_parked();
+    click(visual, "tool-toggle-1");
+    click(visual, "tool-output-toggle-1");
+    let before = visual.debug_bounds("tool-output-1").unwrap().size.height;
+    window
+        .update(visual, |view, _, cx| {
+            view.patch_live(1, [result("a\nb\nc\nd\nef")].into_iter(), cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let after = visual.debug_bounds("tool-output-1").unwrap().size.height;
+    assert!(
+        after >= before + px(75.),
+        "expected five lines instead of one, {before:?} -> {after:?}"
+    );
+}
+
+#[test]
 fn only_a_deep_absolute_folder_is_shortened() {
     assert_eq!(
         short_folder("src/transcript/tools/body"),

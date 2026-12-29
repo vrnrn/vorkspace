@@ -214,7 +214,7 @@ mod tests {
         let original = create.clone();
         assert_eq!(create.summary(), ("Propose hire".into(), "Patch".into()));
         assert_eq!(create, original);
-        let Some(ToolDetail::Call { input, output }) = create.detail() else {
+        let Some(ToolDetail::Call { input, output }) = create.detail(&create.presentation()) else {
             panic!("full call details must remain expandable")
         };
         assert_eq!(

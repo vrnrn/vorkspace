@@ -1,6 +1,7 @@
 //! One step of work: a caption that opens to the edit, command or arguments.
 use super::row_bodies::{GUTTER, GUTTER_LINE};
 use super::{TranscriptView, tool_body};
+use std::sync::Arc;
 use vorkspace_core::tool::{CommandStep, ToolCall, ToolDetail, ToolPresentation, ToolState};
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
@@ -86,20 +87,20 @@ fn state_label(state: &ToolState) -> &'static str {
 impl TranscriptView {
     pub(super) fn tool(
         &mut self,
-        call: &ToolCall,
+        call: &Arc<ToolCall>,
         start: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if call.is_compaction() {
             return self.compaction_tool(call, start);
         }
-        let shown = call.presentation_in(self.file_link_base());
         let failed = matches!(call.state, ToolState::Failed | ToolState::Cancelled);
         let open = self.tool_details.contains(&start);
         let body = self.tool_body(call, start);
+        let shown = &body.shown;
         let expandable = body.detail().is_some();
         let ink = if failed { danger() } else { content(0.5) };
-        let title = self.tool_title(&shown, &body, start);
+        let title = self.tool_title(shown, &body, start);
         let caption = format!("{} {}", shown.action, title.1);
         let header = div()
             .id(("tool", start))

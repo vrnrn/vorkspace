@@ -1,6 +1,6 @@
 //! What a tool did, beyond its one-line caption: the edit, the new file or the
 //! command and its output. Providers reduce their own shapes to one patch form.
-use super::{ToolCall, OUTPUT_OMISSION};
+use super::{ToolCall, ToolPresentation, OUTPUT_OMISSION};
 use serde_json::{json, Value};
 
 /// A transcript keeps changes, never a copy of every edited file.
@@ -37,6 +37,7 @@ pub struct FileChange {
 pub struct CommandRun {
     pub command: String,
     pub output: String,
+    pub truncated: bool,
     pub exit: Option<i64>,
     pub duration_ms: Option<u64>,
 }
@@ -206,9 +207,12 @@ impl FileChange {
             removed: 0,
             created: true,
         };
-        let content = &content[..content.floor_char_boundary(PATCH_LIMIT)];
-        for (index, line) in content.lines().enumerate() {
+        let end = content.floor_char_boundary(PATCH_LIMIT);
+        for (index, line) in content[..end].lines().enumerate() {
             change.push(LineKind::Added, u32::try_from(index + 1).ok(), line);
+        }
+        if end < content.len() {
+            change.push(LineKind::Gap, None, "");
         }
         change
     }
@@ -251,8 +255,7 @@ impl FileChange {
 
 impl ToolCall {
     /// `None` when the caption already says everything.
-    pub fn detail(&self) -> Option<ToolDetail> {
-        let input: Value = serde_json::from_str(&self.input).unwrap_or(Value::Null);
+    pub fn detail(&self, shown: &ToolPresentation) -> Option<ToolDetail> {
         if let Some(files) = self
             .display
             .as_ref()
@@ -273,26 +276,20 @@ impl ToolCall {
                 return Some(ToolDetail::Changes(changes));
             }
         }
+        let input: Value = serde_json::from_str(&self.input).unwrap_or(Value::Null);
         let path = ["file_path", "path", "filePath"]
             .iter()
             .find_map(|key| input[*key].as_str());
         let name = self.name.to_lowercase();
         if let (true, Some(path)) = (matches!(name.as_str(), "edit" | "multiedit"), path) {
-            let pair = |edit: &'_ Value| -> Option<(String, String)> {
-                Some((
-                    edit["old_string"].as_str()?.to_owned(),
-                    edit["new_string"].as_str()?.to_owned(),
-                ))
-            };
+            fn pair(edit: &Value) -> Option<(&str, &str)> {
+                Some((edit["old_string"].as_str()?, edit["new_string"].as_str()?))
+            }
             let edits: Vec<_> = match input["edits"].as_array() {
                 Some(edits) => edits.iter().filter_map(pair).collect(),
                 None => pair(&input).into_iter().collect(),
             };
             if !edits.is_empty() {
-                let edits: Vec<_> = edits
-                    .iter()
-                    .map(|(old, new)| (old.as_str(), new.as_str()))
-                    .collect();
                 return Some(ToolDetail::Changes(vec![FileChange::replaced(
                     path, &edits,
                 )]));
@@ -307,7 +304,7 @@ impl ToolCall {
                 )]));
             }
         }
-        if let Some(command) = self.presentation().command {
+        if let Some(command) = shown.command.clone() {
             return Some(ToolDetail::Command(self.command_run(command, &input)));
         }
         let output = match self.output.trim_end() {
@@ -344,10 +341,12 @@ impl ToolCall {
                 .strip_suffix(&format!("[exit code {code}]"))
                 .unwrap_or(output);
         }
+        let retained = output.strip_prefix(OUTPUT_OMISSION);
         CommandRun {
             command,
-            output: output
-                .trim_start_matches(OUTPUT_OMISSION)
+            truncated: retained.is_some(),
+            output: retained
+                .unwrap_or(output)
                 .trim_matches('\n')
                 .trim_end()
                 .into(),
@@ -386,7 +385,7 @@ mod tests {
             out.write_str("@@ -36,3 +36,3 @@\n keep\n-old\n+new\n last\n@@ -90 +90 @@\n+end")
         });
         edit.display = patches.finish();
-        let Some(ToolDetail::Changes(changes)) = edit.detail() else {
+        let Some(ToolDetail::Changes(changes)) = edit.detail(&edit.presentation()) else {
             panic!("expected changes");
         };
         assert_eq!((changes[0].added, changes[0].removed), (2, 1));
@@ -411,7 +410,7 @@ mod tests {
             "Edit",
             json!({"file_path":"a.txt","old_string":"a\nb\nc","new_string":"a\nB\nc"}),
         );
-        let Some(ToolDetail::Changes(changes)) = edit.detail() else {
+        let Some(ToolDetail::Changes(changes)) = edit.detail(&edit.presentation()) else {
             panic!("expected changes");
         };
         assert_eq!(
@@ -424,7 +423,7 @@ mod tests {
             ]
         );
         let write = call("Write", json!({"file_path":"n.txt","content":"one\ntwo\n"}));
-        let Some(ToolDetail::Changes(changes)) = write.detail() else {
+        let Some(ToolDetail::Changes(changes)) = write.detail(&write.presentation()) else {
             panic!("expected content");
         };
         assert!(changes[0].created && changes[0].added == 2);
@@ -443,7 +442,7 @@ mod tests {
         );
         codex.output = "ls: nope: No such file\n".into();
         for call in [claude, omp, codex] {
-            let Some(ToolDetail::Command(run)) = call.detail() else {
+            let Some(ToolDetail::Command(run)) = call.detail(&call.presentation()) else {
                 panic!("expected a command");
             };
             assert_eq!(run.command, "ls nope");
@@ -454,20 +453,33 @@ mod tests {
     }
 
     #[test]
+    fn omitted_command_output_is_visible_to_the_viewer() {
+        let mut call = call("Bash", json!({"command":"cargo test"}));
+        call.set_output("line\n".repeat(20_000));
+        let Some(ToolDetail::Command(run)) = call.detail(&call.presentation()) else {
+            panic!("expected command");
+        };
+        assert!(run.truncated);
+        assert!(run.output.ends_with("line"));
+        assert!(!run.output.starts_with(OUTPUT_OMISSION));
+    }
+
+    #[test]
     fn any_other_tool_shows_its_arguments_apart_from_its_result() {
         let mut search = call(
             "mcp__docs__search",
             json!({"query":"two\nlines","limit":5,"cursor":null}),
         );
         search.output = "found\n".into();
-        let Some(ToolDetail::Call { input, output }) = search.detail() else {
+        let Some(ToolDetail::Call { input, output }) = search.detail(&search.presentation()) else {
             panic!("expected a call");
         };
         let mut lines: Vec<_> = input.lines().collect();
         lines.sort();
         assert_eq!(lines, ["limit: 5", "lines", "query: two"]);
         assert_eq!(output, "found");
-        assert_eq!(call("tool", Value::Null).detail(), None);
+        let empty = call("tool", Value::Null);
+        assert_eq!(empty.detail(&empty.presentation()), None);
     }
 
     #[test]
