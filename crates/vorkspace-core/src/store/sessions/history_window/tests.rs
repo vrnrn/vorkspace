@@ -17,7 +17,7 @@ fn pages_stay_valid_while_history_grows_and_refuse_a_moved_boundary() {
             })
             .collect();
     store.replace_blocks(id, &blocks).unwrap();
-    let full = blocks::project(&blocks).unwrap();
+    let full = blocks::project(&blocks);
     let newest = store.indexed_history_page(id, None, 10).unwrap();
     assert_eq!(newest.global_start, 30);
     assert_eq!(newest.rows, full[30..]);
@@ -92,10 +92,7 @@ fn last_page_does_not_decode_earlier_payloads() {
     let bytes = HISTORY_READ_BYTES.with(|count| count.get());
     assert!(bytes < 256, "Read {bytes} bytes for the last two messages");
     assert_eq!(page.rows[0].text, "Latest question");
-    assert_eq!(
-        page.global_start,
-        blocks::project(&blocks[..2]).unwrap().len()
-    );
+    assert_eq!(page.global_start, blocks::project(&blocks[..2]).len());
     let older = store
         .indexed_history_page(session.id, page.before.as_ref(), 1)
         .unwrap();

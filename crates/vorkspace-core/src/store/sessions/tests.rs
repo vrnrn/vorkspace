@@ -33,7 +33,7 @@ fn streamed_load_retains_rich_payloads_across_append_and_reopen() {
         let original = id;
         store.seed_blocks(id, &source).unwrap();
         let mut loaded = store.load(id).unwrap();
-        assert_eq!(loaded.rows, blocks::project(&source).unwrap());
+        assert_eq!(loaded.rows, blocks::project(&source));
         assert_eq!(
             serde_json::to_value(store.turn_receipts(id).unwrap()).unwrap(),
             serde_json::to_value(project_turns(&source).unwrap()).unwrap()

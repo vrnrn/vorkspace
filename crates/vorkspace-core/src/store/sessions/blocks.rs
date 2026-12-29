@@ -4,31 +4,6 @@ use crate::transcript::{Row, Transcript};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 
-fn project_content(block: &Value) -> Vec<Row> {
-    let role = block["role"].as_str().unwrap_or("system");
-    let text = block["text"].as_str().unwrap_or("");
-    if text.is_empty()
-        && (!matches!(role, "user" | "assistant" | "reasoning") || block["botCard"].is_object())
-    {
-        return Vec::new();
-    }
-    let mut transcript = Transcript::default();
-    let role = if role == "user" && block["internal"] == true {
-        "bot-system"
-    } else {
-        role
-    };
-    transcript.begin(role);
-    if role == "tool" {
-        // Tools are one atomic row, even when the arguments exceed the prose chunk size.
-        transcript.rows[0].text = text.to_owned();
-    } else {
-        transcript.append(text);
-    }
-    transcript.rows[0].sent_at = block["sentAt"].as_u64();
-    transcript.rows
-}
-
 fn metadata_row(role: &str, value: &Value) -> Row {
     Row {
         role: role.into(),
@@ -38,34 +13,71 @@ fn metadata_row(role: &str, value: &Value) -> Row {
     }
 }
 
-pub(super) fn project_block(block: &Value) -> Result<Vec<Row>, String> {
-    if block["internal"] == true && block["role"] != "user" {
-        return Ok(Vec::new());
+fn project_content(block: &Value, text: Cow<'_, str>, transcript: &mut Transcript) {
+    let role = block["role"].as_str().unwrap_or("system");
+    let internal = block["internal"] == true;
+    if internal && role != "user" {
+        return;
     }
-    let mut rows = project_content(block);
-    if block["role"] == "user" {
+    let sent_at = block["sentAt"].as_u64();
+    let card = &block["botCard"];
+    if !text.is_empty() || (matches!(role, "user" | "assistant" | "reasoning") && !card.is_object())
+    {
+        let role = if internal { "bot-system" } else { role };
+        transcript.push_saved(role, text, sent_at);
+    }
+    if role == "user" {
         let files = &block["attachments"];
-        let role = crate::transcript::attachments::ROLE;
         if files.as_array().is_some_and(|files| !files.is_empty()) {
-            rows.push(metadata_row(role, files));
+            transcript
+                .rows
+                .push(metadata_row(crate::transcript::attachments::ROLE, files));
         }
     }
-    if block["botCard"].is_object() {
-        let mut card = block["botCard"].clone();
+    if card.is_object() {
+        let mut card = card.clone();
         card["id"] = block["id"].clone();
         let mut row = metadata_row("bot-card", &card);
-        row.sent_at = block["sentAt"].as_u64();
-        rows.push(row);
+        row.sent_at = sent_at;
+        transcript.rows.push(row);
     }
-    Ok(rows)
 }
-pub(crate) fn project(blocks: &[Value]) -> Result<Vec<Row>, String> {
-    let mut rows = Vec::new();
+
+/// Both full and paged reads consume the decoded block. Move its text directly
+/// into the transcript and key receipts by the global row, even on later pages.
+pub(super) fn append_saved(
+    raw: &str,
+    transcript: &mut Transcript,
+    offset: usize,
+    turns: Option<&mut std::collections::HashMap<usize, crate::agent::TurnInfo>>,
+) -> Result<(), String> {
+    let mut block: Value = super::parse(raw)?;
+    let text = match block.get_mut("text").map(Value::take) {
+        Some(Value::String(text)) => Cow::Owned(text),
+        _ => Cow::Borrowed(""),
+    };
+    let start = transcript.rows.len();
+    project_content(&block, text, transcript);
+    if let Some(turns) = turns {
+        super::record_projected_turn(&block, &transcript.rows[start..], offset, turns)?;
+    }
+    Ok(())
+}
+
+/// Writers keep the original blocks, including any fields the UI ignores.
+pub(super) fn project(blocks: &[Value]) -> Vec<Row> {
+    let mut transcript = Transcript::default();
     for block in blocks {
-        rows.extend(project_block(block)?);
+        let text = block["text"].as_str().unwrap_or_default();
+        project_content(block, Cow::Borrowed(text), &mut transcript);
     }
-    Ok(rows)
+    transcript.rows
 }
+
+pub(super) fn project_block(block: &Value) -> Vec<Row> {
+    project(std::slice::from_ref(block))
+}
+
 /// Update the source object in place. The caller has already compared its
 /// display rows and retains any separate metadata groups on the same block.
 fn update(block: &mut Value, new: bool, rows: &[&Row]) -> Result<(), String> {
@@ -105,10 +117,7 @@ fn update(block: &mut Value, new: bool, rows: &[&Row]) -> Result<(), String> {
 }
 
 pub(super) fn merge(blocks: &[Value], start: usize, delta: &[Row]) -> Result<Vec<Value>, String> {
-    let displayed = blocks
-        .iter()
-        .map(project_block)
-        .collect::<Result<Vec<_>, _>>()?;
+    let displayed: Vec<_> = blocks.iter().map(project_block).collect();
     let mut rows: Vec<&Row> = displayed.iter().flatten().collect();
     let original_len = rows.len();
     if start > original_len {
@@ -201,7 +210,7 @@ mod notice_tests {
     #[test]
     fn errors_retain_their_role_and_identity_after_reload() {
         let source = json!({"id":"failure","role":"error","text":"Stopped","sentAt":123,"future":{"keep":true}});
-        let mut rows = project(std::slice::from_ref(&source)).unwrap();
+        let mut rows = project(std::slice::from_ref(&source));
         assert_eq!(rows[0].role, "error");
         assert_eq!(
             merge(std::slice::from_ref(&source), 0, &rows).unwrap(),
@@ -211,7 +220,7 @@ mod notice_tests {
         rows[0].text = "Provider disconnected".into();
         let fresh = merge(&[], 0, &rows).unwrap();
         assert_eq!(fresh[0]["role"], "error");
-        assert_eq!(project(&fresh).unwrap(), rows);
+        assert_eq!(project(&fresh), rows);
     }
 }
 
@@ -236,7 +245,7 @@ mod panel_tests {
         let saved = merge(&[], 0, &transcript.rows).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0]["role"], "visual");
-        let rows = project(&saved).unwrap();
+        let rows = project(&saved);
         assert_eq!(rows, transcript.rows);
         let loaded: crate::visual::VisualDocument =
             serde_json::from_str(&rows.iter().map(|row| row.text.as_str()).collect::<String>())
@@ -247,7 +256,7 @@ mod panel_tests {
         transcript.begin("assistant");
         transcript.append("The interactive results are ready.");
         let saved = merge(&saved, start, &transcript.rows[start..]).unwrap();
-        assert_eq!(project(&saved).unwrap(), transcript.rows);
+        assert_eq!(project(&saved), transcript.rows);
     }
     fn row(call: &ToolCall) -> Row {
         Row {
@@ -263,12 +272,12 @@ mod panel_tests {
         call.input = "x".repeat(crate::transcript::ROW_BYTES * 2);
         call.display = Some(json!({"locations":[{"path":"/source.rs"}]}));
         let saved = merge(&[], 0, &[row(&call)]).unwrap();
-        assert_eq!(project(&saved).unwrap(), vec![row(&call)]);
+        assert_eq!(project(&saved), vec![row(&call)]);
         call.state = ToolState::Completed;
         call.output = "Reviewed".into();
         let final_call = merge(&saved, 0, &[row(&call)]).unwrap();
         assert_eq!(saved[0]["id"], final_call[0]["id"]);
-        assert_eq!(project(&final_call).unwrap(), vec![row(&call)]);
+        assert_eq!(project(&final_call), vec![row(&call)]);
     }
 }
 
@@ -282,7 +291,7 @@ mod card_tests {
             json!({"id":"reply","role":"assistant","text":"Written","future":{"keep":true}}),
             json!({"id":"choice","role":"assistant","text":"","botCard":{"type":"session","sessionId":"app-child","note":"Review this"},"future":9}),
         ];
-        let rows = project(&source).unwrap();
+        let rows = project(&source);
         assert_eq!(
             rows.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
             ["user", "assistant", "bot-card"]
@@ -294,7 +303,7 @@ mod card_tests {
         assert_eq!(merged[0], source[0]);
         assert_eq!(merged[2], source[2]);
         assert_eq!(merged[1]["future"], source[1]["future"]);
-        assert_eq!(project(&merged).unwrap().len(), rows.len());
+        assert_eq!(project(&merged).len(), rows.len());
         let mut card = rows[2].clone();
         let mut value: Value = serde_json::from_str(&card.text).unwrap();
         value["title"] = json!("Live title");
@@ -305,7 +314,7 @@ mod card_tests {
     #[test]
     fn internal_completion_prompts_keep_live_row_offsets_and_timing_after_reload() {
         let source = json!({"id":"completion","role":"user","internal":true,"text":"Monitor finished","sentAt":123,"future":true});
-        let rows = project(std::slice::from_ref(&source)).unwrap();
+        let rows = project(std::slice::from_ref(&source));
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].role, "bot-system");
         assert_eq!(rows[0].sent_at, Some(123));
@@ -316,7 +325,7 @@ mod card_tests {
         let native = merge(&[], 0, &rows).unwrap();
         assert_eq!(native[0]["role"], "user");
         assert_eq!(native[0]["internal"], true);
-        assert_eq!(project(&native).unwrap(), rows);
+        assert_eq!(project(&native), rows);
     }
     #[test]
     fn new_native_cards_keep_their_identity_and_reload_as_cards() {
@@ -327,7 +336,7 @@ mod card_tests {
         row.sent_at = Some(123);
         let saved = merge(&[], 0, std::slice::from_ref(&row)).unwrap();
         assert_eq!(saved[0]["id"], "card-identity");
-        let reloaded = project(&saved).unwrap();
+        let reloaded = project(&saved);
         assert_eq!(reloaded.len(), 1);
         assert_eq!(reloaded[0].role, row.role);
         assert_eq!(reloaded[0].first, row.first);
@@ -365,7 +374,7 @@ mod presentation_tests {
         call.output = "Read file".into();
         row.text = serde_json::to_string(&call).unwrap();
         let updated = merge(&saved, 0, &[row]).unwrap();
-        let restored: ToolCall = serde_json::from_str(&project(&updated).unwrap()[0].text).unwrap();
+        let restored: ToolCall = serde_json::from_str(&project(&updated)[0].text).unwrap();
         assert_eq!(restored, call);
         let shown = restored.presentation_in(Some("/repo/feature"));
         assert_eq!(shown.target, "src/lib.rs");

@@ -290,13 +290,16 @@ impl Bots {
                         .shared_roster
                         .update(cx, |shared, cx| shared.edit_ticket(bot.id, call, cx));
                     let shared = self.shared_roster.clone();
-                    cx.spawn(async move |_,cx|{
-                        let result=saved.recv().await.unwrap_or_else(|_|Err("Work edit could not be confirmed. Check the ticket before trying again.".into()));
+                    cx.spawn(async move |_, cx| {
+                        let result = saved.recv().await.unwrap_or_else(|_| {
+                            Err("Work edit could not be confirmed. Check the ticket before trying again.".into())
+                        });
                         if result.is_ok() {
-                            cx.update(|cx|shared.update(cx,|_,cx|cx.emit(WorkChanged)));
+                            cx.update(|cx| shared.update(cx, |_, cx| cx.emit(WorkChanged)));
                         }
-                        let _=reply.send(result);
-                    }).detach();
+                        let _ = reply.send(result);
+                    })
+                    .detach();
                 }
                 return;
             }

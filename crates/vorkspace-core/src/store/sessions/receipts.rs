@@ -18,7 +18,7 @@ pub(super) fn record_projected_turn(
     if let Some(key) = turn_key(rows, offset) {
         if !block["turn"].is_null() {
             let receipt =
-                serde_json::from_value(block["turn"].clone()).map_err(|e| e.to_string())?;
+                serde::Deserialize::deserialize(&block["turn"]).map_err(|e| e.to_string())?;
             turns.insert(key, receipt);
         }
     }
@@ -30,7 +30,7 @@ pub(super) fn project_turns(blocks: &[Value]) -> Result<HashMap<usize, TurnInfo>
     let mut turns = HashMap::new();
     let mut offset = 0;
     for block in blocks {
-        let rows = blocks::project_block(block)?;
+        let rows = blocks::project_block(block);
         record_projected_turn(block, &rows, offset, &mut turns)?;
         offset += rows.len();
     }

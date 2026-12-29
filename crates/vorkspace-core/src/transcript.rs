@@ -1,9 +1,11 @@
 //! Incremental, UTF-8-safe transcript blocks. Even a giant single answer is virtualizable.
+use memchr::memchr_iter;
 use serde::{Deserialize, Serialize};
 
 pub mod attachments;
 
 pub const ROW_BYTES: usize = 2048;
+const ROW_LINES: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interjection {
@@ -58,6 +60,29 @@ impl Transcript {
         ix
     }
 
+    /// Reopen a saved message with its original timestamp. Keep a tool whole
+    /// and use the same row boundaries as live text for everything else.
+    pub(crate) fn push_saved(
+        &mut self,
+        role: &str,
+        text: std::borrow::Cow<'_, str>,
+        sent_at: Option<u64>,
+    ) {
+        let mut row = Row {
+            role: role.into(),
+            text: String::new(),
+            first: true,
+            sent_at,
+        };
+        if role == "tool" || chunk_end(&text, 0, 0) == text.len() {
+            row.text = text.into_owned();
+            self.rows.push(row);
+        } else {
+            self.rows.push(row);
+            self.append(&text);
+        }
+    }
+
     /// Returns the first changed row. Earlier rows retain their identities and content.
     pub fn append(&mut self, text: &str) -> usize {
         let changed = self
@@ -74,20 +99,8 @@ impl Transcript {
     pub fn append_at(&mut self, mut at: usize, mut text: &str) -> usize {
         while !text.is_empty() {
             let last = &mut self.rows[at];
-            let lines = last.text.matches('\n').count();
-            let room = if lines >= 12 {
-                0
-            } else {
-                ROW_BYTES - last.text.len()
-            };
-            let mut end = room.min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            // Bound height as well as bytes, including pathological newline floods.
-            if let Some((ix, _)) = text[..end].match_indices('\n').nth(11 - lines.min(11)) {
-                end = ix + 1;
-            }
+            let lines = memchr_iter(b'\n', last.text.as_bytes()).count();
+            let end = chunk_end(text, last.text.len(), lines);
             last.text.push_str(&text[..end]);
             text = &text[end..];
             if !text.is_empty() {
@@ -106,6 +119,17 @@ impl Transcript {
         }
         at
     }
+}
+
+/// Bound height as well as bytes, including newline floods.
+fn chunk_end(text: &str, bytes: usize, lines: usize) -> usize {
+    if lines >= ROW_LINES {
+        return 0;
+    }
+    let end = text.floor_char_boundary(ROW_BYTES.saturating_sub(bytes).min(text.len()));
+    memchr_iter(b'\n', &text.as_bytes()[..end])
+        .nth(ROW_LINES - lines - 1)
+        .map_or(end, |ix| ix + 1)
 }
 
 /// What a streamed snapshot adds to the text already shown. Tokens append
@@ -143,6 +167,27 @@ mod tests {
             source
         );
     }
+    #[test]
+    fn saved_messages_use_the_same_chunks_as_live_deltas() {
+        let mut live = Transcript::default();
+        let mut saved = Transcript::default();
+        for text in [
+            String::new(),
+            "\n".repeat(ROW_LINES),
+            format!("{}🙂\nrest", "x".repeat(ROW_BYTES - 1)),
+            "α🙂\n".repeat(57),
+            "🦀漢字".repeat(1700),
+        ] {
+            let start = live.begin("assistant");
+            live.rows[start].sent_at = Some(42);
+            for ch in text.chars() {
+                live.append(ch.encode_utf8(&mut [0; 4]));
+            }
+            saved.push_saved("assistant", text.into(), Some(42));
+        }
+        assert_eq!(saved.rows, live.rows);
+    }
+
     #[test]
     fn append_changes_only_tail_and_preserves_blank_lines() {
         let mut t = Transcript::default();

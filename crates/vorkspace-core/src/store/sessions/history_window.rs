@@ -67,7 +67,7 @@ impl Store {
             .optional())?
         .filter(|cursor| cursor.before > 0);
         let start = before.as_ref().map_or(0, |cursor| cursor.before);
-        let mut rows = Vec::new();
+        let mut transcript = Transcript::default();
         let mut turns = HashMap::new();
         let mut global_start = None;
         {
@@ -78,13 +78,15 @@ impl Store {
             let mut records = sql(statement.query(params![id, start, end]))?;
             while let Some(record) = sql(records.next())? {
                 let offset: usize = sql(record.get(0))?;
-                if offset != *global_start.get_or_insert(offset) + rows.len() {
+                if offset != *global_start.get_or_insert(offset) + transcript.rows.len() {
                     return Err("Invalid transcript row offset".into());
                 }
-                let block: Value = parse(text_column(record, 1)?)?;
-                let projected = blocks::project_block(&block)?;
-                record_projected_turn(&block, &projected, offset, &mut turns)?;
-                rows.extend(projected);
+                blocks::append_saved(
+                    text_column(record, 1)?,
+                    &mut transcript,
+                    offset,
+                    Some(&mut turns),
+                )?;
             }
         }
         sql(tx.commit())?;
@@ -92,7 +94,7 @@ impl Store {
             self.loaded_revisions.borrow_mut().insert(id, revision);
         }
         Ok(IndexedHistoryPage {
-            rows,
+            rows: transcript.rows,
             revision,
             turns,
             global_start: global_start.unwrap_or(0),
