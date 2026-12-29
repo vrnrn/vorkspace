@@ -414,9 +414,8 @@ fn reports_link_exact_originating_messages_and_workers_without_charging_the_whol
 #[test]
 fn prices_keep_newer_bundled_rates_and_reject_invalid_out_of_order_replies() {
     let db = Store::test(std::path::Path::new(":memory:")).unwrap();
-    let mut values: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../pricing/models.json")).unwrap();
-    let raw = values.to_string();
+    let raw = include_str!("../../../../pricing/models.json");
+    let mut values: serde_json::Value = serde_json::from_str(raw).unwrap();
     values["asOf"] = json!("2020-01-01");
     db.save_setting("analytics/model-pricing", &values.to_string())
         .unwrap();
@@ -431,9 +430,11 @@ fn prices_keep_newer_bundled_rates_and_reject_invalid_out_of_order_replies() {
     let latest = db.begin_price_check(true).unwrap().unwrap();
     assert!(at < next && next < latest);
     assert_eq!(db.begin_price_check(false).unwrap(), None);
-    assert!(db.save_prices(at, &raw).is_err());
-    assert!(db.save_prices(next, &raw).is_err());
-    db.save_prices(latest, &raw).unwrap();
-    assert_eq!(db.price_source().unwrap().updated, Some(latest));
+    assert!(db.save_prices(at, raw).is_err());
+    assert!(db.save_prices(next, raw).is_err());
+    db.save_prices(latest, raw).unwrap();
+    let source = db.price_source().unwrap();
+    assert_eq!(source.updated, Some(latest));
+    assert!(std::sync::Arc::ptr_eq(&source.book, &Book::bundled()));
     assert!(Book::parse(&" ".repeat(256 * 1024 + 1)).is_err());
 }

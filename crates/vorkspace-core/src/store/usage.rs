@@ -24,11 +24,7 @@ impl Store {
     }
 
     fn read_prices(&self) -> Result<PriceSource, String> {
-        let bundled = Book::bundled();
-        let cache = self
-            .setting(CACHE)?
-            .and_then(|s| Book::parse(&s).ok())
-            .filter(|b| b.as_of >= bundled.as_of);
+        let cache = self.setting(CACHE)?.as_deref().and_then(Book::from_cache);
         Ok(PriceSource {
             checked: self.price_time(CHECKED)?,
             updated: if cache.is_some() {
@@ -36,7 +32,7 @@ impl Store {
             } else {
                 None
             },
-            book: cache.map(Arc::new).unwrap_or(bundled),
+            book: cache.unwrap_or_else(Book::bundled),
         })
     }
 }

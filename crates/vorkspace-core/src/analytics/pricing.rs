@@ -121,6 +121,17 @@ impl Book {
         Ok(book)
     }
 
+    /// GitHub usually serves exactly the bundled file. Share the validated
+    /// copy on each dashboard read, including after a successful refresh.
+    pub(crate) fn from_cache(raw: &str) -> Option<Arc<Self>> {
+        let bundled = Self::bundled();
+        if raw == INCLUDED {
+            return Some(bundled);
+        }
+        let saved = Self::parse(raw).ok()?;
+        (saved.as_of >= bundled.as_of).then(|| Arc::new(saved))
+    }
+
     pub fn bundled() -> Arc<Self> {
         static BUNDLED: LazyLock<Arc<Book>> = LazyLock::new(|| {
             Arc::new(Book::parse(INCLUDED).expect("validated bundled model prices"))
