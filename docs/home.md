@@ -14,7 +14,7 @@ Choose **Add item** to save a one-line reminder. **Today** and **Tomorrow** fill
 
 Scroll inside the list to reach older entries. Select the text or the due date to edit or delete an item. Check it off to hide it, then use **Show completed** to see it again or reopen it. **Send to Bot** lets you choose a recipient. The app sends only that item and any due date and time to the Bot’s chat. It keeps the item open and preserves existing chat drafts.
 
-You can also ask Chief directly, “Put ‘Review the index recovery tests’ on my list for tomorrow at 2:30 pm.” Chief can add an item and confirm it. The checklist stays private. Vorkspace gives Bots no way to browse it, change or complete existing items, delete them or send them on. An addition creates no task, session for the work, or alert.
+You can also ask Chief directly, “Put ‘Review the index recovery tests’ on my list for tomorrow at 2:30 pm.” Chief receives confirmation that the item was added. The [Bot commands](agent-access.md#personal-action-items) provide no way to read the list, change or complete existing items, delete them or send them on. Adding an item starts no task, session or alert.
 
 ## Analytics
 

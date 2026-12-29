@@ -14,7 +14,7 @@ Scroll inside **Action items** to see a long list. Click an item to change or de
 
 Choose **Send to Bot** and pick a name to share just that item and its deadline. You still decide when to check it off.
 
-Try “Chief, put ‘Review the release notes’ on my list for tomorrow at 2:30 pm.” Chief can add that one entry. Only you can read the list, edit it, check things off, remove them or send them to a Bot.
+Try “Chief, put ‘Review the release notes’ on my list for tomorrow at 2:30 pm.” Chief can add that entry and gets a confirmation. Vorkspace doesn’t show Chief the rest of your list. You decide what to edit, check off, delete or send to a Bot.
 
 ## What did the work cost?
 

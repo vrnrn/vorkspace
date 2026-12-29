@@ -16,6 +16,14 @@ Use a fresh directory for `VORKSPACE_DEV_DATA_DIR`, then launch `npm run dev -- 
 
 With a signed-in provider, send a prompt and quit during the reply. Type **r** then Enter in the shell running npm to reopen with the same test database. Check that the conversation can reconnect to active work or display the finished reply. Use Stop to cancel an active request and verify the draft you typed afterward survives. Provider sign-in and CLI histories use their own locations. See the [provider guide](providers.md).
 
+## Check Find, Home and Analytics
+
+In both a new Bot chat and an empty session, type a draft, press **⌘F**, enter a query and press **Escape**. Check the draft and caret. Repeat with a match in folded command output, then use **⌘G** to reach the next match. The native menu and keyboard paths need a window for this check.
+
+On [Home](home.md), add a timed item and ask Chief to add a second one. Check that neither starts work. With an unsent draft in a Bot chat, choose **Send to Bot** for one item. Check that only the selected item and its deadline arrive and the draft remains.
+
+Compare **API cost** on Home with **Analytics → Usage** over the same period and all providers. Reopen a saved Codex chat and check that restoring context leaves usage unchanged. Repeat after another reply and verify only new usage was added. Keep the selected rates constant during the comparison.
+
 ## Check a delegated build
 
 Launch with an empty development data directory and a disposable working folder. Check that only Chief appears and no provider starts until you send a message. Ask an ordinary question, then request a build with testable acceptance criteria. Use **Tasks** to inspect ownership and **Sessions** to follow execution. Check the ticket log after completion and reopen the app to verify the records remain linked.

@@ -38,6 +38,8 @@ npm run check
 - Tabs, splits, Quick Open, file search, and a read-only file viewer with syntax highlighting and rendered Markdown and HTML. Video and `.scope` files open in the macOS default app.
 - Persistent Bots with memory, scheduled habits, direct messages and reports.
 - A task board, searchable sessions and configurable limits for concurrent work.
+- [Personal action items](docs/home.md#personal-action-items) with optional deadlines. Ask Chief to add one or send one to a Bot yourself.
+- [Analytics](docs/home.md#analytics) for token usage, estimated API cost, Bot requests and running work.
 - Command and skill suggestions for Claude Code and Codex.
 - Charts, 2D drawings, Mermaid, and SVG in chats and reports.
 - Signed app updates checked at launch, plus release notes in Settings.
