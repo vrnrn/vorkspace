@@ -161,6 +161,14 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
     };
     let working = look.state == TaskState::Working;
     let finished = look.took_ms.is_some();
+    let detail = if finished {
+        crate::markdown::report_preview(&look.detail, 150)
+            .unwrap_or_else(|| look.state.label().to_owned())
+    } else if look.detail.is_empty() {
+        look.state.label().to_owned()
+    } else {
+        look.detail
+    };
     div()
         .w_full()
         .flex()
@@ -198,7 +206,7 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
                                 .mt(px(2.))
                                 .map(|d| {
                                     if finished {
-                                        d.line_clamp(6)
+                                        d.line_clamp(3)
                                     } else {
                                         d.truncate()
                                     }
@@ -206,11 +214,7 @@ fn task(value: &Value, labels: &Labels, cx: &mut Context<TranscriptView>) -> Any
                                 .text_size(px(12.))
                                 .line_height(px(18.))
                                 .text_color(content(0.5))
-                                .child(if look.detail.is_empty() {
-                                    look.state.label().to_owned()
-                                } else {
-                                    look.detail
-                                }),
+                                .child(detail),
                         ),
                 )
                 .when(!trailing.is_empty(), |d| {

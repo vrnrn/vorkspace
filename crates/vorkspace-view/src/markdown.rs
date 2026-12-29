@@ -1,6 +1,8 @@
 //! Markdown rendering for agent messages.
 use vorkspace_ui::radius;
 mod accessibility;
+mod report;
+pub use report::{report_preview, report_text};
 mod search;
 mod table;
 use crate::file_link::Origin;
@@ -1048,60 +1050,46 @@ fn svg_source_preview(source: &str) -> AnyElement {
         .into_any_element()
 }
 
-fn table_offset(part: &Part, row: usize, col: usize) -> usize {
-    let Part::Table { cells, .. } = part else {
-        return 0;
-    };
-    cells
-        .iter()
-        .take(row)
-        .map(|row| {
-            row.iter().map(|cell| runs_text(cell).len()).sum::<usize>()
-                + row.len().saturating_sub(1)
-                + 1
-        })
-        .sum::<usize>()
-        + cells[row]
-            .iter()
-            .take(col)
-            .map(|cell| runs_text(cell).len() + 1)
-            .sum::<usize>()
+fn runs_text(runs: &[InlineRun]) -> Cow<'_, str> {
+    match runs {
+        [] => return Cow::Borrowed(""),
+        [run] if run.style.task.is_none() => return Cow::Borrowed(&run.text),
+        _ => {}
+    }
+    let mut text = String::new();
+    append_runs(&mut text, runs);
+    Cow::Owned(text)
 }
-fn runs_text(runs: &[InlineRun]) -> String {
+
+// Keep byte offsets in sync with inline_selected and rich_inline.
+fn append_runs(text: &mut String, runs: &[InlineRun]) {
     let rich = runs.iter().any(|run| run.style.code);
-    runs.iter()
-        .map(|run| {
-            format!(
-                "{}{}",
-                if rich {
-                    String::new()
-                } else {
-                    run.style.task.as_ref().map_or(String::new(), |task| {
-                        if task.checked {
-                            "☑ ".into()
-                        } else {
-                            "☐ ".into()
-                        }
-                    })
-                },
-                run.text
-            )
-        })
-        .collect()
+    for run in runs {
+        if !rich && let Some(task) = &run.style.task {
+            text.push_str(if task.checked { "☑ " } else { "☐ " });
+        }
+        text.push_str(&run.text);
+    }
 }
+
 pub(crate) fn selection_text(row: &MarkdownRow) -> String {
     match &row.part {
-        Part::Text { runs, .. } => runs_text(runs),
-        Part::Table { cells, .. } => cells
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|cell| runs_text(cell))
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Part::Text { runs, .. } => runs_text(runs).into_owned(),
+        Part::Table { cells, .. } => {
+            let mut text = String::new();
+            for (i, row) in cells.iter().enumerate() {
+                if i != 0 {
+                    text.push('\n');
+                }
+                for (j, cell) in row.iter().enumerate() {
+                    if j != 0 {
+                        text.push('\t');
+                    }
+                    append_runs(&mut text, cell);
+                }
+            }
+            text
+        }
         _ => row_text(row),
     }
 }

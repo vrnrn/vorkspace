@@ -26,6 +26,22 @@ impl Batch {
             Event::Question(question) => question.items.iter().map(|q| q.prompt.len()).sum(),
             _ => 64,
         });
+        // A burst of deltas is one append. An output update also occupies
+        // a position in this sequence, even before take() builds its event.
+        if self
+            .updates
+            .last()
+            .is_none_or(|(at, _)| *at < self.events.len())
+        {
+            match (self.events.last_mut(), &event) {
+                (Some(Event::Text(before)), Event::Text(text))
+                | (Some(Event::Reasoning(before)), Event::Reasoning(text)) => {
+                    before.push_str(text);
+                    return;
+                }
+                _ => {}
+            }
+        }
         self.events.push(event);
     }
 
@@ -1333,16 +1349,30 @@ printf '%s\n' '{refusal}'
         call.set_output("latest output");
         protocol.tools.insert(call.id.clone(), call.clone());
         let mut batch = Batch::default();
-        batch.push(Event::Text("before".into()));
+        batch.push(Event::Text("be".into()));
+        batch.push(Event::Text("fore".into()));
         batch.tool_output("running".into(), 6);
         batch.push(Event::Text("after".into()));
         batch.tool_output("running".into(), 7);
+        batch.extend([
+            Event::Text(" ✓".into()),
+            Event::Reasoning("step".into()),
+            Event::Reasoning("\nnext".into()),
+            Event::Text("new".into()),
+            Event::BeginAssistant,
+            Event::Text("answer".into()),
+        ]);
+        assert_eq!(batch.bytes, 6 + 6 + 5 + 7 + " ✓".len() + 9 + 3 + 64 + 6);
         assert_eq!(
             batch.take(&protocol),
             [
                 Event::Text("before".into()),
                 Event::Tool(Box::new(call)),
-                Event::Text("after".into()),
+                Event::Text("after ✓".into()),
+                Event::Reasoning("step\nnext".into()),
+                Event::Text("new".into()),
+                Event::BeginAssistant,
+                Event::Text("answer".into()),
             ]
         );
         assert!(batch.is_empty());

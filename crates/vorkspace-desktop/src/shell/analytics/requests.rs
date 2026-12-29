@@ -32,7 +32,7 @@ enum Page {
     Detail {
         source: Option<BotWorkEvidence>,
         tasks: BotWorkPage,
-        result: Option<BotWorkEvidence>,
+        result: Option<SharedString>,
     },
 }
 
@@ -63,7 +63,13 @@ impl Work {
             };
             let result =
                 if let Some(record) = tasks.work.iter().find(|w| Some(&w.id) == preview.as_ref()) {
-                    store.bot_work_result(record, 2000)?
+                    store.bot_work_result(record, 2000)?.map(|saved| {
+                        let mut text = crate::markdown::report_text(&saved.text);
+                        if saved.truncated {
+                            text.push('…');
+                        }
+                        text.into()
+                    })
                 } else {
                     None
                 };
@@ -412,7 +418,7 @@ impl Shell {
     fn work_record(
         &self,
         record: &BotWorkRecord,
-        result: Option<&BotWorkEvidence>,
+        result: Option<&SharedString>,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = record.id.clone();
@@ -544,8 +550,9 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .when_some(result, |d, evidence| {
-                            d.child(div().text_size(px(13.)).child(excerpt(evidence)))
+                        .child(actions)
+                        .when_some(result, |d, text| {
+                            d.child(div().text_size(px(13.)).line_height(px(20.)).child(text.clone()))
                         })
                         .when(loading, |d| d.child(quiet("Opening the saved result…")))
                         .when(!loading && !linked && record.evidence.is_some(), |d| {
@@ -554,8 +561,7 @@ impl Shell {
                         })
                         .when(record.evidence.is_none() && !summary.is_empty(), |d| {
                             d.child(quiet(format!("Saved summary · {summary}")))
-                        })
-                        .child(actions),
+                        }),
                 )
             })
     }

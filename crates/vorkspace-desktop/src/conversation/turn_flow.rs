@@ -572,10 +572,7 @@ impl Conversation {
                         "Allow {owner} to make changes before starting this task."
                     ));
                 }
-                // Only pass the app-generated ID. The Bot reads the saved task.
-                format!(
-                    "Please start {id}. Work from the requirements on that ticket and let me know what you tested."
-                )
+                vorkspace_core::work::start_request(&id)
             }
         };
         if !self.launch_turn(prompt, PromptSource::Direct, cx) {

@@ -1,7 +1,7 @@
 //! Short previews for the session events written by Store::sync_session.
 //! The ticket's stored text and the conversation itself stay intact.
+use crate::markdown::report_preview;
 use vorkspace_core::work::Entry;
-use vorkspace_model::markdown_model::{Block, parse_full};
 
 pub(super) struct Event<'a> {
     pub state: &'a str,
@@ -17,7 +17,7 @@ pub(super) fn session_event<'a>(entry: &'a Entry, newer: Option<&Entry>) -> Opti
     let (state, title) = header.split_once(" · ")?;
     let preview = match state {
         "Queued" | "Running" | "Removed" if result.is_empty() => None,
-        "Completed" | "Stopped" | "Failed" => excerpt(result).filter(|text| {
+        "Completed" | "Stopped" | "Failed" => report_preview(result, 150).filter(|text| {
             !text.eq_ignore_ascii_case(title)
                 && !newer.is_some_and(|note| note.session.is_none() && note.text.contains(text))
         }),
@@ -30,89 +30,9 @@ pub(super) fn session_event<'a>(entry: &'a Entry, newer: Option<&Entry>) -> Opti
     })
 }
 
-/// Use one sentence of prose. The provider summary can end in the middle
-/// of a Markdown destination, so never display an unparsed link or a path.
-fn excerpt(result: &str) -> Option<String> {
-    let line = result.lines().map(str::trim).find(|s| !s.is_empty())?;
-    let line = line.trim_start_matches("• ");
-    let text: String;
-    let prose = if line.contains(['[', '*', '`', '<', '~', '_']) {
-        let tree = parse_full(line);
-        let (Block::Paragraph { runs } | Block::Heading { runs, .. }) = &tree.blocks.first()?.block
-        else {
-            return None;
-        };
-        text = runs.iter().map(|run| run.text.as_str()).collect();
-        text.trim()
-    } else {
-        line
-    };
-    let mut words = String::new();
-    for word in prose.split_whitespace() {
-        let bare = word.trim_start_matches(['(', '[', '"', '\'']);
-        if bare.starts_with(['/', '\\'])
-            || bare.starts_with("~/")
-            || word.contains("](")
-            || word.contains(":/")
-            || word.contains(":\\")
-            || word.contains("=/")
-        {
-            return None;
-        }
-        if !words.is_empty() {
-            words.push(' ');
-        }
-        words.push_str(word);
-        if word.ends_with(['.', '!', '?', '。', '！', '？']) {
-            break;
-        }
-    }
-    if words.is_empty() || words.ends_with(':') || !words.chars().any(char::is_alphanumeric) {
-        return None;
-    }
-    if let Some((end, _)) = words.char_indices().nth(150) {
-        let short = &words[..end];
-        let stop = short.rfind(' ').filter(|i| *i > end / 2).unwrap_or(end);
-        words.truncate(stop);
-        words.push('…');
-    }
-    Some(words)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn result_previews_are_short_plain_prose_and_never_guess_incomplete_links() {
-        for (body, expected) in [
-            (
-                "Verified on Python 3.11.16. More details.",
-                Some("Verified on Python 3.11.16."),
-            ),
-            (
-                "Shipped the queue.\n• [cli.py](/Users/me/app/cli.py)",
-                Some("Shipped the queue."),
-            ),
-            (
-                "**Fixed** [queue.py](/Users/me/queue.py) in `retry`.",
-                Some("Fixed queue.py in retry."),
-            ),
-            (
-                "• [Read the report](https://example.org/test)",
-                Some("Read the report"),
-            ),
-            ("Saved [report](/Users/me/ap…", None),
-            ("See /Users/me/my-app/test.py", None),
-            ("Report at `/tmp/output`.", None),
-            ("Output:\n• /tmp/build", None),
-            ("", None),
-        ] {
-            assert_eq!(excerpt(body).as_deref(), expected, "{body}");
-        }
-        let preview = excerpt(&"長い説明".repeat(100)).unwrap();
-        assert!(preview.ends_with('…') && preview.chars().count() <= 151);
-    }
 
     #[test]
     fn owner_notes_and_questions_survive_and_repeated_summaries_appear_once() {

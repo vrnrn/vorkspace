@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 /// Bot ID, committed session and the prompt taken from its queue.
 pub type ReadySession = (String, crate::bot_model::BotTask, String);
 
+/// The Start button sends only the generated ID. The Bot reads the saved
+/// requirements from the ticket, so edits do not leave a stale prompt.
+pub fn start_request(id: &str) -> String {
+    format!("Please start {id}. Work from the requirements on that ticket and let me know what you tested.")
+}
+
 /// The confirmed source of a teammate's reply. Recovery and interrupted
 /// turns never claim an ordinary startup acknowledgement.
 #[derive(Clone, Copy, Debug, Default)]

@@ -682,6 +682,43 @@ fn row(role: &str, text: &str) -> crate::transcript::Row {
 }
 
 #[test]
+fn start_buttons_show_the_ticket_title_only_for_the_exact_linked_request() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (mut roster, origin, worker) = setup(&store);
+    let (_, ticket) = store
+        .edit_work_item(
+            "tasks.create",
+            &serde_json::json!({"owner":roster.bots[0].id,"title":"Verify index recovery"}),
+        )
+        .unwrap();
+    let prompt = crate::work::start_request(&ticket);
+    store
+        .deliver_test_prompt(origin.session, 0, &origin.message_id, &prompt)
+        .unwrap();
+    let mut run = task(Some(origin.clone()), worker, "first");
+    run.ticket = Some(ticket.clone());
+    roster.bots[0].tasks.push(run);
+    roster.save(&store).unwrap();
+    let page = store.bot_request_history(None, 1).unwrap();
+    assert_eq!(
+        page.requests[0].title,
+        format!("{ticket} · Verify index recovery")
+    );
+    assert_eq!(
+        store
+            .bot_request_prompt(&origin, 160)
+            .unwrap()
+            .unwrap()
+            .text,
+        prompt
+    );
+    let records = store.bot_request_work(&origin, None, 1).unwrap().work;
+    let manual = format!("{prompt} Use staging only.");
+    assert_eq!(store.request_title(manual.clone(), &records), manual);
+    assert_eq!(store.request_title(prompt.clone(), &[]), prompt);
+}
+
+#[test]
 fn exact_prompt_and_result_evidence_survive_continuation_and_reject_edits() {
     let mut store = Store::test(std::path::Path::new(":memory:")).unwrap();
     let (mut roster, origin, worker) = setup(&store);

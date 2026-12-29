@@ -375,26 +375,9 @@ fn main_request_copy(prompt: &str) -> Option<String> {
 
 fn main_report_summary(body: &str) -> String {
     let summary = vorkspace_core::bot::tasks::summary(body);
-    let line = summary.lines().next().unwrap_or("Report received");
-    // Use the same link labels as rendered Markdown. A file's absolute
-    // destination can otherwise consume the whole collapsed summary.
-    let plain = line
-        .contains("](")
-        .then(|| {
-            use vorkspace_model::markdown_model::{Block, parse_full};
-            let tree = parse_full(line);
-            let Block::Paragraph { runs } = &tree.blocks.first()?.block else {
-                return None;
-            };
-            Some(runs.iter().map(|r| r.text.as_str()).collect::<String>())
-        })
-        .flatten();
-    let line = plain.as_deref().unwrap_or(line);
-    match line.char_indices().nth(180) {
-        Some((end, _)) => format!("{}…", line[..end].trim_end()),
-        None => line.to_owned(),
-    }
+    crate::markdown::report_preview(&summary, 180).unwrap_or_else(|| "Report received".into())
 }
+
 /// isEmojiOnlyMessage: up to three emoji, which read as a reaction.
 pub(crate) fn is_emoji_only(text: &str) -> bool {
     use unicode_segmentation::UnicodeSegmentation;
