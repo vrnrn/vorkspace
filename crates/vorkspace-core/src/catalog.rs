@@ -135,9 +135,7 @@ fn omp_models(value: &Value) -> Vec<Model> {
 }
 
 fn send(out: &mut impl Write, v: Value) -> Result<(), String> {
-    writeln!(out, "{v}")
-        .and_then(|_| out.flush())
-        .map_err(|e| e.to_string())
+    crate::json_line::write(out, &v)
 }
 fn query_models(kind: Kind) -> Result<Value, String> {
     let binary =

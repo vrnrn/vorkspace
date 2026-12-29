@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, Read},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -94,7 +94,7 @@ struct SessionCapability {
     token: String,
     generation: u64,
     active: Option<ActiveTurn>,
-    receipts: HashMap<String, (String, Option<Value>)>,
+    receipts: HashMap<String, ([u8; 32], Option<Value>)>,
 }
 
 struct Hub {
@@ -277,14 +277,7 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    BufReader::new((&stream).take((MAX_WIRE_BYTES + 1) as u64))
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    if line.len() > MAX_WIRE_BYTES || !line.ends_with('\n') {
-        return Err("Invalid visual request".into());
-    }
-    let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid visual request")?;
+    let wire: Wire = crate::json_line::read(&stream, MAX_WIRE_BYTES, "Invalid visual request")?;
     // Authenticate and capture the active generation before executing source.
     let generation = {
         let sessions = hub
@@ -311,11 +304,9 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
         if wire.request_id.is_empty() || wire.request_id.len() > 128 {
             return Err("Invalid request id".into());
         }
-        let signature =
-            Sha256::digest(serde_json::to_vec(&wire.document).map_err(|e| e.to_string())?)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &wire.document).map_err(|e| e.to_string())?;
+        let signature: [u8; 32] = hash.finalize().into();
         {
             let sessions = hub
                 .sessions
@@ -417,7 +408,7 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
         Ok(value)
     })()
     .unwrap_or_else(|error| json!({"ok":false,"error":error,"requestId":wire.request_id}));
-    writeln!(stream, "{response}").map_err(|e| e.to_string())
+    crate::json_line::write(&mut stream, &response)
 }
 
 /// Local validation never requires an active session capability.
@@ -430,7 +421,7 @@ pub(crate) fn check(source: &str) -> Result<Value, String> {
 }
 
 fn publish_with_environment(
-    input: Value,
+    mut input: Value,
     environment: &HashMap<String, String>,
 ) -> Result<Value, String> {
     if !input.is_object() {
@@ -441,9 +432,9 @@ fn publish_with_environment(
             return Err(format!("{field} must be a string"));
         }
     }
-    let source = input["source"]
-        .as_str()
-        .ok_or("source must be a JavaScript string")?;
+    let Some(Value::String(source)) = input.get_mut("source").map(Value::take) else {
+        return Err("source must be a JavaScript string".into());
+    };
     let request_id = input["requestId"]
         .as_str()
         .map(str::to_owned)
@@ -451,18 +442,13 @@ fn publish_with_environment(
     if request_id.is_empty() || request_id.len() > 128 {
         return Err("Request id must contain 1–128 bytes".into());
     }
-    let document_id = Sha256::digest(request_id.as_bytes())
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
     let document = VisualDocument {
         id: input["id"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("visual-{document_id}")),
+            .unwrap_or_else(|| format!("visual-{:.32x}", Sha256::digest(request_id.as_bytes()))),
         title: input["title"].as_str().unwrap_or("Visual").to_owned(),
-        source: source.to_owned(),
+        source,
     };
     valid_document(&document)?;
     let get = |key| {
@@ -492,18 +478,13 @@ fn publish_with_environment(
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
-    writeln!(
+    crate::json_line::write(&mut stream, &wire)?;
+    drop(wire);
+    let response: Value = crate::json_line::read(
         stream,
-        "{}",
-        serde_json::to_string(&wire).map_err(|e| e.to_string())?
-    )
-    .map_err(|e| e.to_string())?;
-    let mut response = String::new();
-    BufReader::new(stream.take(MAX_WIRE_BYTES as u64))
-        .read_line(&mut response)
-        .map_err(|e| e.to_string())?;
-    let response: Value =
-        serde_json::from_str(&response).map_err(|_| "Visual session closed without a response")?;
+        MAX_WIRE_BYTES,
+        "Visual session closed without a response",
+    )?;
     if response["ok"] != true {
         return Err(response["error"]
             .as_str()
@@ -673,8 +654,8 @@ fn bot_tools_available(environment: &HashMap<String, String>) -> bool {
         .is_some_and(|session| crate::bot::bridge::tools::available(environment, session))
 }
 
-fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option<Value> {
-    let id = request.get("id")?.clone();
+fn mcp_response(mut request: Value, environment: &HashMap<String, String>) -> Option<Value> {
+    let id = request.get_mut("id")?.take();
     let result = match request["method"].as_str().unwrap_or("") {
         "initialize" => Ok(
             json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"vorkspace_visual","version":env!("CARGO_PKG_VERSION")}}),
@@ -688,7 +669,11 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
             Ok(json!({"tools":tools}))
         }
         "tools/call" => {
-            let input = request["params"]["arguments"].clone();
+            let input = request
+                .get_mut("params")
+                .and_then(|params| params.get_mut("arguments"))
+                .map(Value::take)
+                .unwrap_or_default();
             let result = match request["params"]["name"].as_str().unwrap_or("") {
                 "visual_docs" => Ok(documentation()),
                 "visual_check" => input["source"]
@@ -710,10 +695,12 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
         }
         _ => Err(json!({"code":-32601,"message":"Method not found"})),
     };
-    Some(match result {
-        Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
-    })
+    let mut response = json!({"jsonrpc":"2.0", "id":id});
+    match result {
+        Ok(value) => response["result"] = value,
+        Err(error) => response["error"] = error,
+    }
+    Some(response)
 }
 
 /// Runs before GUI initialization. stdout contains MCP JSON-RPC frames only.
@@ -733,16 +720,16 @@ pub fn mcp_stdio() -> Result<(), String> {
         if line.len() > MAX_WIRE_BYTES || !line.ends_with('\n') {
             return Err("Oversized or incomplete MCP frame".into());
         }
-        let response = match serde_json::from_str(&line) {
+        let request = serde_json::from_str(&line);
+        drop(line);
+        let response = match request {
             Ok(request) => mcp_response(request, &environment),
             Err(_) => Some(
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
             ),
         };
         if let Some(response) = response {
-            writeln!(output, "{response}")
-                .and_then(|_| output.flush())
-                .map_err(|e| e.to_string())?;
+            crate::json_line::write(&mut output, &response)?;
         }
     }
 }

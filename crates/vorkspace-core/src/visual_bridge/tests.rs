@@ -15,6 +15,7 @@ fn scoped_publication_acknowledges_after_save_and_deduplicates() {
         .recv_timeout(Duration::from_secs(3))
         .unwrap();
     assert_eq!(publication.document.title, "Hello");
+    assert_eq!(publication.document.id, "hello");
     assert!(!worker.is_finished());
     publication.reply.send(Ok(json!({"id":"hello"}))).unwrap();
     assert_eq!(worker.join().unwrap().unwrap()["result"]["id"], "hello");
@@ -44,11 +45,15 @@ fn wrong_session_and_expired_capabilities_cannot_publish() {
 fn publication_reports_persistence_failure() {
     let server = Server::start(3).unwrap();
     let environment = server.environment(std::path::Path::new("/test/app"));
-    let worker = std::thread::spawn(move || publish_with_environment(input(), &environment));
+    let mut request = input();
+    request.as_object_mut().unwrap().remove("id");
+    let worker = std::thread::spawn(move || publish_with_environment(request, &environment));
     let publication = server
         .publications
         .recv_timeout(Duration::from_secs(3))
         .unwrap();
+    let digest = format!("{:x}", Sha256::digest(b"test-request"));
+    assert_eq!(publication.document.id, format!("visual-{}", &digest[..32]));
     publication.reply.send(Err("Saving failed".into())).unwrap();
     assert!(worker
         .join()

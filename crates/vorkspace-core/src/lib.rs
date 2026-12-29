@@ -9,6 +9,7 @@ pub mod context;
 mod database;
 pub mod files;
 pub mod harness_updates;
+mod json_line;
 pub(crate) mod kind;
 pub mod limit;
 pub(crate) mod model_cache;
