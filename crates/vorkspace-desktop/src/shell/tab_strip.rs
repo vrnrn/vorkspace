@@ -645,19 +645,39 @@ impl Shell {
                     .drag
                     .as_ref()
                     .is_some_and(|d| d.id == id && d.active);
+                let title = SharedString::from(copy.headline.as_str());
                 let tab =
                     vorkspace_ui::theme::keyboard_reachable(div().id(("tab", id as usize)), true)
                         .debug_selector(move || format!("title-tab-{id}"))
                         .group("title-tab")
                         .role(Role::Tab)
-                        .aria_label(copy.headline.clone())
-                        .when(geometry.tab_width(&id) < TAB_CLOSE_MIN_WIDTH, |d| {
-                            let title: SharedString = copy.headline.clone().into();
-                            d.tooltip(move |_, cx| {
-                                cx.new_entity(|_| crate::controls::Tooltip(title.clone()))
-                                    .into()
-                            })
-                        })
+                        .aria_label(title.clone())
+                        // A session title can fade out long before the close
+                        // button has to move. Share the full accessible name.
+                        .when(
+                            geometry.tab_width(&id) < TAB_CLOSE_MIN_WIDTH
+                                || matches!(pane.mark, PaneMark::Session(..) | PaneMark::File(_)),
+                            |d| {
+                                let assignment = match pane.mark {
+                                    PaneMark::Session(..) => {
+                                        self.directory.assignment(pane.key.0).cloned()
+                                    }
+                                    _ => None,
+                                };
+                                d.tooltip(move |_, cx| {
+                                    let text = match &assignment {
+                                        Some(job) => match &job.ticket {
+                                            Some(task) => {
+                                                format!("{task} · {} · {title}", job.owner).into()
+                                            }
+                                            None => format!("{} · {title}", job.owner).into(),
+                                        },
+                                        None => title.clone(),
+                                    };
+                                    cx.new_entity(|_| crate::controls::Tooltip(text)).into()
+                                })
+                            },
+                        )
                         .aria_selected(active)
                         .cursor(CursorStyle::Arrow)
                         .w(px(geometry.tab_width(&id)))

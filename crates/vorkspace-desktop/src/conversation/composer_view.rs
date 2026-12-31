@@ -318,6 +318,24 @@ impl Conversation {
                 cx.listener(|this, _, window, cx| this.toggle_menu(ComposerMenu::Add, window, cx)),
             )
     }
+    /// Read the assignment's own settings. The owner can switch models
+    /// while a session is running, and catalog defaults can change too.
+    pub(super) fn assignment_model_label(&self) -> SharedString {
+        let model = crate::pickers::model_name(
+            Kind::from_id(&self.summary.provider),
+            self.settings
+                .model
+                .as_deref()
+                .or(self.resolved_model.as_deref()),
+        );
+        match self.settings.effort.as_deref() {
+            Some(level) if !level.is_empty() && level != "default" => {
+                format!("{model} · {}", effort_name(level)).into()
+            }
+            _ => model,
+        }
+    }
+
     pub(crate) fn composer_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.assignment.is_some() {
             return div()
@@ -329,7 +347,12 @@ impl Conversation {
                 .text_size(px(12.))
                 .text_color(content(0.6))
                 .child(provider_icon(&self.summary.provider, 14.))
-                .child(Kind::display_label(&self.summary.provider).to_owned())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(self.assignment_model_label()),
+                )
                 .children(self.context_meter(false, cx))
                 .into_any_element();
         }

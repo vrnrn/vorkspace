@@ -2,6 +2,27 @@ use super::*;
 use std::sync::Mutex;
 use vorkspace_core::store::Store;
 use vorkui::{TestAppContext, WindowHandle, point};
+
+#[test]
+fn the_assignment_footer_uses_the_session_model_and_only_explicit_effort() {
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, _| {
+            view.summary.provider = "codex".into();
+            view.settings.model = None;
+            view.resolved_model = None;
+            view.settings.effort = Some("max".into());
+            assert_eq!(view.assignment_model_label(), "Codex · Max");
+            view.resolved_model = Some("gpt-6.1-sol".into());
+            assert_eq!(view.assignment_model_label(), "GPT-6.1-Sol · Max");
+            view.settings.effort = None;
+            view.settings.model = Some("gpt-6.1".into());
+            assert_eq!(view.assignment_model_label(), "GPT-6.1");
+        })
+        .unwrap();
+}
+
 #[test]
 fn the_model_picker_includes_effort() {
     let cx = &mut vorkui::TestAppContext::new();

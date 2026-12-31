@@ -674,6 +674,25 @@ fn explorer_shortcut_survives_hiding_a_focused_tree() {
     }
 }
 #[test]
+fn a_session_title_is_readable_on_hover_even_when_its_tab_fits_a_close_button() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (win, _, id) = window(cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(win.into(), cx);
+    let bounds = visual.debug_bounds(&format!("title-tab-{id}")).unwrap();
+    assert!(bounds.size.width >= px(TAB_CLOSE_MIN_WIDTH));
+    let center = visual.update(|w, _| w.logical_to_platform_bounds(bounds).center());
+    visual.simulate_mouse_move(center, None, Default::default());
+    visual.run_until_parked();
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let tip = visual.debug_bounds("control-tooltip").unwrap();
+    assert!(tip.size.width <= px(400.));
+}
+
+#[test]
 fn title_tabs_draw_their_own_session_marks() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, _) = window(cx);
