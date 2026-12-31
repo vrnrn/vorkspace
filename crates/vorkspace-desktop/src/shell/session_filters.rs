@@ -182,9 +182,12 @@ mod tests {
                 shell.change_session_filter("clear", cx);
                 assert_eq!(shell.sidebar_session_ids(cx).len(), 2);
                 shell.sessions[&a].update(cx, |s, _| s.set_running_for_test(false));
-                shell.unseen_finished.insert(a);
+                shell.unseen_finished.insert(a, Completion::Done);
                 shell.change_session_filter("done", cx);
                 assert_eq!(shell.sidebar_session_ids(cx), [a]);
+                shell.unseen_finished.insert(a, Completion::Failed);
+                assert!(shell.sidebar_session_ids(cx).is_empty());
+                shell.unseen_finished.insert(a, Completion::Done);
                 shell.sessions[&b].update(cx, |s, _| s.set_running_for_test(true));
                 shell.change_session_filter("working", cx);
                 assert_eq!(shell.sidebar_session_ids(cx).len(), 2);

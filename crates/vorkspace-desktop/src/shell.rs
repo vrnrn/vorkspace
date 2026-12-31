@@ -79,7 +79,7 @@ use vorkspace_core::{provider::Kind, store::Session};
 use vorkspace_model::pane_layout::{Edge, LayoutLeaf, PaneNode, Rect, SplitDir};
 use vorkspace_ui::{
     pane_motion::{PaneSlide, ResizeSettle},
-    session_mark::{SessionMark, State as MarkState},
+    session_mark::{Completion, SessionMark, State as MarkState},
     theme::*,
 };
 use vorkui::{
@@ -351,7 +351,7 @@ pub(crate) struct Shell {
     tab_marks: HashMap<i64, Entity<SessionMark>>,
     busy_sessions: HashSet<i64>,
     notification_state: notifications::State,
-    unseen_finished: HashSet<i64>,
+    unseen_finished: HashMap<i64, Completion>,
     sidebar: SidebarState,
     deleting: HashSet<i64>,
     session_removal_epoch: u64,
@@ -569,7 +569,7 @@ impl Shell {
             tab_marks: HashMap::new(),
             busy_sessions: HashSet::new(),
             notification_state,
-            unseen_finished: HashSet::new(),
+            unseen_finished: HashMap::new(),
             sidebar: Self::initial_sidebar(&workspace, sidebar_metadata),
             deleting: HashSet::new(),
             session_removal_epoch: 0,
@@ -966,7 +966,8 @@ impl Shell {
             return;
         };
         let session = view.read(cx);
-        let busy = session.responding();
+        let busy = session.responding()
+            || (session.checking_outcome() && !session.notification_was_cancelled());
         let focused = !self.bot_active()
             && self.pages.settings.is_none()
             && self.pages.search.is_none()
@@ -974,21 +975,19 @@ impl Shell {
         if busy {
             self.busy_sessions.insert(id);
             self.unseen_finished.remove(&id);
-        } else if session.is_stopping() || session.notification_was_cancelled() {
-            // Explicit cancellation is already idle in the UI. The worker is
-            // only finishing its save, so it must not announce a completed turn.
-            self.busy_sessions.remove(&id);
-            self.unseen_finished.remove(&id);
-        } else if self.busy_sessions.remove(&id) && !focused {
-            self.unseen_finished.insert(id);
+        } else if self.busy_sessions.remove(&id)
+            && !focused
+            && let Some(result) = session.background_completion()
+        {
+            self.unseen_finished.insert(id, result);
         }
         if focused {
             self.unseen_finished.remove(&id);
         }
         let state = if busy {
             MarkState::Working
-        } else if self.unseen_finished.contains(&id) {
-            MarkState::Done
+        } else if let Some(result) = self.unseen_finished.get(&id) {
+            MarkState::Finished(*result)
         } else {
             MarkState::Idle
         };

@@ -1,6 +1,32 @@
 //! What VoiceOver hears for events that arrive between frames.
 
 #[test]
+fn a_broken_stream_waits_for_the_receipt_and_announces_the_failure_once() {
+    use crate::conversation::TurnState;
+    use vorkspace_runtime::runtime::TurnOutcome;
+
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, _, id) = crate::shell::tests::window(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let chat = shell.sessions[&id].clone();
+            let title = chat.read(cx).summary.title.clone();
+            for state in [TurnState::Running, TurnState::CheckingOutcome] {
+                chat.update(cx, |chat, _| chat.set_turn_state_for_test(state));
+                shell.notification_session_changed(id, cx);
+                assert!(shell.notification_state.spoken.is_empty());
+            }
+            chat.update(cx, |chat, _| {
+                chat.set_turn_state_for_test(TurnState::Settled(TurnOutcome::Failed));
+            });
+            shell.notification_session_changed(id, cx);
+            shell.notification_session_changed(id, cx);
+            assert_eq!(shell.notification_state.spoken, [format!("{title} failed")]);
+        })
+        .unwrap();
+}
+
+#[test]
 fn an_input_request_between_frames_is_spoken_once() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, session) = crate::shell::tests::window(cx);

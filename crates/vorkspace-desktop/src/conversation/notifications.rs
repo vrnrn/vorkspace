@@ -2,8 +2,27 @@
 
 use super::*;
 use crate::notifications::approvals::{InputKind, PendingInput};
+use vorkspace_ui::session_mark::Completion;
 
 impl Conversation {
+    /// Losing the stream can leave the outcome unknown until the runner's
+    /// receipt is read. Never present a disconnected or cancelled run as done.
+    pub(crate) fn background_completion(&self) -> Option<Completion> {
+        if self.notification_was_cancelled() {
+            return None;
+        }
+        match self.turn_state() {
+            TurnState::Settled(TurnOutcome::Completed) => Some(Completion::Done),
+            TurnState::Settled(TurnOutcome::Failed) => Some(Completion::Failed),
+            TurnState::Unconfirmed => Some(Completion::Unconfirmed),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn checking_outcome(&self) -> bool {
+        self.turn_state() == TurnState::CheckingOutcome
+    }
+
     pub(crate) fn notification_was_cancelled(&self) -> bool {
         self.turn.notification_cancelled
     }

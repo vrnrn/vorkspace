@@ -144,7 +144,7 @@ impl Shell {
                 let session = self.session_metadata(id, cx);
                 let lit = session.responding()
                     || session.needs_approval()
-                    || self.unseen_finished.contains(&id);
+                    || self.unseen_finished.contains_key(&id);
                 let title = title(&id);
                 panes.push(TabPane {
                     key: (id, false),

@@ -1,5 +1,4 @@
-//! A session's provider mark, working spinner, circled done check and amber
-//! attention mark, for sidebar rows and title tabs.
+//! A session's provider, activity, outcome or attention mark in rows and tabs.
 use crate::theme::*;
 use std::f32::consts::TAU;
 use vorkui::{AnyElement, Context, Hsla, Render, Role, Window, div, prelude::*, px, rgb};
@@ -48,10 +47,35 @@ fn dots(color: Option<u32>, elapsed_ms: Option<u64>) -> vorkui::Div {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Completion {
+    Done,
+    Failed,
+    Unconfirmed,
+}
+
+impl Completion {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Done => "Done",
+            Self::Failed => "Failed",
+            Self::Unconfirmed => "Check result",
+        }
+    }
+
+    pub fn color(self) -> Hsla {
+        match self {
+            Self::Done => success(),
+            Self::Failed => danger(),
+            Self::Unconfirmed => warning(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Idle,
     Working,
-    Done,
+    Finished(Completion),
     /// Waiting on an approval or a question.
     Attention,
 }
@@ -111,13 +135,19 @@ impl Render for SessionMark {
                 .role(Role::Image)
                 .aria_label("Working")
                 .into_any_element(),
-            // Tailwind teal-400 and amber-400.
-            State::Done => div()
-                .id("session-done")
-                .role(Role::Image)
-                .aria_label("Done")
-                .child(icon("check-circle-2", 14.).text_color(rgb(0x2dd4bf)))
-                .into_any_element(),
+            State::Finished(result) => {
+                let (id, glyph) = match result {
+                    Completion::Done => ("session-done", "check-circle-2"),
+                    Completion::Failed => ("session-failed", "circle-x"),
+                    Completion::Unconfirmed => ("session-unconfirmed", "circle-alert"),
+                };
+                div()
+                    .id(id)
+                    .role(Role::Image)
+                    .aria_label(result.label())
+                    .child(icon(glyph, 14.).text_color(result.color()))
+                    .into_any_element()
+            }
             State::Attention => div()
                 .id("session-attention")
                 .role(Role::Image)
@@ -154,6 +184,12 @@ mod tests {
         assert!(!render(State::Idle));
         assert!(render(State::Working));
         assert!(render(State::Working));
-        assert!(!render(State::Done));
+        for result in [
+            Completion::Done,
+            Completion::Failed,
+            Completion::Unconfirmed,
+        ] {
+            assert!(!render(State::Finished(result)));
+        }
     }
 }

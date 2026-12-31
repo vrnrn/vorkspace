@@ -328,16 +328,20 @@ impl Conversation {
     }
     #[cfg(test)]
     pub(crate) fn set_running_for_test(&mut self, running: bool) {
-        self.turn.access = running.then_some(if self.settings.plan {
+        self.set_turn_state_for_test(if running {
+            TurnState::Running
+        } else {
+            TurnState::Idle
+        });
+    }
+    #[cfg(test)]
+    pub(crate) fn set_turn_state_for_test(&mut self, state: TurnState) {
+        self.turn.state = state;
+        self.turn.access = self.responding().then_some(if self.settings.plan {
             AccessMode::ReadOnly
         } else {
             self.settings.access
         });
-        self.turn.state = if running {
-            TurnState::Running
-        } else {
-            TurnState::Idle
-        };
     }
     pub(crate) fn shared_folders_changed(&self, cx: &mut Context<Self>) {
         self.completion

@@ -68,12 +68,11 @@ impl Shell {
             return;
         };
         let chat = view.read(cx);
-        if chat.responding() {
+        if chat.responding() || chat.checking_outcome() {
             self.notification_state.responding.insert(id);
             return;
         }
         if !self.notification_state.responding.remove(&id)
-            || chat.notification_was_cancelled()
             || self
                 .bots
                 .as_ref()
@@ -82,8 +81,18 @@ impl Shell {
             return;
         }
         let summary = chat.summary.clone();
-        let body = chat.notification_reply_body(cx);
-        self.announce(format!("{} finished", summary.title));
+        let (verb, body) = match chat.background_completion() {
+            Some(Completion::Done) => ("finished", chat.notification_reply_body(cx)),
+            Some(Completion::Failed) => {
+                ("failed", "The session failed. Open it for details.".into())
+            }
+            Some(Completion::Unconfirmed) => (
+                "has an unconfirmed result",
+                "The session ended without a confirmed result.".into(),
+            ),
+            None => return,
+        };
+        self.announce(format!("{} {verb}", summary.title));
         self.deliver_session_notice(
             &summary,
             "agentFinished",
