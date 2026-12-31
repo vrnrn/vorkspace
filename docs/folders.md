@@ -19,7 +19,9 @@ Tell Chief the outcome you want. Chief can keep the task or give it to a teammat
 | **Tasks → Epics** | Related tasks and overall progress. Cancelled tasks are counted separately. Open an epic to see its tasks or add one. |
 | **Sessions** | Provider conversations across folders. Filter by Bot or provider, search for a session or task ID, and use the task ID beside a session to return to the task. |
 
-Hover over a session tab to see its title. A queued or running assignment also shows the owner and task number when available. The footer uses the session’s own model or provider name and its saved effort setting.
+Hover over a session tab to see its title. A Bot session also shows the owner and task number when available, including after the work finishes. The footer uses the session’s own model or provider name and its saved effort setting.
+
+Right-click a tab and choose **Close Finished Bot Tabs** to clear other sessions whose Bot received a successful result. The command appears only when eligible tabs are open. It leaves your current tab, drafts, pinned or unread sessions, follow-ups, files and split panes in place. If a result is too old to verify, its tab stays open. Closing a tab preserves its history in **Sessions**.
 
 **New task** saves the work for later. Choose an owner, add requirements and list any tasks that must finish first. If the team has no shared folders, **Add folder to start…** opens **Settings → Filesystem**. Adding a folder leaves the ticket ready for you. Click **Start** on the saved task to ask its owner to begin. Vorkspace sends the task number to the owner’s chat and leaves any unsent draft there. If a dependency is unfinished, the task shows what it is waiting for. Open that dependency to see its progress.
 

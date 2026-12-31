@@ -3,6 +3,25 @@ use super::*;
 use crate::controls::tab_drag;
 use vorkspace_ui::radius;
 
+// Resolve on hover only. A completed assignment releases its reservation so
+// the user can type again, but the original Bot still owns the work record.
+fn session_tab_hint(
+    roster: &vorkspace_core::bot::Roster,
+    id: i64,
+    title: &SharedString,
+) -> Option<SharedString> {
+    let owner = roster.of_task(id)?;
+    let ticket = owner
+        .tasks
+        .iter()
+        .find(|task| task.session == id)
+        .and_then(|task| task.ticket.as_deref());
+    Some(match ticket {
+        Some(ticket) => format!("{ticket} · {} · {title}", owner.label()).into(),
+        None => format!("{} · {title}", owner.label()).into(),
+    })
+}
+
 struct TabSizing {
     selected: Option<TabId>,
     width: f32,
@@ -658,22 +677,21 @@ impl Shell {
                             geometry.tab_width(&id) < TAB_CLOSE_MIN_WIDTH
                                 || matches!(pane.mark, PaneMark::Session(..) | PaneMark::File(_)),
                             |d| {
-                                let assignment = match pane.mark {
-                                    PaneMark::Session(..) => {
-                                        self.directory.assignment(pane.key.0).cloned()
-                                    }
-                                    _ => None,
-                                };
+                                let session =
+                                    matches!(pane.mark, PaneMark::Session(..)).then(|| {
+                                        (self.app_core.read(cx).bot_roster.clone(), pane.key.0)
+                                    });
                                 d.tooltip(move |_, cx| {
-                                    let text = match &assignment {
-                                        Some(job) => match &job.ticket {
-                                            Some(task) => {
-                                                format!("{task} · {} · {title}", job.owner).into()
-                                            }
-                                            None => format!("{} · {title}", job.owner).into(),
-                                        },
-                                        None => title.clone(),
-                                    };
+                                    let text = session
+                                        .as_ref()
+                                        .and_then(|(roster, id)| {
+                                            session_tab_hint(
+                                                roster.read(cx).committed()?,
+                                                *id,
+                                                &title,
+                                            )
+                                        })
+                                        .unwrap_or_else(|| title.clone());
                                     cx.new_entity(|_| crate::controls::Tooltip(text)).into()
                                 })
                             },
@@ -805,5 +823,35 @@ impl Shell {
                 )
             })
             .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vorkspace_core::bot::{Bot, PastTask, Roster, TaskOutcome};
+
+    #[test]
+    fn tab_hint_retains_attribution_when_the_bot_releases_a_session() {
+        let title: SharedString = "Build menu search".into();
+        let mut roster = Roster::default();
+        let bot = Bot {
+            name: "Rowan".into(),
+            tasks: vec![serde_json::from_value(serde_json::json!({
+                "session": 42, "title": "Search", "startedAt": 10, "ticket": "T-9",
+                "result": {"outcome":"done", "summary":"Ready", "finishedAt":31, "delivered":true}
+            })).unwrap()],
+            past_tasks: vec![PastTask {
+                session: 8,
+                title: "Search".into(),
+                outcome: TaskOutcome::Done,
+            }],
+            ..Default::default()
+        };
+        roster.bots.push(bot);
+        let hint = |id| session_tab_hint(&roster, id, &title);
+        assert_eq!(hint(42).as_deref(), Some("T-9 · Rowan · Build menu search"));
+        assert_eq!(hint(8).as_deref(), Some("Rowan · Build menu search"));
+        assert_eq!(hint(7), None);
     }
 }
