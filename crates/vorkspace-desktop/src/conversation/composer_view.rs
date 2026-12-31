@@ -30,7 +30,7 @@ impl Assignment {
                         .child(icon("external-link", 11.))
                         .on_click(move |_, window, cx| {
                             window.dispatch_action(
-                                Box::new(crate::transcript::OpenTicket(ticket.to_string())),
+                                Box::new(crate::task_link::OpenTicket(ticket.to_string())),
                                 cx,
                             );
                         }),

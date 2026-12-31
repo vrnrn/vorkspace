@@ -32,10 +32,7 @@ impl Attention {
             .question
             .as_deref()
             .and_then(|text| text.split_once(" · "))
-            && let Some(number) = key.strip_prefix("T-")
-            && !number.is_empty()
-            && number.len() <= 20
-            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && vorkspace_core::work::is_ticket_id(key)
         {
             name.push_str(" · ");
             name.push_str(key);

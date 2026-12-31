@@ -13,6 +13,50 @@ fn shown(view: &TranscriptView, start: usize) -> String {
 }
 
 #[test]
+fn ticket_numbers_become_links_only_in_bot_answers() {
+    let mut transcript = Transcript::default();
+    let user = transcript.begin("user");
+    transcript.append("T-1");
+    let thought = transcript.begin("reasoning");
+    transcript.append("T-2");
+    let answer = transcript.begin("assistant");
+    transcript.append("Reviewed T-3 and T-4.");
+    let cx = &mut vorkui::TestAppContext::new();
+    for bot in [false, true] {
+        let view = cx.new_entity(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            if bot {
+                view.bot_mode("squircle", 0xffffff, "Chief");
+            }
+            view.expand_work = true;
+            view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+            let links = |start| {
+                view.rows
+                    .iter()
+                    .filter(|r| r.key.0 == start)
+                    .flat_map(|r| match &r.body {
+                        Body::Markdown(MarkdownRow {
+                            part: Part::Text { runs, .. },
+                            ..
+                        }) => runs.as_slice(),
+                        _ => &[],
+                    })
+                    .filter_map(|run| run.style.link.as_deref().and_then(crate::task_link::target))
+                    .collect::<Vec<_>>()
+            };
+            assert!(links(user).is_empty());
+            assert!(links(thought).is_empty());
+            if bot {
+                assert_eq!(links(answer), ["T-3", "T-4"]);
+            } else {
+                assert!(links(answer).is_empty());
+            }
+            assert_eq!(view.source_rows(), &transcript.rows);
+        });
+    }
+}
+
+#[test]
 fn internal_assignments_show_the_saved_request_and_keep_exact_machine_evidence_after_reload() {
     let cx = &mut vorkui::TestAppContext::new();
     let human = "Review the CLI parser.\n\nDone when\nEvery concern has evidence.";

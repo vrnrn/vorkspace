@@ -2019,7 +2019,7 @@ impl Shell {
                 },
             ))
             .on_action(
-                cx.listener(|this, event: &crate::transcript::OpenTicket, window, cx| {
+                cx.listener(|this, event: &crate::task_link::OpenTicket, window, cx| {
                     this.show_work_ticket(event.0.clone(), window, cx);
                 }),
             )

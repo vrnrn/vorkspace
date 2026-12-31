@@ -18,5 +18,6 @@ pub mod panel_kit;
 pub mod popover;
 pub mod response_actions;
 mod syntax;
+pub mod task_link;
 pub mod transcript;
 mod visuals;

@@ -764,7 +764,12 @@ fn code_link(run: &InlineRun, infer_file_links: bool) -> Option<&str> {
         .or_else(|| (infer_file_links && is_file_chip(&run.text)).then_some(run.text.as_str()))
 }
 fn open_link(url: &str, origin: &Origin, window: &mut Window, cx: &mut App) {
-    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+    if let Some(id) = crate::task_link::target(url) {
+        window.dispatch_action(Box::new(crate::task_link::OpenTicket(id.into())), cx);
+    } else if url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("mailto:")
+    {
         cx.open_url(url);
     } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
         window.dispatch_action(

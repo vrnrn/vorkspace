@@ -79,11 +79,15 @@ fn append_markdown(
     message: usize,
     kept_blocks: usize,
     kept_rows: usize,
+    link_tasks: bool,
 ) -> usize {
     let mut ordinal = 16 + kept_rows;
     let mut stable = kept_rows;
     for (ix, block) in parser.tree().blocks.iter().enumerate().skip(kept_blocks) {
-        for row in markdown::rows(&block.block) {
+        for mut row in markdown::rows(&block.block) {
+            if link_tasks {
+                crate::task_link::link_references(&mut row);
+            }
             rows.push(UiRow {
                 key: (at, ordinal),
                 body: Body::Markdown(row),
@@ -225,6 +229,7 @@ impl TranscriptView {
             message,
             kept,
             last.stable_prose,
+            self.bot,
         );
         self.rows.last_mut().unwrap().last = true;
         if old.is_empty() || self.rows.len() == from {
@@ -899,6 +904,7 @@ impl TranscriptView {
             draft.message,
             skip,
             0,
+            self.bot && draft.role == "assistant",
         );
     }
 

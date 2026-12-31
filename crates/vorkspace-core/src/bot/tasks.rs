@@ -93,11 +93,7 @@ pub fn working_brief(instructions: &str) -> Option<(&str, Option<&str>)> {
         return None;
     }
     let Ticket { id } = serde_json::from_str(snapshot).ok()?;
-    let number = id.strip_prefix("T-")?;
-    if number.starts_with(['0', '+']) || number.parse::<u64>().is_err() {
-        return None;
-    }
-    Some((brief, Some(id)))
+    crate::work::is_ticket_id(id).then_some((brief, Some(id)))
 }
 
 /// A scheduled run works alone in its own session. It has no tasks, working

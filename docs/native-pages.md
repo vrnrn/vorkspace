@@ -52,6 +52,8 @@ An empty Bot chat uses the large welcome face. After the first message, the face
 
 When a provider sends four or more short, bold progress updates in a single reasoning message, the transcript shows the latest and a count of earlier updates. The chevron opens the full message in place. Find opens it automatically for a hit. Ordinary prose, links, user messages and answers stay intact.
 
+In Bot replies, standalone task numbers like T-12 link to the corresponding ticket. Right-click for **Open T-12** or **Copy Task ID**. Formatting happens when the transcript prepares a row. Opening the link looks up the current ticket, so rendering a message never needs a board read. The transcript leaves code, quoted blocks, existing links and the saved message alone. Ordinary sessions don't infer task links.
+
 ## Composer
 
 The microphone focuses the current editor and asks AppKit to start macOS Dictation. The app handles the resulting text through its normal text input path. It does not record audio or send the draft.

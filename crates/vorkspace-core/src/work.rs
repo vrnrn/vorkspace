@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 /// Bot ID, committed session and the prompt taken from its queue.
 pub type ReadySession = (String, crate::bot_model::BotTask, String);
 
+/// Canonical task numbers have no sign, padding or path suffix.
+pub fn is_ticket_id(id: &str) -> bool {
+    id.strip_prefix("T-")
+        .is_some_and(|number| !number.starts_with(['0', '+']) && number.parse::<u64>().is_ok())
+}
+
 /// The Start button sends only the generated ID. The Bot reads the saved
 /// requirements from the ticket, so edits do not leave a stale prompt.
 pub fn start_request(id: &str) -> String {

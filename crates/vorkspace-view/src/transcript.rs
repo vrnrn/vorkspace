@@ -39,6 +39,7 @@ mod visuals;
 use crate::markdown::{self, Fence, MarkdownRow, Part};
 use crate::popover::{Anchor, AnchorSlot, Side, popover};
 use crate::response_actions::{self, Request as ResponseRequest};
+use crate::task_link::OpenTicket;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -55,9 +56,6 @@ use vorkui::{
     AvailableSpace, Bounds, ClipboardItem, Context, ListAlignment, ListOffset, ListState, Pixels,
     Role, SharedString, Window, canvas, div, list, prelude::*, px, rgb, size,
 };
-vorkui::action_type!(transcript, OpenTicket);
-#[derive(Clone, Debug, PartialEq)]
-pub struct OpenTicket(pub String);
 
 struct Assignment {
     title: String,
