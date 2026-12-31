@@ -143,6 +143,78 @@ pub(crate) fn highlight(source: &str, language: &str) -> Option<HighlightedDocum
     highlight_from(source, language, None, false).map(|(doc, _)| doc)
 }
 
+/// Colors a document from the top, only as far as it has been read.
+pub(crate) struct LazyHighlight {
+    source: String,
+    language: String,
+    /// `None` once parsing has finished or failed.
+    cursor: Option<Box<HighlightCursor>>,
+    doc: HighlightedDocument,
+}
+
+impl LazyHighlight {
+    /// Parse at least this many lines at a time, so scrolling stays even.
+    const STEP: usize = 64;
+
+    pub(crate) fn new(source: String, language: &str) -> Self {
+        let cursor = HighlightCursor {
+            parser: highlighter(language),
+            offset: 0,
+            lines: 0,
+        };
+        Self {
+            source,
+            language: language.into(),
+            cursor: Some(Box::new(cursor)),
+            doc: HighlightedDocument {
+                runs: Vec::new(),
+                line_starts: vec![0],
+            },
+        }
+    }
+
+    pub(crate) fn styles(&mut self, line: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+        if let Some(cursor) = self.cursor.take_if(|cursor| line >= cursor.lines) {
+            let (from, lines) = (cursor.offset, cursor.lines);
+            let end = self.source[from..]
+                .match_indices('\n')
+                .nth(line - lines + Self::STEP)
+                .map_or(self.source.len(), |(at, _)| from + at + 1);
+            if let Some((tail, next)) =
+                highlight_from(&self.source[..end], &self.language, Some(cursor), true)
+            {
+                self.doc.replace_tail(lines, tail);
+                self.cursor = next.filter(|_| end < self.source.len());
+            }
+        }
+        self.doc.styles(line)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn colors_read_in_any_order_match_a_whole_parse() {
+    let mut source = String::from("/* a comment\nthat spans\n");
+    source.push_str(&"still inside\n".repeat(200));
+    source.push_str("*/ let s = \"é\";\n");
+    source.push_str(&"fn main() { return 1; }\n\n".repeat(200));
+    let whole = highlight(&source, "rs").unwrap();
+    let count = source.lines().count();
+    for order in [
+        vec![0, 1, 199, 203, 204, count - 1],
+        vec![count - 1, 0, 300],
+    ] {
+        let mut lazy = LazyHighlight::new(source.clone(), "rs");
+        for line in order {
+            assert_eq!(lazy.styles(line), whole.styles(line), "line {line}");
+        }
+        assert!(lazy.cursor.is_none(), "the end was reached");
+    }
+    let mut top = LazyHighlight::new(source, "rs");
+    top.styles(0);
+    assert!(top.cursor.unwrap().lines < 100, "the rest waits");
+}
+
 /// Parser state at the last newline. A later chunk can still change the
 /// meaning of the unfinished line, including multiline comments and strings.
 struct HighlightCursor {

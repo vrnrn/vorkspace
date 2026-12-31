@@ -16,6 +16,7 @@ mod follow;
 mod follow_tests;
 mod highlights;
 mod history;
+mod line_column;
 mod rebuilding;
 mod response_bar;
 mod row_bodies;
