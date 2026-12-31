@@ -16,7 +16,7 @@ fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exa
             view.turn.set_ready(true);
             let machine = "Work only in /private/project. Check the final handover.";
             assert!(
-                view.send_task_prompt(machine.into(), "task-follow-up".into(), None, cx)
+                view.send_task_prompt(machine, "task-follow-up", None, cx)
                     .unwrap()
             );
             let Decision::Send(task) = received.try_recv().unwrap().decision else {

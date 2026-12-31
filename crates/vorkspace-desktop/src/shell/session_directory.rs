@@ -1,6 +1,6 @@
 //! The session index holds only metadata. Transcripts load on demand.
 use super::*;
-use crate::conversation::Assignment;
+use crate::conversation::{Assignment, AssignmentState};
 use vorkspace_core::store::SessionSidebarMetadata;
 
 #[derive(Clone, PartialEq)]
@@ -108,14 +108,22 @@ impl Shell {
             return;
         }
         self.directory.assignments = next;
+        let mut released = false;
         for (&id, view) in &self.sessions {
             let assignment = self.directory.assignment(id);
-            if view.peek(cx).assignment.as_ref() != assignment {
+            let previous = view.peek(cx).assignment.as_ref();
+            if previous != assignment {
+                released |= previous.is_some_and(|a| a.state == AssignmentState::Running);
                 view.update(cx, |chat, cx| {
                     chat.assignment = assignment.cloned();
                     cx.notify();
                 });
             }
+        }
+        // Settlement can arrive before the reservation is released. Return
+        // its history to the inactive budget even if the user never navigates.
+        if released {
+            self.session_history.trim(&self.sessions, cx);
         }
         self.invalidate_chrome(cx);
         cx.notify();
@@ -136,7 +144,6 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversation::AssignmentState;
 
     fn assignment(state: AssignmentState) -> Assignment {
         Assignment {
@@ -144,6 +151,83 @@ mod tests {
             ticket: Some("T-23".into()),
             state,
         }
+    }
+
+    #[test]
+    fn a_background_follow_up_survives_history_trim_until_dispatch_finishes() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let (window, _, active) = crate::shell::tests::window(cx);
+        let ids = window
+            .update(cx, |shell, _, cx| {
+                let mut ids = Vec::new();
+                for i in 0..6 {
+                    let mut summary = locked(&shell.store)
+                        .unwrap()
+                        .create("codex", "/work/cache")
+                        .unwrap();
+                    let id = summary.id;
+                    locked(&shell.store)
+                        .unwrap()
+                        .write_rows(
+                            id,
+                            0,
+                            &[vorkspace_core::transcript::Row {
+                                role: "assistant".into(),
+                                text: format!("Checked step {i}"),
+                                first: true,
+                                sent_at: None,
+                            }],
+                        )
+                        .unwrap();
+                    summary.has_messages = true;
+                    shell.add(summary, cx);
+                    shell.sessions[&id].update(cx, |chat, cx| chat.load(cx));
+                    ids.push(id);
+                }
+                ids
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let first = ids[0];
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.active, Some(active));
+                assert!(!shell.sessions[&first].read(cx).history_loaded());
+                shell.install_session_assignments(
+                    HashMap::from([
+                        (first, assignment(AssignmentState::Running)),
+                        (ids[1], assignment(AssignmentState::Paused)),
+                    ]),
+                    cx,
+                );
+                shell.sessions[&ids[1]].update(cx, |chat, cx| chat.load(cx));
+                // The first send restores the payload. Loaded triggers a trim
+                // before the queue can deliver its prompt on the next attempt.
+                let sent = shell.sessions[&first].update(cx, |chat, cx| {
+                    chat.send_task_prompt("Check the change", "follow-up", None, cx)
+                });
+                assert_eq!(sent, Ok(false));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(
+                    shell.sessions[&first].read(cx).history_loaded(),
+                    "the next delivery would start loading the same session all over again"
+                );
+                assert!(
+                    !shell.sessions[&ids[1]].read(cx).history_loaded(),
+                    "a queue hold must not pin history"
+                );
+                assert_eq!(shell.workspace.active, Some(active));
+                shell.install_session_assignments(HashMap::new(), cx);
+                assert!(
+                    !shell.sessions[&first].read(cx).history_loaded(),
+                    "the completed assignment must release its extra space"
+                );
+            })
+            .unwrap();
     }
 
     #[test]

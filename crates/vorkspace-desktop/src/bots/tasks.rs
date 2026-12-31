@@ -478,7 +478,7 @@ impl Bots {
                     .task_view(session, cx)
                     .ok_or("The session is not available")?;
                 view.update(cx, |view, cx| {
-                    view.send_task_prompt(prompt.clone(), message.clone(), None, cx)
+                    view.send_task_prompt(&prompt, &message, None, cx)
                 })
             });
             if sent != Ok(false) {
@@ -670,8 +670,8 @@ impl Bots {
                             view.update(cx, |view, cx| {
                                 if !view.owns_running_turn(&token)
                                     || !view.send_task_prompt(
-                                        prompt,
-                                        prompt_id,
+                                        &prompt,
+                                        &prompt_id,
                                         Some(receipt),
                                         cx,
                                     )?
