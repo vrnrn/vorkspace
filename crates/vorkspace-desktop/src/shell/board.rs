@@ -11,6 +11,7 @@ use vorkspace_ui::{fluid, radius};
 use vorkui::{Div, Hsla};
 
 mod activity;
+mod artifacts;
 mod details;
 mod editor;
 mod filters;

@@ -23,6 +23,8 @@ Tell Chief the outcome you want. Chief can keep the task or give it to a teammat
 
 **Edit** changes the task. **Add note** records a comment and can include an artifact reference, even while a Bot is working. The work log opens at the newest entries. Use **Show older activity** to read earlier pages. You can switch to Home and return to the open Tasks tab without losing your place. **Mark done** closes the task once its dependencies are complete and its running sessions have stopped.
 
+Under **Artifacts**, click a local file to read it in Vorkspace. Directories, app bundles and formats that need another app are revealed in Finder. Relative paths are checked against all shared folders when you click. If two folders contain different files with the same relative path, use the full path in a new note. The copy button always copies the original reference.
+
 When a Bot delegates work, the session starts with a compact assignment. Click the task number to open its requirements and work log. If the task editor is open, the link waits until you save or cancel your edits. Expand **Instructions from** the Bot to read the brief it sent for that session. **Copy instructions** copies the complete instructions sent to the provider, including the working rules.
 
 A session is a provider conversation, such as a Codex or Claude Code session. You can open an independent conversation with **New session** or **⌘N**. A session ending leaves the task open for its owner to verify. A teammate then moves it to **In review**. You or Chief mark it done. Removing a conversation keeps its task and log.

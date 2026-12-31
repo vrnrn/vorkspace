@@ -855,6 +855,56 @@ fn a_late_mark_done_does_not_reopen_the_ticket_after_going_back() {
 }
 
 #[test]
+fn a_task_artifact_opens_the_file_viewer_and_keeps_the_explorer_closed() {
+    let cx = &mut TestAppContext::new();
+    let (win, _) = work_window(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("test output.log");
+    std::fs::write(&path, "passed\n").unwrap();
+    win.update(cx, |shell, _, _| {
+        let roots = [root.to_str().unwrap().to_owned()];
+        let db = locked(&shell.store).unwrap();
+        db.share_for_test(&roots).unwrap();
+        db.edit_work("tasks.create", &json!({"title":"Verify build"}))
+            .unwrap();
+        for artifact in [
+            "test output.log",
+            "https://example.com/receipt",
+            "missing.log",
+        ] {
+            db.edit_work(
+                "tasks.log",
+                &json!({"id":"T-1","note":"Report","artifact":artifact}),
+            )
+            .unwrap();
+        }
+        shell.workspace.apply_filesystem(&roots);
+    })
+    .unwrap();
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-1");
+    assert!(visual.debug_bounds("work-open-artifact-1").is_none());
+    click(visual, "work-open-artifact-2");
+    win.update(visual, |shell, _, cx| {
+        assert!(shell.notification_state.file_error.read(cx).is_visible());
+        assert!(shell.workspace.file_panes.is_empty());
+    })
+    .unwrap();
+    click(visual, "work-open-artifact-0");
+    win.update(visual, |shell, _, _| {
+        let id = shell.workspace.active.unwrap();
+        let viewer = &shell.workspace.file_panes[&id];
+        assert_eq!(viewer.tabs.len(), 1);
+        assert_eq!(std::path::Path::new(&viewer.tabs[0].file_path()), path);
+        assert!(!shell.workspace.sidebar_visible);
+        assert!(shell.sessions.is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
     let cx = &mut TestAppContext::new();
     let (win, _, _) = populated(cx);

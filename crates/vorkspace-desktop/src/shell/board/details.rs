@@ -342,26 +342,7 @@ impl Shell {
             );
         }
         if !ticket.artifacts.is_empty() {
-            body = body.child(section("Artifacts").children(
-                ticket.artifacts.iter().enumerate().map(|(i, artifact)| {
-                    let text = artifact.clone();
-                    row()
-                        .items_start()
-                        .child(icon("file", 15.))
-                        .child(body_text(text.clone()).flex_1().min_w_0())
-                        .child(
-                            crate::controls::icon_button(
-                                ("work-copy-artifact", i),
-                                "Copy artifact reference",
-                                true,
-                            )
-                            .child(icon("copy", 14.))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                            }),
-                        )
-                }),
-            ));
+            body = body.child(self.work_artifacts(&ticket.artifacts, cx));
         }
         let sessions = section(format!("Sessions · {}", ticket.sessions.len()))
             .when(ticket.sessions.is_empty(), |d| {
