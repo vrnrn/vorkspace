@@ -357,7 +357,7 @@ fn change(report: &Report, total: &Total, filter: Filter) -> String {
 }
 
 impl Shell {
-    pub(super) fn analytics_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn analytics_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let width = self.pane_available_width();
         let compact = width < 720.;
         let a = &self.pages.analytics;
@@ -412,7 +412,7 @@ impl Shell {
         }
         body = match page {
             Page::Execution => body
-                .child(self.execution_stats(compact, window, cx))
+                .child(self.execution_stats(compact, cx))
                 .children(self.work_section(compact, cx)),
             Page::Prices => body.child(self.price_list(width, cx)),
             Page::Usage => body.child(self.usage_report(width, compact, cx)),
@@ -463,7 +463,7 @@ impl Shell {
             }))
     }
 
-    fn execution_stats(&self, compact: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn execution_stats(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let shared = self.app_core.read(cx).bot_roster.read(cx);
         let limits = shared.execution_limits();
         let paused = shared.work_queue_paused();
@@ -489,7 +489,7 @@ impl Shell {
         };
         let stats = figure_grid(
             [
-                ("Working sessions", format!("{running} / {}", limits.global)),
+                ("Bot work slots", format!("{running} / {}", limits.global)),
                 ("Queued", waiting.len().to_string()),
                 (
                     "System CPU",
@@ -507,10 +507,13 @@ impl Shell {
                         .justify_between()
                         .flex_wrap()
                         .child(if paused {
-                            quiet("Queue paused. Running sessions can finish.")
+                            quiet("Queue paused. Running sessions and chats can continue.")
                                 .text_color(warning())
                         } else {
-                            quiet(format!("Up to {} working sessions per Bot", limits.per_bot))
+                            quiet(format!(
+                                "Up to {} per Bot. Direct chats don’t use slots.",
+                                limits.per_bot
+                            ))
                         })
                         .child(
                             row()
@@ -586,7 +589,7 @@ impl Shell {
                         }),
                 )
             })
-            .child(card().p(px(5.)).child(self.execution_panel(window, cx)))
+            .child(card().p(px(5.)).child(self.execution_panel(cx)))
     }
 
     fn usage_report(&self, width: f32, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -826,6 +829,35 @@ mod tests {
     }
 
     #[test]
+    fn execution_opens_the_selected_chat_after_expanding_another_session() {
+        let cx = &mut TestAppContext::new();
+        let (win, a, b) = window_with_scale(cx, 80);
+        let v = &mut VisualTestContext::from_window(win.into(), cx);
+        v.simulate_resize(vorkui::size(px(1280.), px(1024.)));
+        v.run_until_parked();
+        click(v, "rail-analytics");
+        click(v, "analytics-execution");
+        win.update(v, |shell, _, cx| {
+            shell.resources.update(cx, |monitor, cx| {
+                monitor.show_processes_for_test(&[b, a, b, b, b, b, b, b], cx);
+            });
+        })
+        .unwrap();
+        v.run_until_parked();
+        let destination = format!("open-running-session-{a}");
+        let before = v.debug_bounds(&destination).unwrap();
+        click(v, &format!("resource-processes-{b}"));
+        let after = v.debug_bounds(&destination).unwrap();
+        assert!(after.top() > before.top() + px(160.));
+        click(v, &destination);
+        win.update(v, |shell, _, cx| {
+            assert_eq!(shell.workspace.active, Some(a));
+            assert!(!shell.resources.read(cx).is_open());
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn execution_metrics_stay_in_pairs_at_high_zoom() {
         let cx = &mut TestAppContext::new();
         let (win, _, _) = window_with_scale(cx, 160);
@@ -834,13 +866,9 @@ mod tests {
         v.run_until_parked();
         click(v, "rail-analytics");
         click(v, "analytics-execution");
-        let [working, queued, cpu, memory] = [
-            "Working sessions",
-            "Queued",
-            "System CPU",
-            "Memory pressure",
-        ]
-        .map(|name| v.debug_bounds(&format!("figure-{name}")).unwrap());
+        let [working, queued, cpu, memory] =
+            ["Bot work slots", "Queued", "System CPU", "Memory pressure"]
+                .map(|name| v.debug_bounds(&format!("figure-{name}")).unwrap());
         assert_eq!(working.top(), queued.top());
         assert_eq!(cpu.top(), memory.top());
         assert_eq!(queued.left(), memory.left());

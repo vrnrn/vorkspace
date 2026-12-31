@@ -537,6 +537,12 @@ impl Shell {
         let resource_stops = cx.subscribe(&resources, |this, _, request: &StopSession, cx| {
             this.stop_resource_turn(request, cx);
         });
+        let resource_opens = cx.subscribe(
+            &resources,
+            |this, _, target: &crate::notifications::delivery::Target, cx| {
+                this.open_notice_target(*target, cx);
+            },
+        );
         let internal = app_core
             .read(cx)
             .bot_roster
@@ -634,7 +640,12 @@ impl Shell {
             },
             resize_settle: None,
             resize_pinned: false,
-            observations: vec![resource_observation, resource_stops, sidebar_search_events],
+            observations: vec![
+                resource_observation,
+                resource_stops,
+                resource_opens,
+                sidebar_search_events,
+            ],
         };
         this.bind_app_core(cx);
         let bots = this.initial_bot_views(cx);

@@ -1,5 +1,5 @@
 //! On-demand details for system pressure and running work owned by the app.
-use crate::panel_kit::spinner;
+use crate::{notifications::delivery::Target, panel_kit::spinner};
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
@@ -11,14 +11,14 @@ use vorkspace_core::{
 use vorkspace_ui::radius;
 use vorkspace_ui::theme::*;
 use vorkui::{
-    AnyElement, Context, EventEmitter, FontWeight, Role, ScrollHandle, SharedString, Task, Window,
-    div, prelude::*, px,
+    AnyElement, Context, EventEmitter, FontWeight, Role, SharedString, Task, div, prelude::*, px,
 };
 const POLL: Duration = Duration::from_secs(3);
 
 /// What the monitor shows for a session that owns running work.
 pub(crate) struct SessionInfo {
     pub(crate) title: SharedString,
+    pub(crate) source: Option<SharedString>,
     pub(crate) provider: Option<String>,
 }
 
@@ -61,10 +61,10 @@ pub(crate) struct ResourceMonitor {
     stop_sequence: u64,
     stopping: Option<PendingStop>,
     expanded: HashSet<i64>,
-    scroll: ScrollHandle,
     refresh: Option<Task<()>>,
 }
 impl EventEmitter<StopSession> for ResourceMonitor {}
+impl EventEmitter<Target> for ResourceMonitor {}
 impl ResourceMonitor {
     pub(crate) fn new(_cx: &mut Context<Self>) -> Self {
         Self {
@@ -79,7 +79,6 @@ impl ResourceMonitor {
             stop_sequence: 0,
             stopping: None,
             expanded: HashSet::new(),
-            scroll: ScrollHandle::new(),
             refresh: None,
         }
     }
@@ -87,11 +86,10 @@ impl ResourceMonitor {
         self.open
     }
     pub(crate) fn displayed_sessions(&self) -> impl Iterator<Item = i64> + '_ {
-        let mut seen = HashSet::new();
-        self.processes
-            .iter()
-            .map(|process| process.session)
-            .filter(move |id| seen.insert(*id))
+        self.groups().map(|group| group[0].session)
+    }
+    fn groups(&self) -> impl Iterator<Item = &[OwnedProcess]> {
+        self.processes.chunk_by(|a, b| a.session == b.session)
     }
     fn reasons(&self) -> String {
         self.pressure
@@ -271,20 +269,12 @@ impl ResourceMonitor {
     pub(crate) fn panel(
         &mut self,
         sessions: &HashMap<i64, SessionInfo>,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.pressure.active;
         let reasons = self.reasons();
-        let mut groups: Vec<(i64, Vec<&OwnedProcess>)> = Vec::new();
-        for process in &self.processes {
-            match groups.iter_mut().find(|(id, _)| *id == process.session) {
-                Some((_, rows)) => rows.push(process),
-                None => groups.push((process.session, vec![process])),
-            }
-        }
+        let count = self.groups().count();
         let busy = self.stopping.is_some();
-        let list_height = 320f32.min(window.viewport_size().height.as_f32() * 0.45);
         let error_line = |id: &'static str, text: SharedString| {
             div()
                 .id(id)
@@ -321,8 +311,7 @@ impl ResourceMonitor {
                     )
                     .child(
                         div().min_w_0().flex_1().text_size(px(12.)).text_color(content(0.6))
-                            .when(!groups.is_empty(), |d| {
-                                let count = groups.len();
+                            .when(count > 0, |d| {
                                 d.child(format!("{count} {}", if count == 1 { "session" } else { "sessions" }))
                             }),
                     )
@@ -414,22 +403,21 @@ impl ResourceMonitor {
                             )
                         },
                     )
-                    .when(!groups.is_empty(), |d| {
-                        let rows: Vec<AnyElement> = groups
-                            .iter()
+                    .when(count > 0, |d| {
+                        // Analytics owns scrolling. Expanding one session should
+                        // move later sessions down the same page.
+                        let rows = self.groups()
                             .enumerate()
-                            .map(|(ix, (id, rows))| {
-                                self.session_group(ix, *id, rows, sessions.get(id), busy, cx)
-                            })
-                            .collect();
+                            .map(|(ix, rows)| {
+                                let id = rows[0].session;
+                                self.session_group(ix, id, rows, sessions.get(&id), busy, cx)
+                            });
                         d.child(
                             div()
                                 .id("running-sessions")
                                 .role(Role::List)
                                 .aria_label("Running sessions")
-                                .max_h(px(list_height))
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll)
+                                .flex_shrink_0()
                                 .children(rows),
                         )
                         .child(
@@ -450,7 +438,7 @@ impl ResourceMonitor {
         &self,
         ix: usize,
         id: i64,
-        rows: &[&OwnedProcess],
+        rows: &[OwnedProcess],
         session: Option<&SessionInfo>,
         busy: bool,
         cx: &mut Context<Self>,
@@ -458,19 +446,7 @@ impl ResourceMonitor {
         let title: SharedString = session
             .map(|s| s.title.clone())
             .unwrap_or_else(|| "Background work".into());
-        let memory = rows.iter().try_fold(0u64, |total, row| {
-            Some(total.saturating_add(row.memory_bytes?))
-        });
-        let process_summary = format!(
-            "{} {} · {}",
-            rows.len(),
-            if rows.len() == 1 {
-                "process"
-            } else {
-                "processes"
-            },
-            memory.map_or_else(|| "Usage unavailable".into(), format_memory)
-        );
+        let process_summary = process_summary(rows);
         let expanded = self.expanded.contains(&id);
         let turn = rows.first().map(|process| process.turn.clone());
         let stopping_session = self.stopping.as_ref().is_some_and(|stop| {
@@ -505,9 +481,42 @@ impl ResourceMonitor {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title.clone()),
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .when_some(session, |d, info| {
+                                let label = info.source.as_ref().map_or_else(
+                                    || title.to_string(),
+                                    |source| format!("{source} · {title}"),
+                                );
+                                d.id(("open-running-session", id as u64))
+                                    .debug_selector(move || format!("open-running-session-{id}"))
+                                    .role(Role::Button)
+                                    .map(tab_reachable)
+                                    .aria_label(format!("Open {label}"))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(accent_color()))
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(Target(id))))
+                                    .when_some(info.source.clone(), |d, source| {
+                                        d.child(
+                                            div()
+                                                .max_w(px(162.))
+                                                .truncate()
+                                                .text_color(content(0.65))
+                                                .child(source),
+                                        )
+                                    })
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title.clone()),
+                            )
+                            .when(session.is_some(), |d| {
+                                d.child(icon("external-link", 11.).text_color(content(0.55)))
+                            }),
                     )
                     .when_some(turn, |d, turn| {
                         d.child(
@@ -554,6 +563,7 @@ impl ResourceMonitor {
             .child(
                 div()
                     .id(("resource-processes", id as u64))
+                    .debug_selector(move || format!("resource-processes-{id}"))
                     .role(Role::Button)
                     .map(vorkspace_ui::theme::tab_reachable)
                     .aria_label(format!("Processes for {title}"))
@@ -576,7 +586,7 @@ impl ResourceMonitor {
                         },
                         12.,
                     ))
-                    .child(process_summary)
+                    .child(div().min_w_0().truncate().child(process_summary))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded.remove(&id) {
                             this.expanded.insert(id);
@@ -700,33 +710,52 @@ impl ResourceMonitor {
 
 /// Keep controls under the pointer while CPU usage changes between polls:
 /// known processes keep their place and sessions keep their order.
-fn stable_order(previous: &[OwnedProcess], rows: Vec<OwnedProcess>) -> Vec<OwnedProcess> {
-    let mut remaining: Vec<Option<OwnedProcess>> = rows.into_iter().map(Some).collect();
-    let mut ordered = Vec::new();
-    for old in previous {
-        if let Some(row) = remaining
-            .iter_mut()
-            .find(|row| row.as_ref().is_some_and(|r| r.identity == old.identity))
-        {
-            ordered.extend(row.take());
-        }
+fn stable_order(previous: &[OwnedProcess], mut rows: Vec<OwnedProcess>) -> Vec<OwnedProcess> {
+    if rows.len() < 2 {
+        return rows;
     }
-    ordered.extend(remaining.into_iter().flatten());
-    let mut sessions: Vec<i64> = Vec::new();
-    for row in previous {
-        if !sessions.contains(&row.session) {
-            sessions.push(row.session);
-        }
+    // Group even the first sample, which can interleave several new sessions.
+    // Subsequent paints borrow consecutive slices of this one ordered sample.
+    let mut sessions = HashMap::new();
+    for (index, row) in previous.iter().chain(&rows).enumerate() {
+        sessions.entry(row.session).or_insert(index);
     }
-    let rank = |id: i64| {
-        sessions
-            .iter()
-            .position(|s| *s == id)
-            .unwrap_or(sessions.len())
-    };
-    // A stable sort keeps the order above within each session.
-    ordered.sort_by_key(|row| rank(row.session));
-    ordered
+    let processes: HashMap<_, _> = previous
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.identity.as_str(), i))
+        .collect();
+    rows.sort_by_key(|row| {
+        (
+            sessions[&row.session],
+            processes
+                .get(row.identity.as_str())
+                .copied()
+                .unwrap_or(usize::MAX),
+        )
+    });
+    rows
+}
+
+fn process_summary(rows: &[OwnedProcess]) -> String {
+    let count = rows.len();
+    let noun = if count == 1 { "process" } else { "processes" };
+    let mut parts = vec![format!("{count} {noun}")];
+    if let Some(cpu) = rows
+        .iter()
+        .try_fold(0., |sum, row| Some(sum + row.cpu_percent?))
+    {
+        parts.push(format!("{cpu:.0}% CPU"));
+    }
+    if let Some(bytes) = rows.iter().try_fold(0u64, |total, row| {
+        Some(total.saturating_add(row.memory_bytes?))
+    }) {
+        parts.push(format_memory(bytes));
+    }
+    if parts.len() == 1 {
+        parts.push("Usage unavailable".into());
+    }
+    parts.join(" · ")
 }
 
 fn format_memory(bytes: u64) -> String {
@@ -754,6 +783,60 @@ mod tests {
             cpu_percent: Some(cpu),
             memory_bytes: Some(0),
             agent: false,
+        }
+    }
+
+    #[test]
+    fn session_groups_are_contiguous_even_on_the_first_sample_and_after_turnover() {
+        let first = stable_order(
+            &[],
+            vec![
+                row(3, 9, 60.),
+                row(5, 7, 50.),
+                row(2, 9, 40.),
+                row(7, 7, 39.),
+            ],
+        );
+        let pids = |rows: &[OwnedProcess]| rows.iter().map(|r| r.pid).collect::<Vec<_>>();
+        assert_eq!(pids(&first), [3, 2, 5, 7]);
+        let next = stable_order(
+            &first,
+            vec![
+                row(8, 12, 95.),
+                row(9, 11, 80.),
+                row(2, 9, 78.),
+                row(7, 7, 62.),
+                row(10, 12, 58.),
+                row(1, 9, 56.),
+                row(3, 9, 40.),
+            ],
+        );
+        assert_eq!(pids(&next), [3, 2, 1, 7, 8, 10, 9]);
+    }
+
+    #[test]
+    fn the_monitor_never_reports_partial_usage_as_a_session_total() {
+        let mut rows = [row(1, 5, 92.), row(2, 5, 30.)];
+        rows[1].memory_bytes = Some(8 * 1024 * 1024);
+        assert_eq!(process_summary(&rows), "2 processes · 122% CPU · 8 MB");
+        rows[0].cpu_percent = None;
+        assert_eq!(process_summary(&rows), "2 processes · 8 MB");
+        rows[1].memory_bytes = None;
+        assert_eq!(process_summary(&rows), "2 processes · Usage unavailable");
+    }
+
+    impl ResourceMonitor {
+        pub(crate) fn show_processes_for_test(&mut self, ids: &[i64], cx: &mut Context<Self>) {
+            self.refresh = None;
+            self.loading = false;
+            self.processes = stable_order(
+                &[],
+                ids.iter()
+                    .enumerate()
+                    .map(|(index, id)| row(index as u32 + 1, *id, 1.))
+                    .collect(),
+            );
+            cx.notify();
         }
     }
 

@@ -255,7 +255,7 @@ impl Shell {
                 return search.view.clone().into_any_element();
             }
             if self.pages.analytics.open {
-                return self.analytics_page(window, cx);
+                return self.analytics_page(cx);
             }
             return self.home_page(window, cx);
         };
