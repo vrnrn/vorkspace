@@ -563,21 +563,6 @@ impl TranscriptView {
             name,
         );
     }
-    // A reader at the very top needs to see the first message below the
-    // fixed Bot name. The inset scrolls away with the conversation.
-    fn top_inset(&self) -> Pixels {
-        if !self.bot {
-            return px(TOP_INSET);
-        }
-        let clearance = px(crate::bot_header::HEIGHT + TOP_INSET);
-        let height = self.viewport.size.height;
-        if height > px(0.) {
-            clearance.min(height * 0.5)
-        } else {
-            clearance
-        }
-    }
-
     pub fn bot_mode_with_look(&mut self, look: crate::avatar::BotLookConfig, name: &str) {
         self.bot_look = Some((look, name.to_owned().into()));
         if self.bot {
@@ -986,6 +971,7 @@ impl Render for TranscriptView {
         let after = cx.entity().downgrade();
         div()
             .id("transcript")
+            .debug_selector(|| "transcript-viewport".into())
             .key_context("TranscriptSelection")
             .track_focus(self.selection_focus.as_ref().unwrap())
             .on_action(cx.listener(Self::copy_selection))
@@ -1070,7 +1056,7 @@ impl Render for TranscriptView {
                         }
                     }),
                 )
-                .pt(self.top_inset())
+                .pt(px(TOP_INSET))
                 .size_full(),
             )
             .child(
