@@ -512,7 +512,7 @@ impl TranscriptView {
             }))
             .into_any_element()
     }
-    /// A thought in full: one dot, and a line on to the next thought's dot.
+    /// One dot per message, with a line to the next thought's dot.
     pub(super) fn thought_row(
         &mut self,
         md: &MarkdownRow,
@@ -576,6 +576,7 @@ impl TranscriptView {
             first_prose,
             ..
         } = look;
+        let earlier = self.messages[row.message].earlier_updates;
         let body = if let Part::Code { fence, lines } = &md.part {
             self.code(fence.clone(), lines.clone(), ix, cx)
         } else {
@@ -605,6 +606,51 @@ impl TranscriptView {
                 md.gap
             }))
             .pl(px(md.indent.saturating_sub(1) as f32 * 24.))
+            .when(first_prose && earlier > 0, |d| {
+                let open = self.expanded_prompts.contains(&message_start);
+                let label = if open {
+                    "Show less".to_owned()
+                } else {
+                    format!("{earlier} earlier")
+                };
+                d.child(
+                    div()
+                        .id(("progress-updates", message_start))
+                        .debug_selector(move || format!("progress-updates-{message_start}"))
+                        .role(Role::Button)
+                        .map(vorkspace_ui::theme::tab_reachable)
+                        .aria_label(if open {
+                            "Hide earlier updates".to_owned()
+                        } else {
+                            format!("Show {earlier} earlier updates")
+                        })
+                        .aria_expanded(open)
+                        .cursor_pointer()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .h(px(24.))
+                        .gap(px(3.))
+                        .mr(px(9.))
+                        .text_size(px(12.))
+                        .text_color(content(0.65))
+                        .hover(|s| s.text_color(content(1.)))
+                        .child(icon(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            12.,
+                        ))
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle_prompt(message_start, cx)
+                            }),
+                        ),
+                )
+            })
             .when(reasoning, |d| d.italic())
             .when(md.quote > 0, |d| {
                 d.ml(px(4.)).pl_4().border_l_4().border_color(content(0.2))

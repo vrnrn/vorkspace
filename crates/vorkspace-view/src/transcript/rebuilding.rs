@@ -39,10 +39,37 @@ struct RebuildMessage<'a> {
     attachments: Arc<[attachments::Attachment]>,
     parser: MarkdownParser,
     stable_prose: usize,
+    earlier_updates: usize,
     message: usize,
     first: usize,
     folded: bool,
     reaction: bool,
+}
+
+// Providers can send a succession of short progress labels in one message.
+// Only fold that shape. A paragraph of explanation or a link keeps it all open.
+fn earlier_updates(parser: &MarkdownParser) -> usize {
+    use vorkspace_model::markdown_model::Block;
+    let blocks = &parser.tree().blocks;
+    if blocks.len() >= 4
+        && blocks.iter().all(|item| {
+            let Block::Paragraph { runs } = &item.block else {
+                return false;
+            };
+            let [run] = runs.as_slice() else {
+                return false;
+            };
+            run.style.bold
+                && !run.style.code
+                && run.style.link.is_none()
+                && !run.text.contains('\n')
+                && run.text.len() <= 150
+        })
+    {
+        blocks.len() - 1
+    } else {
+        0
+    }
 }
 
 fn append_markdown(
@@ -767,6 +794,7 @@ impl TranscriptView {
             attachments,
             parser,
             stable_prose: 0,
+            earlier_updates: 0,
             message,
             first,
             folded,
@@ -856,8 +884,22 @@ impl TranscriptView {
         } else {
             draft.parser.set_text(draft.text);
         }
-        draft.stable_prose =
-            append_markdown(&mut self.rows, &draft.parser, draft.at, draft.message, 0, 0);
+        if draft.role == "reasoning" {
+            draft.earlier_updates = earlier_updates(&draft.parser);
+        }
+        let skip = if self.expanded_prompts.contains(&draft.at) {
+            0
+        } else {
+            draft.earlier_updates
+        };
+        draft.stable_prose = append_markdown(
+            &mut self.rows,
+            &draft.parser,
+            draft.at,
+            draft.message,
+            skip,
+            0,
+        );
     }
 
     fn rebuild_plain(&mut self, draft: &RebuildMessage<'_>) {
@@ -995,6 +1037,7 @@ impl TranscriptView {
             role,
             parser,
             stable_prose,
+            earlier_updates,
             message,
             reaction,
             attachments,
@@ -1010,6 +1053,7 @@ impl TranscriptView {
             role,
             parser,
             stable_prose,
+            earlier_updates,
             under_line: building.has_work && building.final_answer == Some(at),
             run: building.turn,
             turn: if self.bot {
@@ -1208,14 +1252,19 @@ impl TranscriptView {
         let mut merged = Vec::new();
         let mut cursor = 0;
         let source = &self.source;
-        let disclosures: HashSet<_> = self
-            .messages
-            .iter()
-            .filter(|message| {
-                message.main_report || message.main_request || message.assignment.is_some()
-            })
-            .map(|message| message.start)
-            .collect();
+        // Check only departing rows. An append need not walk the entire chat
+        // to build a list of every disclosure that could have been closed.
+        let has_disclosure = |start| {
+            self.messages
+                .binary_search_by_key(&start, |m| m.start)
+                .is_ok_and(|ix| {
+                    let m = &self.messages[ix];
+                    m.main_report
+                        || m.main_request
+                        || m.assignment.is_some()
+                        || m.earlier_updates > 0
+                })
+        };
         let keep_old = |row: &UiRow, motions: &mut HashMap<_, Motion>| -> bool {
             // A growing reply can shift a prompt onto a new row. Its former
             // position now holds a continuation, so fading it duplicates it.
@@ -1231,20 +1280,19 @@ impl TranscriptView {
             {
                 return false;
             }
-            // Disclosures use the same immediate replacement as user
-            // Show less. Removed reports or technical details must not remain
-            // visible while an exit animation runs.
-            if matches!(row.body, Body::Plain(_))
+            if wanted.contains(&row.key) {
+                return false;
+            }
+            // The first row now holds the summary. Fading the old tail
+            // would briefly show the last update twice.
+            if matches!(row.body, Body::Plain(_) | Body::Markdown(_))
                 && wanted.contains(&(row.key.0, 16))
-                && disclosures.contains(&row.key.0)
+                && has_disclosure(row.key.0)
             {
                 motions.remove(&row.key);
                 return false;
             }
             if matches!(row.body, Body::Actions { .. }) {
-                return false;
-            }
-            if wanted.contains(&row.key) {
                 return false;
             }
             // A resource can acquire a new source anchor after replacement.

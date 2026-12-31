@@ -50,6 +50,8 @@ Home, Tasks, Sessions and Bots are on the left. Each Bot has a right-hand docume
 
 An empty Bot chat uses the large welcome face. After the first message, the face and name share a compact row above the scrollable conversation. The row is 48 logical pixels high, capped at 40% of the available space for short panes. Find hides it.
 
+When a provider sends four or more short, bold progress updates in a single reasoning message, the transcript shows the latest and a count of earlier updates. The chevron opens the full message in place. Find opens it automatically for a hit. Ordinary prose, links, user messages and answers stay intact.
+
 ## Composer
 
 The microphone focuses the current editor and asks AppKit to start macOS Dictation. The app handles the resulting text through its normal text input path. It does not record audio or send the draft.

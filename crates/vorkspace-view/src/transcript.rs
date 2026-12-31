@@ -105,6 +105,7 @@ struct Message {
     role: String,
     parser: MarkdownParser,
     stable_prose: usize,
+    earlier_updates: usize,
     under_line: bool,
     /// The provider run that owns this message's work receipt and phases.
     run: usize,
