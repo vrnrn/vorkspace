@@ -186,6 +186,27 @@ fn same_markdown_height(old: &UiRow, new: &UiRow) -> bool {
                 && (lines.start != 0 || fence.label == next.label)
                 && (lines.end == fence.lines.len()) == (range.end == next.lines.len())
         }
+        (
+            Part::Table {
+                cells,
+                columns,
+                align,
+                header,
+                last,
+            },
+            Part::Table {
+                cells: next_cells,
+                columns: next_columns,
+                align: next_align,
+                header: next_header,
+                last: next_last,
+            },
+        ) => {
+            (header, last) == (next_header, next_last)
+                && columns == next_columns
+                && align == next_align
+                && cells == next_cells
+        }
         _ => false,
     }
 }

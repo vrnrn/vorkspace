@@ -231,6 +231,40 @@ fn streamed_code_keeps_one_line_of_height_across_virtual_rows() {
 }
 
 #[test]
+fn growing_table_keeps_its_finished_parts_until_a_column_widens() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    probe(window, cx, |view, window, cx| {
+        let mut table = format!("| a | b |\n|---|---|\n{}", "| one | two |\n".repeat(82));
+        let mut fresh = |view: &mut TranscriptView, table: &str| {
+            view.patch(1, vec![row("assistant", table)], cx);
+            view.motions.clear();
+            view.begin_measurements(window);
+            let before = view.measurements.fresh;
+            let rows: Vec<_> = (0..view.rows.len())
+                .filter(|&ix| matches!(view.rows[ix].body, Body::Markdown(_)))
+                .collect();
+            for &ix in &rows {
+                let height = view.measure_row_height(ix, window, cx);
+                let mut row = view.row(ix, window, cx);
+                let width = AvailableSpace::Definite(view.viewport.size.width);
+                let exact = row.layout_as_root(size(width, AvailableSpace::MinContent), window, cx);
+                assert_eq!(height, exact.height);
+            }
+            (rows.len(), view.measurements.fresh - before)
+        };
+        let (parts, _) = fresh(view, &table);
+        assert!(parts > 3);
+        table.push_str("| one | two");
+        // A message's first row is always measured, with the part that grew.
+        assert_eq!(fresh(view, &table).1, 2);
+        table.push_str(" and a much longer cell that widens its whole column |\n");
+        let (parts, measured) = fresh(view, &table);
+        assert_eq!(measured, parts);
+    });
+}
+
+#[test]
 fn retained_row_measurements_keep_height_animation_live() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = chat(cx);

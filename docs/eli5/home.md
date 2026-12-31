@@ -8,6 +8,12 @@ Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If i
 
 **Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. If a notice is in the way, close it. The question stays on Home. **Active tasks** shows work already under way. Click a ticket to read it.
 
+**To read** is your catch-up list. Anything that broke is at the top in pink, with the reason. Replies you haven't seen come next in green. Open one and it leaves the list. The list is still there after you close and reopen the window.
+
+Press **⌘J** to jump to the next thing waiting for you. Keep pressing it to work through them all.
+
+If a session breaks, open it and press **Continue** to have it pick up where it stopped.
+
 ## Keep a personal list
 
 Choose **Add item** on Home. You can add a date, a time, both or neither. A time like **2:30 pm** by itself means today. Overdue dates stand out. They won’t send an alert or start a Bot.
