@@ -350,7 +350,9 @@ mod tests {
     use super::*;
     use vorkui::{Context, IntoElement, Render, TestAppContext, div};
 
-    struct Shaper(Option<Box<dyn FnOnce(&Window)>>);
+    type Check = Box<dyn FnOnce(&Window)>;
+    type Shape<'a> = &'a dyn Fn(&str) -> ShapedLine;
+    struct Shaper(Option<Check>);
     impl Render for Shaper {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             if let Some(check) = self.0.take() {
@@ -360,7 +362,7 @@ mod tests {
         }
     }
 
-    fn with_shapes(check: impl Fn(&dyn Fn(&str) -> ShapedLine) + 'static) {
+    fn with_shapes(check: impl Fn(Shape) + 'static) {
         let cx = &mut TestAppContext::new();
         cx.add_window_view(move |_, _| {
             Shaper(Some(Box::new(move |window| {
