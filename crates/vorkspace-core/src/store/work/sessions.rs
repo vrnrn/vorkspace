@@ -372,6 +372,19 @@ impl Store {
                 return Ok(());
             }
         }
+        // A Bot's own stop is born delivered. A stop reported to the Bot
+        // must survive delivery, roster trimming and a replacement session.
+        // Check only new queue entries so work already accepted can drain.
+        if let Some(origin) = task.request_origin.as_ref().filter(|o| o.valid()) {
+            let stop = || format!("work-stop/{}/{}/{id}", origin.session, origin.message_id);
+            if state == "Stopped" && task.result.as_ref().is_some_and(|r| !r.delivered) {
+                self.save_setting(&stop(), "1")?;
+            } else if state == "Queued" && self.setting(&stop())?.is_some() {
+                return Err(format!(
+                    "Work on {id} was stopped. Wait for a new request from the user before resuming it."
+                ));
+            }
+        }
         if matches!(state, "Queued" | "Running") {
             self.validate_session_owner(&ticket, owner)?;
             if state == "Running" && matches!(ticket.status, Status::Todo | Status::InReview) {

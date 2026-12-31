@@ -22,6 +22,8 @@ A **session** is a conversation with a coding tool. The owner might use one sess
 
 **Settings → Execution** lets you choose how many working sessions can run at once. The starting limits are six for the team and three for each Bot. Extra work waits for a free place. Urgent tasks go first. Changing the limit leaves current work running. You can always talk to Chief directly.
 
+If you stop a working session or cancel it while it waits, its Bot gets the news. It needs a new message from you to start more sessions on that task. Other work that was already running or waiting can finish.
+
 Longer conversations can also show a short to-do list above the message box. Click its title to fold it down to the current step. The finished list stays in the chat.
 
 ## Let Chief organize the team
