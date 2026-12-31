@@ -981,6 +981,60 @@ fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
 }
 
 #[test]
+fn the_full_report_toggle_and_copy_note_target_the_same_entry() {
+    let cx = &mut TestAppContext::new();
+    let (win, owner) = work_window(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(900.)));
+    let full = format!(
+        "**Verified** startup.\n\n{}\nCheck recovery before shipping.",
+        "More details. ".repeat(160)
+    );
+    win.update(visual, |shell, _, _| {
+        let db = locked(&shell.store).unwrap();
+        db.edit_work(
+            "tasks.create",
+            &json!({"title":"Review startup","owner":owner}),
+        )
+        .unwrap();
+        let entry = vorkspace_core::work::Entry {
+            at: 1,
+            actor: owner.clone(),
+            text: full.clone(),
+            session: None,
+            report_from: Some(42),
+        };
+        db.save_setting(
+            "work-log/T-1/000000000000",
+            &serde_json::to_string(&entry).unwrap(),
+        )
+        .unwrap();
+    })
+    .unwrap();
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-1");
+    let expanded = |visual: &mut VisualTestContext| {
+        win.update(visual, |shell, _, _| {
+            let note = &shell.pages.board.log.as_ref().unwrap().notes[&0];
+            assert_eq!(note.preview.as_deref(), Some("Verified startup."));
+            assert!(note.formatted.is_some());
+            note.expanded
+        })
+        .unwrap()
+    };
+    assert!(!expanded(visual));
+    click(visual, "work-copy-note-0");
+    assert_eq!(
+        visual.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some(full)
+    );
+    click(visual, "work-report-0");
+    assert!(expanded(visual));
+    click(visual, "work-report-0");
+    assert!(!expanded(visual));
+}
+
+#[test]
 fn a_failed_log_can_be_retried_or_left_and_appended_rows_do_not_reread_history() {
     let cx = &mut TestAppContext::new();
     let (win, _) = work_window(cx);

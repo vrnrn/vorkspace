@@ -65,6 +65,8 @@ The correction gets its own acknowledgement. The session keeps its ID and sends 
 
 In the working session, the first assignment shows the title and a link to the task. A follow-up shows the owner’s new instructions. **Show more** reveals a longer message. **Copy instructions** includes the ticket snapshot that went to the provider with that message.
 
+Ticket history keeps the owner’s report as received, up to the 12,000-character handoff limit. **Full report** expands longer replies. **Copy note** always copies the saved text. **Open chat** leads to the owner’s conversation. To limit repeat context, `tasks.read` returns up to 2,048 characters of each linked report. Manual notes follow their usual limit.
+
 ## To-do lists
 
 A provider can maintain its own to-do list for the steps in a session. The chat pins the current list above the message box, in Bot chats and working sessions. It is read from the saved tool calls of Claude Code, Codex and omp. Cancelled or deleted steps drop out of the count and the next action. When every remaining step is done and the reply is complete, the list moves into the chat at the point where it was finished. An unfinished list moves there when you send the next request.

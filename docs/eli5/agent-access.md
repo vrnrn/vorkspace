@@ -20,7 +20,7 @@ When you click **Start** on the task, Vorkspace asks its owner to begin. You can
 
 A **session** is a conversation with a coding tool. The owner might use one session to build the search index and another to test it. Both belong to the same task. Their results return automatically. The owner checks the work and records the outcome on the task. A teammate then puts the task up for review, and you or Chief mark it done. You can open the task later to see who did what and which checks passed. If the Bot goes back to the same session for another check, you still have one conversation and you can see both runs. A long work log opens with the most recent entries.
 
-The work log shows tables and lists in notes. Choose **Copy note** beside the time to paste the original note into another chat.
+The work log shows tables and lists in notes. Choose **Full report** to read a longer update or **Open chat** to visit the Bot who sent it. **Copy note** copies the saved text even when you see only the first line.
 
 If you change your mind while a Bot is working, tell Chief in the same chat. When the Bot passes your change along, you can read it under **Follow-up** in the working session. Choose **Show more** for a longer message.
 

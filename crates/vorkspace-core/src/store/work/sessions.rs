@@ -64,11 +64,7 @@ impl Store {
                         })
                     {
                         if let Some(note) = ask.acknowledgement.take() {
-                            ticket.append(
-                                owner,
-                                crate::response::limit(&note, 2048),
-                                worker.session_id,
-                            );
+                            ticket.append_report(owner, note, worker.session_id);
                             self.put_ticket(&ticket)?;
                         }
                     }
@@ -516,7 +512,9 @@ impl Store {
                     );
                 }
                 if let Some(answer) = &ask.answer {
-                    ticket.append(&bot.id, crate::response::limit(answer, 2048), None);
+                    // answer_ask already bounds the whole handoff, including
+                    // replies assembled from several sessions. Keep it intact.
+                    ticket.append_report(&bot.id, answer.clone(), bot.session_id);
                 }
                 self.put_ticket(&ticket)?;
             }

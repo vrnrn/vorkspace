@@ -677,6 +677,44 @@ fn handoff(f: &Setup, id: &str) -> Call {
 }
 
 #[test]
+fn the_ticket_keeps_the_handoff_but_bot_reads_stay_bounded_and_manual_notes_survive() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Verify the recording", &f.river);
+    handoff(&f, &id);
+    let tail = "Playback still needs review.";
+    let answer = format!("**Exported** a movie.\n\n{}\n{tail}", "🦀".repeat(2300));
+    db.record_teammate_reply(
+        &f.river,
+        "handoff",
+        None,
+        &answer,
+        crate::work::ReplySource {
+            completed: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let note = "a".repeat(2400);
+    db.edit_work("tasks.log", &json!({"id":id,"note":note}))
+        .unwrap();
+    let mut read = working_call(&f, &f.chief, &id);
+    read.action = "tasks.read".into();
+    read.input = json!({"id":id,"logLimit":2});
+    let result = db.run_work_command(&f.chief, &read).unwrap();
+    let log = result["log"].as_array().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0]["text"], crate::response::limit(&answer, 2048));
+    assert_eq!(log[1]["text"], note);
+    let ticket = db.ticket(&id).unwrap();
+    let report = &ticket.log[ticket.log.len() - 2];
+    assert_eq!(report.text, answer);
+    assert_eq!(report.report_from, Some(caller(db, &f.river)));
+    assert!(report.long_report());
+    assert!(!ticket.log.last().unwrap().long_report());
+}
+
+#[test]
 fn only_a_successful_dispatch_is_quiet_and_the_final_report_still_arrives() {
     use crate::{bot::AskState, work::ReplySource};
     for (status, completed, quiet) in [

@@ -510,10 +510,15 @@ impl Shell {
                         };
                         d.child(quiet(event.state.to_owned()).text_color(color))
                     })
-                    .when_some(entry.session, |d, id| {
-                        let title = event.as_ref().map_or("Open session", |e| e.title);
+                    .when_some(entry.session.or(entry.report_from), |d, id| {
+                        let link = if entry.report_from.is_some() {
+                            "Open chat"
+                        } else {
+                            "Open session"
+                        };
+                        let title = event.as_ref().map_or(link, |e| e.title);
                         let action = event.as_ref().map_or_else(
-                            || format!("Open session {id}"),
+                            || format!("{link} {id}"),
                             |e| format!("Open session {id}, {} · {}", e.title, e.state),
                         );
                         d.child(
@@ -555,13 +560,39 @@ impl Shell {
                                 ));
                             }
                         }));
-                let body = loaded
-                    .and_then(|log| log.notes.get(&(index as u64)))
-                    .map_or_else(
-                        || body_text(entry.text.clone()),
-                        |note| note.render(&format!("work-note-{}-{index}", ticket.id)),
+                let note = loaded.and_then(|log| log.notes.get(&(index as u64)));
+                let mut caption = caption.child(copy);
+                if let Some(note) = note
+                    && let Some(preview) = &note.preview
+                {
+                    let id = ticket.id.clone();
+                    let label = if note.expanded {
+                        "Show less"
+                    } else {
+                        "Full report"
+                    };
+                    caption = caption.child(
+                        chip(format!("work-report-{index}"), label, false)
+                            .aria_expanded(note.expanded)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(log) = &mut this.pages.board.log
+                                    && log.ticket == id
+                                    && let Some(note) = log.notes.get_mut(&(index as u64))
+                                {
+                                    note.expanded = !note.expanded;
+                                    cx.notify();
+                                }
+                            })),
                     );
-                column(5.).child(caption.child(copy)).child(body)
+                    if !note.expanded {
+                        return column(5.).child(caption).child(body_text(preview.clone()));
+                    }
+                }
+                let body = note.and_then(|note| note.formatted.as_ref()).map_or_else(
+                    || body_text(entry.text.clone()),
+                    |note| note.render(&format!("work-note-{}-{index}", ticket.id)),
+                );
+                column(5.).child(caption).child(body)
             }))
             .when_some(error, |d, error| {
                 let id = ticket.id.clone();
@@ -634,6 +665,7 @@ mod tests {
         let entry = |at, session, text: &str| Entry {
             at,
             session,
+            report_from: None,
             actor: "river".into(),
             text: text.into(),
         };

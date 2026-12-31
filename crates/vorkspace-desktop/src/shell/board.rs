@@ -78,8 +78,8 @@ struct LoadedLog {
     entries: u64,
     from: u64,
     log: Vec<vorkspace_core::work::Entry>,
-    /// Rich notes only. Absolute offsets survive pagination and tail reads.
-    notes: HashMap<u64, crate::markdown::Note>,
+    /// Rich or collapsible notes only. Keep disclosure state with the page.
+    notes: HashMap<u64, activity::Note>,
     read: Option<vorkui::Task<()>>,
     error: Option<String>,
 }
@@ -242,10 +242,7 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, entry)| {
-                    if entry.session.is_some() {
-                        return None;
-                    }
-                    crate::markdown::Note::prepare(&entry.text).map(|note| (start + i as u64, note))
+                    activity::Note::prepare(entry).map(|note| (start + i as u64, note))
                 })
                 .collect::<Vec<_>>();
             Ok((rows, notes))
