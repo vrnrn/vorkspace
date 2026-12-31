@@ -3,6 +3,39 @@ use crate::agent::usage::Meter;
 
 pub(super) mod context;
 mod skills;
+
+/// App-server also writes structured startup logs to stderr. A warning about
+/// an optional integration isn't the reason the process exited. Keep actual
+/// errors and plain CLI output without copying the trace metadata into chat.
+pub(super) fn exit_message(stderr: &str) -> String {
+    let mut details = Vec::new();
+    for line in stderr.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let text = match serde_json::from_str::<Value>(line) {
+            Ok(log) if log["fields"].is_object() && log["level"].is_string() => {
+                if !matches!(log["level"].as_str(), Some("ERROR" | "FATAL")) {
+                    continue;
+                }
+                let fields = &log["fields"];
+                [fields["message"].as_str(), fields["error"].as_str()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" — ")
+            }
+            _ => line.to_owned(),
+        };
+        if !text.is_empty() && details.last() != Some(&text) {
+            details.push(text);
+        }
+    }
+    let mut message = String::from("Codex exited before completing the turn.");
+    if !details.is_empty() {
+        message.push('\n');
+        message.push_str(&crate::response::limit(&details.join("\n"), 800));
+    }
+    message
+}
+
 const PLAN_INSTRUCTIONS: &str = concat!(
     "This is a planning turn. Inspect and propose a plan without changing files. ",
     "If you need a decision, use the synchronous tool named request_user_input and wait for its reply. ",
