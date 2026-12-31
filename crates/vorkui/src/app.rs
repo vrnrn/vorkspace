@@ -233,7 +233,7 @@ impl App {
                 .for_each(|f| f(&mut window, self));
         }
         if visible != window.visible {
-            window.enqueued = false;
+            window.clear_scheduled_frame();
             window.needs_paint |= window.visible;
             window
                 .signals

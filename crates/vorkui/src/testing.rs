@@ -199,8 +199,7 @@ impl AppContext for TestAppContext {
 impl Window {
     pub fn simulate_next_frame(&mut self, cx: &mut App) -> usize {
         let count = self.animation.len() + self.next_frame.len();
-        self.begin_frame(cx);
-        count
+        if self.begin_frame(cx) { count } else { 0 }
     }
     pub fn simulate_mouse_move(&mut self, position: Point<Pixels>, cx: &mut App) {
         self.dispatch_event(

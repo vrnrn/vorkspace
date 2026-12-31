@@ -475,14 +475,9 @@ extern "C" fn vk_state(id: u64, width: f64, height: f64, scale: f64, active: boo
 #[unsafe(no_mangle)]
 extern "C" fn vk_frame(id: u64) {
     event(id, |w, cx| {
-        w.enqueued = false;
-        if !w.visible {
-            return;
-        }
         let clock = cx.executor.1.clone();
         clock.measure(timing::Work::Frame, || {
-            w.begin_frame(cx);
-            if !w.needs_paint {
+            if !w.begin_frame(cx) || !w.needs_paint {
                 return;
             }
             w.draw(cx);
@@ -492,7 +487,7 @@ extern "C" fn vk_frame(id: u64) {
                     .extent
                     .map(|p| DevicePixels((p.0 * w.scale).round() as i32));
                 if w.renderer.is_none() {
-                    match render::Renderer::new(Some(layer), Arc::clone(&cx.text)) {
+                    match render::Renderer::new(Some((layer, WindowId(id))), Arc::clone(&cx.text)) {
                         Ok(renderer) => w.renderer = Some(renderer),
                         Err(error) => {
                             eprintln!("Cannot start renderer: {error}");
@@ -500,20 +495,30 @@ extern "C" fn vk_frame(id: u64) {
                         }
                     }
                 }
-                if let Some(renderer) = &mut w.renderer {
-                    match clock.measure(timing::Work::Present, || {
-                        renderer.present(&w.frame.scene, dimensions)
-                    }) {
-                        Ok(()) => clock.emit(timing::Event::Presented),
-                        Err(error) => eprintln!("Could not present frame: {error}"),
-                    }
+                let Some(renderer) = &mut w.renderer else {
+                    return;
+                };
+                if let Err(error) = clock.measure(timing::Work::Present, || {
+                    renderer.present(&w.frame.scene, dimensions)
+                }) {
+                    eprintln!("Could not present frame: {error}");
+                    w.frame_complete(false);
+                    return;
                 }
+                clock.emit(timing::Event::Presented);
                 if w.access.enabled {
                     host.publish(&mut w.access, &w.frame, w.input.focus.as_ref());
                 }
+                // Coalesce input until Metal is ready. A burst after idle can
+                // otherwise strand an older drawable on screen.
+                w.frame_submitted();
             }
         });
     });
+}
+#[unsafe(no_mangle)]
+extern "C" fn vk_frame_complete(id: u64, success: bool) {
+    event(id, |w, _| w.frame_complete(success));
 }
 fn string(ptr: *const c_char) -> String {
     if ptr.is_null() {
