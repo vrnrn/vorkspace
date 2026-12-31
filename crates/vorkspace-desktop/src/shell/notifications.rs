@@ -21,7 +21,7 @@ pub(super) struct State {
     html_notice_visible: bool,
     announcements: approvals::InputAnnouncements,
     #[cfg(test)]
-    spoken: Vec<String>,
+    pub(super) spoken: Vec<String>,
     responding: HashSet<i64>,
     pub(super) pending_input_sessions: BTreeSet<i64>,
     /// Waiting sessions already stepped through with Next Waiting Session.
@@ -85,28 +85,31 @@ impl Shell {
             return;
         }
         let summary = chat.summary.clone();
-        if chat.turn_failed() {
-            let body = chat.failure_text();
-            self.announce(format!("{} failed", summary.title));
-            // The success chime would say the opposite.
-            self.deliver_session_notice(
-                &summary,
-                "agentFailed",
-                &body,
-                Some(crate::sound::Cue::Input),
-                cx,
-            );
-            return;
-        }
-        let body = chat.notification_reply_body(cx);
-        self.announce(format!("{} finished", summary.title));
-        self.deliver_session_notice(
-            &summary,
-            "agentFinished",
-            &body,
-            Some(crate::sound::Cue::Finished),
-            cx,
-        );
+        let failure = chat.turn_failed().then(|| chat.failure_text());
+        let reply = chat.notification_reply_body(cx);
+        let ended = if failure.is_some() {
+            "failed"
+        } else {
+            "finished"
+        };
+        self.announce(format!("{} {ended}", summary.title));
+        self.deliver_turn_notice(&summary, failure.as_deref(), &reply, cx);
+    }
+
+    /// Say how a turn ended. A failure gives its reason, never the success sound.
+    fn deliver_turn_notice(
+        &mut self,
+        summary: &Session,
+        failure: Option<&str>,
+        reply: &str,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::sound::Cue;
+        let (category, body, cue) = match failure {
+            Some(reason) => ("agentFailed", format!("Failed. {reason}"), Cue::Input),
+            None => ("agentFinished", reply.to_owned(), Cue::Finished),
+        };
+        self.deliver_session_notice(summary, category, &body, Some(cue), cx);
     }
 
     pub(super) fn release_session_notice(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -222,11 +225,10 @@ impl Shell {
             self.observations.push(cx.subscribe(
                 &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
-                    this.deliver_session_notice(
+                    this.deliver_turn_notice(
                         &event.summary,
-                        "agentFinished",
+                        event.failure.as_deref(),
                         &event.body,
-                        Some(crate::sound::Cue::Finished),
                         cx,
                     );
                 },

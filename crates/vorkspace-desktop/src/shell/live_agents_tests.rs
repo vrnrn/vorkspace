@@ -773,3 +773,21 @@ fn a_failed_chat_offers_to_continue_until_there_is_a_draft() {
             .update(cx, |input, cx| input.set_text("Something else".into(), cx));
     }));
 }
+
+#[test]
+fn a_failed_turn_is_never_announced_as_finished() {
+    let cx = &mut TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    finish(window, a, false, cx);
+    finish(window, b, true, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let title = |id: i64| shell.sessions[&id].read(cx).summary.title.clone();
+            let expected = [
+                format!("{} finished", title(a)),
+                format!("{} failed", title(b)),
+            ];
+            assert_eq!(shell.notification_state.spoken, expected);
+        })
+        .unwrap();
+}

@@ -825,6 +825,7 @@ impl Bots {
         .then(|| NotificationFinished {
             summary: view.summary.clone(),
             body: view.notification_reply_body(cx),
+            failure: view.turn_failed().then(|| view.failure_text()),
         });
         let session = view.summary.id;
         if event.affects_attention() {
