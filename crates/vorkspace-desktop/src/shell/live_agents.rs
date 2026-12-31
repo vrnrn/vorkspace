@@ -1,7 +1,7 @@
 //! A single working indicator in the compact sidebar. Static counts in the
 //! expanded sidebar don't need an animation or their own session registry.
 use super::*;
-use vorkspace_ui::{radius, session_mark::ProgressDots};
+use vorkspace_ui::{radius, session_mark::ProgressDots, status_mark::Status};
 
 impl Shell {
     fn running_count(&self, cx: &App) -> usize {
@@ -12,6 +12,47 @@ impl Shell {
                 !self.deleting.contains(id) && chat.responding() && !chat.needs_approval()
             })
             .count()
+    }
+
+    pub(super) fn session_failed(&self, id: i64, cx: &App) -> bool {
+        self.sessions
+            .get(&id)
+            .is_some_and(|view| view.peek(cx).turn_failed())
+    }
+
+    /// Everything the logo's underscore shows, most urgent first.
+    pub(super) fn work_status(&self, cx: &App) -> (Status, &'static str) {
+        let working = self.running_count(cx) > 0
+            || self
+                .bots
+                .as_ref()
+                .is_some_and(|bots| bots.read(cx).any_working(cx));
+        let (color, label) = if self
+            .unseen_finished
+            .iter()
+            .any(|id| self.session_failed(*id, cx))
+        {
+            (Some(danger()), "Vorkspace, session failed")
+        } else if self.pending_home_count() > 0 {
+            (Some(warning()), "Vorkspace, needs you")
+        } else if working {
+            (None, "Vorkspace, working")
+        } else if !self.unseen_finished.is_empty() {
+            (Some(success()), "Vorkspace, finished")
+        } else {
+            (None, "Vorkspace")
+        };
+        (Status { working, color }, label)
+    }
+
+    /// The logo above the sidebar's buttons: `vorkspace_` when it is open and
+    /// `v_` when collapsed. It only shows how the work is going.
+    pub(super) fn rail_logo(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (status, label) = self.work_status(cx);
+        let full = self.workspace.project_rail_open;
+        self.status_mark
+            .update(cx, |mark, cx| mark.set(status, label, full, cx));
+        self.status_mark.clone().into_any_element()
     }
 
     pub(super) fn live_agents_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

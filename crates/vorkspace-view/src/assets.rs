@@ -139,6 +139,7 @@ fn icon(path: &str) -> Option<&'static [u8]> {
         "terminal" => include_bytes!("../assets/hugeicons/terminal.svg"),
         "tool-branch" => include_bytes!("../assets/tool-branch.svg"),
         "trash" | "delete-02" => include_bytes!("../assets/hugeicons/trash.svg"),
+        "wordmark" => include_bytes!("../assets/wordmark.svg"),
         "vorkspace.png" => include_bytes!("../assets/vorkspace.png"),
         "whole-word" => include_bytes!("../assets/hugeicons/whole-word.svg"),
         "window" => glyph!("<rect x='3' y='4' width='18' height='16' rx='3'/><path d='M3 9h18'/>"),

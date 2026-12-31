@@ -4,9 +4,9 @@ use super::*;
 fn status_ink_keeps_contrast_over_dark_surfaces_and_washes() {
     let _restore = test_appearance(&Default::default());
     for (role, expected) in [
-        (StatusColor::Danger, 0xf87171),
-        (StatusColor::Warning, 0xfbbf24),
-        (StatusColor::Success, 0x10b981),
+        (StatusColor::Danger, PINK),
+        (StatusColor::Warning, SAND),
+        (StatusColor::Success, SAGE),
     ] {
         let ink = status(role, 1.);
         assert_eq!(ink, rgb(expected).into());

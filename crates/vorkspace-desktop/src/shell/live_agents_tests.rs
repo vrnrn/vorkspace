@@ -30,7 +30,7 @@ fn bounds(visual: &mut VisualTestContext, selector: String) -> Option<Bounds<Pix
 }
 
 #[test]
-fn expanded_rail_counts_background_sessions_without_a_presentation_clock() {
+fn expanded_rail_counts_background_sessions_and_rests_when_they_finish() {
     let cx = &mut TestAppContext::new();
     let (window, a, b) = fixture(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -56,16 +56,20 @@ fn expanded_rail_counts_background_sessions_without_a_presentation_clock() {
             assert!(shell.session_metadata(b, cx).responding());
         })
         .unwrap();
-    for _ in 0..3 {
-        visual.advance_clock(Duration::from_millis(60));
+    assert!(
+        visual.update(|w, _| w.pulse_pending()),
+        "the sidebar's mark moves while work runs"
+    );
+    busy(window, b, false, visual);
+    assert!(visual.debug_bounds("rail-sessions-working-1").is_none());
+    for _ in 0..10 {
+        visual.advance_clock(Duration::from_millis(50));
         visual.run_until_parked();
     }
     assert!(
         !visual.update(|w, _| w.pulse_pending()),
-        "the count must stay still between real changes"
+        "nothing may keep drawing once work ends"
     );
-    busy(window, b, false, visual);
-    assert!(visual.debug_bounds("rail-sessions-working-1").is_none());
 }
 
 #[test]
@@ -182,8 +186,11 @@ fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
     busy(window, b, false, visual);
     assert!(visual.debug_bounds("compact-working").is_none());
     assert!(visual.debug_bounds("sidebar-activity-card").is_none());
-    visual.advance_clock(Duration::from_millis(100));
-    visual.run_until_parked();
+    // The mark's bar glides back to rest before the window goes idle.
+    for _ in 0..10 {
+        visual.advance_clock(Duration::from_millis(50));
+        visual.run_until_parked();
+    }
     assert!(!visual.update(|w, _| w.pulse_pending()));
 }
 
@@ -429,4 +436,159 @@ fn tool_notifications_preserve_the_rail_focus_draft_and_working_mark() {
     successor.try_send(sidebar_tool_update()).unwrap();
     visual.executor().advance_clock(Duration::from_millis(1));
     visual.run_until_parked();
+}
+
+#[test]
+fn the_mark_shows_the_most_urgent_work_and_clears_once_seen() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    let status = |cx: &mut vorkui::TestAppContext| {
+        window
+            .update(cx, |shell, _, cx| {
+                let (status, label) = shell.work_status(cx);
+                (status.working, status.color, label)
+            })
+            .unwrap()
+    };
+    let finish = |id: i64, failed: bool, cx: &mut vorkui::TestAppContext| {
+        busy(window, id, true, cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |view, cx| {
+                    if failed {
+                        view.fail_turn_for_test();
+                    } else {
+                        view.set_running_for_test(false);
+                    }
+                    cx.emit(SessionChanged::Loaded);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    assert_eq!(status(cx), (false, None, "Vorkspace"));
+    finish(a, false, cx);
+    assert_eq!(status(cx), (false, Some(success()), "Vorkspace, finished"));
+    // Running work outranks a finished reply, and a request outranks both.
+    busy(window, b, true, cx);
+    assert_eq!(status(cx), (true, None, "Vorkspace, working"));
+    window
+        .update(cx, |shell, _, _| shell.notification_state.waiting = 1)
+        .unwrap();
+    assert_eq!(status(cx), (true, Some(warning()), "Vorkspace, needs you"));
+    window
+        .update(cx, |shell, _, _| shell.notification_state.waiting = 0)
+        .unwrap();
+    finish(a, true, cx);
+    assert_eq!(
+        status(cx),
+        (true, Some(danger()), "Vorkspace, session failed")
+    );
+    window
+        .update(cx, |shell, w, cx| {
+            assert_eq!(shell.session_marks[&a].read(cx).state(), MarkState::Failed);
+            shell.open(a, w, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(status(cx), (true, None, "Vorkspace, working"));
+}
+
+#[test]
+fn a_moving_mark_leaves_home_alone_and_shell_changes_still_reach_it() {
+    let cx = &mut TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(820.)));
+    window
+        .update(visual, |shell, w, cx| {
+            shell.workspace.task_panel_open = false;
+            shell.close_title_tabs(&[a, b], None, w, cx);
+            shell.show_home(w, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    busy(window, b, true, visual);
+    let renders = |visual: &mut VisualTestContext| {
+        window
+            .update(visual, |shell, _, cx| shell.home_frame.read(cx).renders)
+            .unwrap()
+    };
+    let before = renders(visual);
+    for _ in 0..20 {
+        visual.advance_clock(Duration::from_millis(50));
+        visual.run_until_parked();
+    }
+    assert!(visual.update(|w, _| w.pulse_pending()));
+    assert_eq!(renders(visual), before, "the bar moved, the page did not");
+    window.update(visual, |_, _, cx| cx.notify()).unwrap();
+    visual.run_until_parked();
+    assert!(renders(visual) > before, "a shell change must reach Home");
+}
+
+#[test]
+fn both_sidebar_sizes_list_home_tasks_sessions_and_bots_in_that_order() {
+    let cx = &mut TestAppContext::new();
+    let mut store = vorkspace_core::store::Store::test(std::path::Path::new(":memory:")).unwrap();
+    super::super::home::fixtures::seed_capture(&mut store, "/work/vorkspace");
+    let window = cx.add_window(|_, cx| {
+        Shell::new(
+            Arc::new(Mutex::new(store)),
+            Vec::new(),
+            "/work/vorkspace".into(),
+            None,
+            cx,
+        )
+    });
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(820.)));
+    visual.run_until_parked();
+    let bot = window
+        .update(visual, |shell, _, cx| {
+            shell.bots.as_ref().unwrap().read(cx).roster.bots[0]
+                .id
+                .clone()
+        })
+        .unwrap();
+    let ordered = |visual: &mut VisualTestContext, rows: [String; 4]| {
+        let tops = rows.map(|row| {
+            bounds(visual, row.clone())
+                .unwrap_or_else(|| panic!("{row}"))
+                .top()
+        });
+        assert!(tops.is_sorted(), "{tops:?}");
+    };
+    let expanded = ["rail-home", "rail-board", "rail-tasks"].map(String::from);
+    let [home, tasks, sessions] = expanded;
+    ordered(visual, [home, tasks, sessions, "sidebar-bot-button".into()]);
+    // The logo shows status and does nothing else.
+    let open = visual.debug_bounds("status-mark").unwrap();
+    window
+        .update(visual, |shell, w, cx| shell.show_board(None, w, cx))
+        .unwrap();
+    visual.run_until_parked();
+    visual.simulate_click(open.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, _| assert!(!shell.showing_home()))
+        .unwrap();
+    window
+        .update(visual, |shell, _, cx| shell.toggle_project_rail(cx))
+        .unwrap();
+    visual.run_until_parked();
+    let closed = visual.debug_bounds("status-mark").unwrap();
+    assert!(
+        closed.size.width < open.size.width / 3.,
+        "vorkspace_ closes to v_"
+    );
+    let compact = [
+        "sidebar-navigation-Home",
+        "sidebar-navigation-Tasks",
+        "classic-compact-tasks",
+    ];
+    let [home, tasks, sessions] = compact.map(String::from);
+    ordered(
+        visual,
+        [home, tasks, sessions, format!("classic-compact-bot-{bot}")],
+    );
 }

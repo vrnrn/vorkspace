@@ -1056,6 +1056,13 @@ impl Bots {
         })
         .detach();
     }
+    pub(crate) fn any_working(&self, cx: &App) -> bool {
+        !self.scheduler.running.is_empty()
+            || self
+                .chats
+                .values()
+                .any(|view| view.read(cx).bot_status() == "working")
+    }
     pub(crate) fn activity(&self, id: &str, cx: &App) -> &'static str {
         if self.needs_decision(id, cx) {
             return "needs-you";

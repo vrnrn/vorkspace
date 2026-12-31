@@ -80,6 +80,7 @@ use vorkspace_model::pane_layout::{Edge, LayoutLeaf, PaneNode, Rect, SplitDir};
 use vorkspace_ui::{
     pane_motion::{PaneSlide, ResizeSettle},
     session_mark::{SessionMark, State as MarkState},
+    status_mark::StatusMark,
     theme::*,
 };
 use vorkui::{
@@ -141,6 +142,7 @@ enum ChromeKind {
     ProjectRail,
     TaskPanel,
     Tabs,
+    Home,
 }
 struct Chrome {
     owner: vorkui::WeakEntity<Shell>,
@@ -151,12 +153,20 @@ impl Render for Chrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         let kind = self.kind;
+        // Home shows state from all over the shell, so any change to the shell
+        // redraws it. The other frames are told when theirs changes.
+        if matches!(kind, ChromeKind::Home)
+            && let Some(shell) = self.owner.upgrade()
+        {
+            shell.read(cx);
+        }
         self.owner
             .update(cx, |shell, cx| match kind {
                 ChromeKind::Sidebar => shell.sidebar(cx),
                 ChromeKind::Tabs => shell.tabs(window, cx),
                 ChromeKind::TaskPanel => shell.task_panel(cx),
                 ChromeKind::ProjectRail => shell.classic_project_rail(window, cx),
+                ChromeKind::Home => shell.home_content(cx),
             })
             .unwrap_or_else(|_| div().into_any())
     }
@@ -338,6 +348,8 @@ pub(crate) struct Shell {
     resources: Entity<ResourceMonitor>,
     sidebar_frame: Entity<Chrome>,
     project_rail_frame: Entity<Chrome>,
+    home_frame: Entity<Chrome>,
+    status_mark: Entity<StatusMark>,
     task_panel_frame: Entity<Chrome>,
     task_panel: task_panel::TaskPanelState,
     sidebar_search: Entity<input::Input>,
@@ -519,6 +531,11 @@ impl Shell {
             kind: ChromeKind::TaskPanel,
             renders: 0,
         });
+        let home_frame = cx.new_entity(|_| Chrome {
+            owner: owner.clone(),
+            kind: ChromeKind::Home,
+            renders: 0,
+        });
         let project_rail_frame = cx.new_entity(|_| Chrome {
             owner,
             kind: ChromeKind::ProjectRail,
@@ -557,6 +574,8 @@ impl Shell {
             resources,
             sidebar_frame,
             project_rail_frame,
+            home_frame,
+            status_mark: cx.new_entity(|_| StatusMark::default()),
             task_panel_frame,
             task_panel: Default::default(),
             sidebar_search,
@@ -826,13 +845,19 @@ impl Shell {
             }),
         );
         let mut bot_error = bots.read(cx).error.clone();
-        this.observations.push(cx.observe(bots, move |_, bots, cx| {
-            let error = &bots.read(cx).error;
-            if *error != bot_error {
-                bot_error = error.clone();
-                cx.notify();
-            }
-        }));
+        let mut bot_working = bots.read(cx).any_working(cx);
+        this.observations
+            .push(cx.observe(bots, move |this, bots, cx| {
+                let working = bots.read(cx).any_working(cx);
+                if std::mem::replace(&mut bot_working, working) != working {
+                    this.redraw_sidebar(cx);
+                }
+                let error = &bots.read(cx).error;
+                if *error != bot_error {
+                    bot_error = error.clone();
+                    cx.notify();
+                }
+            }));
     }
 
     fn restore_initial_navigation(&self, cx: &mut Context<Self>) {
@@ -987,10 +1012,12 @@ impl Shell {
         }
         let state = if busy {
             MarkState::Working
-        } else if self.unseen_finished.contains(&id) {
-            MarkState::Done
-        } else {
+        } else if !self.unseen_finished.contains(&id) {
             MarkState::Idle
+        } else if session.turn_failed() {
+            MarkState::Failed
+        } else {
+            MarkState::Done
         };
         // A blocked turn is still busy, but the tab asks for attention first.
         let attention = session.needs_approval();

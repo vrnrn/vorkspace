@@ -1,8 +1,10 @@
 # Home and decisions
 
-Choose **Home** in the rail, use **⇧⌘H**, or close the last tab. Home is the view shown when no pane is selected. Visiting it keeps open tabs, splits and drafts in place. A fresh workspace opens here with one main Bot, **Chief**. Use **Set up providers** to check the available models, then **Add folder** to share a folder. **Add a teammate** is optional. Launching a fresh workspace starts no provider conversations.
+Choose **Home** in the sidebar, use **⇧⌘H**, or close the last tab. Home is the view shown when no pane is selected. Visiting it keeps open tabs, splits and drafts in place. A fresh workspace opens here with one main Bot, **Chief**. Use **Set up providers** to check the available models, then **Add folder** to share a folder. **Add a teammate** is optional. Launching a fresh workspace starts no provider conversations.
 
 Enter your name in **Settings → Profile** to personalize the greeting. Leave it blank to omit the name. Home picks a greeting when you arrive and keeps it while the page updates. The date follows the local calendar.
+
+The logo at the top of the sidebar sums up your work from any page. It reads `vorkspace_` with the sidebar open and `v_` when it is collapsed. Its underscore stretches while a session or Bot is working. It turns sand when something needs you, pink when a session has failed, and sage when everything has finished and a reply is still unread. The most urgent state wins, and VoiceOver reads it out. Open the failed or finished session to clear it. The logo only shows status, so clicking it does nothing. With **Reduce motion** on, the underscore stays still at its longer length while work runs.
 
 **Needs you** lists each conversation that needs a response once. A row shows the Bot or session name and the number and kinds of requests. A working session can show its owner, Task number and session title. Select a row to open that conversation. Opening a row sends nothing. The Dock badge, notifications and Bot avatars count the same requests, including questions, hires and reports that need a decision. If you already have the chat open, you can respond there immediately. Closing a notification hides it in this window. The request stays in the chat and on Home until answered.
 

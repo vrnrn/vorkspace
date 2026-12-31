@@ -95,11 +95,17 @@ impl Shell {
         self.finish_navigation(window, cx);
     }
 
-    pub(super) fn home_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let width = self.pane_available_width();
-        let inner = page::inner_width(width);
-        let waiting = self.pending_home_count() > 0;
-        let first_run = !waiting
+    /// Cached, because the sidebar's logo redraws the window while work runs and
+    /// rebuilding these cards costs far more than everything around them.
+    pub(super) fn home_page(&self) -> AnyElement {
+        self.home_frame
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+            .into_any_element()
+    }
+
+    fn home_first_run(&self, cx: &App) -> bool {
+        self.pending_home_count() == 0
             && self.workspace.projects.is_empty()
             && self.workspace.project.is_empty()
             && self.directory.ordered().is_empty()
@@ -113,7 +119,14 @@ impl Shell {
                     roster.bots.is_empty()
                         || matches!(roster.bots.as_slice(), [bot]
                     if Some(&bot.id) == self.workspace.main_bot.as_ref() && bot.projects.is_empty())
-                });
+                })
+    }
+
+    pub(super) fn home_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.pane_available_width();
+        let inner = page::inner_width(width);
+        let waiting = self.pending_home_count() > 0;
+        let first_run = self.home_first_run(cx);
         // Only one route to a waiting Bot. The conversation owns the decision.
         let main_bot = self.main_bot_controls(cx);
         let greeting = self

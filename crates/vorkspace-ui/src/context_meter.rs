@@ -4,9 +4,9 @@ use vorkui::{Bounds, PathBuilder, canvas, div, fill, point, prelude::*, px, size
 /// The context meter ring: 14px, 2px stroke, 25% track, clockwise from twelve.
 pub fn ring(ratio: f32) -> impl IntoElement {
     let color = if ratio >= 0.9 {
-        vorkui::rgb(0xf87171).into()
+        danger()
     } else if ratio >= 0.75 {
-        vorkui::rgb(0xfbbf24).into()
+        warning()
     } else {
         content(0.45)
     };

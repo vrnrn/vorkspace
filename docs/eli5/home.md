@@ -4,6 +4,8 @@ Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also l
 
 Put your name in **Settings → Profile** if you’d like Home to greet you by name. Clear it to go back to a greeting without your name.
 
+Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If it’s stretching, something is working. Sand means someone needs you, pink means a session failed, and sage means there’s finished work you haven’t read. Open that session and the color goes away. The logo isn’t a button. It’s just there to tell you how things are going.
+
 **Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. If a notice is in the way, close it. The question stays on Home. **Active tasks** shows work already under way. Click a ticket to read it.
 
 ## Keep a personal list

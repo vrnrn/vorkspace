@@ -146,6 +146,14 @@ impl Shell {
         rail = rail
             .child(
                 div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pt_3()
+                    .pb_2()
+                    .child(self.rail_logo(cx)),
+            )
+            .child(
+                div()
                     .id("classic-project-rail-scroll")
                     .debug_selector(|| "classic-project-rail-scroll".into())
                     .flex_1()
@@ -346,6 +354,15 @@ impl Shell {
         let (working, unread) = (working > 0, unread > 0);
         rail.child(
             div()
+                .flex_shrink_0()
+                .pt_3()
+                .pb_2()
+                .flex()
+                .justify_center()
+                .child(self.rail_logo(cx)),
+        )
+        .child(
+            div()
                 .id("classic-compact-actions")
                 .flex_1()
                 .min_h(px(44.))
@@ -380,12 +397,7 @@ impl Shell {
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.show_board(None, window, cx))),
                 )
-                // Then Bots and Sessions, in the expanded rail's order.
-                .when(!pinned_bots.is_empty(), |d| {
-                    d.child(div().h_px().w(px(24.)).bg(content(0.08)))
-                        .child(div().flex().flex_col().gap_1p5().children(pinned_bots))
-                })
-                .child(div().h_px().w(px(24.)).bg(content(0.08)))
+                // Sessions, then Bots, in the expanded rail's order.
                 .child(
                     icon_button("classic-compact-tasks", "Sessions", "message-multiple")
                         .debug_selector(|| "classic-compact-tasks".into())
@@ -414,7 +426,11 @@ impl Shell {
                         .on_click(
                             cx.listener(|this, _, window, cx| this.show_sessions(window, cx)),
                         ),
-                ),
+                )
+                .when(!pinned_bots.is_empty(), |d| {
+                    d.child(div().h_px().w(px(24.)).bg(content(0.08)))
+                        .child(div().flex().flex_col().gap_1p5().children(pinned_bots))
+                }),
         )
         .children(self.live_agents_preview(cx))
         .child(

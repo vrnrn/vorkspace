@@ -1,5 +1,5 @@
-//! A session's provider mark, working spinner, circled done check and amber
-//! attention mark, for sidebar rows and title tabs.
+//! A session's provider mark, working spinner, circled done check, attention
+//! mark and failure cross, for sidebar rows and title tabs.
 use crate::theme::*;
 use std::f32::consts::TAU;
 use vorkui::{AnyElement, Context, Hsla, Render, Role, Window, div, prelude::*, px, rgb};
@@ -13,8 +13,8 @@ impl RenderOnce for ProgressDots {
 }
 /// One wave across the grid.
 const CYCLE_SECS: f32 = 1.2;
-/// Slate, peach and pink, top row to bottom.
-const ROWS: [u32; 3] = [0x6f84a3, 0xe8b583, 0xe47fa6];
+/// Top row to bottom.
+const ROWS: [u32; 3] = [DUSTY_BLUE, SAND, PINK];
 
 /// The 12px grid uses a diagonal traveling wave for working sessions.
 /// Without elapsed time the dots are solid and still.
@@ -52,6 +52,8 @@ pub enum State {
     Idle,
     Working,
     Done,
+    /// The last reply ended in an error nobody has seen.
+    Failed,
     /// Waiting on an approval or a question.
     Attention,
 }
@@ -111,18 +113,23 @@ impl Render for SessionMark {
                 .role(Role::Image)
                 .aria_label("Working")
                 .into_any_element(),
-            // Tailwind teal-400 and amber-400.
             State::Done => div()
                 .id("session-done")
                 .role(Role::Image)
                 .aria_label("Done")
-                .child(icon("check-circle-2", 14.).text_color(rgb(0x2dd4bf)))
+                .child(icon("check-circle-2", 14.).text_color(success()))
+                .into_any_element(),
+            State::Failed => div()
+                .id("session-failed")
+                .role(Role::Image)
+                .aria_label("Failed")
+                .child(icon("circle-x", 14.).text_color(danger()))
                 .into_any_element(),
             State::Attention => div()
                 .id("session-attention")
                 .role(Role::Image)
                 .aria_label("Needs approval")
-                .child(icon("alert-circle", 14.).text_color(rgb(0xfbbf24)))
+                .child(icon("alert-circle", 14.).text_color(warning()))
                 .into_any_element(),
         };
         div()

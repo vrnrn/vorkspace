@@ -15,5 +15,6 @@ pub mod radius;
 pub mod reflow_motion;
 pub mod reveal;
 pub mod session_mark;
+pub mod status_mark;
 pub mod tab_label;
 pub mod theme;

@@ -332,6 +332,11 @@ impl Shell {
                 .text_color(content(0.55))
                 .child("Queued")
                 .into_any_element()
+        } else if unread && self.session_failed(id, cx) {
+            div()
+                .text_color(vorkspace_ui::theme::danger())
+                .child("Failed")
+                .into_any_element()
         } else if unread {
             div()
                 .text_color(vorkspace_ui::theme::success())

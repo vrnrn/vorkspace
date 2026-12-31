@@ -326,6 +326,9 @@ impl Conversation {
     pub(crate) fn turn_state(&self) -> TurnState {
         self.turn.state
     }
+    pub(crate) fn turn_failed(&self) -> bool {
+        self.turn.state == TurnState::Settled(TurnOutcome::Failed)
+    }
     #[cfg(test)]
     pub(crate) fn set_running_for_test(&mut self, running: bool) {
         self.turn.access = running.then_some(if self.settings.plan {
@@ -338,6 +341,11 @@ impl Conversation {
         } else {
             TurnState::Idle
         };
+    }
+    #[cfg(test)]
+    pub(crate) fn fail_turn_for_test(&mut self) {
+        self.set_running_for_test(false);
+        self.turn.state = TurnState::Settled(TurnOutcome::Failed);
     }
     pub(crate) fn shared_folders_changed(&self, cx: &mut Context<Self>) {
         self.completion
