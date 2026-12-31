@@ -219,7 +219,7 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            assert!(shell.unseen_finished.contains(&a));
+            assert!(shell.workspace.unseen_finished.contains_key(&a));
             assert_eq!(shell.session_marks[&a].read(cx).state(), MarkState::Done);
         })
         .unwrap();
@@ -229,7 +229,7 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            assert!(shell.unseen_finished.is_empty());
+            assert!(shell.workspace.unseen_finished.is_empty());
             assert_eq!(shell.running_count(cx), 0);
         })
         .unwrap();
@@ -244,7 +244,7 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            assert!(shell.unseen_finished.is_empty());
+            assert!(shell.workspace.unseen_finished.is_empty());
             assert_eq!(shell.running_count(cx), 0);
         })
         .unwrap();
@@ -711,4 +711,65 @@ fn the_failed_filter_and_done_filter_do_not_overlap() {
             assert_eq!(shell.sidebar_session_ids(cx), [a]);
         })
         .unwrap();
+}
+
+#[test]
+fn unread_results_outlive_the_window_and_their_loaded_chats() {
+    let cx = &mut TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.close_title_tabs(&[a, b], None, w, cx)
+        })
+        .unwrap();
+    finish(window, a, false, cx);
+    finish(window, b, true, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let saved = shell.latest_window_layout(cx);
+            let sessions = [
+                (a, "/work/vorkspace".to_owned()),
+                (b, "/work/vorkspace".to_owned()),
+            ];
+            let state = Workspace::restore(Some(&saved), &sessions, "/work/vorkspace");
+            assert_eq!(state.unseen_finished, [(a, false), (b, true)].into());
+            // A deleted session takes its result with it.
+            let state = Workspace::restore(Some(&saved), &sessions[..1], "/work/vorkspace");
+            assert_eq!(state.unseen_finished, [(a, false)].into());
+            shell.sessions.clear();
+            assert_eq!(shell.unread_sessions(cx), [b, a]);
+            assert_eq!(shell.work_status(cx).1, "Vorkspace, session failed");
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_failed_chat_offers_to_continue_until_there_is_a_draft() {
+    let cx = &mut TestAppContext::new();
+    let (window, _, b) = fixture(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(820.)));
+    let show = |visual: &mut VisualTestContext,
+                edit: &dyn Fn(&mut Conversation, &mut Context<Conversation>)| {
+        window
+            .update(visual, |shell, w, cx| {
+                shell.open(b, w, cx);
+                shell.sessions[&b].update(cx, |view, cx| {
+                    edit(view, cx);
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.debug_bounds("continue-failed-turn").is_some()
+    };
+    assert!(!show(visual, &|_, _| {}));
+    assert!(show(visual, &|view, _| {
+        view.summary.provider_id = Some("thread".into());
+        view.fail_turn_for_test();
+    }));
+    assert!(!show(visual, &|view, cx| {
+        view.input
+            .update(cx, |input, cx| input.set_text("Something else".into(), cx));
+    }));
 }

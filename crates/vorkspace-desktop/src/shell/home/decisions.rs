@@ -296,23 +296,32 @@ impl Shell {
         if ids.is_empty() {
             return None;
         }
-        let rows = ids.iter().take(SHOWN).filter_map(|&id| {
-            let chat = self.sessions.get(&id)?.read(cx);
-            let failed = chat.turn_failed();
-            let title = chat.display_title();
-            let source = match chat.summary.cwd.as_str() {
+        let rows = ids.iter().take(SHOWN).map(|&id| {
+            let session = self.session_metadata(id, cx);
+            let failed = self.session_failed(id);
+            let title = session.display_title();
+            let source = match session.summary.cwd.as_str() {
                 "" => title,
                 cwd => format!("{title} · {}", project_name(cwd)),
             };
+            // A session closed since then keeps its result, not its text.
+            let live = self.sessions.get(&id).map(|view| view.peek(cx));
             let (glyph, color, detail) = if failed {
+                let reason = live.filter(|chat| chat.turn_failed());
                 (
                     "circle-x",
                     danger(),
-                    format!("Failed · {}", chat.failure_text()),
+                    reason.map_or_else(
+                        || "Failed".into(),
+                        |chat| format!("Failed · {}", chat.failure_text()),
+                    ),
                 )
             } else {
-                let reply = chat.notification_reply_body(cx);
-                let line = reply.lines().find(|line| !line.trim().is_empty());
+                let reply = live.map(|chat| chat.notification_reply_body(cx));
+                let line = reply
+                    .iter()
+                    .flat_map(|reply| reply.lines())
+                    .find(|line| !line.trim().is_empty());
                 (
                     "check-circle-2",
                     success(),
@@ -320,36 +329,34 @@ impl Shell {
                 )
             };
             let key = format!("home-unread-{id}");
-            Some(
-                button(
-                    SharedString::from(key.clone()),
-                    format!("Open {source}, {detail}"),
-                    true,
-                )
-                .debug_selector(move || key.clone())
-                .map(list_row)
-                .border_t_1()
-                .border_color(content(0.055))
-                .child(icon(glyph, 16.).text_color(color))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(source),
-                        )
-                        .child(quiet(detail).flex_shrink_0().truncate()),
-                )
-                .child(icon("chevron-right", 12.).text_color(content(0.5)))
-                .on_click(cx.listener(move |this, _, window, cx| this.home_chat(id, window, cx))),
+            button(
+                SharedString::from(key.clone()),
+                format!("Open {source}, {detail}"),
+                true,
             )
+            .debug_selector(move || key.clone())
+            .map(list_row)
+            .border_t_1()
+            .border_color(content(0.055))
+            .child(icon(glyph, 16.).text_color(color))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(source),
+                    )
+                    .child(quiet(detail).flex_shrink_0().truncate()),
+            )
+            .child(icon("chevron-right", 12.).text_color(content(0.5)))
+            .on_click(cx.listener(move |this, _, window, cx| this.home_chat(id, window, cx)))
         });
         let rows: Vec<_> = rows.collect();
         let more = ids.len().saturating_sub(SHOWN);
@@ -377,17 +384,16 @@ impl Shell {
 
     /// Unseen finished sessions, failures first, then newest first.
     pub(in crate::shell) fn unread_sessions(&self, cx: &App) -> Vec<i64> {
-        let mut ids: Vec<_> = self.unseen_finished.iter().copied().collect();
+        let mut ids: Vec<_> = self
+            .workspace
+            .unseen_finished
+            .keys()
+            .copied()
+            .filter(|id| self.has_session(*id, cx) && !self.deleting.contains(id))
+            .collect();
         ids.sort_by_key(|id| {
-            let updated = self
-                .sessions
-                .get(id)
-                .map_or(0, |view| view.peek(cx).summary.updated_at);
-            (
-                !self.session_failed(*id, cx),
-                std::cmp::Reverse(updated),
-                *id,
-            )
+            let updated = self.session_metadata(*id, cx).summary.updated_at;
+            (!self.session_failed(*id), std::cmp::Reverse(updated), *id)
         });
         ids
     }

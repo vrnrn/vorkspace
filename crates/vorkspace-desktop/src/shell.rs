@@ -364,7 +364,6 @@ pub(crate) struct Shell {
     tab_marks: HashMap<i64, Entity<SessionMark>>,
     busy_sessions: HashSet<i64>,
     notification_state: notifications::State,
-    unseen_finished: HashSet<i64>,
     sidebar: SidebarState,
     deleting: HashSet<i64>,
     session_removal_epoch: u64,
@@ -589,7 +588,6 @@ impl Shell {
             tab_marks: HashMap::new(),
             busy_sessions: HashSet::new(),
             notification_state,
-            unseen_finished: HashSet::new(),
             sidebar: Self::initial_sidebar(&workspace, sidebar_metadata),
             deleting: HashSet::new(),
             session_removal_epoch: 0,
@@ -993,29 +991,31 @@ impl Shell {
         };
         let session = view.read(cx);
         let busy = session.responding();
+        let failed = session.turn_failed();
+        let was_unseen = self.workspace.unseen_finished.get(&id).copied();
         let focused = !self.bot_active()
             && self.pages.settings.is_none()
             && self.pages.search.is_none()
             && self.workspace.active == Some(id);
         if busy {
             self.busy_sessions.insert(id);
-            self.unseen_finished.remove(&id);
+            self.workspace.unseen_finished.remove(&id);
         } else if session.is_stopping() || session.notification_was_cancelled() {
             // Explicit cancellation is already idle in the UI. The worker is
             // only finishing its save, so it must not announce a completed turn.
             self.busy_sessions.remove(&id);
-            self.unseen_finished.remove(&id);
+            self.workspace.unseen_finished.remove(&id);
         } else if self.busy_sessions.remove(&id) && !focused {
-            self.unseen_finished.insert(id);
+            self.workspace.unseen_finished.insert(id, failed);
         }
         if focused {
-            self.unseen_finished.remove(&id);
+            self.workspace.unseen_finished.remove(&id);
         }
         let state = if busy {
             MarkState::Working
-        } else if !self.unseen_finished.contains(&id) {
+        } else if !self.workspace.unseen_finished.contains_key(&id) {
             MarkState::Idle
-        } else if session.turn_failed() {
+        } else if self.session_failed(id) {
             MarkState::Failed
         } else {
             MarkState::Done
@@ -1028,6 +1028,7 @@ impl Shell {
             state
         };
         let provider = session.summary.provider.clone();
+        let unseen_changed = self.workspace.unseen_finished.get(&id).copied() != was_unseen;
         let cwd = session.summary.cwd.clone();
         // A working session's grid takes its project's colour.
         let color = vorkspace_core::project_appearance::project_color(&cwd);
@@ -1039,6 +1040,9 @@ impl Shell {
             mark.set_color(color, cx);
             mark.set(&provider, tab_state, cx)
         });
+        if unseen_changed {
+            self.save_layout(cx);
+        }
     }
     fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
         use vorkspace_core::{

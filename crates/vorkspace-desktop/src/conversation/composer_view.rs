@@ -27,6 +27,7 @@ impl Conversation {
             .child(self.composer_anchor.probe())
             .children(menu)
             .children(self.usage_notice(false, cx))
+            .children(self.failure_notice(cx))
             .children(self.auth_notice(cx))
             .children(self.handoff_notice(cx))
             .child(self.inline_provider_requests(window, cx))
@@ -356,7 +357,11 @@ impl Conversation {
                                     .max_w(px(220.))
                                     .truncate()
                                     .text_size(px(11.))
-                                    .text_color(content(0.45))
+                                    .text_color(if self.turn_failed() {
+                                        status(StatusColor::Danger, 0.9)
+                                    } else {
+                                        content(0.45)
+                                    })
                                     .child(self.status.clone()),
                             )
                         },

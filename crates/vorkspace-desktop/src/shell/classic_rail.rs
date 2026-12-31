@@ -364,7 +364,7 @@ impl Shell {
         // across all projects.
         let (working, unread) = self.sidebar_activity(cx);
         let (working, unread) = (working > 0, unread > 0);
-        let failed = self.any_unseen_failure(cx);
+        let failed = self.any_unseen_failure();
         rail.child(
             div()
                 .flex_shrink_0()

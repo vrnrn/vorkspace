@@ -52,6 +52,8 @@ pub(crate) struct Workspace {
     pub focused: HashMap<i64, i64>,
     pub preferences: vorkspace_ui::preferences::Preferences,
     pub session_filters: vorkspace_core::session_filters::Filters,
+    /// Sessions that ended out of sight, and whether each one failed.
+    pub unseen_finished: std::collections::BTreeMap<i64, bool>,
 }
 
 impl Default for Workspace {
@@ -77,6 +79,7 @@ impl Default for Workspace {
             focused: Default::default(),
             preferences: vorkspace_ui::preferences::Preferences::default(),
             session_filters: Default::default(),
+            unseen_finished: Default::default(),
         }
     }
 }
@@ -124,6 +127,9 @@ impl Workspace {
                 }
             })
             .collect();
+        state
+            .unseen_finished
+            .retain(|id, _| sessions.contains_key(id));
         state.file_owners.retain(|id, owner| {
             *id < 0
                 && sessions.contains_key(owner)

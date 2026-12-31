@@ -6,12 +6,12 @@ impl Shell {
     /// need a sorted copy of the full directory on each frame.
     pub(super) fn sidebar_activity(&self, cx: &App) -> (usize, usize) {
         self.matching_sessions(cx, |id| {
-            self.sessions.contains_key(&id) || self.unseen_finished.contains(&id)
+            self.sessions.contains_key(&id) || self.workspace.unseen_finished.contains_key(&id)
         })
         .fold((0, 0), |(working, unread), (id, s)| {
             (
                 working + usize::from(s.responding() || s.needs_approval()),
-                unread + usize::from(self.unseen_finished.contains(&id)),
+                unread + usize::from(self.workspace.unseen_finished.contains_key(&id)),
             )
         })
     }
@@ -80,10 +80,10 @@ impl Shell {
                         vorkspace_core::session_filters::Status {
                             working: s.responding(),
                             needs_approval: s.needs_approval(),
-                            done: self.unseen_finished.contains(&id)
-                                && !self.session_failed(id, cx),
-                            failed: self.unseen_finished.contains(&id)
-                                && self.session_failed(id, cx),
+                            done: self.workspace.unseen_finished.contains_key(&id)
+                                && !self.session_failed(id),
+                            failed: self.workspace.unseen_finished.contains_key(&id)
+                                && self.session_failed(id),
                         },
                         start,
                     )

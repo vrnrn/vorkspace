@@ -107,7 +107,7 @@ impl Shell {
     /// The global session browser retains the activity marks from the rail.
     pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
         let (working, unread) = self.sidebar_activity(cx);
-        let failed = self.any_unseen_failure(cx);
+        let failed = self.any_unseen_failure();
         let active = self.on_work_page(crate::workspace::AppPane::Sessions)
             || self.pages.search.is_none()
                 && self.task_scope(cx).is_none()

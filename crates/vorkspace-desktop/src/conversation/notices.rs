@@ -117,9 +117,8 @@ impl Conversation {
 
     // A refused Send is still editable. Only offer to continue when there
     // is a native thread and no unsent prompt to confuse with a retry.
-    fn can_continue_after_limit(&self, cx: &vorkui::App) -> bool {
+    fn can_continue(&self, cx: &vorkui::App) -> bool {
         self.assignment.is_none()
-            && self.settings.usage_limit.is_some()
             && self.summary.provider_id.is_some()
             && !self.turn_in_flight()
             && !self.attaching
@@ -128,11 +127,51 @@ impl Conversation {
             && self.attachments.is_empty()
     }
 
-    fn retry_after_limit(&mut self, cx: &mut Context<Self>) {
-        if !self.can_continue_after_limit(cx) {
+    fn continue_turn(&mut self, cx: &mut Context<Self>) {
+        if !self.can_continue(cx) {
             return;
         }
         self.launch_prompt("Continue from where you left off.".into(), cx);
+    }
+
+    /// The transcript says what went wrong. This offers the way on.
+    pub(super) fn failure_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.turn_failed()
+            || self.settings.usage_limit.is_some()
+            || self.sign_in.is_some()
+            || !self.can_continue(cx)
+        {
+            return None;
+        }
+        Some(
+            div()
+                .id("failed-turn-notice")
+                .debug_selector(|| "failed-turn-notice".into())
+                .role(Role::Status)
+                .aria_label("The last turn failed")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(6.))
+                .pb(px(4.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .child(icon("circle-x", 14.).text_color(status(StatusColor::Danger, 1.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(content(0.85))
+                        .child("The last turn failed"),
+                )
+                .child(
+                    usage_button("continue-failed-turn", "Continue from where it stopped")
+                        .child("Continue")
+                        .on_click(cx.listener(|this, _, _, cx| this.continue_turn(cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn usage_notice(&self, bot: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -173,11 +212,11 @@ impl Conversation {
                         })),
                 )
             })
-            .when(self.can_continue_after_limit(cx), |d| {
+            .when(self.can_continue(cx), |d| {
                 d.child(
                     usage_button("resume-usage-limit", "Continue now")
                         .child("Retry now")
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_after_limit(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.continue_turn(cx))),
                 )
             })
             .child(

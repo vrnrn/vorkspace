@@ -312,7 +312,7 @@ impl Shell {
             self.sidebar.selected_sessions.contains(&id) || self.workspace.active == Some(id);
         let anchor = AnchorSlot::default();
         let menu_anchor = anchor.clone();
-        let unread = self.unseen_finished.contains(&id);
+        let unread = self.workspace.unseen_finished.contains_key(&id);
         // Status only: card actions live in the right-click menu,
         // so hovering never changes a card's size.
         let status = if s.needs_input {
@@ -332,7 +332,7 @@ impl Shell {
                 .text_color(content(0.55))
                 .child("Queued")
                 .into_any_element()
-        } else if unread && self.session_failed(id, cx) {
+        } else if unread && self.session_failed(id) {
             div()
                 .text_color(vorkspace_ui::theme::danger())
                 .child("Failed")

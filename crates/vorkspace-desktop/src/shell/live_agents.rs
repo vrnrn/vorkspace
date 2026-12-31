@@ -14,16 +14,15 @@ impl Shell {
             .count()
     }
 
-    pub(super) fn session_failed(&self, id: i64, cx: &App) -> bool {
-        self.sessions
-            .get(&id)
-            .is_some_and(|view| view.peek(cx).turn_failed())
+    pub(super) fn session_failed(&self, id: i64) -> bool {
+        self.workspace.unseen_finished.get(&id) == Some(&true)
     }
 
-    pub(super) fn any_unseen_failure(&self, cx: &App) -> bool {
-        self.unseen_finished
-            .iter()
-            .any(|id| self.session_failed(*id, cx))
+    pub(super) fn any_unseen_failure(&self) -> bool {
+        self.workspace
+            .unseen_finished
+            .values()
+            .any(|failed| *failed)
     }
 
     /// Everything the logo's underscore shows, most urgent first.
@@ -33,13 +32,13 @@ impl Shell {
                 .bots
                 .as_ref()
                 .is_some_and(|bots| bots.read(cx).any_working(cx));
-        let (color, label) = if self.any_unseen_failure(cx) {
+        let (color, label) = if self.any_unseen_failure() {
             (Some(danger()), "Vorkspace, session failed")
         } else if self.pending_home_count() > 0 {
             (Some(warning()), "Vorkspace, needs you")
         } else if working {
             (None, "Vorkspace, working")
-        } else if !self.unseen_finished.is_empty() {
+        } else if !self.workspace.unseen_finished.is_empty() {
             (Some(success()), "Vorkspace, finished")
         } else {
             (None, "Vorkspace")
