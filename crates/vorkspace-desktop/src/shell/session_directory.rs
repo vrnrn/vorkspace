@@ -34,8 +34,8 @@ impl SessionDirectory {
         &self.order
     }
 
-    pub(super) fn assignment(&self, id: i64) -> Option<Assignment> {
-        self.assignments.get(&id).copied()
+    pub(super) fn assignment(&self, id: i64) -> Option<&Assignment> {
+        self.assignments.get(&id)
     }
 
     #[cfg(test)]
@@ -82,14 +82,19 @@ impl Shell {
     /// A queued session is already reserved even if its first turn has not
     /// started. Publish changes to open views without loading any histories.
     pub(super) fn sync_session_assignments(&mut self, cx: &mut Context<Self>) {
-        let Some(roster) = self.app_core.read(cx).bot_roster.read(cx).committed() else {
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        let Some(roster) = shared.committed() else {
             return;
         };
+        let paused = shared.work_queue_paused();
         let next = roster
             .bots
             .iter()
-            .flat_map(|bot| &bot.tasks)
-            .filter_map(|task| Assignment::from_task(task).map(|state| (task.session, state)))
+            .flat_map(|bot| {
+                bot.tasks.iter().filter_map(move |task| {
+                    Assignment::from_task(task, bot, paused).map(|info| (task.session, info))
+                })
+            })
             .collect::<HashMap<_, _>>();
         self.install_session_assignments(next, cx);
     }
@@ -105,9 +110,9 @@ impl Shell {
         self.directory.assignments = next;
         for (&id, view) in &self.sessions {
             let assignment = self.directory.assignment(id);
-            if view.peek(cx).assignment != assignment {
+            if view.peek(cx).assignment.as_ref() != assignment {
                 view.update(cx, |chat, cx| {
-                    chat.assignment = assignment;
+                    chat.assignment = assignment.cloned();
                     cx.notify();
                 });
             }
@@ -131,6 +136,15 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversation::AssignmentState;
+
+    fn assignment(state: AssignmentState) -> Assignment {
+        Assignment {
+            owner: "Mira".into(),
+            ticket: Some("T-23".into()),
+            state,
+        }
+    }
 
     #[test]
     fn a_queued_session_survives_navigation_and_declines_manual_turns_until_settlement() {
@@ -140,13 +154,15 @@ mod tests {
             .update(cx, |shell, w, cx| {
                 let task: vorkspace_core::bot::BotTask =
                     serde_json::from_value(serde_json::json!({
-                        "session":reserved,"title":"Test the merge logic","startedAt":1,
+                        "session":reserved,"title":"Test the merge logic","startedAt":1,"ticket":"T-23",
                         "queuedPrompt":"Run the regression tests"
                     }))
                     .unwrap();
-                assert_eq!(Assignment::from_task(&task), Some(Assignment::Queued));
+                let owner = vorkspace_core::bot::Bot { name: "Mira".into(), ..Default::default() };
+                assert_eq!(Assignment::from_task(&task, &owner, false), Some(assignment(AssignmentState::Queued)));
+                assert_eq!(Assignment::from_task(&task, &owner, true), Some(assignment(AssignmentState::Paused)));
                 shell.install_session_assignments(
-                    HashMap::from([(reserved, Assignment::Queued)]),
+                    HashMap::from([(reserved, assignment(AssignmentState::Queued))]),
                     cx,
                 );
                 shell.workspace.close(previous);
@@ -159,7 +175,7 @@ mod tests {
                 shell.release_live_session(reserved, cx);
                 shell.open(reserved, w, cx);
                 let chat = shell.sessions[&reserved].clone();
-                assert_eq!(chat.read(cx).assignment, Some(Assignment::Queued));
+                assert_eq!(chat.read(cx).assignment, Some(assignment(AssignmentState::Queued)));
                 shell.delete_session(reserved, w, cx);
                 assert!(!shell.deleting.contains(&reserved));
                 assert!(shell.workspace.tab_of(reserved).is_some());
@@ -167,13 +183,20 @@ mod tests {
                 assert_eq!(shell.sessions[&previous].read(cx).assignment, None);
             })
             .unwrap();
-        for phase in [Assignment::Queued, Assignment::Running] {
+        for phase in [
+            AssignmentState::Paused,
+            AssignmentState::Queued,
+            AssignmentState::Running,
+        ] {
             window
                 .update(cx, |shell, _, cx| {
-                    shell.install_session_assignments(HashMap::from([(reserved, phase)]), cx);
+                    shell.install_session_assignments(
+                        HashMap::from([(reserved, assignment(phase))]),
+                        cx,
+                    );
                     let view = shell.sessions[&reserved].clone();
                     view.update(cx, |chat, cx| {
-                        assert_eq!(chat.assignment, Some(phase));
+                        assert_eq!(chat.assignment, Some(assignment(phase)));
                         chat.toggle_plan(cx);
                         chat.input.update(cx, |input, cx| {
                             input.set_text("/plan".into(), cx);

@@ -761,11 +761,13 @@ impl Shell {
                     cx.notify();
                 }
             }));
-        this.observations.push(
-            cx.subscribe(&roster, |_, _, _: &crate::bots::ExecutionChanged, cx| {
+        this.observations.push(cx.subscribe(
+            &roster,
+            |this, _, _: &crate::bots::ExecutionChanged, cx| {
+                this.sync_session_assignments(cx);
                 cx.notify()
-            }),
-        );
+            },
+        ));
         this.observations.push(cx.subscribe(
             &roster,
             |this, _, _: &crate::bots::WorkChanged, cx| {
@@ -1995,6 +1997,16 @@ impl Shell {
         cx: &Context<Self>,
     ) -> vorkui::Div {
         workspace
+            .on_action(cx.listener(
+                |this, event: &crate::conversation::AskSessionOwner, window, cx| {
+                    // Resolve the session itself. A ticket may have moved to a different Bot.
+                    if let Some(owner) = this.task_owner(event.0, cx)
+                        && let Some(manager) = this.bots.clone()
+                    {
+                        manager.update(cx, |bots, cx| bots.open(&owner, window, cx));
+                    }
+                },
+            ))
             .on_action(
                 cx.listener(|this, event: &crate::transcript::OpenTicket, window, cx| {
                     this.show_work_ticket(event.0.clone(), window, cx);

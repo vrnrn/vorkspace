@@ -269,19 +269,12 @@ impl Shell {
         if let Some(row) = self.rename_row(id, cx) {
             return row;
         }
-        let queued = self.directory.assignment(id) == Some(crate::conversation::Assignment::Queued);
-        let queue_label = if queued
-            && self
-                .app_core
-                .read(cx)
-                .bot_roster
-                .read(cx)
-                .work_queue_paused()
-        {
-            "Queue paused"
-        } else {
-            "Queued"
-        };
+        let waiting = self
+            .directory
+            .assignment(id)
+            .filter(|a| a.state != crate::conversation::AssignmentState::Running);
+        let queued = waiting.is_some();
+        let queue_label = waiting.map_or("", |a| a.label());
         // Show current work in preference to the folder name.
         let progress = self
             .sessions

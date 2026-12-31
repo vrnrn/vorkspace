@@ -36,6 +36,8 @@ A **session** is a conversation with Codex or Claude. One session could make the
 
 Choose **Tasks** to see progress or **Sessions** to read the conversations. By default the team can run six working sessions at once, with up to three per Bot. Extra sessions wait their turn. You can change both numbers in **Settings → Execution**.
 
+Watching a session and want to ask a question? Select **Ask Chief** or the name of the Bot doing that work. You can also click the task number to see the whole ticket. Anything you typed stays in the session.
+
 Need a break before the next batch? Choose **Analytics → Execution → Pause queue**. Work already running can finish. You can keep talking to Chief. Open a task under **Waiting sessions** if you want to cancel it. Even after a restart, new sessions wait until you choose **Resume queue** on Home or in Execution.
 
 ## Who adds people to my team?

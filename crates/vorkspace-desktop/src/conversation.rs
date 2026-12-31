@@ -166,30 +166,69 @@ pub(crate) enum DirectRequest {
 
 /// A reserved session can have an empty history and no running turn yet.
 /// It belongs to its Bot until the roster records a result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Assignment {
+    pub owner: SharedString,
+    pub ticket: Option<SharedString>,
+    pub state: AssignmentState,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Assignment {
+pub(crate) enum AssignmentState {
+    Paused,
     Queued,
     Running,
 }
 
 impl Assignment {
-    pub(crate) fn from_task(task: &vorkspace_core::bot::BotTask) -> Option<Self> {
+    pub(crate) fn from_task(
+        task: &vorkspace_core::bot::BotTask,
+        owner: &vorkspace_core::bot::Bot,
+        paused: bool,
+    ) -> Option<Self> {
         if task.result.is_some() {
-            None
-        } else if task.queued_prompt.is_some() {
-            Some(Self::Queued)
+            return None;
+        }
+        let state = if task.queued_prompt.is_none() {
+            AssignmentState::Running
+        } else if paused {
+            AssignmentState::Paused
         } else {
-            Some(Self::Running)
+            AssignmentState::Queued
+        };
+        Some(Self {
+            owner: owner.label().into(),
+            ticket: task.ticket.clone().map(Into::into),
+            state,
+        })
+    }
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self.state {
+            AssignmentState::Paused => "Queue paused",
+            AssignmentState::Queued => "Queued",
+            AssignmentState::Running => "Running",
         }
     }
 
-    fn notice(self) -> &'static str {
-        match self {
-            Self::Queued => "This session is queued. You can send a message when the Bot finishes.",
-            Self::Running => "A Bot is working here. You can send a message when it finishes.",
+    fn notice(&self) -> &'static str {
+        match self.state {
+            AssignmentState::Paused => {
+                "The queue is paused. Resume it in Analytics under Execution."
+            }
+            AssignmentState::Queued => {
+                "This session is queued. You can send a message when the Bot finishes."
+            }
+            AssignmentState::Running => {
+                "A Bot is working here. You can send a message when it finishes."
+            }
         }
     }
 }
+
+vorkui::action_type!(conversation, AskSessionOwner);
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AskSessionOwner(pub i64);
 
 pub(crate) struct Conversation {
     pub(crate) summary: Session,

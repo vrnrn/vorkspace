@@ -171,10 +171,7 @@ impl Shell {
                     } else if busy {
                         "Working"
                     } else if let Some(assignment) = self.directory.assignment(id) {
-                        match assignment {
-                            crate::conversation::Assignment::Queued => "Queued",
-                            crate::conversation::Assignment::Running => "Running",
-                        }
+                        assignment.label()
                     } else {
                         ticket.map_or("Idle", |(_, ws)| ws.state.as_str())
                     };

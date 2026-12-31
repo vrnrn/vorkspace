@@ -26,6 +26,8 @@ You can also ask Chief directly, “Put ‘Review the index recovery tests’ on
 
 Use **Pause queue** in **Analytics → Execution** to hold new working sessions across windows and restarts. Running sessions can finish and Bots can still chat, send reports and queue work. **Waiting sessions** lists the oldest requests first. Open a task there to inspect or cancel a queued session. Choose **Resume queue** on Home or in Execution to start eligible sessions according to their priority, dependencies and your existing limits.
 
+While a working session is queued or running, the composer shows its status. The ticket ID opens the task. **Ask** opens the chat of the Bot that started this session, even if the ticket changed hands. Neither shortcut sends or transfers draft text.
+
 The app counts recorded usage in saved conversations. Cache hits are reads divided by all input tokens. When Codex reopens a session, its last reading restores the context indicator. Only requests for the current turn add to the cost.
 
 Claude reports running token counts by model. Vorkspace saves the latest counts with the turn and charges only the increase for that Claude session. This includes subagents and follow-up replies from background work. A counter reset starts a fresh count. If Claude only supplies the main reply’s usage, or Vorkspace resumes a thread without a saved count, the estimate covers only that reply. The first per-model totals establish a starting point for later replies.
