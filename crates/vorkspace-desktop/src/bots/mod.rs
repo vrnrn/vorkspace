@@ -107,6 +107,10 @@ impl EventEmitter<DashboardChanged> for SharedRoster {}
 pub(crate) struct WorkChanged;
 impl EventEmitter<WorkChanged> for SharedRoster {}
 
+/// A queue control changed. The board and usage history are still current.
+pub(crate) struct ExecutionChanged;
+impl EventEmitter<ExecutionChanged> for SharedRoster {}
+
 /// A roster commit changed persisted task or session data. This event
 /// updates the open views without asking the scheduler to admit more work.
 pub(crate) struct BoardChanged;
@@ -281,6 +285,10 @@ impl Bots {
         cx.subscribe(&shared_roster, |this, _, _: &WorkChanged, cx| {
             this.drain_work_queue(cx);
             this.deliver_cancelled(cx);
+        })
+        .detach();
+        cx.subscribe(&shared_roster, |this, _, _: &ExecutionChanged, cx| {
+            this.drain_work_queue(cx);
         })
         .detach();
         let task_subscription =

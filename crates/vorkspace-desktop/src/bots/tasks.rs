@@ -42,16 +42,15 @@ fn task_status<'a>(task: &'a BotTask, live: Option<&'a LiveTask>) -> (TaskState,
     if let Some(result) = &task.result {
         return (state(result.outcome), &result.summary);
     }
+    if task.queued_prompt.is_some() {
+        return (TaskState::Queued, "");
+    }
     let state = if live.is_some_and(|live| live.needs_you) {
         TaskState::NeedsYou
     } else {
         TaskState::Working
     };
-    let detail = if task.queued_prompt.is_some() {
-        "Queued"
-    } else {
-        live.map_or("", |live| live.detail.as_str())
-    };
+    let detail = live.map_or("", |live| live.detail.as_str());
     (state, detail)
 }
 
@@ -147,7 +146,7 @@ impl SharedRoster {
             "id": task.session,
             "title": task.title,
             "ticket": task.ticket,
-            "status": if task.queued_prompt.is_some() { "Queued" } else { state.label() },
+            "status": state.label(),
             "detail": detail
         })
     }
@@ -235,7 +234,7 @@ impl Bots {
                     .and_then(|roster| roster.get(&bot_id))
                     .into_iter()
                     .flat_map(|bot| bot.tasks.iter().rev().take(50));
-                let mut result = json!({});
+                let mut result = json!({"queuePaused": shared.work_queue_paused()});
                 result["sessions"] =
                     Value::Array(tasks.map(|task| shared.task_summary(task)).collect());
                 Ok(result)
@@ -353,6 +352,7 @@ impl Bots {
         // Taking a prompt is durable. Never take one that cannot be sent.
         if cx.has_global::<crate::Exit>()
             || turn_driver::startup_error(cx).is_some()
+            || self.shared_roster.read(cx).work_queue_paused()
             || !self.shared_roster.read(cx).committed().is_some_and(|r| {
                 r.bots
                     .iter()

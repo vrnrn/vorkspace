@@ -94,7 +94,7 @@ impl Store {
             current.request_origin = call.request_origin.clone();
             current.peer_hop = call.peer_hop;
             current.result = None;
-            json!({"id":session,"status":"queued","note":"Its result arrives automatically. End your turn without polling."})
+            json!({"id":session,"status":"queued","note":self.work_queue_note()?})
         };
         let saved = self.write_session_roster(&before, &next)?;
         self.finish_app_command(

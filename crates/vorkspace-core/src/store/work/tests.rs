@@ -97,6 +97,10 @@ fn queue_for(
         db.start_work_session(owner, &call, provider, &Default::default())?;
     assert_eq!(result["ticket"], id);
     assert_eq!(
+        result["note"].as_str().unwrap().contains("paused"),
+        db.work_queue_paused()?
+    );
+    assert_eq!(
         db.admit_app_command(call.session, &call.request_id, &call.action, &call.input)?,
         AppCommandAdmission::Completed(Ok(result))
     );
@@ -273,6 +277,64 @@ fn tickets_outlive_chats_and_reassignment_preserves_each_contribution() {
     db.edit_work("tasks.update", &json!({"id":id,"status":"todo"}))
         .unwrap();
     assert_eq!(db.ticket(&id).unwrap().status, Status::Todo);
+}
+
+#[test]
+fn paused_queue_survives_restart_and_keeps_limits_prompts_and_priorities() {
+    let f = setup();
+    let db = &f.db;
+    let ticket = create(db, "Index", &f.chief);
+    let active = queue(&f, &f.chief, &ticket, "codex").unwrap();
+    assert_eq!(db.take_waiting_sessions().unwrap().1[0].1.session, active);
+    let waiting = queue(&f, &f.chief, &ticket, "codex").unwrap();
+    let other = Store::open_existing(&f.root.path().join("workspace.db")).unwrap();
+    assert!(!other.work_queue_paused().unwrap());
+    db.set_work_queue_paused(true).unwrap();
+    assert!(other.take_waiting_sessions().unwrap().1.is_empty());
+    let urgent = create(db, "Hot fix", &f.river);
+    db.edit_work("tasks.update", &json!({"id":urgent,"priority":"urgent"}))
+        .unwrap();
+    let urgent_session = queue(&f, &f.river, &urgent, "codex").unwrap();
+    let cancel = queue(&f, &f.chief, &ticket, "codex").unwrap();
+    db.cancel_queued_session(cancel).unwrap();
+    finish(db, &f.chief, active, TaskOutcome::Done);
+    let limits = ExecutionLimits {
+        global: 1,
+        per_bot: 1,
+    };
+    other.set_execution_limits(limits).unwrap();
+    let restarted = Store::open_existing(&f.root.path().join("workspace.db")).unwrap();
+    assert!(restarted.work_queue_paused().unwrap());
+    let before = db.ticket(&ticket).unwrap();
+    assert!(restarted.take_waiting_sessions().unwrap().1.is_empty());
+    assert_eq!(db.ticket(&ticket).unwrap(), before);
+    restarted.set_work_queue_paused(false).unwrap();
+    assert_eq!(db.execution_limits().unwrap(), limits);
+    let first = db.take_waiting_sessions().unwrap().1;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1.session, urgent_session);
+    assert!(other.take_waiting_sessions().unwrap().1.is_empty());
+    finish(db, &f.river, urgent_session, TaskOutcome::Done);
+    let next = other.take_waiting_sessions().unwrap().1;
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].1.session, waiting);
+    assert_eq!(next[0].2, "Test the actual fix");
+    let prompt = db
+        .working_session_prompt(
+            &f.chief,
+            waiting,
+            next[0].1.message_id.as_deref().unwrap(),
+            &next[0].2,
+        )
+        .unwrap();
+    assert!(prompt.contains("Vorkspace released this session"));
+    assert!(prompt.contains("Separate task holds and approvals still apply"));
+    assert_eq!(
+        crate::bot::tasks::working_brief(&prompt),
+        Some(("Test the actual fix", Some(ticket.as_str())))
+    );
+    finish(db, &f.chief, waiting, TaskOutcome::Done);
+    assert!(db.take_waiting_sessions().unwrap().1.is_empty());
 }
 
 #[test]
@@ -992,7 +1054,9 @@ fn stop_and_resume_commit_with_their_receipt_and_only_for_the_expected_run() {
     assert_eq!(db.ticket(&id).unwrap(), stopped);
     assert_eq!(read(), ended);
     assert_eq!(admit(&resume), AppCommandAdmission::Admitted);
+    db.set_work_queue_paused(true).unwrap();
     let (_, value) = change(&ended, &resume).unwrap();
+    assert!(value["note"].as_str().unwrap().contains("paused"));
     assert_eq!(admit(&resume), AppCommandAdmission::Completed(Ok(value)));
     let current = read();
     assert_ne!(current.message_id, initial.message_id);
@@ -1005,6 +1069,8 @@ fn stop_and_resume_commit_with_their_receipt_and_only_for_the_expected_run() {
     assert!(change(&initial, &stale).unwrap_err().contains("changed"));
     assert_eq!(read(), current);
     let second = Store::open_existing(&f.root.path().join("workspace.db")).unwrap();
+    assert!(second.take_waiting_sessions().unwrap().1.is_empty());
+    db.set_work_queue_paused(false).unwrap();
     let jobs = second.take_waiting_sessions().unwrap().1;
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].1.message_id, current.message_id);

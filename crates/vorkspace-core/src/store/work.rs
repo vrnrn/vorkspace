@@ -18,6 +18,7 @@ mod sessions;
 mod tests;
 
 const LIMITS: &str = "execution-limits";
+const QUEUE_PAUSED: &str = "work-queue-paused";
 const TICKET: &str = "work/ticket/";
 const EPIC: &str = "work/epic/";
 const LOG: &str = "work-log/";
@@ -80,6 +81,16 @@ impl Store {
 
     pub fn set_execution_limits(&self, limits: ExecutionLimits) -> Result<(), String> {
         self.save_setting(LIMITS, &encode(&limits.validate()?)?)
+    }
+
+    /// Pausing changes admission, independently of the user's concurrency limits.
+    pub fn work_queue_paused(&self) -> Result<bool, String> {
+        self.setting(QUEUE_PAUSED)?
+            .map_or(Ok(false), |value| decode(&value))
+    }
+
+    pub fn set_work_queue_paused(&self, paused: bool) -> Result<(), String> {
+        self.save_setting(QUEUE_PAUSED, &encode(&paused)?)
     }
 
     fn read_work<T: DeserializeOwned>(&self, prefix: &str, id: &str) -> Result<T, String> {

@@ -63,6 +63,29 @@ fn record(s: &Setup, session: i64, cx: &mut TestAppContext) -> vorkspace_core::b
 }
 
 #[test]
+fn a_paused_queue_is_visible_to_the_bot_and_waiting_cards_are_idle() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let session = start(&s, "held", cx);
+    let list = asked(&s, "check", "sessions.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(list["queuePaused"], true);
+    assert_eq!(list["sessions"][0]["status"], "Queued");
+    roster.read_with(cx, |r, _| {
+        let look = r.task_look(session).unwrap();
+        assert_eq!(look.state, crate::transcript::bot_cards::TaskState::Queued);
+        assert!(look.steps.is_none());
+    });
+    assert!(record(&s, session, cx).queued_prompt.is_some());
+}
+
+#[test]
 fn a_bot_starts_a_task_in_its_project_with_no_more_access_than_its_own() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);

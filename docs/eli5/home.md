@@ -36,6 +36,8 @@ A **session** is a conversation with Codex or Claude. One session could make the
 
 Choose **Tasks** to see progress or **Sessions** to read the conversations. By default the team can run six working sessions at once, with up to three per Bot. Extra sessions wait their turn. You can change both numbers in **Settings → Execution**.
 
+Need a break before the next batch? Choose **Analytics → Execution → Pause queue**. Work already running can finish. You can keep talking to Chief. Open a task under **Waiting sessions** if you want to cancel it. Even after a restart, new sessions wait until you choose **Resume queue** on Home or in Execution.
+
 ## Who adds people to my team?
 
 You do. Chief starts with room for five teammates. If Chief thinks you’ll need someone regularly, you’ll see the suggestion in Chief’s chat. Read why Chief wants to hire them. Choose **Hire** or **Keep current team**. Chief can keep working while you decide. Adding someone beyond the budget requires an explanation and a separate choice to **Add a seat and hire**.

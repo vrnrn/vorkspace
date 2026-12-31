@@ -270,6 +270,18 @@ impl Shell {
             return row;
         }
         let queued = self.directory.assignment(id) == Some(crate::conversation::Assignment::Queued);
+        let queue_label = if queued
+            && self
+                .app_core
+                .read(cx)
+                .bot_roster
+                .read(cx)
+                .work_queue_paused()
+        {
+            "Queue paused"
+        } else {
+            "Queued"
+        };
         // Show current work in preference to the folder name.
         let progress = self
             .sessions
@@ -330,7 +342,7 @@ impl Shell {
         } else if queued {
             div()
                 .text_color(content(0.55))
-                .child("Queued")
+                .child(queue_label)
                 .into_any_element()
         } else if let Some(result) = unread {
             div()
@@ -352,7 +364,7 @@ impl Shell {
         } else if s.busy {
             "Working"
         } else if queued {
-            "Queued"
+            queue_label
         } else if let Some(result) = unread {
             result.label()
         } else {

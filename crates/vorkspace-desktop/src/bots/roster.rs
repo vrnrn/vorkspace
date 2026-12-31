@@ -152,6 +152,7 @@ struct Publication {
 enum Change {
     Roster,
     Execution(ExecutionLimits),
+    QueuePaused(bool),
     Question {
         session: i64,
         question: Option<String>,
@@ -169,6 +170,7 @@ enum Change {
 #[derive(Default)]
 pub(super) struct Catalog {
     limits: ExecutionLimits,
+    queue_paused: bool,
     pub(super) documents: Documents,
     pub(super) pending_cards: HashSet<i64>,
     questions: HashMap<i64, String>,
@@ -191,6 +193,7 @@ impl Catalog {
         }
         Ok(Self {
             limits: store.execution_limits().unwrap_or_default(),
+            queue_paused: store.work_queue_paused()?,
             documents: store.bot_documents()?,
             pending_cards: pending,
             questions,
@@ -537,6 +540,28 @@ impl SharedRoster {
 
     pub(crate) fn execution_limits(&self) -> ExecutionLimits {
         self.catalog.limits
+    }
+
+    pub(crate) fn work_queue_paused(&self) -> bool {
+        self.catalog.queue_paused
+    }
+
+    pub(crate) fn set_work_queue_paused(
+        &mut self,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster = Roster::load(db)?;
+            db.set_work_queue_paused(paused)?;
+            Ok((
+                Some(Publication {
+                    roster,
+                    change: Change::QueuePaused(paused),
+                }),
+                (),
+            ))
+        })
     }
 
     pub(crate) fn set_execution_limit(
@@ -912,6 +937,7 @@ impl SharedRoster {
     }
 
     fn apply_change(&mut self, change: Change, roster: &Roster, cx: &mut Context<Self>) {
+        let old_execution = (self.catalog.limits, self.catalog.queue_paused);
         self.catalog.retries.retain(|retry| retry.pending(roster));
         self.catalog
             .questions
@@ -936,6 +962,7 @@ impl SharedRoster {
             Change::Team(team) => self.catalog.team = team,
             Change::Reports(retries) => self.catalog.retries = retries,
             Change::Execution(limits) => self.catalog.limits = limits,
+            Change::QueuePaused(paused) => self.catalog.queue_paused = paused,
             Change::Question { session, question } => {
                 cx.emit(super::WorkChanged);
                 if let Some(question) = question.filter(|_| roster.of_session(session).is_some()) {
@@ -984,6 +1011,9 @@ impl SharedRoster {
                 }
                 self.catalog = *catalog;
             }
+        }
+        if old_execution != (self.catalog.limits, self.catalog.queue_paused) {
+            cx.emit(super::ExecutionChanged);
         }
     }
 

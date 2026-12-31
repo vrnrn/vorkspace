@@ -121,6 +121,14 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn work_queue_note(&self) -> Result<&'static str, String> {
+        Ok(if self.work_queue_paused()? {
+            "The user paused the queue. Vorkspace will start this session automatically after they resume. Leave the pause out of the brief. End your turn without polling."
+        } else {
+            "The session will start when a slot is available. Its report returns automatically. End your turn without polling."
+        })
+    }
+
     /// Create the session itself, the queue entry, work log, card and command
     /// receipt together. A stale request cannot leave an empty conversation.
     pub fn start_work_session(
@@ -160,8 +168,7 @@ impl Store {
         self.validate_session_owner(&ticket, owner)?;
         let session = self.create_configured(provider, &cwd, Some(&title), settings)?;
         let result = json!({"id":session.id,"ticket":id,"title":title,
-            "status":"queued",
-            "note":"The session will start when a slot is available. Its report returns automatically. End your turn without polling."});
+            "status":"queued","note":self.work_queue_note()?});
         let card = json!({"id":crate::bot::new_id(),"type":"task","session":session.id,"ticket":id,"title":title});
         let mut next = before.clone();
         next.get_mut(owner)
@@ -257,6 +264,12 @@ impl Store {
     ) -> Result<(Roster, Vec<crate::work::ReadySession>), String> {
         let tx = self.write_transaction()?;
         let before = Roster::load(self)?;
+        // Recheck under the writer even if a window scheduled this drain
+        // before the pause. Already claimed prompts still belong to the runner.
+        if self.work_queue_paused()? {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((before, Vec::new()));
+        }
         let limits = self.execution_limits()?;
         let mut slots = limits.global;
         let mut available = Vec::with_capacity(before.bots.len());

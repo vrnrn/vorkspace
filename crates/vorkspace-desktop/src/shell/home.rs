@@ -145,6 +145,20 @@ impl Shell {
                             .truncate(),
                     ),
             )
+            .when(
+                self.app_core
+                    .read(cx)
+                    .bot_roster
+                    .read(cx)
+                    .work_queue_paused(),
+                |d| {
+                    d.child(
+                        page::row()
+                            .child(quiet("Queue paused").text_color(warning()))
+                            .child(self.queue_button(true, cx)),
+                    )
+                },
+            )
             .children(main_bot);
         let body = page::page_frame(width)
             .flex()

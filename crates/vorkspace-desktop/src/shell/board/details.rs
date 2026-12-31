@@ -370,11 +370,22 @@ impl Shell {
             .children(ticket.sessions.iter().rev().map(|session| {
                 let id = session.id;
                 let queued = session.state == "Queued";
+                let state = if queued
+                    && self
+                        .app_core
+                        .read(cx)
+                        .bot_roster
+                        .read(cx)
+                        .work_queue_paused()
+                {
+                    "Queue paused"
+                } else {
+                    &session.state
+                };
                 let mut label = format!(
-                    "{} · {} · {}",
+                    "{} · {} · {state}",
                     self.work_actor(&session.bot, cx),
-                    Kind::from_id(&session.provider).label(),
-                    session.state
+                    Kind::from_id(&session.provider).label()
                 );
                 if queued && let Some(reason) = ticket.waiting_on(&data.tickets) {
                     label.push_str(&format!(" · {reason}"));

@@ -761,6 +761,11 @@ impl Shell {
                     cx.notify();
                 }
             }));
+        this.observations.push(
+            cx.subscribe(&roster, |_, _, _: &crate::bots::ExecutionChanged, cx| {
+                cx.notify()
+            }),
+        );
         this.observations.push(cx.subscribe(
             &roster,
             |this, _, _: &crate::bots::WorkChanged, cx| {
