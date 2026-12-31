@@ -1,5 +1,5 @@
 //! One semantic paragraph over shaped prose and separately laid-out inline chips.
-use std::{ops::Range, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 use vorkui::{
     A11ySubtreeBuilder, AnyElement, App, Bounds, Element, ElementId, LayoutId, Pixels,
     SharedString, TextLayout, Window,
@@ -7,6 +7,8 @@ use vorkui::{
 };
 
 pub(super) type Links = Rc<[(Range<usize>, String)]>;
+/// Where each laid-out piece starts. A flowed paragraph fills this as it is placed.
+pub(super) type Fragments = Rc<RefCell<Vec<(usize, TextLayout)>>>;
 
 pub(super) fn append_link(links: &mut Vec<(Range<usize>, String)>, range: Range<usize>, url: &str) {
     if let Some((previous, _)) = links
@@ -24,7 +26,7 @@ pub(super) struct LinkedText {
     text: SharedString,
     links: Links,
     origin: super::Origin,
-    fragments: Vec<(usize, TextLayout)>,
+    fragments: Fragments,
     child: AnyElement,
 }
 
@@ -38,7 +40,7 @@ impl LinkedText {
         id: SharedString,
         text: SharedString,
         links: Links,
-        fragments: Vec<(usize, TextLayout)>,
+        fragments: Fragments,
         child: AnyElement,
         origin: super::Origin,
     ) -> Self {
@@ -84,6 +86,7 @@ impl Element for LinkedText {
     }
 
     fn a11y_synthetic_children(&mut self, state: &mut Prepaint, builder: &mut A11ySubtreeBuilder) {
+        let fragments = self.fragments.borrow();
         let mut fragment_index = 0;
         let mut append = |range: Range<usize>, target: Option<(usize, &str)>| {
             if range.is_empty() {
@@ -106,7 +109,7 @@ impl Element for LinkedText {
             // Segments and fragments are ordered. Continue from the last
             // consumed fragment so a long rich paragraph stays a linear walk.
             let mut index = fragment_index;
-            while let Some((offset, layout)) = self.fragments.get(index) {
+            while let Some((offset, layout)) = fragments.get(index) {
                 if *offset >= range.end {
                     break;
                 }
