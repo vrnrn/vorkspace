@@ -105,6 +105,7 @@ impl Protocol {
     pub(super) fn observe_claude_suggestion(&mut self, frame: &Value) {
         if self.claude_result_seen
             && frame["type"] == "prompt_suggestion"
+            && !self.claude_inputs.pending()
             && frame["parent_tool_use_id"].is_null()
             && frame["session_id"].as_str() == self.request.provider_id.as_deref()
         {

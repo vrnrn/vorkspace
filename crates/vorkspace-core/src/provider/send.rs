@@ -101,6 +101,7 @@ impl Protocol {
         if kind == Kind::Claude {
             self.claude_inputs.sent(wire.clone());
             self.claude_result_seen = false;
+            self.claude_suggestion = None;
         } else if kind == Kind::Omp {
             self.omp_live_sent(&wire);
         }
