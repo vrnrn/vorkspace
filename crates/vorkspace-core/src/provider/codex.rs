@@ -366,15 +366,8 @@ impl Protocol {
                 }
             }
             "item/started" if p["item"]["type"] == "agentMessage" => {}
-            // A single item can contain several Markdown summaries. Preserve
-            // the paragraph boundary without adding space between text deltas.
-            "item/reasoning/summaryPartAdded"
-                if p["summaryIndex"].as_u64().is_some_and(|index| index > 0) =>
-            {
-                events.push(Event::Reasoning("\n\n".into()));
-            }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-                events.push(Event::Reasoning(p["delta"].as_str().unwrap_or("").into()));
+                self.codex_summary_delta(p, &mut events);
                 events.push(Event::Status("Thinking…".into()));
             }
             "item/started" | "item/completed" => {
@@ -433,7 +426,32 @@ impl Protocol {
             }
             _ => {}
         }
+        if self.codex_summary.is_some()
+            && events
+                .iter()
+                .any(|event| matches!(event, Event::Text(_) | Event::Tool(_)))
+        {
+            self.codex_summary = None;
+        }
         Ok(events.into())
+    }
+
+    fn codex_summary_delta(&mut self, p: &Value, events: &mut Vec<Event>) {
+        let Some(delta) = p["delta"].as_str().filter(|text| !text.is_empty()) else {
+            return;
+        };
+        // Summary indexes restart for each item. Separate adjacent headings
+        // on their first text so empty parts add no blank rows.
+        if let (Some(item), Some(index)) = (p["itemId"].as_str(), p["summaryIndex"].as_u64()) {
+            let last = self.codex_summary.as_ref().map(|(id, i)| (id.as_str(), *i));
+            if last != Some((item, index)) {
+                if last.is_some() {
+                    events.push(Event::Reasoning("\n\n".into()));
+                }
+                self.codex_summary = Some((item.to_owned(), index));
+            }
+        }
+        events.push(Event::Reasoning(delta.into()));
     }
 
     fn codex_breakdown(last: &Value, meter: &Meter) -> Option<Box<crate::context::Breakdown>> {
