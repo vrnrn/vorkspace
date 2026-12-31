@@ -167,6 +167,35 @@ fn a_proposal_survives_reopen_without_adding_a_teammate_or_blocking_chief() {
 }
 
 #[test]
+fn pending_hires_keep_distinct_faces_when_approved_out_of_order() {
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (session, owner) = setup(&db);
+    db.publish_main_action(&owner, &create(&db, session, "first"))
+        .unwrap();
+    let second = command(
+        &db,
+        session,
+        "second",
+        "bots.create",
+        json!({"name":"Robin","specialty":"Interface design","reason":"Help with layouts."}),
+    );
+    db.publish_main_action(&owner, &second).unwrap();
+    let mut pending = db.team().unwrap().proposals;
+    pending.sort_by_key(|p| p.candidate.name.clone());
+    assert_eq!(pending.len(), 2);
+    assert_ne!(pending[0].candidate.color, pending[1].candidate.color);
+    assert_ne!(pending[0].candidate.shape, pending[1].candidate.shape);
+    for proposal in pending.iter().rev() {
+        let roster = db
+            .review_hire(&proposal.id, HireDecision::Hire(team_size(&db)))
+            .unwrap();
+        let approved = roster.get(&proposal.candidate.id).unwrap();
+        assert_eq!(approved.color, proposal.candidate.color);
+        assert_eq!(approved.shape, proposal.candidate.shape);
+    }
+}
+
+#[test]
 fn only_an_explicit_decision_can_raise_the_five_teammate_budget() {
     let db = Store::test(std::path::Path::new(":memory:")).unwrap();
     let (session, owner) = setup(&db);
