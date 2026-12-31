@@ -26,6 +26,8 @@ If you stop a working session or cancel it while it waits, its Bot gets the news
 
 Longer conversations can also show a short to-do list above the message box. Click its title to fold it down to the current step. The finished list stays in the chat.
 
+If you need to change a detail while a teammate is working, tell Chief which task you mean. For example, “On T-7, I meant ten pictures in total.” Chief can ask the teammate to pass it into that same session if the provider accepts updates. The teammate can confirm the change right away and still send the final report when the work is done.
+
 ## Let Chief organize the team
 
 Chief starts with room for five teammates. If someone would be useful over time, Chief can suggest a hire in your conversation. Each proposal explains the role and shows the model, effort and access the teammate will use. Changing Chief’s settings later leaves that offer as shown. To grow beyond the budget, Chief also needs to explain why the existing team cannot cover the work. You decide whether to approve it. A proposed teammate can start only after you approve the hire.

@@ -55,6 +55,12 @@ The app records the claim before sending a working session’s first message. Re
 
 When you stop a working session or cancel one in the queue, Vorkspace records the task and the message that started it. Reports and follow-ups from that same message can no longer queue a new session or restart one on the task. Other sessions already running or queued keep their places. A fresh message can resume the task. A Bot can still replace a session it stopped itself.
 
+### Corrections while work is running
+
+Use the original Bot chat to clarify an instruction. If the provider accepts live input, the owner can pass the correction to its running session. For delegated work, Chief sends the correction to the same teammate with the same task ID. Vorkspace checks both assignments and their originating chat before delivery. A different task or sender cannot use that route.
+
+The correction gets its own acknowledgement. The session keeps its ID and sends its final report back to the original assignment. The same rule for live corrections gives no additional authority to stop a session or resume finished work.
+
 ## To-do lists
 
 A provider can maintain its own to-do list for the steps in a session. The chat pins the current list above the message box, in Bot chats and working sessions. It is read from the saved tool calls of Claude Code, Codex and omp. Cancelled or deleted steps drop out of the count and the next action. When every remaining step is done and the reply is complete, the list moves into the chat at the point where it was finished. An unfinished list moves there when you send the next request.
