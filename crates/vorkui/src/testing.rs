@@ -85,14 +85,14 @@ impl TestAppContext {
             let pending = self.inspect(|app| {
                 app.windows()
                     .into_iter()
-                    .filter(|handle| app.windows.get(&handle.id).is_some_and(|w| w.needs_paint))
+                    .filter(|handle| app.windows.get(&handle.id).is_some_and(Window::needs_frame))
                     .collect::<Vec<_>>()
             });
             if pending.is_empty() {
                 return;
             }
             for handle in pending {
-                let _ = handle.update(self, |_, w, cx| w.draw(cx));
+                let _ = handle.update(self, |_, w, cx| w.draw_pending(cx));
             }
         }
         panic!("the window did not settle after 128 redraws");

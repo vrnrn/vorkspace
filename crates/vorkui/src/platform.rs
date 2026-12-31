@@ -477,10 +477,10 @@ extern "C" fn vk_frame(id: u64) {
     event(id, |w, cx| {
         let clock = cx.executor.1.clone();
         clock.measure(timing::Work::Frame, || {
-            if !w.begin_frame(cx) || !w.needs_paint {
+            if !w.begin_frame(cx) || !w.needs_frame() {
                 return;
             }
-            w.draw(cx);
+            let redrawn = w.draw_pending(cx);
             if let Some(host) = &w.native {
                 let layer = host.layer();
                 let dimensions = w
@@ -506,7 +506,7 @@ extern "C" fn vk_frame(id: u64) {
                     return;
                 }
                 clock.emit(timing::Event::Presented);
-                if w.access.enabled {
+                if redrawn && w.access.enabled {
                     host.publish(&mut w.access, &w.frame, w.input.focus.as_ref());
                 }
                 // Coalesce input until Metal is ready. A burst after idle can

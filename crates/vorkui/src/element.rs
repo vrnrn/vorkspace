@@ -324,8 +324,6 @@ impl Element for AnyView {
         Some(self.entity_id().into())
     }
     fn request_layout(&mut self, w: &mut Window, cx: &mut App) -> (LayoutId, AnyElement) {
-        // A fresh render replaces this view's old animation request.
-        w.pulse_views.remove(&self.entity_id());
         w.with_view(self.entity_id(), cx, |w, cx| {
             let mut content = self.render(w, cx);
             (content.request_layout(w, cx), content)
