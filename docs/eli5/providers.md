@@ -2,6 +2,8 @@
 
 Install and sign in to Claude Code, Codex, or omp. One is enough. Open **Settings → Providers** to see which programs Vorkspace found. Choose a model, type a message, and press **Send**.
 
+Claude Code sometimes suggests what to ask next in faint text in the empty message box. Press **Tab** or **Right Arrow** once to keep it. Edit it before sending, or type your own message instead. **Esc** hides the suggestion.
+
 ## Find a skill or command
 
 Start a message with `/` and type a few letters. Click a suggestion or use the arrow keys and **Tab**. **Esc** hides the list. You can keep writing before you send. This works in Bot chats too.

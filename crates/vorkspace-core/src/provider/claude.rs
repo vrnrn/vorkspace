@@ -102,6 +102,20 @@ impl Inputs {
 }
 
 impl Protocol {
+    pub(super) fn observe_claude_suggestion(&mut self, frame: &Value) {
+        if self.claude_result_seen
+            && frame["type"] == "prompt_suggestion"
+            && frame["parent_tool_use_id"].is_null()
+            && frame["session_id"].as_str() == self.request.provider_id.as_deref()
+        {
+            self.claude_suggestion = frame["suggestion"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains(char::is_control))
+                .map(str::to_owned);
+        }
+    }
+
     pub(super) fn claude_message_start(&mut self, v: &Value) {
         let starts_message = v["parent_tool_use_id"].is_null()
             && (v["type"] == "assistant"
@@ -109,6 +123,7 @@ impl Protocol {
                 || (v["type"] == "system" && v["subtype"] == "init"));
         if starts_message && self.claude_result_seen {
             self.claude_result_seen = false;
+            self.claude_suggestion = None;
             self.claude_resume_at = None;
             self.text_key = None;
         }
@@ -139,6 +154,12 @@ impl Protocol {
         // Child output cannot settle or replace the main conversation. Native
         // requests still pass through the existing permissions protocol.
         if !v["parent_tool_use_id"].is_null() && v["type"] != "control_request" {
+            return Ok(events.into());
+        }
+        // Claude can still be finishing background work after a result.
+        // A suggestion belongs to an existing session and cannot rebind it.
+        if v["type"] == "prompt_suggestion" {
+            self.observe_claude_suggestion(&v);
             return Ok(events.into());
         }
         if let Some(id) = v["session_id"].as_str() {

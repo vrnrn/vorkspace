@@ -162,6 +162,49 @@ fn selected(input: &Entity<Input>, cx: &TestAppContext) -> String {
 }
 
 #[test]
+fn prompt_suggestion_is_only_a_hint_until_accepted_and_edits_retire_it() {
+    let cx = &mut TestAppContext::new();
+    let window = field(cx, false);
+    let hint = "Test the café index 🙂";
+    let offer = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |input, _, cx| {
+                input.bot_composer("Mira", cx);
+                input.suggest_prompt(hint.into(), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let check = |cx: &mut TestAppContext, expected: &str, display: &str| {
+        cx.run_until_parked();
+        window
+            .update(cx, |input, _, _| {
+                assert_eq!(input.content, expected);
+                assert_eq!(input.display_text().0, display);
+                assert_eq!(input.selection, expected.len()..expected.len());
+            })
+            .unwrap();
+    };
+    for key in ["tab", "right"] {
+        offer(cx);
+        check(cx, "", hint);
+        cx.simulate_keystrokes(window.into(), key);
+        check(cx, hint, hint);
+        cx.simulate_keystrokes(window.into(), "cmd-z");
+        check(cx, "", "Message Mira");
+    }
+    offer(cx);
+    cx.simulate_keystrokes(window.into(), "escape");
+    check(cx, "", "Message Mira");
+    offer(cx);
+    cx.simulate_keystrokes(window.into(), "a");
+    offer(cx);
+    check(cx, "a", "a");
+    cx.simulate_keystrokes(window.into(), "backspace");
+    check(cx, "", "Message Mira");
+}
+
+#[test]
 fn inline_commands_preserve_text_geometry_wrapping_and_clipboard() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = field(cx, false);

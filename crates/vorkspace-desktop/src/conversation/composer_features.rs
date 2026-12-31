@@ -85,6 +85,8 @@ impl Conversation {
         if self.attaching {
             return true;
         }
+        self.input
+            .update(cx, input::Input::dismiss_prompt_suggestion);
         self.attaching = true;
         let store = self.store.clone();
         let mut all = self.attachments.clone();
@@ -127,6 +129,8 @@ impl Conversation {
         if self.attaching || self.pending_attachments.is_empty() {
             return;
         }
+        self.input
+            .update(cx, input::Input::dismiss_prompt_suggestion);
         let incoming = std::mem::take(&mut self.pending_attachments);
         let mut all = self.attachments.clone();
         all.extend(incoming.iter().cloned());
