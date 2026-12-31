@@ -555,7 +555,7 @@ impl TranscriptView {
                         .size(px(7.))
                         .rounded_full()
                         .bg(if live {
-                            accent_color()
+                            working()
                         } else {
                             // Solid, so the line never shows through a dot.
                             pane_fill().blend(content(0.4))
