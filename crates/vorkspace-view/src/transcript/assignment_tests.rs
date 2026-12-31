@@ -192,6 +192,43 @@ fn an_open_live_assignment_follows_its_brief_when_an_earlier_reply_grows() {
 }
 
 #[test]
+fn a_collapsed_report_wraps_its_preview_in_narrow_bot_chats() {
+    use vorkspace_core::bot::{Bot, peers};
+    let cx = &mut vorkui::TestAppContext::new();
+    let sender = Bot {
+        id: "tempo".into(),
+        name: "Tempo".into(),
+        ..Default::default()
+    };
+    let lead = "I checked the export against a reopened copy and verified that all the original annotations were removed from the three pages you selected.";
+    let report = format!("{lead}\n\n{}", "Extra detail.\n".repeat(24));
+    let (reply, _) = peers::reply_for(&sender, &report, 1, Some("request".into()), None).unwrap();
+    let mut transcript = Transcript::default();
+    let start = transcript.begin("bot-system");
+    transcript.append(&peers::mark_main_reply(reply));
+    let window = cx.add_window(|_, _| TranscriptView::new());
+    let mut visual = vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(380.), px(600.)));
+    window
+        .update(cx, |view, _, cx| {
+            view.visible(true, cx);
+            view.bot_mode("squircle", 0xffffff, "Chief");
+            view.install_prepared_history(PreparedHistory::new(transcript.rows), cx);
+            assert_eq!(shown(view, start), lead);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let card = visual.debug_bounds("main-bot-report").unwrap();
+    let action = visual.debug_bounds("main-report-disclosure").unwrap();
+    assert!(card.bottom() - action.bottom() > px(48.), "{card:?}");
+    visual.simulate_click(action.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(cx, |view, _, _| assert_eq!(shown(view, start), report))
+        .unwrap();
+}
+
+#[test]
 fn long_reports_for_the_main_bot_use_a_disclosure_without_changing_regular_peers_or_user_text() {
     use vorkspace_core::bot::{Bot, RequestOrigin, peers};
     let cx = &mut vorkui::TestAppContext::new();
@@ -243,6 +280,11 @@ fn long_reports_for_the_main_bot_use_a_disclosure_without_changing_regular_peers
         view.expanded_prompts.insert(literal);
         view.install_prepared_history(PreparedHistory::new(saved), cx);
         assert_eq!(shown(view, main_report), main_report_summary(&body));
+        assert_eq!(
+            view.report_text(main_report).as_deref(),
+            Some(body.as_str())
+        );
+        assert!(view.report_text(literal).is_none());
         assert!(!shown(view, main_report).contains("Exact final detail."));
         assert_eq!(shown(view, normal_peer), body);
         assert_eq!(shown(view, literal), marked);
