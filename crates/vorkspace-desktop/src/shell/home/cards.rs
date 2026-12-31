@@ -221,11 +221,15 @@ impl Shell {
             .child(inbox)
             .child(self.active_tasks(cx).when(split, |d| d.flex_grow(1.)));
         // Beside a long column of work, an empty list would be a tall blank card.
+        // Count the rows beyond the single line each quiet card shows anyway.
+        let requests = self.notification_state.pending_input_sessions.len();
         let tasks = self.pages.home.cards.tasks.as_ref();
-        let busy = self.pending_home_count()
-            + self.unread_sessions(cx).len()
-            + tasks.map_or(0, |tasks| tasks.recent.len())
-            > 1;
+        let tasks = tasks.map_or(0, |tasks| tasks.recent.len());
+        let unread = match self.unread_sessions(cx).len() {
+            0 => 0,
+            rows => rows + 1, // Its heading.
+        };
+        let busy = requests.saturating_sub(1) + tasks.saturating_sub(1) + unread > 1;
         let one_line = busy && self.action_list_empty();
         let items = if one_line {
             self.empty_action_card(split, cx)
