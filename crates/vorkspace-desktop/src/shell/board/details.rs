@@ -531,11 +531,37 @@ impl Shell {
                         )
                     })
                     .child(quiet(label));
-                let text = match event {
-                    Some(e) => e.preview,
-                    None => Some(entry.text.clone()),
-                };
-                column(5.).child(caption).children(text.map(body_text))
+                if let Some(event) = event {
+                    return column(5.)
+                        .child(caption)
+                        .children(event.preview.map(body_text));
+                }
+                let index = first + i;
+                let ticket_id = ticket.id.clone();
+                let copy =
+                    crate::controls::icon_button(("work-copy-note", index), "Copy note", true)
+                        .debug_selector(move || format!("work-copy-note-{index}"))
+                        .child(icon("copy", 13.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // A board update can move the loaded window between
+                            // paint and click. Resolve the original entry by index.
+                            if let Some(log) = &this.pages.board.log
+                                && log.ticket == ticket_id
+                                && let Some(i) = (index as u64).checked_sub(log.from)
+                                && let Some(entry) = log.log.get(i as usize)
+                            {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    entry.text.clone(),
+                                ));
+                            }
+                        }));
+                let body = loaded
+                    .and_then(|log| log.notes.get(&(index as u64)))
+                    .map_or_else(
+                        || body_text(entry.text.clone()),
+                        |note| note.render(&format!("work-note-{}-{index}", ticket.id)),
+                    );
+                column(5.).child(caption.child(copy)).child(body)
             }))
             .when_some(error, |d, error| {
                 let id = ticket.id.clone();

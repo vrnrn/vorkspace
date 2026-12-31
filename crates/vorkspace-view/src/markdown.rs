@@ -1,7 +1,9 @@
 //! Markdown rendering for agent messages.
 use vorkspace_ui::radius;
 mod accessibility;
+mod note;
 mod report;
+pub use note::Note;
 pub use report::{report_preview, report_text};
 mod search;
 mod table;

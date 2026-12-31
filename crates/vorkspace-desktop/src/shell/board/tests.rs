@@ -1024,8 +1024,11 @@ fn a_failed_log_can_be_retried_or_left_and_appended_rows_do_not_reread_history()
             let db = locked(&shell.store).unwrap();
             // A deliberately unreadable older row would break a full reread.
             db.save_setting(FIRST, "broken").unwrap();
-            db.edit_work("tasks.log", &json!({"id":"T-1","note":"Verified startup."}))
-                .unwrap();
+            db.edit_work(
+                "tasks.log",
+                &json!({"id":"T-1","note":"**Verified** startup."}),
+            )
+            .unwrap();
         }
         shell.refresh_board(cx);
     })
@@ -1036,11 +1039,19 @@ fn a_failed_log_can_be_retried_or_left_and_appended_rows_do_not_reread_history()
         assert!(log.error.is_none());
         assert_eq!(log.log.len(), 2);
         assert_eq!(serde_json::to_string(&log.log[0]).unwrap(), saved);
-        assert_eq!(log.log[1].text, "Verified startup.");
+        assert_eq!(log.log[1].text, "**Verified** startup.");
+        assert!(log.notes.contains_key(&1));
         locked(&shell.store)
             .unwrap()
             .save_setting(FIRST, &saved)
             .unwrap();
     })
     .unwrap();
+    click(visual, "work-copy-note-1");
+    assert_eq!(
+        visual
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .as_deref(),
+        Some("**Verified** startup.")
+    );
 }

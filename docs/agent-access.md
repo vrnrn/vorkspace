@@ -41,6 +41,8 @@ When the tools are unavailable, run the executable supplied in the Bot context w
 
 ## Tasks
 
+Task notes can include Markdown headings, lists, code and tables. **Copy note** copies the original text, including formatting. The board prepares formatting in the background as you open the work log or load an older page. Long or unusually complex notes stay readable as plain text.
+
 Each task has one owner, a status, a priority and a dated work log. It can include acceptance criteria, dependencies, linked artifacts and an epic. The owner or Chief can log progress and update the task. You and Chief can reassign work and manage epics. A handoff waits for its sessions to finish, stop or be cancelled. Closing a task cancels its queued sessions, while running ones must finish or stop first. An assignment still waiting for its owner’s report cannot change hands. Answer a linked question in its original chat before changing the status, changing owners or archiving that teammate. A dependency must be complete before dependent work can proceed, and circular dependencies are rejected. If a dependency is cancelled, remove it to let the work continue. Only an open question from the main Bot marks a task **Needs input**. A teammate that is stuck uses **Blocked**.
 
 **Start** on a task sends a direct request to the saved owner’s primary conversation. Vorkspace checks the current owner, revision, dependencies and session activity before sending. A pending question must be answered separately. The request identifies the ticket by ID. The owner reads the requirements and coordinates work through the same controls available in chat. The person’s draft and attachments stay in the composer.
