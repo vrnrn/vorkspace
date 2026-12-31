@@ -1,6 +1,6 @@
 //! Static Bot identity drawn from its shape and color.
 use vorkspace_core::{bot::Bot, project_appearance::auto_contrast_color};
-use vorkspace_ui::theme::{accent_color, warning};
+use vorkspace_ui::theme::{warning, working};
 use vorkui::{
     AnyElement, Bounds, Hsla, PathBuilder, Pixels, Window, canvas, div, fill, point, prelude::*,
     px, rgb, size,
@@ -70,7 +70,7 @@ pub fn bot_avatar(bot: &Bot, status: &str, side: f32) -> AnyElement {
 pub fn avatar_with_look(look: BotLookConfig, status: &str, side: f32) -> AnyElement {
     let marker = match status {
         "needs-you" => Some(warning()),
-        "working" => Some(accent_color()),
+        "working" => Some(working()),
         _ => None,
     };
     let body = rgb(look.color).into();

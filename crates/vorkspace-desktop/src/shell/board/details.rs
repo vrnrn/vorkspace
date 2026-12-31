@@ -513,7 +513,7 @@ impl Shell {
                             "Failed" => danger(),
                             "Stopped" => warning(),
                             "Completed" => success(),
-                            "Running" => accent_color(),
+                            "Running" => working(),
                             _ => content(0.66),
                         };
                         d.child(quiet(event.state.to_owned()).text_color(color))

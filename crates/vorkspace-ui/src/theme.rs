@@ -111,6 +111,10 @@ pub fn status(role: StatusColor, alpha: f32) -> Hsla {
     color.opacity(alpha)
 }
 
+/// Running work keeps to text ink. Blue belongs to things you can click.
+pub fn working() -> Hsla {
+    content(0.9)
+}
 pub fn danger() -> Hsla {
     status(StatusColor::Danger, 1.)
 }

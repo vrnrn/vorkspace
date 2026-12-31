@@ -30,6 +30,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", vorkspace_ui::actions::DismissMenu, context),
         KeyBinding::new("cmd-b", ToggleSidebar, context),
         KeyBinding::new("cmd-shift-h", ShowHome, context),
+        KeyBinding::new("cmd-j", ShowNextWaiting, context),
         KeyBinding::new("cmd-k", FocusSearch, context),
         KeyBinding::new("cmd-shift-f", SearchFiles, context),
         KeyBinding::new("cmd-alt-t", CloseOtherTabs, context),

@@ -13,7 +13,7 @@ pub fn todo_items(todos: &Todos) -> Div {
         .children(todos.items.iter().enumerate().map(|(ix, item)| {
             let (glyph, color, ink) = match item.state {
                 TodoState::Done => ("check-circle", success(), content(0.4)),
-                TodoState::Active => ("circle-dot", accent_color(), content(1.)),
+                TodoState::Active => ("circle-dot", working(), content(1.)),
                 TodoState::Pending => ("circle", content(0.4), content(0.6)),
             };
             div()

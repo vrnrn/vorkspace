@@ -205,7 +205,7 @@ impl Bots {
                                         })
                                         .size(px(6.))
                                         .rounded_full()
-                                        .bg(accent_color()),
+                                        .bg(success()),
                                 ),
                         )
                     })

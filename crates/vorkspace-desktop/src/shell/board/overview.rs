@@ -63,7 +63,7 @@ impl Progress {
                             .bg(if self.done == live {
                                 success()
                             } else {
-                                accent_color()
+                                working()
                             })
                             .w(vorkui::relative(self.done as f32 / live as f32)),
                     ),

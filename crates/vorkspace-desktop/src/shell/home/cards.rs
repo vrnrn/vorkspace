@@ -211,11 +211,14 @@ impl Shell {
         first_run: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Everything else on Home is empty on a first launch. Show the way in.
+        if first_run {
+            return stack(GAP).w_full().child(card().child(self.home_start(cx)));
+        }
         let split = inner >= page::SPLIT_WIDTH;
         let inbox = card().child(self.inbox(cx));
         let left = stack(GAP)
             .child(inbox)
-            .when(first_run, |d| d.child(card().child(self.home_start(cx))))
             .child(self.active_tasks(cx).when(split, |d| d.flex_grow(1.)));
         let items = self.action_card(cx);
         let cards = if split {
@@ -292,9 +295,10 @@ impl Shell {
         let id = t.id.clone();
         let key = format!("home-active-{id}");
         let color = match t.status {
-            Status::NeedsInput | Status::Blocked => warning(),
+            Status::NeedsInput => warning(),
+            Status::Blocked => danger(),
             Status::Done => success(),
-            Status::InProgress => accent_color(),
+            Status::InProgress => working(),
             _ => content(0.6),
         };
         let status = if t.status == Status::Todo && t.sessions.iter().any(|s| s.state == "Queued") {

@@ -29,6 +29,7 @@ impl Shell {
             ("working", "Working", filters.status.working),
             ("approval", "Needs approval", filters.status.needs_approval),
             ("done", "Done", filters.status.done),
+            ("failed", "Failed", filters.status.failed),
         ] {
             items.push(
                 MenuAction::new(id, label)
@@ -93,6 +94,7 @@ impl Shell {
             "working" => filters.status.working = !filters.status.working,
             "approval" => filters.status.needs_approval = !filters.status.needs_approval,
             "done" => filters.status.done = !filters.status.done,
+            "failed" => filters.status.failed = !filters.status.failed,
             "clear" => *filters = Default::default(),
             _ => {
                 if let Some(provider) = action.strip_prefix("provider:") {

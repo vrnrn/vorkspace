@@ -53,6 +53,7 @@ impl Shell {
                     Picked::Command(command) => match command {
                         Command::New => window.dispatch_action(Box::new(NewCodex), cx),
                         Command::Home => this.show_home(window, cx),
+                        Command::NextWaiting => this.show_next_waiting(window, cx),
                         Command::Tasks => this.show_board(None, window, cx),
                         Command::Sessions => this.show_sessions(window, cx),
                         Command::Project => window.dispatch_action(Box::new(OpenProject), cx),

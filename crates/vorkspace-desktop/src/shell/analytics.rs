@@ -295,7 +295,7 @@ fn marker(color: Hsla) -> Div {
         .flex_shrink_0()
 }
 fn tint(i: usize) -> Hsla {
-    vorkui::rgb([0xaa9aef, 0xe49e75, 0x55aeab][i]).into()
+    vorkui::rgb([0x8fa5c6, 0xe49e75, 0x8a8a8a][i]).into()
 }
 
 fn exact(n: u64) -> String {

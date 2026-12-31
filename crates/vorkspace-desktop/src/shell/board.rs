@@ -617,7 +617,8 @@ fn list_row(d: Div) -> Div {
 fn status_color(status: Status) -> Hsla {
     match status {
         Status::Todo | Status::Cancelled => content(0.55),
-        Status::InProgress | Status::InReview => accent_color(),
+        Status::InProgress => working(),
+        Status::InReview => vorkui::rgb(DUSTY_BLUE).into(),
         Status::NeedsInput => warning(),
         Status::Blocked => danger(),
         Status::Done => success(),

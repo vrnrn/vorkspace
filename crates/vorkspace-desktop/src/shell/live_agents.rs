@@ -20,6 +20,12 @@ impl Shell {
             .is_some_and(|view| view.peek(cx).turn_failed())
     }
 
+    pub(super) fn any_unseen_failure(&self, cx: &App) -> bool {
+        self.unseen_finished
+            .iter()
+            .any(|id| self.session_failed(*id, cx))
+    }
+
     /// Everything the logo's underscore shows, most urgent first.
     pub(super) fn work_status(&self, cx: &App) -> (Status, &'static str) {
         let working = self.running_count(cx) > 0
@@ -27,11 +33,7 @@ impl Shell {
                 .bots
                 .as_ref()
                 .is_some_and(|bots| bots.read(cx).any_working(cx));
-        let (color, label) = if self
-            .unseen_finished
-            .iter()
-            .any(|id| self.session_failed(*id, cx))
-        {
+        let (color, label) = if self.any_unseen_failure(cx) {
             (Some(danger()), "Vorkspace, session failed")
         } else if self.pending_home_count() > 0 {
             (Some(warning()), "Vorkspace, needs you")
@@ -49,7 +51,8 @@ impl Shell {
     /// `v_` when collapsed. It only shows how the work is going.
     pub(super) fn rail_logo(&self, cx: &mut Context<Self>) -> AnyElement {
         let (status, label) = self.work_status(cx);
-        let full = self.workspace.project_rail_open;
+        // Settings always shows its sidebar open.
+        let full = self.workspace.project_rail_open || self.pages.settings.is_some();
         self.status_mark
             .update(cx, |mark, cx| mark.set(status, label, full, cx));
         self.status_mark.clone().into_any_element()

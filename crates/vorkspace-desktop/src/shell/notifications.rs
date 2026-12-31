@@ -24,6 +24,8 @@ pub(super) struct State {
     spoken: Vec<String>,
     responding: HashSet<i64>,
     pub(super) pending_input_sessions: BTreeSet<i64>,
+    /// Waiting sessions already stepped through with Next Waiting Session.
+    pub(super) stepped: BTreeSet<i64>,
     sequence: u64,
     badge: usize,
     pub(super) waiting: usize,
@@ -46,6 +48,7 @@ impl State {
             spoken: Vec::new(),
             responding: HashSet::new(),
             pending_input_sessions: BTreeSet::new(),
+            stepped: BTreeSet::new(),
             sequence: 0,
             badge: 0,
             waiting: 0,
@@ -82,6 +85,19 @@ impl Shell {
             return;
         }
         let summary = chat.summary.clone();
+        if chat.turn_failed() {
+            let body = chat.failure_text();
+            self.announce(format!("{} failed", summary.title));
+            // The success chime would say the opposite.
+            self.deliver_session_notice(
+                &summary,
+                "agentFailed",
+                &body,
+                Some(crate::sound::Cue::Input),
+                cx,
+            );
+            return;
+        }
         let body = chat.notification_reply_body(cx);
         self.announce(format!("{} finished", summary.title));
         self.deliver_session_notice(
@@ -267,7 +283,7 @@ impl Shell {
             .or_else(|| self.bots.as_ref()?.read(cx).notification_entity(id, cx))
     }
 
-    fn announce(&mut self, message: String) {
+    pub(super) fn announce(&mut self, message: String) {
         #[cfg(test)]
         self.notification_state.spoken.push(message.clone());
         vorkspace_macos::accessibility::announce(&message);
@@ -376,7 +392,7 @@ impl Shell {
         }
     }
 
-    fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
+    pub(super) fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
         if self.pages.settings.is_some() {
             return false;
         }

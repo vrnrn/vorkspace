@@ -107,6 +107,7 @@ impl Shell {
     /// The global session browser retains the activity marks from the rail.
     pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
         let (working, unread) = self.sidebar_activity(cx);
+        let failed = self.any_unseen_failure(cx);
         let active = self.on_work_page(crate::workspace::AppPane::Sessions)
             || self.pages.search.is_none()
                 && self.task_scope(cx).is_none()
@@ -125,6 +126,7 @@ impl Shell {
                     .role(Role::Button)
                     .aria_label(match (working, unread) {
                         (0, 0) => "Sessions".into(),
+                        (0, unread) if failed => format!("Sessions, {unread} to read, one failed"),
                         (0, unread) => format!("Sessions, {unread} finished"),
                         (working, _) => format!("Sessions, {working} working"),
                     })
@@ -149,18 +151,15 @@ impl Shell {
                     // pulse here relayouts even an unrelated task or Home.
                     .when(working > 0, |d| {
                         d.child(
-                            vorkspace_ui::fluid::badge(working.to_string(), accent_color())
+                            vorkspace_ui::fluid::badge(working.to_string(), self::working())
                                 .debug_selector(move || format!("rail-sessions-working-{working}")),
                         )
                     })
                     .when(working == 0 && unread > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(12.))
-                                .text_color(content(0.5))
-                                .child(unread.to_string()),
-                        )
+                        d.child(vorkspace_ui::fluid::badge(
+                            unread.to_string(),
+                            if failed { danger() } else { success() },
+                        ))
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.show_sessions(window, cx))),
             )

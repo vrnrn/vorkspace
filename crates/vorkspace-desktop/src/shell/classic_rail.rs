@@ -120,10 +120,22 @@ impl Shell {
                     )
                 })
                 .child(self.analytics_button(cx));
+            let short = window.viewport_size().height < px(520.);
             return rail
+                // A short window needs the room for its buttons.
+                .when(!short, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_4()
+                            .pt_3()
+                            .pb_2()
+                            .child(self.rail_logo(cx)),
+                    )
+                })
                 .child(crate::settings::nav(
                     section,
-                    window.viewport_size().height < px(520.),
+                    short,
                     move |section, _, cx| {
                         let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
                     },
@@ -352,6 +364,7 @@ impl Shell {
         // across all projects.
         let (working, unread) = self.sidebar_activity(cx);
         let (working, unread) = (working > 0, unread > 0);
+        let failed = self.any_unseen_failure(cx);
         rail.child(
             div()
                 .flex_shrink_0()
@@ -401,7 +414,9 @@ impl Shell {
                 .child(
                     icon_button("classic-compact-tasks", "Sessions", "message-multiple")
                         .debug_selector(|| "classic-compact-tasks".into())
-                        .aria_label(if unread {
+                        .aria_label(if failed {
+                            "Sessions, one failed"
+                        } else if unread {
                             "Sessions, new replies"
                         } else if working {
                             "Sessions, working"
@@ -420,7 +435,13 @@ impl Shell {
                                     .top(px(3.))
                                     .size(px(5.))
                                     .rounded_full()
-                                    .bg(accent_color()),
+                                    .bg(if failed {
+                                        danger()
+                                    } else if unread {
+                                        success()
+                                    } else {
+                                        self::working()
+                                    }),
                             )
                         })
                         .on_click(

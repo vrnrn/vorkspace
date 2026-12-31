@@ -592,3 +592,123 @@ fn both_sidebar_sizes_list_home_tasks_sessions_and_bots_in_that_order() {
         [home, tasks, sessions, format!("classic-compact-bot-{bot}")],
     );
 }
+
+fn finish(window: WindowHandle<Shell>, id: i64, failed: bool, cx: &mut TestAppContext) {
+    busy(window, id, true, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&id].update(cx, |view, cx| {
+                if failed {
+                    view.fail_turn_for_test();
+                } else {
+                    view.set_running_for_test(false);
+                }
+                cx.emit(SessionChanged::Loaded);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[test]
+fn home_lists_unread_sessions_failures_first_and_opening_one_clears_it() {
+    let cx = &mut TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(820.)));
+    window
+        .update(visual, |shell, w, cx| {
+            shell.close_title_tabs(&[a, b], None, w, cx);
+            shell.show_home(w, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("home-unread").is_none());
+    finish(window, a, false, visual);
+    finish(window, b, true, visual);
+    let failed = bounds(visual, format!("home-unread-{b}")).unwrap();
+    let replied = bounds(visual, format!("home-unread-{a}")).unwrap();
+    assert!(failed.top() < replied.top());
+    super::super::home::tests::click(
+        visual,
+        Box::leak(format!("home-unread-{b}").into_boxed_str()),
+    );
+    window
+        .update(visual, |shell, w, cx| {
+            assert_eq!(shell.workspace.active, Some(b));
+            assert_eq!(shell.unread_sessions(cx), [a]);
+            shell.show_home(w, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(bounds(visual, format!("home-unread-{b}")).is_none());
+    assert!(bounds(visual, format!("home-unread-{a}")).is_some());
+}
+
+#[test]
+fn next_waiting_steps_past_an_unanswered_request_to_failures_then_replies() {
+    let cx = &mut TestAppContext::new();
+    cx.update(bind_keys);
+    let (window, a, b) = fixture(cx);
+    let c = window
+        .update(cx, |shell, w, cx| {
+            let session = locked(&shell.store)
+                .unwrap()
+                .create("codex", "/work/vorkspace")
+                .unwrap();
+            let id = session.id;
+            shell.directory.set(session, false);
+            shell.directory.track(id);
+            shell.ensure_session(id, cx);
+            shell.close_title_tabs(&[a, b], None, w, cx);
+            shell.show_home(w, cx);
+            id
+        })
+        .unwrap();
+    cx.run_until_parked();
+    finish(window, a, false, cx);
+    finish(window, b, true, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&c].update(cx, |view, cx| {
+                view.request_approval_for_test("run", "Run the tests");
+                cx.emit(SessionChanged::Loaded);
+            });
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    for expected in [c, b, a, c] {
+        visual.simulate_keystrokes("cmd-j");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.active, Some(expected))
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_failed_filter_and_done_filter_do_not_overlap() {
+    let cx = &mut TestAppContext::new();
+    let (window, a, b) = fixture(cx);
+    window
+        .update(cx, |shell, w, cx| {
+            shell.close_title_tabs(&[a, b], None, w, cx)
+        })
+        .unwrap();
+    finish(window, a, false, cx);
+    finish(window, b, true, cx);
+    window
+        .update(cx, |shell, _, cx| {
+            for id in [a, b] {
+                shell.sessions[&id].update(cx, |view, _| view.summary.has_messages = true);
+            }
+            shell.change_session_filter("failed", cx);
+            assert_eq!(shell.sidebar_session_ids(cx), [b]);
+            shell.change_session_filter("failed", cx);
+            shell.change_session_filter("done", cx);
+            assert_eq!(shell.sidebar_session_ids(cx), [a]);
+        })
+        .unwrap();
+}

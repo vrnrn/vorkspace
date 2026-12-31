@@ -97,6 +97,7 @@ actions!(
         NewClaude,
         OpenProject,
         ShowHome,
+        ShowNextWaiting,
         ShowBoard,
         ShowSessions,
         CloseTab,
@@ -222,9 +223,9 @@ const TAB_CLOSE_MIN_WIDTH: f32 = 72.;
 /// The new-tab button and its leading margin.
 const STRIP_NEW_TAB: f32 = TAB_PLATE_HEIGHT + 2.;
 // Title bar labels, with their shortcuts.
-const TOGGLE_SIDEBAR_LABEL: &str = "Toggle Rail (⌘B)";
+const TOGGLE_SIDEBAR_LABEL: &str = "Toggle sidebar (⌘B)";
 const TOGGLE_TASKS_LABEL: &str = "Toggle sessions panel (⌥⌘B)";
-const TOGGLE_EXPLORER_LABEL: &str = "Toggle Sidebar (⇧⌘B)";
+const TOGGLE_EXPLORER_LABEL: &str = "Toggle Explorer (⇧⌘B)";
 const MOD: &str = "⌘";
 const REVEAL_LABEL: &str = "Reveal in Finder";
 
@@ -2072,6 +2073,9 @@ impl Shell {
                 cx.listener(|this, _: &ShowSessions, window, cx| this.show_sessions(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowHome, window, cx| this.show_home(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowNextWaiting, window, cx| {
+                this.show_next_waiting(window, cx)
+            }))
     }
 
     fn shell_tab_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {

@@ -342,6 +342,15 @@ impl Conversation {
             TurnState::Idle
         };
     }
+    /// One line saying why the last turn failed.
+    pub(crate) fn failure_text(&self) -> String {
+        let reason = self.status.lines().next().unwrap_or_default().trim();
+        if reason.is_empty() {
+            "The session stopped before it finished.".into()
+        } else {
+            reason.to_owned()
+        }
+    }
     #[cfg(test)]
     pub(crate) fn fail_turn_for_test(&mut self) {
         self.set_running_for_test(false);

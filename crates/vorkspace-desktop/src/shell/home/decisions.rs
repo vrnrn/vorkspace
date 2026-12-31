@@ -285,6 +285,142 @@ impl Shell {
                 )
             })
             .children(rows)
+            .children(self.unread_replies(cx))
+    }
+
+    /// Sessions that ended out of sight, failures first. The logo shows their
+    /// colour everywhere, so Home has to say which ones it means.
+    fn unread_replies(&self, cx: &mut Context<Self>) -> Option<Div> {
+        const SHOWN: usize = 5;
+        let ids = self.unread_sessions(cx);
+        if ids.is_empty() {
+            return None;
+        }
+        let rows = ids.iter().take(SHOWN).filter_map(|&id| {
+            let chat = self.sessions.get(&id)?.read(cx);
+            let failed = chat.turn_failed();
+            let title = chat.display_title();
+            let source = match chat.summary.cwd.as_str() {
+                "" => title,
+                cwd => format!("{title} · {}", project_name(cwd)),
+            };
+            let (glyph, color, detail) = if failed {
+                (
+                    "circle-x",
+                    danger(),
+                    format!("Failed · {}", chat.failure_text()),
+                )
+            } else {
+                let reply = chat.notification_reply_body(cx);
+                let line = reply.lines().find(|line| !line.trim().is_empty());
+                (
+                    "check-circle-2",
+                    success(),
+                    line.map_or_else(|| "Finished".into(), |line| line.trim().to_owned()),
+                )
+            };
+            let key = format!("home-unread-{id}");
+            Some(
+                button(
+                    SharedString::from(key.clone()),
+                    format!("Open {source}, {detail}"),
+                    true,
+                )
+                .debug_selector(move || key.clone())
+                .map(list_row)
+                .border_t_1()
+                .border_color(content(0.055))
+                .child(icon(glyph, 16.).text_color(color))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(source),
+                        )
+                        .child(quiet(detail).flex_shrink_0().truncate()),
+                )
+                .child(icon("chevron-right", 12.).text_color(content(0.5)))
+                .on_click(cx.listener(move |this, _, window, cx| this.home_chat(id, window, cx))),
+            )
+        });
+        let rows: Vec<_> = rows.collect();
+        let more = ids.len().saturating_sub(SHOWN);
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .mt_3()
+                .debug_selector(|| "home-unread".into())
+                .child(section_header("To read", Some(ids.len())))
+                .children(rows)
+                .when(more > 0, |d| {
+                    d.child(
+                        page::link("home-unread-more", "View all sessions")
+                            .child(format!("{more} more"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_sessions(window, cx)),
+                            ),
+                    )
+                }),
+        )
+    }
+
+    /// Unseen finished sessions, failures first, then newest first.
+    pub(in crate::shell) fn unread_sessions(&self, cx: &App) -> Vec<i64> {
+        let mut ids: Vec<_> = self.unseen_finished.iter().copied().collect();
+        ids.sort_by_key(|id| {
+            let updated = self
+                .sessions
+                .get(id)
+                .map_or(0, |view| view.peek(cx).summary.updated_at);
+            (
+                !self.session_failed(*id, cx),
+                std::cmp::Reverse(updated),
+                *id,
+            )
+        });
+        ids
+    }
+
+    /// Step through everything waiting: requests, then failures, then replies.
+    pub(in crate::shell) fn show_next_waiting(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut waiting: Vec<_> = self
+            .notification_state
+            .pending_input_sessions
+            .iter()
+            .copied()
+            .collect();
+        waiting.sort_unstable();
+        waiting.extend(self.unread_sessions(cx));
+        waiting.retain(|id| !self.notice_session_visible(*id, cx));
+        // An unanswered request stays in the list. Step past it, and start
+        // over once everything has had a turn.
+        let stepped = &mut self.notification_state.stepped;
+        let fresh = waiting.iter().find(|id| !stepped.contains(id)).copied();
+        if fresh.is_none() {
+            stepped.clear();
+        }
+        match fresh.or_else(|| waiting.first().copied()) {
+            Some(id) => {
+                self.notification_state.stepped.insert(id);
+                self.show_notice_target(Target(id), window, cx);
+            }
+            None => self.announce("Nothing is waiting".into()),
+        }
     }
 }
 

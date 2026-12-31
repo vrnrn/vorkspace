@@ -80,7 +80,10 @@ impl Shell {
                         vorkspace_core::session_filters::Status {
                             working: s.responding(),
                             needs_approval: s.needs_approval(),
-                            done: self.unseen_finished.contains(&id),
+                            done: self.unseen_finished.contains(&id)
+                                && !self.session_failed(id, cx),
+                            failed: self.unseen_finished.contains(&id)
+                                && self.session_failed(id, cx),
                         },
                         start,
                     )

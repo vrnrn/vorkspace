@@ -40,20 +40,23 @@ impl TimeFilter {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
     pub working: bool,
     pub needs_approval: bool,
     pub done: bool,
+    pub failed: bool,
 }
 impl Status {
     pub(crate) fn active(self) -> bool {
-        self.working || self.needs_approval || self.done
+        self.working || self.needs_approval || self.done || self.failed
     }
     pub(crate) fn matches(self, state: Self) -> bool {
         !self.active()
             || (self.working && state.working)
             || (self.needs_approval && state.needs_approval)
             || (self.done && state.done)
+            || (self.failed && state.failed)
     }
 }
 
