@@ -57,9 +57,16 @@ use vorkui::{
     Role, SharedString, Window, canvas, div, list, prelude::*, px, rgb, size,
 };
 
+#[derive(Clone)]
 struct Assignment {
-    title: String,
+    kind: AssignmentKind,
     ticket: Option<SharedString>,
+}
+
+#[derive(Clone)]
+enum AssignmentKind {
+    Task(SharedString),
+    FollowUp { expandable: bool },
 }
 
 pub struct QuoteBotResponse {

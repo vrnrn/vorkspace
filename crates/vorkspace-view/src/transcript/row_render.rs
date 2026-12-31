@@ -212,11 +212,7 @@ impl TranscriptView {
         let first_prose = row.key.1 == 16;
         let attachments = message.attachments.clone();
         let peer = message.peer.clone();
-        let assignment = message
-            .assignment
-            .as_ref()
-            .filter(|_| first)
-            .map(|a| a.ticket.clone());
+        let assignment = message.assignment.as_ref().filter(|_| first).cloned();
         let main_report = message.main_report;
         let main_request = message.main_request;
         let attachment_body = (user && first && !attachments.is_empty())
@@ -279,8 +275,8 @@ impl TranscriptView {
                     body
                 }
             }
-        } else if let Some(ticket) = assignment {
-            self.assignment_message_body(message_start, ticket, body, cx)
+        } else if let Some(assignment) = assignment {
+            self.assignment_message_body(message_start, assignment, body, cx)
         } else {
             body
         };

@@ -56,7 +56,7 @@ const OWNER_BRIEF: &str = "\n\nAssignment from the owner\n";
 
 /// Snapshot only requirements, never unrelated work logs, previous messages
 /// or operator credentials. Render a fresh snapshot even on continuations.
-pub(crate) fn working_instructions(ticket: Option<&crate::work::Ticket>, brief: &str) -> String {
+pub fn working_instructions(ticket: Option<&crate::work::Ticket>, brief: &str) -> String {
     let mut prompt = String::from(WORKER_GUIDE);
     if let Some(ticket) = ticket {
         let requirements = serde_json::json!({

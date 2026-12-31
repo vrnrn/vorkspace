@@ -752,14 +752,34 @@ impl TranscriptView {
             && let Some((presentation, instructions)) =
                 vorkspace_core::bot::tasks::assignment_presentation(&text)
         {
-            let (brief, ticket) = vorkspace_core::bot::tasks::working_brief(instructions)
-                .unwrap_or((instructions, None));
+            let owner = vorkspace_core::bot::tasks::working_brief(instructions);
+            let (brief, ticket) = owner.unwrap_or((instructions, None));
+            let expanded = self.expanded_prompts.contains(&at);
+            // Every continuation carries the same session title and a fresh
+            // ticket snapshot. Only the owner's brief describes what changed.
+            let (kind, body) = if owner.is_some()
+                && self
+                    .messages
+                    .first()
+                    .is_some_and(|m| m.assignment.is_some())
+            {
+                let preview = vorkspace_core::response::clip_body(brief);
+                let expandable = preview != brief.trim();
+                (
+                    AssignmentKind::FollowUp { expandable },
+                    Some(if expanded { brief.to_owned() } else { preview }),
+                )
+            } else {
+                (
+                    AssignmentKind::Task(presentation.body.into()),
+                    expanded.then(|| brief.to_owned()),
+                )
+            };
             assignment = Some(Assignment {
-                title: presentation.body,
+                kind,
                 ticket: ticket.map(|id| id.to_owned().into()),
             });
-            let expanded = self.expanded_prompts.contains(&at);
-            (expanded.then(|| brief.to_owned()), Arc::default())
+            (body, Arc::default())
         } else if role == "user" {
             (None, attachments::message(&self.source, end))
         } else {
@@ -913,9 +933,13 @@ impl TranscriptView {
         let rows = if draft.display_text.is_some() || draft.assignment.is_some() {
             // The disclosure follows the title. The brief uses the normal
             // bounded, selectable rows so long instructions can scroll.
-            if let Some(assignment) = &draft.assignment {
+            if let Some(Assignment {
+                kind: AssignmentKind::Task(title),
+                ..
+            }) = &draft.assignment
+            {
                 transcript.begin("user");
-                transcript.append(&assignment.title);
+                transcript.append(title);
             }
             if let Some(text) = &draft.display_text {
                 transcript.begin("user");

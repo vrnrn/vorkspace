@@ -199,6 +199,65 @@ fn task_continuations_keep_their_own_assignment_boundaries_and_do_not_claim_huma
 }
 
 #[test]
+fn follow_ups_show_the_change_and_never_repeat_the_title_or_the_ticket_snapshot() {
+    use vorkspace_core::bot::tasks::working_instructions;
+
+    let cx = &mut vorkui::TestAppContext::new();
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    db.initialize_main_bot(None).unwrap();
+    let title = "Bring in selected files";
+    let (_, id) = db
+        .edit_work_item(
+            "tasks.create",
+            &serde_json::json!({
+                "title": title, "description": "Unrelated ticket details"
+            }),
+        )
+        .unwrap();
+    let ticket = db.ticket(&id).unwrap();
+    let mut transcript = Transcript::default();
+    let first = transcript.begin("bot-system");
+    transcript.append(&assignment_prompt(
+        title,
+        &working_instructions(Some(&ticket), "Build a picker."),
+    ));
+    transcript.begin("assistant");
+    transcript.append("Checking the limit.");
+    let short = transcript.begin("bot-system");
+    let change = "Keep every existing photo.";
+    transcript.append(&assignment_prompt(
+        title,
+        &working_instructions(Some(&ticket), change),
+    ));
+    let update = transcript.begin("bot-system");
+    let lead = "Count free slots when I confirm.";
+    let rest = format!("{lead}\n\n{}", "Check one more edge case.\n".repeat(80));
+    let full = working_instructions(Some(&ticket), &rest);
+    transcript.append(&assignment_prompt(title, &full));
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+        assert_eq!(shown(view, first), title);
+        assert_eq!(shown(view, short), change);
+        assert_eq!(shown(view, update), lead);
+        let message = view.messages.iter().find(|m| m.start == update).unwrap();
+        assert_eq!(
+            message.assignment.as_ref().unwrap().ticket.as_deref(),
+            Some(id.as_str())
+        );
+        view.toggle_prompt(update, cx);
+        assert_eq!(shown(view, update), rest);
+        assert_eq!(
+            view.assignment_instructions(update).as_deref(),
+            Some(full.as_str())
+        );
+        view.toggle_prompt(update, cx);
+        assert_eq!(shown(view, update), lead);
+        assert_eq!(view.source_rows(), transcript.rows);
+    });
+}
+
+#[test]
 fn an_open_live_assignment_follows_its_brief_when_an_earlier_reply_grows() {
     let cx = &mut vorkui::TestAppContext::new();
     let view = cx.new_entity(|_| TranscriptView::new());

@@ -22,6 +22,8 @@ A **session** is a conversation with a coding tool. The owner might use one sess
 
 The work log shows tables and lists in notes. Choose **Copy note** beside the time to paste the original note into another chat.
 
+If you change your mind while a Bot is working, tell Chief in the same chat. When the Bot passes your change along, you can read it under **Follow-up** in the working session. Choose **Show more** for a longer message.
+
 **Settings → Execution** lets you choose how many working sessions can run at once. The starting limits are six for the team and three for each Bot. Extra work waits for a free place. Urgent tasks go first. Changing the limit leaves current work running. You can always talk to Chief directly.
 
 If you stop a working session or cancel it while it waits, its Bot gets the news. It needs a new message from you to start more sessions on that task. Other work that was already running or waiting can finish.

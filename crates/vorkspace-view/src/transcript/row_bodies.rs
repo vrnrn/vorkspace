@@ -8,15 +8,22 @@ impl TranscriptView {
     pub(super) fn assignment_message_body(
         &self,
         start: usize,
-        ticket: Option<SharedString>,
-        title: AnyElement,
+        assignment: Assignment,
+        body: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.expanded_prompts.contains(&start);
-        let label = self.assignment_owner.as_ref().map_or_else(
-            || "Instructions".to_owned(),
-            |name| format!("Instructions from {name}"),
-        );
+        let from = |text: &str| match &self.assignment_owner {
+            Some(name) => format!("{text} from {name}"),
+            None => text.to_owned(),
+        };
+        let (heading, label) = match assignment.kind {
+            AssignmentKind::Task(_) => ("Task assignment".to_owned(), from("Instructions")),
+            AssignmentKind::FollowUp { .. } => (
+                from("Follow-up"),
+                if open { "Show less" } else { "Show more" }.to_owned(),
+            ),
+        };
         let byline = div()
             .debug_selector(|| "app-assignment-byline".into())
             .flex()
@@ -27,8 +34,8 @@ impl TranscriptView {
             .text_size(px(12.))
             .line_height(px(18.))
             .text_color(content(0.55))
-            .child("Task assignment")
-            .when_some(ticket, |d, ticket| {
+            .child(heading)
+            .when_some(assignment.ticket, |d, ticket| {
                 d.child(
                     div()
                         .id(("open-assignment-ticket", start))
@@ -91,24 +98,27 @@ impl TranscriptView {
             ))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_prompt(start, cx)));
-        div()
+        let block = div()
             .id(("app-assignment", start))
             .debug_selector(|| "app-assignment".into())
             .min_w_0()
             .w_full()
             .flex()
             .flex_col()
-            .pt_3()
-            .child(byline)
-            .child(title)
-            .child(
+            .pt_3();
+        match assignment.kind {
+            AssignmentKind::Task(_) => block.child(byline).child(body).child(
                 div()
                     .flex()
                     .pt_1()
                     .when(open, |d| d.pb_2())
                     .child(disclosure),
-            )
-            .into_any_element()
+            ),
+            AssignmentKind::FollowUp { expandable } => block
+                .child(byline.when(expandable, |d| d.child(disclosure)))
+                .child(body),
+        }
+        .into_any_element()
     }
 
     fn bot_message(&self, start: usize) -> Option<std::borrow::Cow<'_, str>> {

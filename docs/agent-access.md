@@ -63,6 +63,8 @@ Use the original Bot chat to clarify an instruction. If the provider accepts liv
 
 The correction gets its own acknowledgement. The session keeps its ID and sends its final report back to the original assignment. The same rule for live corrections gives no additional authority to stop a session or resume finished work.
 
+In the working session, the first assignment shows the title and a link to the task. A follow-up shows the owner’s new instructions. **Show more** reveals a longer message. **Copy instructions** includes the ticket snapshot that went to the provider with that message.
+
 ## To-do lists
 
 A provider can maintain its own to-do list for the steps in a session. The chat pins the current list above the message box, in Bot chats and working sessions. It is read from the saved tool calls of Claude Code, Codex and omp. Cancelled or deleted steps drop out of the count and the next action. When every remaining step is done and the reply is complete, the list moves into the chat at the point where it was finished. An unfinished list moves there when you send the next request.
