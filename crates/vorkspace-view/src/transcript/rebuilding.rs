@@ -86,7 +86,7 @@ fn append_markdown(
     for (ix, block) in parser.tree().blocks.iter().enumerate().skip(kept_blocks) {
         for mut row in markdown::rows(&block.block) {
             if link_tasks {
-                crate::task_link::link_references(&mut row);
+                row.link_task_references();
             }
             rows.push(UiRow {
                 key: (at, ordinal),

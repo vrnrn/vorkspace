@@ -1,6 +1,5 @@
 //! Turn task numbers in Bot replies into local actions during row preparation.
 //! The ticket is resolved only on activation, like a link to a file.
-use crate::markdown::{MarkdownRow, Part};
 use vorkspace_core::work::is_ticket_id;
 use vorkspace_model::markdown_model::InlineRun;
 
@@ -12,17 +11,6 @@ const PREFIX: &str = "vorkspace://task/";
 
 pub(crate) fn target(url: &str) -> Option<&str> {
     url.strip_prefix(PREFIX).filter(|id| is_ticket_id(id))
-}
-
-pub(crate) fn link_references(row: &mut MarkdownRow) {
-    if row.quote > 0 {
-        return;
-    }
-    match &mut row.part {
-        Part::Text { runs, .. } => link_runs(runs),
-        Part::Table { cells, .. } => cells.iter_mut().flatten().for_each(link_runs),
-        _ => {}
-    }
 }
 
 // Restrict matches to standalone references. Leave paths, URLs, branch names,
@@ -53,7 +41,7 @@ fn references(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     })
 }
 
-fn link_runs(runs: &mut Vec<InlineRun>) {
+pub(crate) fn link_runs(runs: &mut Vec<InlineRun>) {
     let eligible = |r: &InlineRun| {
         !r.style.code && !r.style.math && r.style.link.is_none() && r.text.contains("T-")
     };
@@ -93,7 +81,7 @@ fn link_runs(runs: &mut Vec<InlineRun>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::markdown;
+    use crate::markdown::{self, Part};
     use vorkspace_model::markdown_model::parse_full;
 
     #[test]
@@ -144,7 +132,7 @@ mod tests {
         for block in parse_full(input).blocks {
             for mut row in markdown::rows(&block.block) {
                 let text = markdown::row_text(&row);
-                link_references(&mut row);
+                row.link_task_references();
                 assert_eq!(text, markdown::row_text(&row));
                 if let Part::Text { runs, .. } = row.part {
                     for run in runs {

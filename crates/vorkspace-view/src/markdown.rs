@@ -265,6 +265,21 @@ pub struct MarkdownRow {
     pub infer_file_links: bool,
 }
 
+impl MarkdownRow {
+    pub(crate) fn link_task_references(&mut self) {
+        use crate::task_link::link_runs;
+
+        if self.quote > 0 {
+            return;
+        }
+        match &mut self.part {
+            Part::Text { runs, .. } => link_runs(runs),
+            Part::Table { cells, .. } => cells.iter_mut().flatten().for_each(link_runs),
+            _ => {}
+        }
+    }
+}
+
 pub fn rows(block: &Block) -> Vec<MarkdownRow> {
     let mut rows = Vec::new();
     flatten(block, 0, 0, &mut rows);
