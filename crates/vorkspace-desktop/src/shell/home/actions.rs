@@ -108,6 +108,22 @@ fn due(value: Option<&str>, now: NaiveDateTime) -> (String, bool) {
     }
 }
 
+const ADD_HINT: &str = "Add something you want to remember.";
+
+fn action_title() -> Div {
+    row()
+        .child(icon("list-todo", 18.).text_color(content(0.8)))
+        .child(title("Action items"))
+}
+
+fn add_action(cx: &mut Context<Shell>) -> Div {
+    link("item-add", "Add action item")
+        .debug_selector(|| "item-add".into())
+        .child(icon("plus", 13.))
+        .child("Add item")
+        .on_click(cx.listener(|this, _, window, cx| this.edit_action(None, false, window, cx)))
+}
+
 impl Shell {
     // A single wake-up at the next timed item. No polling or background jobs.
     pub(super) fn schedule_item_deadline(&mut self, cx: &mut Context<Self>) {
@@ -312,6 +328,34 @@ impl Shell {
             )
     }
 
+    /// Nothing saved, nothing being written and nothing to report.
+    pub(super) fn action_list_empty(&self) -> bool {
+        let home = &self.pages.home;
+        home.cards.loaded
+            && home.cards.items.is_empty()
+            && home.cards.item_error.is_none()
+            && home.cards.message.is_none()
+            && home.actions.editor.is_none()
+    }
+
+    pub(super) fn empty_action_card(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+        let hint = || quiet(ADD_HINT);
+        card()
+            .debug_selector(|| "home-action-items".into())
+            .gap_2()
+            .child(
+                page::card_header()
+                    .child(
+                        row()
+                            .gap(px(16.))
+                            .child(action_title())
+                            .when(wide, |d| d.child(hint())),
+                    )
+                    .child(add_action(cx)),
+            )
+            .when(!wide, |d| d.child(hint()))
+    }
+
     pub(super) fn action_card(&self, cx: &mut Context<Self>) -> Div {
         let home = &self.pages.home;
         let state = &home.actions;
@@ -320,22 +364,8 @@ impl Shell {
         let closed = items.len() - open;
         let picker = state.picker.is_some();
         let head = page::card_header()
-            .child(
-                row()
-                    .child(icon("list-todo", 18.).text_color(content(0.8)))
-                    .child(title("Action items")),
-            )
-            .when(state.editor.is_none(), |d| {
-                d.child(
-                    link("item-add", "Add action item")
-                        .debug_selector(|| "item-add".into())
-                        .child(icon("plus", 13.))
-                        .child("Add item")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.edit_action(None, false, window, cx)
-                        })),
-                )
-            });
+            .child(action_title())
+            .when(state.editor.is_none(), |d| d.child(add_action(cx)));
         let count = state.scroll.item_count();
         let mut panel = card()
             .debug_selector(|| "home-action-items".into())
@@ -364,7 +394,7 @@ impl Shell {
                     && state.editor.is_none(),
                 |d| {
                     d.child(quiet(if items.is_empty() {
-                        "Add something you want to remember."
+                        ADD_HINT
                     } else {
                         "You’re all caught up."
                     }))

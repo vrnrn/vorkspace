@@ -132,7 +132,7 @@ fn rail_sessions_list_running_work_across_projects_without_hydrating_history() {
 }
 
 #[test]
-fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
+fn compact_activity_is_one_control_for_working_sessions_and_expands() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = fixture(cx);
     window
@@ -155,7 +155,7 @@ fn compact_activity_is_one_animated_control_for_working_sessions_and_expands() {
     assert_eq!(running(window, visual), 2);
     assert!(visual.update(|w, _| w.pulse_pending()));
 
-    // The indicator shares the same low-rate pulse as working tabs. A
+    // The logo shares the same low-rate pulse as working tabs. A
     // reduced-motion window must be able to go completely idle.
     visual.cx.update(|cx| cx.set_reduce_motion(true));
     visual.run_until_parked();
@@ -744,7 +744,7 @@ fn unread_results_outlive_the_window_and_their_loaded_chats() {
 }
 
 #[test]
-fn a_failed_chat_offers_to_continue_until_there_is_a_draft() {
+fn a_failed_chat_offers_a_way_on_until_there_is_a_draft() {
     let cx = &mut TestAppContext::new();
     let (window, _, b) = fixture(cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -790,4 +790,48 @@ fn a_failed_turn_is_never_announced_as_finished() {
             assert_eq!(shell.notification_state.spoken, expected);
         })
         .unwrap();
+}
+
+#[test]
+fn a_failed_prompt_returns_to_the_composer_without_being_sent() {
+    let cx = &mut TestAppContext::new();
+    let (window, _, b) = fixture(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(820.)));
+    window
+        .update(visual, |shell, w, cx| shell.open(b, w, cx))
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, cx| {
+            shell.sessions[&b].update(cx, |view, cx| {
+                view.transcript.update(cx, |view, cx| {
+                    let prompt = vorkspace_core::transcript::Row {
+                        role: "user".into(),
+                        text: "Tidy the parser".into(),
+                        first: true,
+                        sent_at: None,
+                    };
+                    view.patch(0, vec![prompt], cx);
+                });
+                // It failed before the provider had a thread to continue.
+                view.summary.provider_id = None;
+                view.fail_turn_for_test();
+                cx.notify();
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("continue-failed-turn").is_none());
+    let edit = visual.debug_bounds("edit-failed-prompt").unwrap();
+    visual.simulate_click(edit.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, cx| {
+            let view = shell.sessions[&b].read(cx);
+            assert_eq!(view.input.read(cx).content, "Tidy the parser");
+            assert!(view.turn_failed(), "nothing was sent");
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("failed-turn-notice").is_none());
 }

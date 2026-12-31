@@ -1,7 +1,7 @@
 //! A single working indicator in the compact sidebar. Static counts in the
 //! expanded sidebar don't need an animation or their own session registry.
 use super::*;
-use vorkspace_ui::{radius, session_mark::ProgressDots, status_mark::Status};
+use vorkspace_ui::{radius, status_mark::Status};
 
 impl Shell {
     fn running_count(&self, cx: &App) -> usize {
@@ -89,7 +89,8 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
-                    .child(ProgressDots)
+                    // The logo above already moves while work runs.
+                    .child(vorkspace_ui::fluid::badge(count.to_string(), working()))
                     .on_click(cx.listener(|this, _, _, cx| this.show_task_panel(cx))),
                 )
                 .into_any_element(),

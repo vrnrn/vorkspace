@@ -220,8 +220,19 @@ impl Shell {
         let left = stack(GAP)
             .child(inbox)
             .child(self.active_tasks(cx).when(split, |d| d.flex_grow(1.)));
-        let items = self.action_card(cx);
-        let cards = if split {
+        // Beside a long column of work, an empty list would be a tall blank card.
+        let tasks = self.pages.home.cards.tasks.as_ref();
+        let busy = self.pending_home_count()
+            + self.unread_sessions(cx).len()
+            + tasks.map_or(0, |tasks| tasks.recent.len())
+            > 1;
+        let one_line = busy && self.action_list_empty();
+        let items = if one_line {
+            self.empty_action_card(split, cx)
+        } else {
+            self.action_card(cx)
+        };
+        let cards = if split && !one_line {
             div()
                 .w_full()
                 .flex()

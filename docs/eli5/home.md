@@ -12,7 +12,7 @@ Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If i
 
 Press **⌘J** to jump to the next thing waiting for you. Keep pressing it to work through them all.
 
-If a session breaks, open it and press **Continue** to have it pick up where it stopped.
+If a session breaks, open it and press **Continue** to have it pick up where it stopped. Or choose **Edit prompt** to get your last message back, fix it and send it again.
 
 ## Keep a personal list
 

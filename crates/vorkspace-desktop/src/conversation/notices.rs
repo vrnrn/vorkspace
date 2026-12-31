@@ -118,8 +118,12 @@ impl Conversation {
     // A refused Send is still editable. Only offer to continue when there
     // is a native thread and no unsent prompt to confuse with a retry.
     fn can_continue(&self, cx: &vorkui::App) -> bool {
+        self.summary.provider_id.is_some() && self.composer_vacant(cx)
+    }
+
+    /// Nothing is running and there is no unsent prompt to overwrite.
+    fn composer_vacant(&self, cx: &vorkui::App) -> bool {
         self.assignment.is_none()
-            && self.summary.provider_id.is_some()
             && !self.turn_in_flight()
             && !self.attaching
             && self.composer_draft.ready_for_replacement()
@@ -139,8 +143,13 @@ impl Conversation {
         if !self.turn_failed()
             || self.settings.usage_limit.is_some()
             || self.sign_in.is_some()
-            || !self.can_continue(cx)
+            || !self.composer_vacant(cx)
         {
+            return None;
+        }
+        let prompt = self.last_prompt(cx).is_some();
+        let resume = self.can_continue(cx);
+        if !prompt && !resume {
             return None;
         }
         Some(
@@ -165,11 +174,29 @@ impl Conversation {
                         .text_color(content(0.85))
                         .child("The last turn failed"),
                 )
-                .child(
-                    usage_button("continue-failed-turn", "Continue from where it stopped")
-                        .child("Continue")
-                        .on_click(cx.listener(|this, _, _, cx| this.continue_turn(cx))),
-                )
+                // Part of the turn may already have run, so the prompt goes back
+                // to the composer to be checked instead of being sent again.
+                .when(prompt, |d| {
+                    d.child(
+                        usage_button(
+                            "edit-failed-prompt",
+                            "Put the last prompt back in the composer",
+                        )
+                        .child("Edit prompt")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(turn) = this.last_prompt(cx) {
+                                this.recall_prompt(turn, window, cx);
+                            }
+                        })),
+                    )
+                })
+                .when(resume, |d| {
+                    d.child(
+                        usage_button("continue-failed-turn", "Continue from where it stopped")
+                            .child("Continue")
+                            .on_click(cx.listener(|this, _, _, cx| this.continue_turn(cx))),
+                    )
+                })
                 .into_any_element(),
         )
     }

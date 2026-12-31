@@ -12,13 +12,13 @@ The logo at the top of the sidebar sums up your work from any page. It reads `vo
 
 Press **⌘J** for **Next Waiting Session** from anywhere. It opens requests first, then failed sessions, then unread replies. A request you leave unanswered stays on Home, and the next press moves past it. The command is also in the command palette and the **View** menu.
 
-A failed session shows **The last turn failed** above its composer. **Continue** asks the provider to go on from where it stopped. It appears when the provider conversation exists and the composer is empty. Notifications and VoiceOver say that the session failed, and the success sound does not play.
+A failed session shows **The last turn failed** above its composer. **Continue** asks the provider to go on from where it stopped. It appears when the provider conversation exists. **Edit prompt** puts your last prompt and its files back in the composer so you can check or change them before sending. Neither appears while the composer holds a draft. Notifications and VoiceOver say that the session failed, and the success sound does not play.
 
 **Active tasks** links to up to five open tickets that have moved beyond the backlog or have a live or queued session. **View all** opens the board. Use **Sessions** to reopen conversations and **Analytics → Execution** to inspect earlier Bot requests.
 
 ## Personal action items
 
-Choose **Add item** to save a one-line reminder. **Today** and **Tomorrow** fill the date, or enter a date as `YYYY-MM-DD`. The time field accepts local times such as `14:30`, `2:30 pm` or `2 pm`. A time on its own means today. A date without a time stays current through the end of that day. The label highlights overdue items. A deadline does not launch work or schedule a notification.
+While the list is empty and Home is busy, **Action items** shrinks to a single line. Choose **Add item** to save a one-line reminder. **Today** and **Tomorrow** fill the date, or enter a date as `YYYY-MM-DD`. The time field accepts local times such as `14:30`, `2:30 pm` or `2 pm`. A time on its own means today. A date without a time stays current through the end of that day. The label highlights overdue items. A deadline does not launch work or schedule a notification.
 
 Scroll inside the list to reach older entries. Select the text or the due date to edit or delete an item. Check it off to hide it, then use **Show completed** to see it again or reopen it. **Send to Bot** lets you choose a recipient. The app sends only that item and any due date and time to the Bot’s chat. It keeps the item open and preserves existing chat drafts.
 

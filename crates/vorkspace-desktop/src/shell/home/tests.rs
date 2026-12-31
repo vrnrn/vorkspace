@@ -1037,3 +1037,45 @@ fn personal_list_scrolls_independently_and_editing_keeps_the_time_and_the_footer
     click(v, "item-delete");
     assert_eq!(locked(&store).unwrap().action_items().unwrap().len(), 13);
 }
+
+#[test]
+fn an_empty_action_list_is_one_line_beside_other_work_until_an_item_is_added() {
+    let cx = &mut TestAppContext::new();
+    cx.update(bind_keys);
+    let (win, a, b) = window_with_scale(cx, 80);
+    win.update(cx, |shell, w, cx| shell.show_home(w, cx))
+        .unwrap();
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    v.simulate_resize(vorkui::size(px(1280.), px(840.)));
+    v.run_until_parked();
+    // A quiet Home keeps its two columns.
+    let quiet = v.debug_bounds("home-action-items").unwrap();
+    assert!(quiet.left() > v.debug_bounds("home-active-tasks").unwrap().left());
+    win.update(v, |shell, _, cx| {
+        shell.workspace.unseen_finished = [(a, false), (b, true)].into();
+        shell.invalidate_chrome(cx);
+        cx.notify();
+    })
+    .unwrap();
+    v.run_until_parked();
+    let empty = v.debug_bounds("home-action-items").unwrap();
+    let tasks = v.debug_bounds("home-active-tasks").unwrap();
+    assert!(empty.size.height < px(90.), "{empty:?}");
+    assert_eq!(empty.size.width, tasks.size.width);
+    assert!(v.debug_bounds("personal-list").is_none());
+
+    click(v, "item-add");
+    let editing = v.debug_bounds("home-action-items").unwrap();
+    assert!(editing.left() > tasks.left());
+    v.simulate_input("Release notes");
+    click(v, "item-save");
+    // Saving must not move the card the item was typed into.
+    let saved = v.debug_bounds("home-action-items").unwrap();
+    assert_eq!(saved.origin, editing.origin);
+    assert_eq!(saved.size.width, editing.size.width);
+    assert!(v.debug_bounds("action-item-0").is_some());
+
+    click(v, "edit-item-0");
+    click(v, "item-delete");
+    assert_eq!(v.debug_bounds("home-action-items"), Some(empty));
+}
