@@ -59,7 +59,7 @@ impl Conversation {
     }
 
     pub(crate) fn configure_bot(&mut self, bot: &Bot, root: PathBuf, cx: &mut Context<Self>) {
-        let launch = bot.launch_context(root, std::env::current_exe().unwrap_or_default());
+        let mut launch = bot.launch_context(root, std::env::current_exe().unwrap_or_default());
         self.input
             .update(cx, |input, cx| input.bot_composer(&launch.name, cx));
         self.completion
@@ -69,6 +69,7 @@ impl Conversation {
             .try_global::<vorkspace_ui::preferences::Preferences>()
             .cloned()
             .unwrap_or_default();
+        launch.user_name = prefs.profile_name.trim().to_owned();
         self.transcript.update(cx, |t, cx| {
             t.apply_preferences(&prefs, cx);
             t.file_source = Some(crate::file_link::Source::bot(bot, self.summary.cwd.clone()));
@@ -78,12 +79,16 @@ impl Conversation {
         self.settings.bot = Some(launch);
         cx.notify();
     }
-    /// The transcript and the composer under it share one width.
+    /// The transcript and the composer under it share one width. A Bot hears
+    /// about a changed name on its next turn.
     pub(crate) fn apply_preferences(
         &mut self,
         prefs: &vorkspace_ui::preferences::Preferences,
         cx: &mut Context<Self>,
     ) {
+        if let Some(launch) = &mut self.settings.bot {
+            launch.user_name = prefs.profile_name.trim().to_owned();
+        }
         self.transcript
             .update(cx, |view, cx| view.apply_preferences(prefs, cx));
         cx.notify();

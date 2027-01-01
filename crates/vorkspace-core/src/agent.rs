@@ -234,6 +234,9 @@ pub struct BotContext {
     pub main_bot: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub specialty: String,
+    /// The name in Settings → Profile, or empty. Taken afresh for every turn.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_name: String,
     /// Shared folders, ordered by default working directory.
     pub projects: Vec<String>,
     /// Used only if SOUL.md has not been created yet.

@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, OnceLock, RwLock},
+    sync::{atomic::AtomicBool, Arc, OnceLock, RwLock},
     time::Duration,
 };
 
@@ -59,19 +59,37 @@ pub fn configured(kind: Kind) -> Option<PathBuf> {
         .filter(|p| !p.trim().is_empty())
         .map(PathBuf::from)
 }
+/// What a CLI command printed before it exited by itself.
+pub(crate) struct Finished {
+    pub success: bool,
+    pub out: String,
+    pub err: String,
+}
 pub fn output(
     binary: &Path,
     args: &[String],
     cwd: &Path,
     timeout: Duration,
 ) -> Result<String, String> {
-    let (closed, shutdown) = io::pipe().map_err(|e| e.to_string())?;
-    let closed = Arc::new(closed);
     let mut command = Command::new(binary);
     crate::shell_env::apply_gui_env(&mut command);
+    command.args(args).current_dir(cwd);
+    let done = finish(command, timeout, &AtomicBool::new(false))?;
+    if done.success {
+        Ok(done.out)
+    } else {
+        Err(format!("{} {}", done.err, done.out).trim().to_owned())
+    }
+}
+/// Run a short command to its end, stopping it at the timeout or when `cancel` is set.
+pub(crate) fn finish(
+    mut command: Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Finished, String> {
+    let (closed, shutdown) = io::pipe().map_err(|e| e.to_string())?;
+    let closed = Arc::new(closed);
     command
-        .args(args)
-        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -102,19 +120,19 @@ pub fn output(
         child.stderr.take().unwrap(),
         closed,
     )));
-    let timed_out = !process::wait_for_exit(&child, timeout);
+    let exited = process::wait_unless_cancelled(&child, timeout, cancel);
     let status = process::terminate(&mut child, &registration);
     drop(shutdown);
     let out = stdout.join().unwrap_or_default();
     let err = stderr.join().unwrap_or_default();
-    if timed_out {
+    if !exited {
         return Err("CLI command timed out".into());
     }
-    if status.map_err(|e| e.to_string())?.success() {
-        Ok(out)
-    } else {
-        Err(format!("{err} {out}").trim().to_owned())
-    }
+    Ok(Finished {
+        success: status.map_err(|e| e.to_string())?.success(),
+        out,
+        err,
+    })
 }
 #[derive(Clone, Debug)]
 pub struct Inspection {
@@ -172,6 +190,12 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(key).filter(|s| !s.is_empty()) {
         return Some(path.into());
     }
+    candidates(kind)
+        .into_iter()
+        .find(|path| discovery::matches(kind, path))
+}
+/// Executables with this CLI's name, in the order they are tried.
+pub(crate) fn candidates(kind: Kind) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> =
         Some(std::ffi::OsString::from(crate::shell_env::gui_search_path()))
             .into_iter()
@@ -218,9 +242,8 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
     ] {
         candidates.push(Path::new(dir).join(kind.id()));
     }
+    candidates.retain(|path| executable(path));
     candidates
-        .into_iter()
-        .find_map(|p| (executable(&p) && discovery::matches(kind, &p)).then_some(p))
 }
 fn executable(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else {

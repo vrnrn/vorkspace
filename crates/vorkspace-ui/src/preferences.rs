@@ -5,7 +5,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    /// Local display name for the greeting on Home.
+    /// What Home and the user's Bots call them.
     pub profile_name: String,
     // General
     pub sounds: bool,

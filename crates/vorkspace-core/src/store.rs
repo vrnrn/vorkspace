@@ -23,7 +23,7 @@ pub use bot_work::{
 };
 pub(crate) mod bot_state;
 
-pub use bot_state::root as bot_root;
+pub use bot_state::{root as bot_root, SetupStep};
 mod composer_draft;
 pub use composer_draft::ComposerDraft;
 mod local_submissions;

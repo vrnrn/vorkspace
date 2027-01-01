@@ -62,6 +62,7 @@ struct PasswdIdentity {
     home: String,
     user: String,
     shell: String,
+    full_name: String,
 }
 
 fn passwd_identity() -> Option<PasswdIdentity> {
@@ -91,11 +92,34 @@ fn passwd_identity() -> Option<PasswdIdentity> {
         let shell = std::ffi::CStr::from_ptr(pwd.pw_shell)
             .to_string_lossy()
             .into_owned();
+        let full_name = if pwd.pw_gecos.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr(pwd.pw_gecos)
+                .to_string_lossy()
+                .into_owned()
+        };
         if user.is_empty() || home.is_empty() {
             return None;
         }
-        Some(PasswdIdentity { home, user, shell })
+        Some(PasswdIdentity {
+            home,
+            user,
+            shell,
+            full_name,
+        })
     }
+}
+
+/// The first name on the macOS account, as a suggestion the user can edit.
+pub fn account_first_name() -> Option<String> {
+    first_name(&passwd_identity()?.full_name)
+}
+
+fn first_name(full_name: &str) -> Option<String> {
+    // The account field may hold an office and phone number after a comma.
+    let name = full_name.split(',').next()?.split_whitespace().next()?;
+    Some(name.to_owned())
 }
 
 /// Resolve `name` the way a terminal would, then fall back to common install
@@ -298,6 +322,14 @@ fn read_login_shell_env(mut cmd: Command) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_name_suggests_only_a_first_name() {
+        assert_eq!(first_name("Sam Rivera,Room 4,555").as_deref(), Some("Sam"));
+        assert_eq!(first_name("  Ana\tMaría ").as_deref(), Some("Ana"));
+        assert_eq!(first_name(""), None);
+        assert_eq!(first_name(" ,Room 4"), None);
+    }
 
     #[test]
     fn login_shell_exit_returns_output_even_with_an_inherited_pipe() {
