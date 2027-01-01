@@ -6,7 +6,7 @@ Only a workspace with no saved settings, Bots or sessions starts with setup. To 
 
 ## Steps
 
-1. **Name.** Chief introduces itself and asks what to call you. The field suggests the first name on your macOS account. The suggestion is saved only when you continue, and you can clear it.
+1. **Name.** Chief, an off-white hexagon in a new workspace, introduces itself and asks what to call you. The field suggests the first name on your macOS account. The suggestion is saved only when you continue, and you can clear it.
 2. **CLIs.** Each supported CLI shows one state. **Check again** repeats the check.
 3. **Chief.** Choose the CLI, model, permissions and shared folders. Setup preselects a CLI that is signed in. **Talk to Chief** opens the conversation with the message box focused.
 

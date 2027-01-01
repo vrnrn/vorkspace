@@ -2094,10 +2094,19 @@ fn bot_context_menu_opens_appearance_settings() {
     visual.simulate_click(shape.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.debug_bounds("bot-custom-color").is_none());
+    // Off-white closes the row: Chief's color is always one click away.
+    let off_white = visual.debug_bounds("bot-color-9").unwrap();
     assert_eq!(
         visual.debug_bounds("bot-color-0").unwrap().top(),
-        visual.debug_bounds("bot-color-8").unwrap().top()
+        off_white.top()
     );
+    let picker = visual.debug_bounds("bot-settings-look-picker").unwrap();
+    assert!(off_white.right() <= picker.right());
+    visual.simulate_click(off_white.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(m.roster.get(&s.id).unwrap().color, bot::COLOR_CHIEF)
+    });
     let pink = visual.debug_bounds("bot-color-4").unwrap().center();
     visual.simulate_click(pink, Default::default());
     visual.run_until_parked();

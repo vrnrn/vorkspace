@@ -1,6 +1,6 @@
 //! Where Bot state meets the store. The Bot types stay below it, so these live here.
 use super::Store;
-use crate::bot::{merge_roster_value, new_id, Roster};
+use crate::bot::{merge_roster_value, new_id, Roster, COLOR_CHIEF};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -63,6 +63,8 @@ impl Store {
         };
         let mut chief = roster.draft();
         chief.name = "Chief".into();
+        chief.shape = "hex".into();
+        chief.color = COLOR_CHIEF;
         fields.insert("main_bot".into(), roster.create(chief)?.id.clone().into());
         if new {
             fields.insert("setup".into(), serde_json::json!(SetupStep::default()));
@@ -288,9 +290,21 @@ mod tests {
         let new = store();
         new.initialize_main_bot(None).unwrap();
         assert_eq!(setup(&new), Some("name".into()));
-        // A later launch neither repeats nor advances it.
+        let mut roster = Roster::load(&new).unwrap();
+        let chief = &roster.bots[0];
+        assert_eq!((chief.shape.as_str(), chief.color), ("hex", 0xe9e6df));
+        // Teammates keep choosing from their own colors.
+        let teammate = roster.draft();
+        assert_eq!(teammate.shape, "circle");
+        assert_eq!(teammate.color, crate::bot::COLORS_BOT[0]);
+        // A later launch neither repeats nor advances setup, nor restyles Chief.
+        roster.bots[0].shape = "tv".into();
+        roster.bots[0].color = 0x459cf7;
+        roster.save(&new).unwrap();
         new.initialize_main_bot(None).unwrap();
         assert_eq!(setup(&new), Some("name".into()));
+        let chief = &Roster::load(&new).unwrap().bots[0];
+        assert_eq!((chief.shape.as_str(), chief.color), ("tv", 0x459cf7));
 
         let with_settings = store();
         with_settings

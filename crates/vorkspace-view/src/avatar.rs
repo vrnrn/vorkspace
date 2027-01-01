@@ -1,5 +1,8 @@
 //! Static Bot identity drawn from its shape and color.
-use vorkspace_core::{bot::Bot, project_appearance::auto_contrast_color};
+use vorkspace_core::{
+    bot::Bot,
+    project_appearance::{auto_contrast_color, brightness},
+};
 use vorkspace_ui::theme::{warning, working};
 use vorkui::{
     AnyElement, Bounds, Hsla, PathBuilder, Pixels, Window, canvas, div, fill, point, prelude::*,
@@ -18,6 +21,13 @@ impl BotLookConfig {
             shape: bot.badge_shape(),
             color: bot.color,
         }
+    }
+
+    fn on_ink(mut self) -> Self {
+        if brightness(self.color) > 0.8 {
+            self.color = auto_contrast_color(self.color);
+        }
+        self
     }
 }
 
@@ -65,6 +75,12 @@ fn circle(window: &mut Window, center: vorkui::Point<Pixels>, radius: Pixels, co
 
 pub fn bot_avatar(bot: &Bot, status: &str, side: f32) -> AnyElement {
     avatar_with_look(BotLookConfig::from_bot(bot), status, side)
+}
+
+/// A Bot on a solid ink button. A body as pale as the button would vanish and
+/// leave two floating eyes, so it trades colors with them.
+pub fn avatar_on_ink(bot: &Bot, side: f32) -> AnyElement {
+    avatar_with_look(BotLookConfig::from_bot(bot).on_ink(), "idle", side)
 }
 
 /// A face waking up. `open` runs from closed eyes at 0 to the usual face at 1.
@@ -139,4 +155,24 @@ pub fn color_swatch(color: u32, side: f32) -> AnyElement {
         .rounded_full()
         .bg(rgb(color))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vorkspace_core::bot::{COLOR_CHIEF, COLORS_BOT};
+
+    #[test]
+    fn only_a_pale_body_changes_color_on_a_solid_ink_button() {
+        let look = |color| BotLookConfig {
+            shape: "hex",
+            color,
+        };
+        let chief = look(COLOR_CHIEF).on_ink();
+        assert!(brightness(chief.color) < 0.1);
+        assert!(brightness(auto_contrast_color(chief.color)) > 0.9);
+        for color in COLORS_BOT {
+            assert_eq!(look(color).on_ink(), look(color));
+        }
+    }
 }

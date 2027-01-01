@@ -504,6 +504,7 @@ fn setup_capture() {
         ("5-skipped", Name, None, 0, wide),
         ("6-settings", Name, None, 0, wide),
         ("6-again", Chief, Some(mixed()), 1, wide),
+        ("7-color-picker", Chief, Some(mixed()), 1, wide),
     ];
     for (name, at, statuses, shared, size) in scenes {
         let store = store();
@@ -553,6 +554,14 @@ fn setup_capture() {
                 }
                 cx.run_until_parked();
             }
+            "7-color-picker" => {
+                act(|shell, _, cx| shell.finish_setup(true, cx));
+                act(|shell, window, cx| {
+                    shell
+                        .bot_manager()
+                        .update(cx, |bots, cx| bots.open_look_for_capture(window, cx))
+                });
+            }
             "3-model-menu" => {
                 let visual = &mut VisualTestContext::from_window(window.into(), &mut cx);
                 visual.refresh().unwrap();
@@ -569,5 +578,52 @@ fn setup_capture() {
             .unwrap();
         cx.update_window(window.into(), |_, window, _| window.remove_window())
             .unwrap();
+    }
+    let window = cx
+        .open_window(vorkui::size(px(760.), px(290.)), |_, cx| {
+            cx.new_entity(|_| LookSheet)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.capture_screenshot(window.into())
+        .unwrap()
+        .save(output.join("7-sizes.png"))
+        .unwrap();
+}
+
+/// Chief at every size the app draws, above a blue Bot for comparison.
+struct LookSheet;
+impl Render for LookSheet {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use vorkspace_core::bot::{Bot, COLOR_CHIEF, COLORS_BOT};
+        let row = |shape: &str, color: u32, status: Option<&'static str>| {
+            let bot = Bot {
+                shape: shape.into(),
+                color,
+                ..Bot::default()
+            };
+            let sizes = [14., 15., 16., 17., 18., 20., 22., 26., 56.];
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .children(sizes.map(|side| match status {
+                    Some(status) => crate::avatar::bot_avatar(&bot, status, side),
+                    None => crate::avatar::waking_avatar(&bot, 0., side),
+                }))
+        };
+        let looks = [("hex", COLOR_CHIEF), ("squircle", COLORS_BOT[0])];
+        div()
+            .size_full()
+            .bg(floating_fill())
+            .p_4()
+            .flex()
+            .gap_6()
+            .children(looks.map(|(shape, color)| {
+                div().flex().flex_col().gap_1().children(
+                    [Some("idle"), Some("working"), Some("needs-you"), None]
+                        .map(|status| row(shape, color, status)),
+                )
+            }))
     }
 }

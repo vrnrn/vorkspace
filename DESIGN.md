@@ -72,7 +72,9 @@ approval badge for urgency. Behind the text, preserve the refracted backdrop.
 
 A Bot has a cached body with a pattern rising from its base and a vector
 face. The face is still until its status or the pointer changes. In setup,
-Chief’s eyes open once (`avatar::waking_avatar`). Show the
+Chief’s eyes open once (`avatar::waking_avatar`). Chief starts as an off-white
+hexagon (`COLOR_CHIEF`). On a solid ink button use `avatar::avatar_on_ink`, which
+swaps the body and eye colors of a Bot that pale. Show the
 attention dot until the Bot no longer needs input. Keep motion off the
 idle display loop, including on a screen full of Bots. Projects keep their
 ring-textured hex marks.

@@ -236,8 +236,17 @@ impl LookEditor {
 
 impl vorkui::Render for LookEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        const COLOR_NAMES: [&str; 9] = [
-            "Blue", "Coral", "Yellow", "Green", "Pink", "Purple", "Teal", "Orange", "Indigo",
+        const COLOR_NAMES: [&str; 10] = [
+            "Blue",
+            "Coral",
+            "Yellow",
+            "Green",
+            "Pink",
+            "Purple",
+            "Teal",
+            "Orange",
+            "Indigo",
+            "Off-white",
         ];
         div()
             .id("bot-settings-look-picker")
@@ -270,6 +279,7 @@ impl vorkui::Render for LookEditor {
                     .children(
                         bot::COLORS_BOT
                             .into_iter()
+                            .chain([bot::COLOR_CHIEF])
                             .zip(COLOR_NAMES)
                             .enumerate()
                             .map(|(index, (color, name))| {

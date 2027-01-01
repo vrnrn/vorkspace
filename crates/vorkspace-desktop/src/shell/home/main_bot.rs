@@ -193,7 +193,7 @@ impl Shell {
                     primary_button("home-main-bot-open", label.clone(), false)
                         .debug_selector(|| "home-main-bot-open".into())
                         .aria_description("Describe what you need. Your main Bot can bring in help and check the results.")
-                        .child(crate::avatar::bot_avatar(bot, "idle", 17.))
+                        .child(crate::avatar::avatar_on_ink(bot, 17.))
                         .child(div().max_w(px(150.)).truncate().child(label))
                         .on_click(cx.listener(|this, _, window, cx| this.ask_main_bot(window, cx))),
                 );

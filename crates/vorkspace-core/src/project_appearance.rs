@@ -6,13 +6,17 @@ pub const COLORS: [u32; 9] = [
 pub const BADGE_SHAPES: [&str; 8] = [
     "squircle", "circle", "rounded", "pill", "hex", "octagon", "ghost", "tv",
 ];
+/// Perceived brightness, from 0 for black to 1 for white.
+pub fn brightness(color: u32) -> f32 {
+    let r = ((color >> 16) & 0xff) as f32;
+    let g = ((color >> 8) & 0xff) as f32;
+    let b = (color & 0xff) as f32;
+    (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+}
+
 /// Derive a contrasting color for the Bot's eyes.
 pub fn auto_contrast_color(bg: u32) -> u32 {
-    let r = ((bg >> 16) & 0xff) as f32;
-    let g = ((bg >> 8) & 0xff) as f32;
-    let b = (bg & 0xff) as f32;
-    let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-    if lum > 0.36 {
+    if brightness(bg) > 0.36 {
         0x0d1117
     } else {
         0xf4f4f7

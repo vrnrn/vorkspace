@@ -1,6 +1,6 @@
 # Setup
 
-The first time you open Vorkspace, Chief says hello and asks three short things. You can skip them whenever you like. Chief won’t start working or use any of your plan until you send a message.
+The first time you open Vorkspace, Chief, the off-white hexagon, says hello and asks three short things. You can skip them whenever you like. Chief won’t start working or use any of your plan until you send a message.
 
 **What should I call you?** Vorkspace suggests the first name on your Mac account. Change it or clear it. Once you save a name, your Bots can use it, so the agent program they run on sees it too.
 
