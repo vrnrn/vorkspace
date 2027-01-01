@@ -6,6 +6,14 @@ use vorkui::App;
 #[cfg(test)]
 #[path = "bot_tests.rs"]
 mod tests;
+/// The user picked a starter that needs a shared folder, and there is none.
+pub(crate) struct StartInFolder;
+impl EventEmitter<StartInFolder> for Conversation {}
+
+pub(crate) fn folder_starter(folder: &str) -> String {
+    format!("Look around {folder} and tell me how it works.")
+}
+
 #[derive(Default)]
 pub(super) struct ChatState {
     look: Option<BotLookConfig>,
@@ -358,6 +366,21 @@ impl Conversation {
         input.content.is_empty() && !input.is_composing()
     }
 
+    /// Put a first message in the box, never over something already typed.
+    pub(crate) fn fill_starter(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.summary.has_messages || !self.can_fill_starter(cx) {
+            return;
+        }
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
+        window.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     /// First messages for an empty conversation: a click fills the composer
     /// for editing rather than sending.
     pub(super) fn starters(
@@ -366,7 +389,6 @@ impl Conversation {
         starters: Vec<String>,
         cx: &mut Context<Self>,
     ) -> vorkui::Div {
-        let can_fill = self.can_fill_starter(cx);
         div()
             .w_full()
             .min_w_0()
@@ -377,39 +399,66 @@ impl Conversation {
             .max_w(px(520.))
             .children(starters.into_iter().enumerate().map(|(ix, text)| {
                 let fill = text.clone();
-                vorkspace_ui::theme::keyboard_reachable(div().id((id, ix)), can_fill)
-                    .debug_selector(move || format!("{id}-{ix}"))
-                    .role(vorkui::Role::Button)
-                    .aria_label(text.clone())
-                    .max_w_full()
-                    .min_w_0()
-                    .text_center()
-                    .px_3()
-                    .py(px(6.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .text_size(px(12.))
-                    .text_color(content(0.75))
-                    .when(can_fill, |d| {
-                        d.cursor_pointer().hover(|s| {
-                            s.bg(vorkspace_ui::fluid::hover(0.06))
-                                .text_color(content(1.))
-                        })
-                    })
-                    .when(!can_fill, |d| d.opacity(0.45))
-                    .child(text)
+                self.starter(id, ix, text, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.can_fill_starter(cx) {
-                            return;
-                        }
-                        this.input
-                            .update(cx, |input, cx| input.set_text(fill.clone(), cx));
-                        window.focus(&this.input.focus_handle(cx), cx);
-                        cx.notify();
+                        this.fill_starter(fill.clone(), window, cx)
                     }))
             }))
     }
+
+    fn starter(&self, id: &'static str, ix: usize, text: String, cx: &App) -> vorkui::Div {
+        let can_fill = self.can_fill_starter(cx);
+        vorkspace_ui::theme::keyboard_reachable(div().id((id, ix)), can_fill)
+            .debug_selector(move || format!("{id}-{ix}"))
+            .role(vorkui::Role::Button)
+            .aria_label(text.clone())
+            .max_w_full()
+            .min_w_0()
+            .text_center()
+            .px_3()
+            .py(px(6.))
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.12))
+            .text_size(px(12.))
+            .text_color(content(0.75))
+            .when(can_fill, |d| {
+                d.cursor_pointer().hover(|s| {
+                    s.bg(vorkspace_ui::fluid::hover(0.06))
+                        .text_color(content(1.))
+                })
+            })
+            .when(!can_fill, |d| d.opacity(0.45))
+            .child(text)
+    }
+
+    /// What people ask Chief first. The last one is about a folder, so without
+    /// one it asks for that before filling the box.
+    fn chief_starters(&self, project: &str, cx: &mut Context<Self>) -> vorkui::Div {
+        let mut starters = vec![
+            "Help me plan what to build next.".into(),
+            "Every morning, tell me what needs my attention.".into(),
+        ];
+        if !project.is_empty() {
+            starters.push(folder_starter(project));
+            return self.starters("bot-starter", starters, cx);
+        }
+        let folder = self
+            .starter(
+                "bot-starter",
+                starters.len(),
+                folder_starter("a folder"),
+                cx,
+            )
+            .on_click(cx.listener(|this, event: &vorkui::ClickEvent, _, cx| {
+                // A double click must not open the folder picker twice.
+                if this.can_fill_starter(cx) && !crate::controls::repeated(event) {
+                    cx.emit(StartInFolder);
+                }
+            }));
+        self.starters("bot-starter", starters, cx).child(folder)
+    }
+
     pub(super) fn render_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let command = self.settings.plan.then_some(input::Command::Plan);
         self.input
@@ -482,9 +531,14 @@ impl Conversation {
                         .text_color(content(0.5))
                         .child(line),
                 )
-                .when(!bot.main_bot, |d| {
-                    d.child(self.starters("bot-starter", starters, cx).mt_5())
-                });
+                .child(
+                    if bot.main_bot {
+                        self.chief_starters(&project, cx)
+                    } else {
+                        self.starters("bot-starter", starters, cx)
+                    }
+                    .mt_5(),
+                );
             div()
                 .flex_1()
                 .min_h_0()

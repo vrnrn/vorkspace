@@ -2,6 +2,7 @@ use vorkspace_ui::radius;
 mod approvals;
 mod attachment_drop;
 mod bot;
+pub(crate) use bot::{StartInFolder, folder_starter};
 pub(crate) mod bot_settings;
 mod commands;
 mod composer_draft;
