@@ -1,8 +1,8 @@
 # Home and decisions
 
-Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab. On your first visit, choose **Set up providers**, then **Add folder**. Chief is already on your team. You can ask Chief for help without creating another Bot.
+Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab. The first time, Chief walks you through a [short setup](setup.md). If you skip it, choose **Finish setup** here later, or use **Set up providers** and **Add folder**. Chief is already on your team. You can ask Chief for help without creating another Bot.
 
-Put your name in **Settings → Profile** if you’d like Home to greet you by name. Clear it to go back to a greeting without your name.
+Put your name in **Settings → Profile** if you’d like Home to greet you by name. Your Bots will know it too. Clear it to go back to a greeting without your name.
 
 Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If it’s stretching, something is working. Sand means someone needs you, pink means a session failed, and sage means there’s finished work you haven’t read. Open that session and the color goes away. The logo isn’t a button. It’s just there to tell you how things are going.
 

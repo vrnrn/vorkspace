@@ -1,6 +1,6 @@
 # Choose an agent
 
-Install and sign in to Claude Code, Codex, or omp. One is enough. Open **Settings → Providers** to see which programs Vorkspace found. Choose a model, type a message, and press **Send**.
+Install and sign in to Claude Code, Codex, or omp. One is enough. Open **Settings → Providers** to see which programs Vorkspace found. [Setup](setup.md) also shows whether they’re signed in. Choose a model, type a message, and press **Send**.
 
 ## Find a skill or command
 

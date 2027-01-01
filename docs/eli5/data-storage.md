@@ -22,7 +22,7 @@ For a Habit that checks a file, Vorkspace remembers a fingerprint and status rat
 
 ## Home and Analytics
 
-Vorkspace saves your name and personal checklist locally. Chief can add an item when you ask, but can’t browse your list. It adds up token counts from your saved chats. Deleting a chat can change your totals. Only the public price file comes from GitHub. Your conversations and usage stay out of that request.
+Vorkspace saves your name and personal checklist locally. Bots are told your name when they work, so their provider sees it. It also remembers where you left [setup](setup.md) until you finish or skip it. Chief can add an item when you ask, but can’t browse your list. It adds up token counts from your saved chats. Deleting a chat can change your totals. Only the public price file comes from GitHub. Your conversations and usage stay out of that request.
 
 ## Request history
 

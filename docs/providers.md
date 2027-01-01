@@ -1,6 +1,6 @@
 # Provider setup
 
-Install and sign in to a supported local CLI. Choose a model and send a message. Share working folders with the team from **Settings → Filesystem**. **Settings → Providers** shows detected CLIs and lets you configure a binary path, choose a default model, and hide models from the picker. The available models and effort levels come from each provider.
+Install and sign in to a supported local CLI. Choose a model and send a message. Share working folders with the team from **Settings → Filesystem**. **Settings → Providers** shows detected CLIs and lets you configure a binary path, choose a default model, and hide models from the picker. The available models and effort levels come from each provider. [Setup](setup.md#how-clis-are-checked) also shows whether each CLI reports that it is signed in.
 
 | CLI | Sign-in |
 | --- | --- |

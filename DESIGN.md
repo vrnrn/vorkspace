@@ -71,7 +71,8 @@ approval badge for urgency. Behind the text, preserve the refracted backdrop.
 ### Bots
 
 A Bot has a cached body with a pattern rising from its base and a vector
-face. The face is still until its status or the pointer changes. Show the
+face. The face is still until its status or the pointer changes. In setup,
+Chief’s eyes open once (`avatar::waking_avatar`). Show the
 attention dot until the Bot no longer needs input. Keep motion off the
 idle display loop, including on a screen full of Bots. Projects keep their
 ring-textured hex marks.
@@ -300,12 +301,12 @@ old call sites at it, instead of copying it.
 | Switch | `controls::switch` (36×20) or `controls::compact_switch` (28×16); Settings uses `SettingsView::toggle` |
 | Compact icon hint | `controls::Tooltip`; it supplements the accessible name |
 | Tooltip look | Inverted `fluid::tip()` (an opaque ink pill, `fluid::tip_fill()`, with `fluid::tip_text(alpha)`); popover tooltips use `Popover::tip()` |
-| Segmented choice | `SettingsView::segmented` (`RadioGroup`/`RadioButton`) |
+| Segmented choice | `settings::widgets::segmented` (`RadioGroup`/`RadioButton`) |
 | Text input | `input::Input::field` and its variants (`multiline_field`, `commit_message`) |
 | Menu, dropdown, flyout | `popover::popover` with `MenuAction` items; pick the closest `MenuStyle` |
 | Sidebar section header | `theme::section_label` |
 | Home, Tasks, Sessions and Analytics | `shell/page.rs` for page insets, headings, cards and row spacing |
-| Settings card and row | `SettingsView::group`, `SettingsView::row` |
+| Settings card and row | `SettingsView::group`, `SettingsView::row`; `settings::widgets::setting_card` and `setting_row` outside Settings |
 | Tab plate | `theme::title_tab_plate` |
 | Attachment preview | `theme::attachment_thumbnail` |
 | Provider mark | `theme::provider_icon` |

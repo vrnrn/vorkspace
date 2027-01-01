@@ -10,6 +10,8 @@ Start typing in an empty chat. Press **⌘F**, search for a word and press **Esc
 
 Add a reminder on Home and ask Chief to add another. Both should stay on your list until you check them off. Share one with a Bot and check that the Bot gets just that item. Compare Home and Analytics with the same dates and prices. Reopening a chat should leave the total unchanged.
 
+Start with fresh practice data and go through [setup](setup.md). Quit halfway and check that you come back to the same step.
+
 Try a build in a fresh practice folder. Ask Chief a question first, then ask for working software. Follow the task under **Tasks**, open a linked session and send Chief a separate message while it runs. After reopening the app, check the work log and the final result.
 
 Screenshots use a Metal-capable Mac and an output folder you choose. `npm run benchmark:native` measures a large pretend conversation in an invisible window. It measures how much CPU work a frame takes. The separate Metal measurement also includes drawing and reading back the pixels.

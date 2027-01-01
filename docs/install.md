@@ -10,4 +10,4 @@ The default database is `~/Library/Application Support/Vorkspace Local/format-10
 
 Install and sign in to a supported [provider CLI](providers.md) to send messages. Vorkspace supports Codex, Claude Code, and omp. **Settings → Providers** shows detected executables, default models and CLI updates.
 
-Start in [Home](home.md) with **Ask Chief**. Open **Settings → Filesystem** and [add a folder](folders.md) to share it with every Bot and session. Use Explorer or ⌘P to find files. The **Documents** tab beside a Bot’s chat shows its material. Use **Bot settings** for its specialty, preferences and Habits. See the [file viewer guide](file-viewer.md) for reading local files.
+The first launch opens a short [setup](setup.md) for your name, CLIs and Chief. You can skip it and start in [Home](home.md) with **Ask Chief**. Open **Settings → Filesystem** and [add a folder](folders.md) to share it with every Bot and session. Use Explorer or ⌘P to find files. The **Documents** tab beside a Bot’s chat shows its material. Use **Bot settings** for its specialty, preferences and Habits. See the [file viewer guide](file-viewer.md) for reading local files.
