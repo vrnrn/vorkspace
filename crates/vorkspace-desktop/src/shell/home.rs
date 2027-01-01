@@ -207,6 +207,17 @@ impl Shell {
                     })),
                 )
             })
+            .when(self.workspace.main_bot.is_some(), |d| {
+                d.child(
+                    entry(
+                        "home-setup",
+                        "sliders",
+                        "Finish setup",
+                        "Your name, CLIs and how your main Bot starts.",
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_setup(window, cx))),
+                )
+            })
             .child(
                 entry(
                     "home-providers",

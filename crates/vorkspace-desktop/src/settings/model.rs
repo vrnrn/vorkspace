@@ -75,7 +75,7 @@ impl Section {
     pub(crate) fn description(self) -> &'static str {
         match self {
             Section::General => "App behavior, notifications, and updates.",
-            Section::Profile => "Choose how Vorkspace greets you on Home.",
+            Section::Profile => "Choose what Home and your Bots call you.",
             Section::Appearance => "Translucency and interface layout.",
             Section::Keybindings => {
                 "Find the built-in keyboard shortcuts for each part of Vorkspace."
@@ -148,6 +148,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::General,
         "Version",
         "update upgrade release what's new build changelog",
+    ),
+    (
+        "setup",
+        Section::General,
+        "Setup",
+        "onboarding first launch welcome chief start again",
     ),
     (
         "sounds",

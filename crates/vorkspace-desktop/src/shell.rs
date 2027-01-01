@@ -49,6 +49,7 @@ use session_directory::SessionDirectory;
 use session_loading::SessionHistory;
 mod session_rail;
 mod settings;
+mod setup;
 mod shortcuts;
 mod title_tabs;
 #[cfg(test)]
@@ -1242,7 +1243,11 @@ impl Shell {
             return;
         }
         if self.workspace.active.is_none() {
-            window.focus(&self.home_focus(cx), cx);
+            let focus = match self.visible_setup() {
+                Some(setup) => setup.focus_handle(cx),
+                None => self.home_focus(cx),
+            };
+            window.focus(&focus, cx);
             return;
         }
         if let Some(crate::workspace::AppPane::Bot(id)) = self
@@ -1817,6 +1822,7 @@ impl Shell {
             self.invalidate_chrome(cx);
         }
         self.tick_resize_settle(window);
+        self.resume_setup(window, cx);
         if let Some(id) = self.pending_composer_focus.take()
             && self
                 .workspace
@@ -2177,6 +2183,12 @@ impl Shell {
                     this.close_rail_search(window, cx);
                     return;
                 }
+                if this.menu.is_none()
+                    && let Some(setup) = this.visible_setup().cloned()
+                {
+                    setup.update(cx, |setup, cx| setup.back(cx));
+                    return;
+                }
                 if this.menu.is_none() && this.showing_home() && this.dismiss_home_controls(cx) {
                     return;
                 }
@@ -2345,9 +2357,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> vorkui::Div {
+        let body = match self.visible_setup() {
+            Some(setup) => setup.clone().into_any_element(),
+            None => self.layout_body(sidebar_width, window, cx),
+        };
         workspace
             .relative()
-            .child(self.layout_body(sidebar_width, window, cx))
+            .child(body)
             .child(self.notices_overlay(cx))
             .children(self.menu.as_ref().map(|open| {
                 let point = matches!(open.anchor, Anchor::Point(_));

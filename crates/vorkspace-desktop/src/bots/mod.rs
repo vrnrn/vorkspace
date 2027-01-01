@@ -23,7 +23,7 @@ mod peers;
 mod rail;
 mod reattach;
 mod roster;
-pub(crate) use roster::{PreparedRoster, ReportRetry, SharedRoster};
+pub(crate) use roster::{PreparedRoster, ReportRetry, SharedRoster, initial_access};
 mod scheduler;
 mod search;
 mod tasks;

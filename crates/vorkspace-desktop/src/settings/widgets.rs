@@ -56,6 +56,180 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// The frame around a group of setting rows.
+pub(crate) fn setting_card() -> Div {
+    div()
+        .relative()
+        .overflow_hidden()
+        .rounded(px(radius::SURFACE))
+        .border_1()
+        .border_color(content(0.1))
+        .bg(content(0.03))
+        .flex()
+        .flex_col()
+}
+
+/// A setting's label and description beside its controls, or above them when stacked.
+pub(crate) fn setting_row(
+    first: bool,
+    label: impl IntoElement,
+    description: Option<SharedString>,
+    controls: Vec<AnyElement>,
+    stacked: bool,
+) -> Div {
+    let compact = description.is_none() && !stacked;
+    div()
+        .flex()
+        .map(|d| {
+            if compact {
+                d.items_center()
+            } else {
+                d.items_start()
+            }
+        })
+        .map(|d| {
+            if stacked {
+                d.flex_col().gap_3()
+            } else {
+                d.gap_6()
+            }
+        })
+        .px_4()
+        .py(px(14.))
+        .when(!first, |d| d.border_t_1().border_color(content(0.05)))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(content(1.))
+                        .child(label),
+                )
+                .when_some(description, |d, text| {
+                    d.child(
+                        div()
+                            .mt_1()
+                            .text_size(px(12.))
+                            .line_height(px(RELAXED_12))
+                            .text_color(content(0.62))
+                            .child(text),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .map(|d| {
+                    if stacked {
+                        d.max_w_full()
+                    } else {
+                        d.max_w(relative(0.6))
+                    }
+                })
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .map(|d| {
+                    if stacked {
+                        d.justify_start()
+                    } else {
+                        d.justify_end()
+                    }
+                })
+                .gap_2()
+                .children(controls),
+        )
+}
+
+/// Segmented: equal-width options in a hairline frame.
+pub(crate) fn segmented<V: 'static>(
+    id: &'static str,
+    label: &'static str,
+    value: &str,
+    options: &[(&'static str, &str)],
+    cx: &mut Context<V>,
+    change: impl Fn(&mut V, &'static str, &mut Context<V>) + Clone + 'static,
+) -> AnyElement {
+    let selected = options.iter().position(|&(option, _)| value == option);
+    let options: Vec<(&'static str, String)> = options
+        .iter()
+        .map(|&(option, text)| (option, text.to_owned()))
+        .collect();
+    let columns = options.len() as u16;
+    let entity = cx.entity().downgrade();
+    div()
+        .id(SharedString::from(format!("segmented-{id}")))
+        .role(Role::RadioGroup)
+        .aria_label(label)
+        .flex_shrink_0()
+        // The selection is one thumb that slides between the options.
+        .child(vorkspace_ui::glide::GlideList::new(
+            SharedString::from(format!("segmented-glide-{id}")),
+            selected,
+            div()
+                .grid()
+                .grid_cols(columns)
+                .gap(px(2.))
+                .rounded(px(radius::CONTROL))
+                .border_1()
+                .border_color(content(0.1))
+                .p(px(2.))
+                .text_size(px(12.))
+                .line_height(px(16.)),
+            content(0.1),
+            radius::CONTROL - 2. - 1.,
+            move |glide| {
+                let ready = glide.ready();
+                options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (option, text))| {
+                        let selected = selected == Some(index);
+                        let change = change.clone();
+                        let entity = entity.clone();
+                        div()
+                            .id(SharedString::from(format!("segmented-{id}-{option}")))
+                            .debug_selector(move || format!("settings-{id}-{option}"))
+                            .role(Role::RadioButton)
+                            .aria_label(text.clone())
+                            .aria_selected(selected)
+                            .map(vorkspace_ui::theme::tab_reachable)
+                            .relative()
+                            .min_w_0()
+                            .flex()
+                            .justify_center()
+                            .whitespace_nowrap()
+                            .rounded(px(radius::CONTROL - 2. - 1.))
+                            .px(px(10.))
+                            .py_1()
+                            .cursor_pointer()
+                            .child(glide.probe(index))
+                            .map(|d| {
+                                if selected {
+                                    d.when(!ready, |d| d.bg(content(0.1)))
+                                        .text_color(content(1.))
+                                } else {
+                                    d.text_color(content(0.5))
+                                        .hover(|s| s.text_color(content(1.)))
+                                }
+                            })
+                            .child(text)
+                            .on_click(move |_, _, cx| {
+                                entity.update(cx, |this, cx| change(this, option, cx)).ok();
+                            })
+                            .into_any_element()
+                    })
+                    .collect()
+            },
+        ))
+        .into_any_element()
+}
+
 struct SelectTrigger<'a> {
     id: &'static str,
     label: &'static str,
@@ -77,20 +251,9 @@ impl SettingsView {
 
     /// A settings card without a redundant section heading on single-group pages.
     pub(super) fn card(&self, id: Option<&'static str>, children: Vec<AnyElement>) -> Div {
-        div()
-            .relative()
+        setting_card()
             .when_some(id, |d, id| d.child(self.reveal_probe(id)))
-            .overflow_hidden()
-            .rounded(px(radius::SURFACE))
-            .border_1()
-            .border_color(if self.flashing(id) {
-                accent(0.6)
-            } else {
-                content(0.1)
-            })
-            .bg(content(0.03))
-            .flex()
-            .flex_col()
+            .when(self.flashing(id), |d| d.border_color(accent(0.6)))
             .children(children)
     }
 
@@ -187,77 +350,11 @@ impl SettingsView {
         stacked: bool,
     ) -> AnyElement {
         let flash = self.flashing(id);
-        let compact = description.is_none() && !stacked;
-        div()
+        setting_row(first, label, description, controls, stacked)
             .debug_selector(|| format!("settings-row-{}", id.unwrap_or("anonymous")))
             .relative()
-            .flex()
-            .map(|d| {
-                if compact {
-                    d.items_center()
-                } else {
-                    d.items_start()
-                }
-            })
-            .map(|d| {
-                if stacked {
-                    d.flex_col().gap_3()
-                } else {
-                    d.gap_6()
-                }
-            })
-            .px_4()
-            .py(px(14.))
-            .when(!first, |d| d.border_t_1().border_color(content(0.05)))
             .when(flash, |d| d.bg(accent(0.1)))
             .when_some(id, |d, id| d.child(self.reveal_probe(id)))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(1.))
-                            .child(label),
-                    )
-                    .when_some(description, |d, text| {
-                        d.child(
-                            div()
-                                .mt_1()
-                                .text_size(px(12.))
-                                .line_height(px(RELAXED_12))
-                                .text_color(content(0.62))
-                                .child(text),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .map(|d| {
-                        if stacked {
-                            d.max_w_full()
-                        } else {
-                            d.max_w(relative(0.6))
-                        }
-                    })
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .map(|d| {
-                        if stacked {
-                            d.justify_start()
-                        } else {
-                            d.justify_end()
-                        }
-                    })
-                    .gap_2()
-                    .children(controls),
-            )
             .into_any_element()
     }
 
@@ -298,7 +395,6 @@ impl SettingsView {
         .into_any_element()
     }
 
-    /// Segmented: equal-width options in a hairline frame.
     pub(super) fn segmented(
         &self,
         id: &'static str,
@@ -308,79 +404,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
         change: impl Fn(&mut Self, &'static str, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
-        let selected = options.iter().position(|&(option, _)| value == option);
-        let options: Vec<(&'static str, String)> = options
-            .iter()
-            .map(|&(option, text)| (option, text.to_owned()))
-            .collect();
-        let columns = options.len() as u16;
-        let entity = cx.entity().downgrade();
-        div()
-            .id(SharedString::from(format!("segmented-{id}")))
-            .role(Role::RadioGroup)
-            .aria_label(label)
-            .flex_shrink_0()
-            // The selection is one thumb that slides between the options.
-            .child(vorkspace_ui::glide::GlideList::new(
-                SharedString::from(format!("segmented-glide-{id}")),
-                selected,
-                div()
-                    .grid()
-                    .grid_cols(columns)
-                    .gap(px(2.))
-                    .rounded(px(radius::CONTROL))
-                    .border_1()
-                    .border_color(content(0.1))
-                    .p(px(2.))
-                    .text_size(px(12.))
-                    .line_height(px(16.)),
-                content(0.1),
-                radius::CONTROL - 2. - 1.,
-                move |glide| {
-                    let ready = glide.ready();
-                    options
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (option, text))| {
-                            let selected = selected == Some(index);
-                            let change = change.clone();
-                            let entity = entity.clone();
-                            div()
-                                .id(SharedString::from(format!("segmented-{id}-{option}")))
-                                .debug_selector(move || format!("settings-{id}-{option}"))
-                                .role(Role::RadioButton)
-                                .aria_label(text.clone())
-                                .aria_selected(selected)
-                                .map(vorkspace_ui::theme::tab_reachable)
-                                .relative()
-                                .min_w_0()
-                                .flex()
-                                .justify_center()
-                                .whitespace_nowrap()
-                                .rounded(px(radius::CONTROL - 2. - 1.))
-                                .px(px(10.))
-                                .py_1()
-                                .cursor_pointer()
-                                .child(glide.probe(index))
-                                .map(|d| {
-                                    if selected {
-                                        d.when(!ready, |d| d.bg(content(0.1)))
-                                            .text_color(content(1.))
-                                    } else {
-                                        d.text_color(content(0.5))
-                                            .hover(|s| s.text_color(content(1.)))
-                                    }
-                                })
-                                .child(text)
-                                .on_click(move |_, _, cx| {
-                                    entity.update(cx, |this, cx| change(this, option, cx)).ok();
-                                })
-                                .into_any_element()
-                        })
-                        .collect()
-                },
-            ))
-            .into_any_element()
+        segmented(id, label, value, options, cx, change)
     }
 
     /// Slider: a 4px track and 12px thumb, then its value, in a 224px row.

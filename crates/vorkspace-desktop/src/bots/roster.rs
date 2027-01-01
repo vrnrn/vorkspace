@@ -16,7 +16,7 @@ use vorkspace_core::{
 use vorkspace_ui::preferences::Preferences;
 use vorkui::{App, AppContext as _, Context, Entity, Task};
 
-pub(super) fn initial_access(prefs: &Preferences, provider: Kind) -> AccessMode {
+pub(crate) fn initial_access(prefs: &Preferences, provider: Kind) -> AccessMode {
     match prefs.default_access.as_deref().map(AccessMode::from_id) {
         Some(AccessMode::FullAccess) | None => AccessMode::Auto,
         Some(mode) => mode,

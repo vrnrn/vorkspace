@@ -127,6 +127,28 @@ pub(crate) fn select_model(settings: &mut Settings, picked: &ModelPicked, cx: &v
     settings.long_context = None;
 }
 
+fn access_hint(provider: Kind, id: &str, hint: &'static str) -> &'static str {
+    match (provider, id) {
+        (Kind::Omp, "supervised") => "Ask before writes and commands.",
+        (Kind::Omp, "full-access") => "Automatically approve tools, subject to omp’s own rules.",
+        _ => hint,
+    }
+}
+
+/// The modes a new Bot can start in: id, label and what each one does.
+/// A Bot never starts with Full access.
+pub(crate) fn starting_access(
+    provider: Kind,
+) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    ACCESS_MODES
+        .iter()
+        .filter(move |(id, ..)| {
+            let mode = AccessMode::from_id(id);
+            mode != AccessMode::FullAccess && mode.for_provider(provider) == mode
+        })
+        .map(move |(id, label, hint, _)| (*id, *label, access_hint(provider, id, hint)))
+}
+
 pub(crate) fn access_options(provider: Kind, access: AccessMode, busy: bool) -> Vec<MenuItem> {
     let mut items = vec![
         MenuAction::new("access:read-only", "Read-only")
@@ -140,13 +162,7 @@ pub(crate) fn access_options(provider: Kind, access: AccessMode, busy: bool) -> 
         if mode.for_provider(provider) != mode {
             return None;
         }
-        let hint = match (provider, *id) {
-            (Kind::Omp, "supervised") => "Ask before writes and commands.",
-            (Kind::Omp, "full-access") => {
-                "Automatically approve tools, subject to omp’s own rules."
-            }
-            _ => *hint,
-        };
+        let hint = access_hint(provider, id, hint);
         let action = MenuAction::new(format!("access:{id}"), *label)
             .icon(glyph)
             .description(hint)

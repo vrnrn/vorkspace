@@ -67,7 +67,16 @@ pub fn bot_avatar(bot: &Bot, status: &str, side: f32) -> AnyElement {
     avatar_with_look(BotLookConfig::from_bot(bot), status, side)
 }
 
+/// A face waking up. `open` runs from closed eyes at 0 to the usual face at 1.
+pub fn waking_avatar(bot: &Bot, open: f32, side: f32) -> AnyElement {
+    face(BotLookConfig::from_bot(bot), "idle", open, side)
+}
+
 pub fn avatar_with_look(look: BotLookConfig, status: &str, side: f32) -> AnyElement {
+    face(look, status, 1., side)
+}
+
+fn face(look: BotLookConfig, status: &str, open: f32, side: f32) -> AnyElement {
     let marker = match status {
         "needs-you" => Some(warning()),
         "working" => Some(working()),
@@ -99,11 +108,16 @@ pub fn avatar_with_look(look: BotLookConfig, status: &str, side: f32) -> AnyElem
                 _ => rounded(window, bounds, 0.92, 0.92, 0., 0.30, body),
             }
             for offset in [-0.16, 0.16] {
-                circle(
-                    window,
-                    center + point(side * offset, px(0.)),
-                    side * 0.085,
-                    ink,
+                let eye = center + point(side * offset, px(0.));
+                if open >= 1. {
+                    circle(window, eye, side * 0.085, ink);
+                    continue;
+                }
+                // Closed lids are a line as wide as the open eye.
+                let (width, height) = (side * 0.17, side * (0.03 + 0.14 * open.max(0.)));
+                let at = eye - point(width / 2., height / 2.);
+                window.paint_quad(
+                    fill(Bounds::new(at, size(width, height)), ink).corner_radii(height / 2.),
                 );
             }
             if let Some(color) = marker {

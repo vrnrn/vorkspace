@@ -19,7 +19,7 @@ impl SettingsView {
     }
 
     fn general_workspace_rows(&self, p: &Preferences, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![
+        let mut rows = vec![
             self.switch_row(
                 Some("file-word-wrap"),
                 true,
@@ -48,7 +48,28 @@ impl SettingsView {
                     |this, on, cx| this.update(cx, |p| p.working_agents = on),
                 )],
             ),
-        ]
+        ];
+        if let Some(name) = &self.ctx.main_bot {
+            let open = secondary_button("open-setup", "Open setup", false, false)
+                .debug_selector(|| "settings-open-setup".into())
+                .child("Open setup")
+                .on_click(
+                    cx.listener(|_, _, _, cx| cx.emit(crate::settings::SettingsEvent::Setup)),
+                );
+            rows.push(
+                self.row(
+                    Some("setup"),
+                    false,
+                    "Setup",
+                    Some(
+                        format!("Go through your name, CLIs and {name}’s starting choices again.")
+                            .into(),
+                    ),
+                    vec![open.into_any_element()],
+                ),
+            );
+        }
+        rows
     }
 
     fn general_about_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

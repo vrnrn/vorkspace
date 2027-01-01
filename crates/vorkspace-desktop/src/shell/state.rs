@@ -30,6 +30,9 @@ pub(super) struct AppPages {
     pub(super) bot_pane_views: HashMap<i64, Entity<app_panes::BotPaneView>>,
     pub(super) settings: Option<Entity<crate::settings::SettingsView>>,
     pub(super) settings_events: Option<Subscription>,
+    /// Covers Home while it is open.
+    pub(super) setup: Option<Entity<crate::setup::SetupView>>,
+    pub(super) setup_events: Option<Subscription>,
     pub(super) search: Option<search::Open>,
     pub(super) parked_search: Option<search::Open>,
     pub(super) saved_search: Option<(String, vorkspace_core::search::Scope)>,

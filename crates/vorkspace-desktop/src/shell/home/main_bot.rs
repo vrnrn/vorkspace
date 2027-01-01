@@ -126,7 +126,7 @@ impl Shell {
         }
     }
 
-    fn ask_main_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn ask_main_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let Some(id) =
             selected(self.workspace.main_bot.as_deref(), roster).map(|bot| bot.id.clone())
@@ -458,6 +458,8 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         let visual = &mut VisualTestContext::from_window(win.into(), cx);
+        // A new workspace opens setup in front of Home.
+        click(visual, "setup-skip");
         click(visual, "home-main-folders");
         assert!(visual.debug_bounds("settings-add-folders").is_some());
         win.update(visual, |shell, _, cx| {

@@ -20,6 +20,7 @@ mod resource_pressure;
 mod search;
 mod session_install;
 mod settings;
+mod setup;
 mod shell;
 mod sound;
 mod workspace;

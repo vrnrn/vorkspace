@@ -6,6 +6,7 @@ mod keybindings;
 mod profile;
 mod providers;
 mod workspace;
+pub(crate) use workspace::prompt_for_folders;
 
 use super::{Section, SettingsView};
 use vorkui::{AnyElement, Context, Window};

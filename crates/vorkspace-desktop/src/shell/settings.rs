@@ -13,6 +13,12 @@ impl Shell {
                 .map(|roster| roster.filesystem_roots().to_vec())
                 .unwrap_or_default(),
             limits: state.execution_limits(),
+            main_bot: self
+                .workspace
+                .main_bot
+                .as_deref()
+                .and_then(|id| state.committed()?.get(id))
+                .map(vorkspace_core::bot::Bot::label),
             cwd: self.workspace.project.clone(),
         }
     }
@@ -50,6 +56,7 @@ impl Shell {
                     this.finish_settings_change(result, true, cx);
                 }
 
+                SettingsEvent::Setup => this.open_setup(window, cx),
                 SettingsEvent::WhatsNew => {
                     this.open_whats_new(env!("CARGO_PKG_VERSION").into(), cx)
                 }
@@ -112,6 +119,8 @@ impl Shell {
                         view.save_error = result.err();
                         cx.notify();
                     });
+                } else if this.visible_setup().is_some() {
+                    this.show_setup_error(result.err(), cx);
                 } else if let Err(error) = result {
                     this.error = Some(error);
                     cx.notify();
@@ -139,6 +148,10 @@ impl Shell {
     }
 
     pub(super) fn sync_settings_context(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.pages.setup.clone() {
+            let folders = self.settings_context(cx).folders;
+            view.update(cx, |v, cx| v.set_folders(&folders, cx));
+        }
         if let Some(view) = self.pages.settings.clone() {
             let context = self.settings_context(cx);
             view.update(cx, |v, cx| v.set_context(context, cx));
@@ -146,6 +159,11 @@ impl Shell {
     }
 
     fn sync_settings_preferences(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.pages.setup.clone() {
+            view.update(cx, |v, cx| {
+                v.set_preferences(&self.workspace.preferences, cx)
+            });
+        }
         if let Some(view) = self.pages.settings.clone() {
             view.update(cx, |v, cx| {
                 v.set_preferences(&self.workspace.preferences, cx)
