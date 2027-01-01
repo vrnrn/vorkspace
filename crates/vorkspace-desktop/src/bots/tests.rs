@@ -2438,6 +2438,34 @@ fn new_bot_footer_remains_visible_at_narrow_window_sizes() {
 }
 
 #[test]
+fn a_chat_load_that_ends_without_a_chat_is_still_announced() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let s = setup(cx);
+    let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = heard.clone();
+    let _listening = cx.update(|cx| {
+        cx.subscribe(&s.manager, move |bots, event: &Changed, cx| {
+            if matches!(event, Changed::Display) && !bots.read(cx).loading_chat() {
+                count.set(count.get() + 1);
+            }
+        })
+    });
+    s.manager.update(cx, |bots, cx| {
+        bots.load_bot_chat(&s.id, None, cx);
+        // The Bot leaves this list meanwhile, in an edit that is not saved yet,
+        // so nothing but the load itself has news.
+        bots.pending_roster_writes += 1;
+        bots.roster.bots.clear();
+        assert!(bots.loading_chat());
+    });
+    assert_eq!(heard.get(), 0);
+    cx.run_until_parked();
+    s.manager
+        .read_with(cx, |bots, _| assert!(!bots.loading_chat()));
+    assert_eq!(heard.get(), 1);
+}
+
+#[test]
 fn an_empty_bot_chat_offers_starters_that_fill_the_composer() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);

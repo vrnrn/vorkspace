@@ -686,6 +686,8 @@ impl Bots {
                 .unwrap_or_else(|_| Err("Bot conversation preparation was interrupted".into()));
             let _ = this.update(cx, |this, cx| {
                 this.loading_chats.remove(&id);
+                // Every way out of here ends the wait, even without a chat.
+                this.changed(cx);
                 let (summary, settings, warning) = match result {
                     Ok(value) => value,
                     Err(e) => {
@@ -693,7 +695,6 @@ impl Bots {
                         if let Some(ready) = ready {
                             let _ = ready.try_send(Err(e));
                         }
-                        this.changed(cx);
                         return;
                     }
                 };
@@ -766,7 +767,6 @@ impl Bots {
                     });
                 }
                 // prepare_chat already committed the backing identity and its configuration.
-                this.changed(cx);
                 this.publish_reports(&id, cx);
                 if prepared_new_chat {
                     this.recheck_habits(cx);

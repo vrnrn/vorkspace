@@ -12,7 +12,7 @@ use vorkspace_ui::{
     reveal::{bezier, ease_entrance, ease_move},
 };
 use vorkui::{
-    App, Bounds, Hsla, Pixels, Point, Size, Window, canvas, fill, point, prelude::*, px, rgb,
+    App, Bounds, Hsla, Pixels, Point, Size, Task, Window, canvas, fill, point, prelude::*, px, rgb,
 };
 
 /// The eyes stay shut for a moment, then open once.
@@ -24,6 +24,8 @@ pub(super) const BLINK_EVERY: Duration = Duration::from_millis(5400);
 const GLANCE: Duration = Duration::from_millis(280);
 const MOVE: Duration = Duration::from_millis(320);
 const CLOSING: Duration = Duration::from_millis(480);
+/// The longest the face waits for a chat before it just goes.
+pub(crate) const PATIENCE: Duration = Duration::from_millis(1500);
 /// Closed lids, as a share of an open eye.
 const LID: f32 = 0.06;
 /// Each eye's distance from the middle, in radii.
@@ -241,14 +243,20 @@ fn draw(eyes: Eyes, look: Point<Pixels>, open: f32, window: &mut Window) {
 pub(crate) struct Arrival {
     from: Eyes,
     started: Cell<Option<Instant>>,
+    /// Ends a wait that nothing else does. It goes with the arrival.
+    _patience: Task<()>,
 }
 
 impl Arrival {
-    pub(crate) fn new(from: Eyes) -> Self {
+    pub(crate) fn new(from: Eyes, patience: Task<()>) -> Self {
         Self {
             from,
             started: Cell::new(None),
+            _patience: patience,
         }
+    }
+    pub(crate) fn waiting(&self) -> bool {
+        self.started.get().is_none()
     }
     /// Cover everything until the chat underneath is ready to be seen.
     pub(crate) fn ready(&self) {
@@ -272,6 +280,9 @@ impl Arrival {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
+                if started.is_some() {
+                    window.request_animation_frame();
+                }
                 let (Some(since), Some(to)) = (started, at()) else {
                     window.paint_quad(fill(bounds, ground()));
                     draw(from, Point::default(), 1., window);
@@ -281,18 +292,19 @@ impl Arrival {
                 // Large enough to reach past every corner, then shrinking evenly.
                 let cover = covering(bounds, from.center);
                 let size = (cover.ln() + (side.ln() - cover.ln()) * t).exp();
-                // Moving as it shrinks keeps the avatar it ends on inside it.
-                let center = mix_point(to, from.center, (size - side) / (cover - side));
+                // Everything keeps step with the size, so the eyes stay on the
+                // face and the avatar it ends on stays under it.
+                let left = (size - side) / (cover - side);
+                let center = mix_point(to, from.center, left);
                 avatar::paint_hexagon(window, center, px(size), ground());
                 avatar::paint_eyes(
                     window,
                     center,
-                    px(mix(from.radius, side * avatar::EYE_RADIUS, t)),
-                    px(mix(from.radius * SPREAD, side * avatar::EYE_OFFSET, t)),
+                    px(mix(side * avatar::EYE_RADIUS, from.radius, left)),
+                    px(mix(side * avatar::EYE_OFFSET, from.radius * SPREAD, left)),
                     1.,
                     ink(1.),
                 );
-                window.request_animation_frame();
             },
         )
         .absolute()

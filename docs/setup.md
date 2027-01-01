@@ -12,7 +12,7 @@ Only a workspace with no saved settings, Bots or sessions starts with setup. To 
 | Choice | Access mode | What it means |
 | --- | --- | --- |
 | **Ask me first** | Supervised | You approve commands and file changes. |
-| **Get on with it** | Auto | An AI reviewer decides on approvals. You can read the work in the chat. |
+| **Get on with it** | Auto | An AI reviewer decides what’s allowed. You can read the work in the chat. |
 
 **Get on with it** is selected unless you already have another default. omp has no AI reviewer, so with omp there is no choice. Chief says it will ask before it writes files or runs commands. Change the model and [shared folders](folders.md) later in the chat and in Settings. The CLI’s own default model applies until then.
 
@@ -37,7 +37,7 @@ While Chief’s conversation is empty it offers three starters. A starter fills 
 
 ## Motion
 
-The eyes open once, blink now and then and glance toward the pointer. They hold still, and set no timer, while the window is inactive or hidden, while another page covers them, or with **Reduce motion** on. When setup ends, the off-white closes into Chief’s avatar above the chat in about half a second. A key or click ends that at once. If Chief has a different look, or with **Reduce motion** on, the chat simply appears.
+The eyes open once, blink now and then and glance toward the pointer. They hold still, and set no timer, while the window is inactive or hidden, while another page covers them, or with **Reduce motion** on. When setup ends, the off-white closes into Chief’s avatar above the chat in about half a second. A key or click ends that at once. If the chat cannot open or takes longer than 1.5 seconds, the off-white just goes. If Chief has a different look, or with **Reduce motion** on, the chat simply appears.
 
 ## Who owns each choice
 

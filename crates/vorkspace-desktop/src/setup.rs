@@ -12,7 +12,7 @@ use crate::{
         widgets::{setting_card, setting_row},
     },
 };
-pub(crate) use face::{Arrival, Eyes};
+pub(crate) use face::{Arrival, Eyes, PATIENCE};
 use face::{Face, ground, ink};
 use std::sync::{
     Arc,
@@ -32,8 +32,10 @@ const COLUMN_WIDTH: f32 = 640.;
 const LIST_WIDTH: f32 = 560.;
 /// Below this, controls and choices stack.
 const NARROW: f32 = 520.;
-/// What the first screen needs under the eyes, besides its title.
-const WORDS: f32 = 210.;
+/// What each screen needs around its eyes and title. The second counts its
+/// tallest state, the CLI list, so its eyes are one size in all of them.
+const NAME_WORDS: f32 = 234. + TITLE_BAR_HEIGHT;
+const WORK_WORDS: f32 = 335. + 2. * TITLE_BAR_HEIGHT;
 
 pub(crate) enum SetupEvent {
     Step(SetupStep),
@@ -342,7 +344,7 @@ impl SetupView {
         let (height, unit) = (view.height.as_f32(), face::unit(view));
         let title = (unit * 3.4).clamp(32., 64.);
         // The eyes sit a little above the middle, and give way to the words.
-        let room = height - TITLE_BAR_HEIGHT - WORDS - title * 1.15 - 24.;
+        let room = height - NAME_WORDS - title * 1.15;
         let radius = (unit * 9.5).min(room / 2.).max(16.);
         let above = (height * 0.37 - TITLE_BAR_HEIGHT - radius)
             .min(room - radius * 2.)
@@ -385,8 +387,11 @@ impl SetupView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let unit = face::unit(window.viewport_size());
-        let radius = (unit * 2.6).clamp(20., 56.);
+        let view = window.viewport_size();
+        let unit = face::unit(view);
+        let title = (unit * 3.).clamp(30., 56.);
+        let room = view.height.as_f32() - WORK_WORDS - title * 1.15;
+        let radius = (unit * 4.2).clamp(28., 84.).min(room / 2.).max(16.);
         let answer = self.answer();
         let body = if self.listing {
             self.cli_list(narrow, cx)
@@ -405,9 +410,7 @@ impl SetupView {
         };
         let mut page = vec![
             self.eyes_room(radius).into_any_element(),
-            self.title((unit * 2.).clamp(28., 40.))
-                .mt_5()
-                .into_any_element(),
+            self.title(title).mt_5().into_any_element(),
         ];
         page.extend(body);
         page.push(self.footer(cx).into_any_element());
@@ -427,7 +430,7 @@ impl SetupView {
                 (
                     AccessMode::Auto,
                     "Get on with it",
-                    "An AI reviewer decides. You can read it all.",
+                    "An AI reviewer decides what’s allowed. You can read it all.",
                 ),
             ];
             page.push(
@@ -435,7 +438,7 @@ impl SetupView {
                     .id("setup-access")
                     .role(Role::RadioGroup)
                     .aria_label("How should I work?")
-                    .mt_5()
+                    .mt(px(28.))
                     .w_full()
                     .flex()
                     .when(narrow, |d| d.flex_col())
@@ -815,19 +818,20 @@ fn choice(mode: AccessMode, title: &'static str, detail: &'static str, selected:
     .items_start()
     .justify_start()
     .gap_1()
-    .p_4()
+    .p(px(20.))
     .rounded(px(radius::SURFACE))
     .child(
         div()
-            .text_size(px(16.))
-            .line_height(px(22.))
+            .text_size(px(18.))
+            .line_height(px(25.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(title),
     )
     .child(
         div()
-            .text_size(px(13.))
-            .line_height(px(19.))
+            .debug_selector(move || format!("setup-access-{}-detail", mode.id()))
+            .text_size(px(14.))
+            .line_height(px(20.))
             .font_weight(FontWeight::NORMAL)
             .opacity(0.8)
             .child(detail),

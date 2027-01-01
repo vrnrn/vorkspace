@@ -306,6 +306,11 @@ impl SharedRoster {
         self.writes.as_ref().is_some_and(|task| !task.is_finished())
     }
 
+    /// A writer that never gets to what is queued behind it.
+    #[cfg(test)]
+    pub(crate) fn stall_writes(&mut self, cx: &mut Context<Self>) {
+        self.writes = Some(cx.spawn(async |_, _| std::future::pending().await));
+    }
     pub(crate) fn write_barrier(
         &mut self,
         cx: &mut Context<Self>,

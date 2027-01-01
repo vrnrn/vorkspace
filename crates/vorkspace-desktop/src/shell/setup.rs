@@ -1,7 +1,7 @@
 //! Setup covers Home until a new workspace is set up or skipped. Opening
 //! anything else leaves it waiting there.
 use super::*;
-use crate::setup::{Arrival, SetupEvent, SetupView};
+use crate::setup::{Arrival, PATIENCE, SetupEvent, SetupView};
 use vorkspace_core::bot::COLOR_CHIEF;
 
 impl Shell {
@@ -88,7 +88,7 @@ impl Shell {
 
     /// Let the face close into the avatar above the chat, if that is how this
     /// Bot looks. Any other look starts with its chat in place.
-    fn arrive(&mut self, setup: &Entity<SetupView>, cx: &App) {
+    fn arrive(&mut self, setup: &Entity<SetupView>, cx: &Context<Self>) {
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let chief = self
             .workspace
@@ -96,7 +96,17 @@ impl Shell {
             .as_deref()
             .and_then(|id| roster?.get(id))
             .is_some_and(|bot| bot.badge_shape() == "hex" && bot.color == COLOR_CHIEF);
-        self.pages.arrival = setup.read(cx).eyes().filter(|_| chief).map(Arrival::new);
+        self.pages.arrival = setup.read(cx).eyes().filter(|_| chief).map(|eyes| {
+            let patience = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.pages.arrival.as_ref().is_some_and(Arrival::waiting) {
+                        this.cut_arrival(cx);
+                    }
+                });
+            });
+            Arrival::new(eyes, patience)
+        });
     }
 
     /// The closing face, over a chat that is already in place and in use.
@@ -107,20 +117,20 @@ impl Shell {
     ) -> Option<AnyElement> {
         use crate::bot_header::{FACE, TOP};
         let arrival = self.pages.arrival.as_ref()?;
+        let bots = self.bots.as_ref().map(|bots| bots.read(cx));
+        let loading = bots.is_some_and(|bots| bots.loading_chat());
+        // Without a chat there is no avatar to close into.
+        let goes_on = loading || bots.is_some_and(|bots| bots.chat().is_some());
         let seen = window.is_visible()
             && window.is_window_active()
             && !cx.reduce_motion()
             && self.bot_active()
             && self.pages.settings.is_none();
-        if !seen || arrival.done() {
+        if !seen || !goes_on || arrival.done() {
             self.pages.arrival = None;
             return None;
         }
-        if self
-            .bots
-            .as_ref()
-            .is_none_or(|bots| !bots.read(cx).loading_chat())
-        {
+        if !loading {
             arrival.ready();
         }
         let pane = self.panes.bounds.clone();

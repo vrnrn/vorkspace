@@ -4,7 +4,7 @@ The first time you open Vorkspace, the window is Chief’s face. Chief asks two 
 
 **What should I call you?** Vorkspace suggests the first name on your Mac account. Change it or clear it. Once you save a name, your Bots can use it, so the agent program they run on sees it too.
 
-**How should I work?** Pick **Ask me first** if you want to approve commands and file changes. Pick **Get on with it** to let an AI reviewer decide on approvals. You can read what Chief did in the chat. If you only have omp, Chief always asks first.
+**How should I work?** Pick **Ask me first** if you want to approve commands and file changes. Pick **Get on with it** to let an AI reviewer decide what’s allowed. You can read what Chief did in the chat. If you only have omp, Chief always asks first.
 
 Chief also tells you which agent program it will use. Choose **Change** to pick another one you have.
 

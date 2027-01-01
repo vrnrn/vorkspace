@@ -667,33 +667,163 @@ fn both_screens_fit_the_smallest_window() {
     inside(visual, "setup-use-omp");
 }
 
-#[test]
-fn arriving_covers_the_chat_until_it_is_ready_and_gives_way_to_typing() {
-    let cx = &mut TestAppContext::new();
-    let (window, clis) = launch(cx, &store());
+/// Reach the last button in a window where the face may move.
+fn about_to_arrive(cx: &mut TestAppContext, store: &Database) -> WindowHandle<Shell> {
+    let (window, clis) = launch(cx, store);
     cx.update_window(window.into(), |_, window, _| window.activate_window())
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     press(visual, "enter");
     answer(&clis, visual, [SignedIn, Missing, Missing]);
+    vorkspace_ui::clock::settle_animations(window, cx);
+    window
+}
+
+/// Let only the clock and the frames the window asks for run.
+fn wait(window: WindowHandle<Shell>, cx: &mut TestAppContext, millis: u64) {
+    for _ in 0..millis / 20 {
+        cx.advance_clock(std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        frames(window, cx);
+    }
+}
+
+fn arriving(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
+    window
+        .update(cx, |shell, _, _| shell.pages.arrival.is_some())
+        .unwrap()
+}
+
+/// The last part of finishing, without the writes that come before it.
+fn open_chief(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let setup = shell.pages.setup.take().unwrap();
+    shell.pages.setup_events = None;
+    shell.workspace.setup = None;
+    shell.arrive(&setup, cx);
+    shell.ask_main_bot(window, cx);
+}
+
+#[test]
+fn arriving_finishes_by_itself_once_the_chat_is_there() {
+    let cx = &mut TestAppContext::new();
+    let window = about_to_arrive(cx, &store());
+    window
+        .update(cx, |shell, _, cx| shell.finish_setup(true, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frames(window, cx);
+    assert!(arriving(window, cx));
+    wait(window, cx, 200);
+    assert!(arriving(window, cx), "it takes about half a second");
+    wait(window, cx, 400);
+    assert!(!arriving(window, cx));
+    assert_eq!(frames(window, cx), 0, "and then nothing moves");
+}
+
+#[test]
+fn arriving_ends_at_once_when_the_chat_cannot_open() {
+    let cx = &mut TestAppContext::new();
+    let store = store();
+    {
+        // Chief points at a conversation that is gone.
+        let db = locked(&store).unwrap();
+        db.initialize_main_bot(None).unwrap();
+        let mut roster = Roster::load(&db).unwrap();
+        roster.bots[0].session_id = Some(9_999);
+        roster.save(&db).unwrap();
+    }
+    let window = about_to_arrive(cx, &store);
+    window
+        .update(cx, |shell, _, cx| shell.finish_setup(true, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frames(window, cx);
+    assert!(!arriving(window, cx));
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("bot-error-close").is_some());
+}
+
+#[test]
+fn arriving_gives_up_on_a_chat_that_never_answers() {
+    let cx = &mut TestAppContext::new();
+    let window = about_to_arrive(cx, &store());
+    window
+        .update(cx, |shell, window, cx| {
+            let roster = shell.app_core.read(cx).bot_roster.clone();
+            roster.update(cx, |roster, cx| roster.stall_writes(cx));
+            open_chief(shell, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    wait(window, cx, 1_400);
+    assert!(arriving(window, cx), "a slow chat is worth a moment");
+    wait(window, cx, 200);
+    assert!(!arriving(window, cx));
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("rail-home").is_some());
+}
+
+#[test]
+fn typing_ends_the_arrival_and_keeps_the_text() {
+    let cx = &mut TestAppContext::new();
+    let window = about_to_arrive(cx, &store());
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
     press(visual, "enter");
-    let closing = |visual: &mut VisualTestContext| {
-        visual.refresh().unwrap();
-        window
-            .update(visual, |shell, _, _| shell.pages.arrival.is_some())
-            .unwrap()
-    };
-    assert!(closing(visual));
-    // The box already has the keyboard, and using it ends the show.
+    visual.refresh().unwrap();
     visual.simulate_input("hello");
     press(visual, "backspace");
-    assert!(!closing(visual));
+    assert!(!arriving(window, cx));
     window
-        .update(visual, |shell, _, cx| {
+        .update(cx, |shell, _, cx| {
             let chat = shell.bot_manager().read(cx).chat().unwrap();
             assert_eq!(chat.read(cx).input.read(cx).content, "hell");
         })
         .unwrap();
+}
+
+#[test]
+fn the_eyes_keep_their_size_and_the_choices_match() {
+    for (width, height) in [(1400., 900.), (820., 520.), (570., 520.)] {
+        let cx = &mut TestAppContext::new();
+        let (window, clis) = launch(cx, &store());
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |_, window, _| {
+                window.resize(vorkui::size(px(width), px(height)))
+            })
+            .unwrap();
+        press(visual, "enter");
+        visual.refresh().unwrap();
+        let size = |visual: &mut VisualTestContext, name: &'static str| {
+            visual.debug_bounds(name).unwrap().size
+        };
+        assert!(visual.debug_bounds("setup-checking").is_some());
+        let eyes = size(visual, "setup-eyes");
+        for (statuses, shows) in [
+            ([Missing, Missing, SignedOut], "setup-cli-list"),
+            ([Missing, Missing, unchecked()], "setup-asks-first"),
+            ([SignedIn, Missing, Missing], "setup-access-auto"),
+        ] {
+            answer(&clis, visual, statuses);
+            assert!(visual.debug_bounds(shows).is_some(), "{shows}");
+            assert_eq!(size(visual, "setup-eyes"), eyes, "{shows}");
+            window
+                .update(visual, |shell, _, cx| {
+                    let setup = shell.visible_setup().unwrap().clone();
+                    setup.update(cx, |setup, cx| setup.check(cx));
+                })
+                .unwrap();
+            visual.run_until_parked();
+        }
+        answer(&clis, visual, [SignedIn, Missing, Missing]);
+        let cards = ["setup-access-supervised", "setup-access-auto"];
+        let [first, second] = cards.map(|card| size(visual, card));
+        assert_eq!(first, second);
+        let detail = size(visual, "setup-access-auto-detail");
+        assert!(detail.height <= px(40.), "{width}: {detail:?}");
+    }
 }
 
 /// Draws both screens in every state for review.
