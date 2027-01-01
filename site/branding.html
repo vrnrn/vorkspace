@@ -11,7 +11,7 @@
 <link rel="preload" href="fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 @font-face{font-family:Gabarito;src:url(fonts/Gabarito.woff2) format("woff2");font-weight:400 900;font-display:swap}
-:root{--ink:#0d1117;--chief:#e9e6df;--graphite:#171717;--white:#ebebeb;--pad:clamp(20px,2.800vw,40px);--gap:clamp(90px,12vw,180px)}
+:root{--ink:#0d1117;--chief:#e9e6df;--graphite:#171717;--white:#ebebeb;--pad:max(clamp(20px,2.800vw,40px),calc((100vw - 1640px)/2));--gap:clamp(90px,12vw,180px)}
 *{box-sizing:border-box;min-width:0}html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--chief);color:var(--ink);font:500 20px/1.4 Gabarito,ui-rounded,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
 h1,h2,h3,p{margin:0}h1,h2{font-weight:800;letter-spacing:-.036em;line-height:.95;text-wrap:balance}h2{font-size:clamp(44px,7vw,112px);font-weight:900;letter-spacing:-.045em}h3{font-weight:800;font-size:clamp(24px,2.200vw,34px);letter-spacing:-.028em;line-height:1.05}
