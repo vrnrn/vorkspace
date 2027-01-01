@@ -1,43 +1,58 @@
 # Setup
 
-A new workspace opens with three short steps in front of Home. They collect a name, check the provider CLIs and choose how Chief starts. **Skip setup** leaves at any point. Nothing sends a message or starts a provider conversation.
+A new workspace opens as Chief’s face: an off-white window with two large eyes. Two short screens ask what to call you and how Chief should work. Then you can type your first message. Nothing is sent and no provider conversation starts during setup.
 
 Only a workspace with no saved settings, Bots or sessions starts with setup. To go through it again, use **Finish setup** on an empty Home or **Settings → General → Open setup**. These appear while there is a main Bot.
 
-## Steps
+## Screens
 
-1. **Name.** Chief, an off-white hexagon in a new workspace, introduces itself and asks what to call you. The field suggests the first name on your macOS account. The suggestion is saved only when you continue, and you can clear it.
-2. **CLIs.** Each supported CLI shows one state. **Check again** repeats the check.
-3. **Chief.** Choose the CLI, model, permissions and shared folders. Setup preselects a CLI that is signed in. **Talk to Chief** opens the conversation with the message box focused.
+1. **Hi, I’m Chief.** The name field suggests the first name on your macOS account. The suggestion is saved only when you choose **Continue**. You can clear it.
+2. **How should I work?** Choose **Ask me first** or **Get on with it**. Chief says which CLI it will use. When more than one can be used, **Change** shows them. **Talk to Chief** opens the conversation with the message box focused.
+
+| Choice | Access mode | What it means |
+| --- | --- | --- |
+| **Ask me first** | Supervised | You approve commands and file changes. |
+| **Get on with it** | Auto | An AI reviewer decides on approvals. You can read the work in the chat. |
+
+**Get on with it** is selected unless you already have another default. omp has no AI reviewer, so with omp there is no choice. Chief says it will ask before it writes files or runs commands. Change the model and [shared folders](folders.md) later in the chat and in Settings. The CLI’s own default model applies until then.
+
+**Skip setup** leaves from either screen. Return continues, Tab reaches every control, and Escape goes back. Escape on the first screen skips setup. Opening Settings or another page leaves setup waiting behind it.
+
+## When no CLI is ready
+
+If no CLI can be used, the second screen lists them instead. The question appears once one can be used.
 
 | State | Meaning | Next step |
 | --- | --- | --- |
 | **Signed in** | The CLI reported that it is signed in. | None |
-| **Not signed in** | The CLI reported that it is signed out. | Run the command shown in a terminal |
+| **Not signed in** | The CLI reported that it is signed out. | Run the command shown in a terminal, then **Check again** |
 | **Not found** | No executable was found in the configured path or usual locations. | Open the install guide |
-| **Couldn’t check** | The CLI gave no clear answer, is being updated, or cannot report its sign-in. omp always shows this state when installed. | Follow the note in the row |
+| **Couldn’t check** | The CLI gave no clear answer, is being updated, or cannot report its sign-in. | Setup still offers it, with a note |
 
-With no CLI installed, the last button is **Go to Home**. Chief’s conversation waits, because a conversation belongs to one CLI.
+omp always counts as **Couldn’t check** when installed. A CLI that is signed in comes first. With none installed, the way out is **Go to Home**. Chief’s conversation waits, because a conversation belongs to one CLI.
 
-Chief starts in **Auto** unless you choose another mode. **Supervised** asks you before commands and file changes. omp offers Supervised here. Full access is available later in the chat.
+## The first message
 
-Return continues, Tab reaches every control, and Escape goes back. Escape on the first step skips setup. Opening Settings or another page leaves setup waiting behind it. Chief’s eyes open once on the first step and stay open with **Reduce motion** on.
+While Chief’s conversation is empty it offers three starters. A starter fills the message box and never sends. It never replaces text you typed. The last one is about a folder. If none is shared, it opens the folder picker, shares your choice and then fills the box. The starters go away after the first message.
+
+## Motion
+
+The eyes open once, blink now and then and glance toward the pointer. They hold still, and set no timer, while the window is inactive or hidden, while another page covers them, or with **Reduce motion** on. When setup ends, the off-white closes into Chief’s avatar above the chat in about half a second. A key or click ends that at once. If Chief has a different look, or with **Reduce motion** on, the chat simply appears.
 
 ## Who owns each choice
 
 | Choice | Owner |
 | --- | --- |
 | Name | `profile_name` in workspace preferences. Home greets you with it. Each Bot turn receives the current value as background data, so the provider sees it. |
-| CLI, model and permissions | The same default provider, default model and default access preferences used for other new conversations. Chief’s conversation reads them when it is created. An existing conversation keeps its own. |
-| Folders | The shared list under [Settings → Filesystem](folders.md). Each addition or removal is saved immediately. |
-| Progress | `setup` in the workspace settings holds the current step. |
+| CLI and access | The same default provider and default access preferences used for other new conversations. Chief’s conversation reads them when it is created. An existing conversation keeps its own. |
+| Progress | `setup` in the workspace settings holds the current screen. |
 
-The first launch writes Chief and `setup` in one transaction. Finishing or skipping waits for folder changes to be saved, then removes `setup` in the same row as the preferences. Chief’s conversation is created after that. If you quit midway, the next launch opens the same step with the saved choices.
+The first launch writes Chief and `setup` in one transaction. Finishing or skipping waits for pending Bot and folder changes, then removes `setup` in the same row as the preferences. Chief’s conversation is created after that. If you quit midway, the next launch opens the same screen with the saved choices.
 
 ## How CLIs are checked
 
 `accounts::status` finds the CLI with the same resolver used to run it, then runs `claude auth status` or `codex login status`. It reads only whether the CLI says it is signed in. Account details and other output are discarded. Vorkspace never reads credential files and setup never starts a sign-in.
 
-Checks run in the background when setup opens. Each command has ten seconds to answer. Leaving setup or checking again stops the earlier commands, and late answers are ignored.
+Checks run in the background from the first screen. Each command has ten seconds to answer. Chief names a CLI only when no running check could change the answer. Leaving setup or checking again stops the earlier commands, and late answers are ignored.
 
 [Plain English guide](eli5/setup.md) · [Provider CLIs](providers.md) · [Home](home.md)

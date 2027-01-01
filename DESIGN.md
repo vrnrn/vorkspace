@@ -70,14 +70,22 @@ approval badge for urgency. Behind the text, preserve the refracted backdrop.
 
 ### Bots
 
-A Bot has a cached body with a pattern rising from its base and a vector
-face. The face is still until its status or the pointer changes. In setup,
-Chief’s eyes open once (`avatar::waking_avatar`). Chief starts as an off-white
-hexagon (`COLOR_CHIEF`). On a solid ink button use `avatar::avatar_on_ink`, which
-swaps the body and eye colors of a Bot that pale. Show the
-attention dot until the Bot no longer needs input. Keep motion off the
-idle display loop, including on a screen full of Bots. Projects keep their
-ring-textured hex marks.
+A Bot has a cached body with a pattern rising from its base and a vector face.
+The face is still until its status or the pointer changes. Chief starts as an
+off-white hexagon (`COLOR_CHIEF`). On a solid ink button use
+`avatar::avatar_on_ink`, which swaps the body and eye colors of a Bot that
+pale. Show the attention dot until the Bot no longer needs input. Keep motion
+off the idle display loop, including on a screen full of Bots. Projects keep
+their ring-textured hex marks.
+
+### Setup
+
+Setup is the one place where Chief’s off-white is the ground instead of the
+theme (`setup/face.rs`). It covers the window, title bar included. Draw on it
+with `ink(alpha)`: 0.62 or more for text and 0.55 or more for outlines. Focus is
+a 2pt ink ring set off by 2pt of ground. Settings rows go on a solid ink card,
+where their usual light ink works. The face moves only while its window is
+active and visible.
 
 ### Tokens (`theme.rs`)
 
@@ -303,7 +311,7 @@ old call sites at it, instead of copying it.
 | Switch | `controls::switch` (36×20) or `controls::compact_switch` (28×16); Settings uses `SettingsView::toggle` |
 | Compact icon hint | `controls::Tooltip`; it supplements the accessible name |
 | Tooltip look | Inverted `fluid::tip()` (an opaque ink pill, `fluid::tip_fill()`, with `fluid::tip_text(alpha)`); popover tooltips use `Popover::tip()` |
-| Segmented choice | `settings::widgets::segmented` (`RadioGroup`/`RadioButton`) |
+| Segmented choice | `SettingsView::segmented` (`RadioGroup`/`RadioButton`) |
 | Text input | `input::Input::field` and its variants (`multiline_field`, `commit_message`) |
 | Menu, dropdown, flyout | `popover::popover` with `MenuAction` items; pick the closest `MenuStyle` |
 | Sidebar section header | `theme::section_label` |
