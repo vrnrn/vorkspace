@@ -321,6 +321,7 @@ impl Element for Field {
         let lines = i.lines.clone();
         let origin = i.origin(b);
         let lh = i.line_height();
+        let ink = i.ink.unwrap_or_else(|| content(1.));
         w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
             let mut y = origin.y;
             let mut byte = 0;
@@ -360,7 +361,7 @@ impl Element for Field {
                 icon.paint(w, cx);
             }
             if let Some(rect) = caret {
-                w.paint_quad(fill(rect, content(1.)));
+                w.paint_quad(fill(rect, ink));
             }
         });
     }

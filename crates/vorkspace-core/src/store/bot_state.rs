@@ -17,7 +17,6 @@ pub(crate) mod filesystem;
 pub enum SetupStep {
     #[default]
     Name,
-    Clis,
     Chief,
 }
 

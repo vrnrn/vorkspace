@@ -1,14 +1,15 @@
 //! Setup covers Home until a new workspace is set up or skipped. Opening
 //! anything else leaves it waiting there.
 use super::*;
-use crate::setup::{SetupEvent, SetupView};
+use crate::setup::{Arrival, SetupEvent, SetupView};
+use vorkspace_core::bot::COLOR_CHIEF;
 
 impl Shell {
     pub(super) fn visible_setup(&self) -> Option<&Entity<SetupView>> {
         self.pages.setup.as_ref().filter(|_| self.showing_home())
     }
 
-    /// Show an unfinished setup before the first frame, at the step it was left.
+    /// Show an unfinished setup before the first frame, at the screen it was left.
     pub(super) fn resume_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.setup.is_some() && self.pages.setup.is_none() {
             self.start_setup(window, cx);
@@ -29,11 +30,8 @@ impl Shell {
             .main_bot
             .as_deref()
             .and_then(|id| roster?.get(id).cloned());
-        let folders = roster
-            .map(|roster| roster.filesystem_roots().to_vec())
-            .unwrap_or_default();
         let (step, prefs) = (self.workspace.setup, self.workspace.preferences.clone());
-        let view = cx.new_entity(|cx| SetupView::new(step, bot, prefs, folders, cx));
+        let view = cx.new_entity(|cx| SetupView::new(step, bot, prefs, cx));
         self.pages.setup_events = Some(cx.subscribe_in(
             &view,
             window,
@@ -51,10 +49,6 @@ impl Shell {
                         prefs.apply_edits(before, after)
                     });
                 }
-                SetupEvent::AddFolders => this.choose_setup_folders(cx),
-                SetupEvent::RemoveFolder(folder) => {
-                    this.change_folders(vec![], Some(folder.clone()), cx)
-                }
                 SetupEvent::Done { open_chat } => this.finish_setup(*open_chat, cx),
             },
         ));
@@ -63,29 +57,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn choose_setup_folders(&self, cx: &mut Context<Self>) {
-        let picker = crate::settings::prompt_for_folders(cx);
-        cx.spawn(async move |this, cx| {
-            let picked = picker.await;
-            let _ = this.update(cx, |this, cx| match picked {
-                Ok(paths) if paths.is_empty() => {}
-                Ok(paths) => this.change_folders(paths, None, cx),
-                Err(error) => this.show_setup_error(Some(error), cx),
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn show_setup_error(&self, error: Option<String>, cx: &mut Context<Self>) {
-        if let Some(view) = &self.pages.setup {
-            view.update(cx, |view, cx| {
-                view.error = error;
-                cx.notify();
-            });
-        }
-    }
-
-    /// Folder writes land first. Then one save removes the marker, next to the
+    /// Bot and folder writes land first. Then one save removes the marker, next to the
     /// choices it vouches for, before Chief's chat is prepared from them.
     fn finish_setup(&mut self, open_chat: bool, cx: &mut Context<Self>) {
         let roster = self.app_core.read(cx).bot_roster.clone();
@@ -95,9 +67,9 @@ impl Shell {
                 let _ = writes.recv().await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.pages.setup.take().is_none() {
+                let Some(setup) = this.pages.setup.take() else {
                     return;
-                }
+                };
                 this.pages.setup_events = None;
                 this.workspace.setup = None;
                 this.save_layout(cx);
@@ -105,12 +77,66 @@ impl Shell {
                 if this.showing_home() {
                     this.show_home(window, cx);
                     if open_chat {
+                        this.arrive(&setup, cx);
                         this.ask_main_bot(window, cx);
                     }
                 }
             });
         })
         .detach();
+    }
+
+    /// Let the face close into the avatar above the chat, if that is how this
+    /// Bot looks. Any other look starts with its chat in place.
+    fn arrive(&mut self, setup: &Entity<SetupView>, cx: &App) {
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
+        let chief = self
+            .workspace
+            .main_bot
+            .as_deref()
+            .and_then(|id| roster?.get(id))
+            .is_some_and(|bot| bot.badge_shape() == "hex" && bot.color == COLOR_CHIEF);
+        self.pages.arrival = setup.read(cx).eyes().filter(|_| chief).map(Arrival::new);
+    }
+
+    /// The closing face, over a chat that is already in place and in use.
+    pub(super) fn arrival_cover(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::bot_header::{FACE, TOP};
+        let arrival = self.pages.arrival.as_ref()?;
+        let seen = window.is_visible()
+            && window.is_window_active()
+            && !cx.reduce_motion()
+            && self.bot_active()
+            && self.pages.settings.is_none();
+        if !seen || arrival.done() {
+            self.pages.arrival = None;
+            return None;
+        }
+        if self
+            .bots
+            .as_ref()
+            .is_none_or(|bots| !bots.read(cx).loading_chat())
+        {
+            arrival.ready();
+        }
+        let pane = self.panes.bounds.clone();
+        let avatar = move || {
+            let pane = pane.get()?;
+            let top = pane.top() + px(TOP + FACE / 2.);
+            Some(vorkui::point(pane.center().x, top))
+        };
+        Some(arrival.paint(FACE, avatar).into_any_element())
+    }
+
+    /// Using the chat is a reason to stop showing off.
+    pub(super) fn cut_arrival(&mut self, cx: &mut Context<Self>) {
+        if self.pages.arrival.take().is_some() {
+            cx.notify();
+        }
     }
 }
 

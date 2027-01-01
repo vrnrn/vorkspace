@@ -415,6 +415,12 @@ impl Bots {
             .and_then(|id| self.chats.get(id))
             .cloned()
     }
+    /// The chat in front is still being prepared.
+    pub(crate) fn loading_chat(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|id| self.loading_chats.contains(id))
+    }
     /// Look up the conversation shown in a pane without opening a new chat.
     pub(crate) fn pane_chat(&self, bot: &str) -> Option<&Entity<Conversation>> {
         if self.active.as_deref() == Some(bot) && self.settings.is_some() {

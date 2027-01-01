@@ -20,6 +20,10 @@ fn store() -> Database {
     ))
 }
 
+fn unchecked() -> CliStatus {
+    Unknown("Installed, but omp can’t report whether it’s signed in.".into())
+}
+
 /// Launch the way the app does, with a CLI check the test answers.
 fn launch(cx: &mut TestAppContext, store: &Database) -> (WindowHandle<Shell>, Clis) {
     let (send, clis) = async_channel::unbounded();
@@ -122,42 +126,107 @@ fn only_a_new_workspace_opens_setup_and_it_starts_nothing() {
 }
 
 #[test]
-fn every_cli_state_is_shown_as_itself() {
+fn a_signed_in_cli_goes_straight_to_the_question() {
+    let cx = &mut TestAppContext::new();
+    let store = store();
+    let (window, clis) = launch(cx, &store);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    // Answered while the name is still on screen.
+    answer(&clis, visual, [SignedOut, SignedIn, Missing]);
+    press(visual, "enter");
+    assert_eq!(step(window, visual), Some(SetupStep::Chief));
+    assert!(visual.debug_bounds("setup-uses-codex").is_some());
+    assert!(visual.debug_bounds("setup-cli-list").is_none());
+    assert!(
+        visual.debug_bounds("setup-change").is_none(),
+        "there is nothing else to change to"
+    );
+    // What today's rules give, until a person picks.
+    assert_eq!(saved(&store).preferences.default_access, None);
+    click(visual, "setup-access-supervised");
+    press(visual, "enter");
+    let prefs = saved(&store).preferences;
+    assert_eq!(prefs.default_provider.as_deref(), Some("codex"));
+    assert_eq!(prefs.default_access.as_deref(), Some("supervised"));
+    assert!(prefs.default_models.is_empty(), "the model stays the CLI's");
+}
+
+#[test]
+fn change_offers_only_the_clis_that_can_be_used() {
+    let cx = &mut TestAppContext::new();
+    let store = store();
+    let (window, clis) = launch(cx, &store);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    press(visual, "enter");
+    answer(&clis, visual, [SignedIn, SignedOut, unchecked()]);
+    assert!(visual.debug_bounds("setup-uses-claude").is_some());
+    click(visual, "setup-change");
+    assert!(visual.debug_bounds("setup-use-codex").is_none());
+    click(visual, "setup-use-omp");
+    // omp only asks first, so there is no choice to make, and it says so.
+    assert!(visual.debug_bounds("setup-access-auto").is_none());
+    assert!(visual.debug_bounds("setup-asks-first").is_some());
+    assert!(visual.debug_bounds("setup-cli-note").is_some());
+    click(visual, "setup-use-claude");
+    assert!(visual.debug_bounds("setup-access-auto").is_some());
+    press(visual, "enter");
+    let prefs = saved(&store).preferences;
+    assert_eq!(prefs.default_provider.as_deref(), Some("claude"));
+}
+
+#[test]
+fn nothing_is_said_about_clis_until_it_cannot_change() {
     let cx = &mut TestAppContext::new();
     let (window, clis) = launch(cx, &store());
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     press(visual, "enter");
-    for id in ["claude", "codex", "omp"] {
-        let row = format!("setup-{id}-checking");
-        assert!(visual.debug_bounds(row.leak()).is_some());
-    }
-    answer(
-        &clis,
-        visual,
-        [SignedIn, SignedOut, Unknown("No answer.".into())],
-    );
-    assert!(visual.debug_bounds("setup-claude-signed-in").is_some());
+    let asked = [(); 3].map(|()| clis.try_recv().unwrap());
+    // Codex is ready, but Claude Code comes first and hasn't answered.
+    asked[1].reply.try_send(SignedIn).unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("setup-checking").is_some());
+    assert!(visual.debug_bounds("setup-uses-codex").is_none());
+    press(visual, "enter");
+    click(visual, "setup-next");
+    assert_eq!(step(window, visual), Some(SetupStep::Chief));
+    asked[0].reply.try_send(SignedOut).unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("setup-checking").is_none());
+    assert!(visual.debug_bounds("setup-uses-codex").is_some());
+}
+
+#[test]
+fn signing_in_and_checking_again_brings_the_question() {
+    let cx = &mut TestAppContext::new();
+    let (window, clis) = launch(cx, &store());
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    press(visual, "enter");
+    answer(&clis, visual, [Missing, SignedOut, Missing]);
+    assert!(visual.debug_bounds("setup-claude-missing").is_some());
     assert!(visual.debug_bounds("setup-codex-signed-out").is_some());
-    assert!(visual.debug_bounds("setup-omp-unknown").is_some());
+    assert!(visual.debug_bounds("setup-access-auto").is_none());
     click(visual, "setup-copy-codex");
     visual.update(|_, cx| {
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("codex login"));
     });
-    click(visual, "setup-check");
-    answer(&clis, visual, [Missing, SignedIn, SignedOut]);
-    assert!(visual.debug_bounds("setup-claude-missing").is_some());
-    assert!(visual.debug_bounds("setup-codex-signed-in").is_some());
-    // The signed-in CLI is the one offered, not the first in the list.
     press(visual, "enter");
-    assert!(visual.debug_bounds("settings-setup-cli-claude").is_none());
-    click(visual, "setup-next");
-    window
-        .update(visual, |shell, _, _| {
-            let prefs = &shell.workspace.preferences;
-            assert_eq!(prefs.default_provider.as_deref(), Some("codex"));
-        })
-        .unwrap();
+    // The list stays while it is checked, without claiming anything.
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("setup-codex-checking").is_some());
+    let first = [(); 3].map(|()| clis.try_recv().unwrap());
+    press(visual, "enter");
+    assert!(clis.is_empty(), "one check at a time");
+    for (ask, status) in first.iter().zip([Missing, SignedIn, Missing]) {
+        ask.reply.try_send(status).unwrap();
+    }
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("setup-cli-list").is_none());
+    assert!(visual.debug_bounds("setup-uses-codex").is_some());
+    assert!(visual.debug_bounds("setup-access-auto").is_some());
 }
 
 #[test]
@@ -177,33 +246,77 @@ fn checking_again_cancels_the_old_check_and_drops_its_late_answer() {
     let new = [(); 3].map(|()| clis.try_recv().unwrap());
     assert!(old.iter().all(|ask| ask.cancel.load(Ordering::Relaxed)));
     assert!(new.iter().all(|ask| !ask.cancel.load(Ordering::Relaxed)));
-    new[0].reply.try_send(SignedOut).unwrap();
-    visual.run_until_parked();
     for ask in &old {
         let _ = ask.reply.try_send(SignedIn);
     }
     visual.run_until_parked();
     visual.refresh().unwrap();
-    assert!(visual.debug_bounds("setup-claude-signed-out").is_some());
-    assert!(visual.debug_bounds("setup-codex-checking").is_some());
+    assert!(visual.debug_bounds("setup-checking").is_some());
     // Leaving setup stops what is still running.
     click(visual, "setup-skip");
     assert!(new.iter().all(|ask| ask.cancel.load(Ordering::Relaxed)));
 }
 
 #[test]
-fn quitting_midway_resumes_at_the_same_step_with_the_choices_made() {
+fn with_no_cli_the_way_out_is_home() {
+    let cx = &mut TestAppContext::new();
+    let store = store();
+    let (window, clis) = launch(cx, &store);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    press(visual, "enter");
+    answer(&clis, visual, [Missing, Missing, Missing]);
+    assert!(visual.debug_bounds("setup-cli-list").is_some());
+    click(visual, "setup-check");
+    answer(&clis, visual, [Missing, Missing, Missing]);
+    press(visual, "enter");
+    let done = saved(&store);
+    assert_eq!(done.setup, None);
+    assert_eq!(done.preferences.default_provider, None);
+    window
+        .update(visual, |shell, _, _| assert!(shell.showing_home()))
+        .unwrap();
+    // Chief's chat waits until there is a CLI to start it with.
+    assert!(locked(&store).unwrap().sessions().unwrap().is_empty());
+}
+
+#[test]
+fn omp_alone_asks_first_and_says_what_it_does_not_know() {
+    let cx = &mut TestAppContext::new();
+    let store = store();
+    let (window, clis) = launch(cx, &store);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    press(visual, "enter");
+    answer(&clis, visual, [Missing, SignedOut, unchecked()]);
+    assert!(visual.debug_bounds("setup-uses-omp").is_some());
+    assert!(visual.debug_bounds("setup-cli-note").is_some());
+    assert!(visual.debug_bounds("setup-asks-first").is_some());
+    assert!(visual.debug_bounds("setup-access-supervised").is_none());
+    press(visual, "enter");
+    window
+        .update(visual, |shell, _, cx| {
+            let chat = shell.bot_manager().read(cx).chat().unwrap();
+            let chat = chat.read(cx);
+            assert_eq!(chat.summary.provider, "omp");
+            assert_eq!(chat.settings.access, AccessMode::Supervised);
+        })
+        .unwrap();
+}
+
+#[test]
+fn quitting_resumes_on_the_same_screen_with_the_choices_made() {
     let cx = &mut TestAppContext::new();
     let store = store();
     let (window, _clis) = launch(cx, &store);
+    quit(window, cx);
+    let (window, _clis) = launch(cx, &store);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    assert_eq!(step(window, visual), Some(SetupStep::Name));
     press(visual, "cmd-a backspace");
     visual.simulate_input("  Robin ");
     press(visual, "enter");
-    assert_eq!(step(window, visual), Some(SetupStep::Clis));
     quit(window, cx);
     let between = saved(&store);
-    assert_eq!(between.setup, Some(SetupStep::Clis));
+    assert_eq!(between.setup, Some(SetupStep::Chief));
     assert_eq!(between.preferences.profile_name, "Robin");
     {
         // Chief is whole at every point, just not talking yet.
@@ -216,25 +329,22 @@ fn quitting_midway_resumes_at_the_same_step_with_the_choices_made() {
 
     let (window, clis) = launch(cx, &store);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    assert_eq!(step(window, visual), Some(SetupStep::Clis));
+    assert_eq!(step(window, visual), Some(SetupStep::Chief));
     answer(&clis, visual, [SignedIn, SignedIn, Missing]);
-    press(visual, "enter");
-    click(visual, "settings-setup-cli-codex");
-    click(visual, "settings-setup-access-supervised");
+    click(visual, "setup-change");
+    click(visual, "setup-use-codex");
+    click(visual, "setup-access-supervised");
     quit(window, cx);
 
     let (window, clis) = launch(cx, &store);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    assert_eq!(step(window, visual), Some(SetupStep::Chief));
     answer(&clis, visual, [SignedIn, SignedIn, Missing]);
-    click(visual, "setup-next");
+    assert!(visual.debug_bounds("setup-uses-codex").is_some());
+    press(visual, "enter");
     let done = saved(&store);
     assert_eq!(done.setup, None);
-    assert_eq!(done.preferences.default_provider.as_deref(), Some("codex"));
-    assert_eq!(
-        done.preferences.default_access.as_deref(),
-        Some("supervised")
-    );
+    let access = done.preferences.default_access;
+    assert_eq!(access.as_deref(), Some("supervised"));
     quit(window, cx);
     let (window, _clis) = launch(cx, &store);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -249,23 +359,17 @@ fn finishing_saves_the_marker_last_and_opens_chief_ready_to_type() {
     let store = store();
     let (window, clis) = launch(cx, &store);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    press(visual, "enter enter");
-    answer(&clis, visual, [SignedIn, SignedIn, Missing]);
-    click(visual, "settings-setup-cli-codex");
-    click(visual, "settings-setup-access-supervised");
+    press(visual, "enter");
+    answer(&clis, visual, [Missing, SignedIn, Missing]);
+    click(visual, "setup-access-supervised");
     window
         .update(visual, |shell, _, cx| {
-            // The folder is still being saved when setup is finished.
+            // A folder from Settings is still being saved when setup ends.
             shell.change_folders(vec![folder.clone()], None, cx);
             shell.finish_setup(true, cx);
             assert_eq!(saved(&store).setup, Some(SetupStep::Chief));
-            assert!(
-                locked(&store)
-                    .unwrap()
-                    .filesystem_roots()
-                    .unwrap()
-                    .is_empty()
-            );
+            let roots = locked(&store).unwrap().filesystem_roots().unwrap();
+            assert!(roots.is_empty());
         })
         .unwrap();
     visual.run_until_parked();
@@ -282,7 +386,6 @@ fn finishing_saves_the_marker_last_and_opens_chief_ready_to_type() {
             let chat = shell.bot_manager().read(cx).chat().expect("Chief's chat");
             let chat = chat.read(cx);
             assert!(chat.input.focus_handle(cx).is_focused(window));
-            assert_eq!(chat.summary.provider, "codex");
             assert!(!chat.summary.has_messages && !chat.turn_in_flight());
             assert_eq!(chat.settings.access, AccessMode::Supervised);
             let chief = chat.settings.bot.as_ref().unwrap();
@@ -299,89 +402,72 @@ fn finishing_saves_the_marker_last_and_opens_chief_ready_to_type() {
 }
 
 #[test]
-fn skipping_goes_home_for_good_and_setup_can_be_opened_again() {
-    let cx = &mut TestAppContext::new();
-    let store = store();
-    let (window, _clis) = launch(cx, &store);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    press(visual, "escape");
-    assert!(visual.debug_bounds("workspace-home").is_some());
-    let skipped = saved(&store);
-    assert_eq!(skipped.setup, None);
-    assert_eq!(
-        skipped.preferences.profile_name, "",
-        "a suggestion is not a name"
-    );
-    quit(window, cx);
-
-    let (window, _clis) = launch(cx, &store);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    assert_eq!(step(window, visual), None);
-    click(visual, "home-setup");
-    assert_eq!(step(window, visual), Some(SetupStep::Name));
-    press(visual, "enter");
-    assert_eq!(step(window, visual), Some(SetupStep::Clis));
-    assert_eq!(
-        saved(&store).setup,
-        None,
-        "a second visit is never unfinished"
-    );
-    click(visual, "setup-skip");
-    assert!(visual.debug_bounds("workspace-home").is_some());
-    press(visual, "cmd-,");
-    click(visual, "settings-open-setup");
-    assert_eq!(step(window, visual), Some(SetupStep::Name));
+fn skipping_either_screen_goes_home_for_good() {
+    for screen in [SetupStep::Name, SetupStep::Chief] {
+        let cx = &mut TestAppContext::new();
+        let store = store();
+        let (window, _clis) = launch(cx, &store);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        if screen == SetupStep::Chief {
+            press(visual, "enter");
+        }
+        click(visual, "setup-skip");
+        assert!(visual.debug_bounds("workspace-home").is_some());
+        let skipped = saved(&store);
+        assert_eq!(skipped.setup, None);
+        let name = if screen == SetupStep::Chief {
+            "Sam"
+        } else {
+            ""
+        };
+        assert_eq!(skipped.preferences.profile_name, name);
+        assert_eq!(skipped.preferences.default_provider, None);
+        quit(window, cx);
+        let (window, _clis) = launch(cx, &store);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        assert_eq!(step(window, visual), None);
+        click(visual, "home-setup");
+        assert_eq!(step(window, visual), Some(SetupStep::Name));
+        press(visual, "enter");
+        let again = saved(&store).setup;
+        assert_eq!(again, None, "a second visit is never unfinished");
+    }
 }
 
 #[test]
-fn setup_can_be_finished_with_no_cli() {
+fn going_through_setup_again_keeps_the_chat_and_its_settings() {
     let cx = &mut TestAppContext::new();
     let store = store();
     let (window, clis) = launch(cx, &store);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    press(visual, "enter enter");
-    press(visual, "enter");
-    assert_eq!(
-        step(window, visual),
-        Some(SetupStep::Chief),
-        "nothing is known yet"
-    );
-    answer(&clis, visual, [Missing, Missing, Missing]);
-    assert!(visual.debug_bounds("setup-no-cli").is_some());
-    assert!(visual.debug_bounds("setup-model").is_none());
-    press(visual, "enter");
-    let done = saved(&store);
-    assert_eq!(done.setup, None);
-    assert_eq!(done.preferences.default_provider, None);
-    window
-        .update(visual, |shell, _, _| assert!(shell.showing_home()))
-        .unwrap();
-    // Chief's chat waits until there is a CLI to start it with.
-    assert!(locked(&store).unwrap().sessions().unwrap().is_empty());
-}
-
-#[test]
-fn picking_a_model_saves_it_for_its_cli_and_default_clears_it() {
-    let cx = &mut TestAppContext::new();
-    let store = store();
-    let (window, clis) = launch(cx, &store);
-    let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    press(visual, "enter");
     press(visual, "enter");
     answer(&clis, visual, [SignedIn, SignedIn, Missing]);
-    for (option, model) in [("model-option-2", Some("opus")), ("model-option-0", None)] {
-        click(visual, "setup-model");
-        visual.refresh().unwrap();
-        click(visual, option);
-        let prefs = saved(&store).preferences;
-        assert_eq!(prefs.default_provider.as_deref(), Some("claude"));
-        let saved = prefs.default_models.get("claude");
-        assert_eq!(saved.map(String::as_str), model);
-        assert!(visual.debug_bounds(option).is_none(), "the menu closes");
-    }
-    // Return still continues after the menu gives focus back.
     press(visual, "enter");
-    assert_eq!(step(window, visual), None);
+    let chat = |visual: &mut VisualTestContext| {
+        window
+            .update(visual, |shell, _, cx| {
+                let chat = shell.bot_manager().read(cx).chat().unwrap();
+                let chat = chat.read(cx);
+                let provider = chat.summary.provider.clone();
+                (chat.summary.id, provider, chat.settings.access)
+            })
+            .unwrap()
+    };
+    let before = chat(visual);
+    assert_eq!(before.1, "claude");
+    press(visual, "cmd-,");
+    click(visual, "settings-open-setup");
+    press(visual, "enter");
+    answer(&clis, visual, [SignedIn, SignedIn, Missing]);
+    assert!(visual.debug_bounds("setup-existing-chat").is_some());
+    click(visual, "setup-change");
+    click(visual, "setup-use-codex");
+    click(visual, "setup-access-supervised");
+    press(visual, "enter");
+    assert_eq!(chat(visual), before);
+    let prefs = saved(&store).preferences;
+    assert_eq!(prefs.default_provider.as_deref(), Some("codex"));
+    assert_eq!(locked(&store).unwrap().sessions().unwrap().len(), 1);
 }
 
 #[test]
@@ -390,123 +476,269 @@ fn keys_move_through_setup_and_other_pages_leave_it_waiting() {
     let (window, clis) = launch(cx, &store());
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     press(visual, "enter");
-    answer(&clis, visual, [SignedIn, Missing, Missing]);
+    answer(&clis, visual, [SignedIn, SignedIn, Missing]);
     press(visual, "escape");
     assert_eq!(step(window, visual), Some(SetupStep::Name));
     press(visual, "enter");
     // Settings covers setup, and closing it returns there.
     press(visual, "cmd-,");
     assert_eq!(step(window, visual), None);
+    visual.refresh().unwrap();
+    window
+        .update(visual, |shell, _, cx| {
+            let setup = shell.pages.setup.as_ref().unwrap();
+            assert!(!setup.read(cx).will_blink(), "a covered face sleeps");
+        })
+        .unwrap();
     press(visual, "escape");
-    assert_eq!(step(window, visual), Some(SetupStep::Clis));
-    // Tab reaches the buttons, and Return presses the focused one only.
+    assert_eq!(step(window, visual), Some(SetupStep::Chief));
+    // Tab reaches the choices, and Return presses the focused one only.
     press(visual, "tab");
     crate::controls::press_key(visual, "enter");
-    assert_eq!(step(window, visual), Some(SetupStep::Clis));
-    assert_eq!(clis.len(), 3, "Return pressed Check again");
-    answer(&clis, visual, [SignedIn, Missing, Missing]);
-    press(visual, "shift-tab");
-    window
-        .update(visual, |shell, window, cx| shell.focus_active(window, cx))
-        .unwrap();
-    press(visual, "enter");
     assert_eq!(step(window, visual), Some(SetupStep::Chief));
-    click(visual, "setup-model");
-    press(visual, "escape");
-    assert_eq!(
-        step(window, visual),
-        Some(SetupStep::Chief),
-        "the menu closes first"
-    );
-    press(visual, "escape");
-    assert_eq!(step(window, visual), Some(SetupStep::Clis));
+    window
+        .update(visual, |shell, window, cx| {
+            let access = shell.workspace.preferences.default_access.as_deref();
+            assert_eq!(access, Some("supervised"));
+            shell.focus_active(window, cx);
+        })
+        .unwrap();
+    press(visual, "tab tab tab");
+    crate::controls::press_key(visual, "enter");
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("setup-use-codex").is_some());
+    press(visual, "enter");
+    assert_eq!(step(window, visual), None, "Return continues afterwards");
 }
 
 #[test]
-fn the_greeting_moves_once_and_holds_still_with_reduced_motion() {
-    for reduced in [false, true] {
+fn chief_offers_starters_that_fill_the_box_and_never_send() {
+    let cx = &mut TestAppContext::new();
+    let folder = tempfile::tempdir().unwrap();
+    let store = store();
+    let (window, clis) = launch(cx, &store);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    press(visual, "enter");
+    answer(&clis, visual, [SignedIn, Missing, Missing]);
+    press(visual, "enter");
+    visual.refresh().unwrap();
+    let chat = window
+        .update(visual, |shell, _, cx| {
+            shell.bot_manager().read(cx).chat().unwrap()
+        })
+        .unwrap();
+    let text = |visual: &mut VisualTestContext| {
+        chat.read_with(visual, |chat, cx| chat.input.read(cx).content.to_string())
+    };
+    // Cancelling the folder picker, as tests do, changes nothing.
+    click(visual, "bot-starter-2");
+    assert_eq!(text(visual), "");
+    click(visual, "bot-starter-0");
+    assert_eq!(text(visual), "Help me plan what to build next.");
+    click(visual, "bot-starter-1");
+    assert_eq!(
+        text(visual),
+        "Help me plan what to build next.",
+        "typed text stays"
+    );
+    let share = |visual: &mut VisualTestContext| {
+        window
+            .update(visual, |shell, _, cx| {
+                shell.bot_manager().update(cx, |bots, cx| {
+                    let folders = vec![folder.path().to_owned()];
+                    bots.start_in_folder(chat.downgrade(), folders, cx)
+                })
+            })
+            .unwrap();
+        visual.run_until_parked();
+    };
+    // Something was typed while the folder picker was open.
+    share(visual);
+    assert_eq!(text(visual), "Help me plan what to build next.");
+    chat.update(visual, |chat, cx| {
+        chat.input
+            .update(cx, |input, cx| input.set_text(String::new(), cx))
+    });
+    share(visual);
+    let name = folder.path().file_name().unwrap().to_string_lossy();
+    let about = format!("Look around {name} and tell me how it works.");
+    assert_eq!(text(visual), about);
+    assert_eq!(locked(&store).unwrap().filesystem_roots().unwrap().len(), 1);
+    chat.update(visual, |chat, cx| {
+        assert!(!chat.summary.has_messages && !chat.turn_in_flight());
+        chat.input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        cx.notify();
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    // With a folder shared, the same starter needs no picker.
+    click(visual, "bot-starter-2");
+    assert_eq!(text(visual), about);
+    chat.update(visual, |chat, cx| {
+        chat.summary.has_messages = true;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("bot-starter-0").is_none());
+}
+
+/// Draw a frame and report whether the page asks for another.
+fn frames(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> usize {
+    cx.update_window(window.into(), |_, window, cx| {
+        let ran = window.simulate_next_frame(cx);
+        window.draw(cx);
+        ran
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_face_moves_only_where_it_can_be_seen() {
+    let second = std::time::Duration::from_secs(1);
+    for (reduced, active, shown) in [
+        (false, true, true),
+        (true, true, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
         let cx = &mut TestAppContext::new();
         cx.update(|cx| cx.set_reduce_motion(reduced));
         let (window, _clis) = launch(cx, &store());
-        let frames = |cx: &mut TestAppContext| {
-            cx.update_window(window.into(), |_, window, cx| {
-                let ran = window.simulate_next_frame(cx);
-                window.draw(cx);
-                ran
-            })
-            .unwrap()
-        };
-        assert_eq!(frames(cx) > 0, !reduced);
-        cx.advance_clock(std::time::Duration::from_secs(1));
-        frames(cx);
-        assert_eq!(frames(cx), 0);
+        cx.update_window(window.into(), |_, window, _| window.activate_window())
+            .unwrap();
+        if !active {
+            VisualTestContext::from_window(window.into(), cx).deactivate_window();
+        }
+        if !shown {
+            VisualTestContext::from_window(window.into(), cx).simulate_window_visibility(false);
+        }
+        cx.run_until_parked();
+        let lively = active && shown && !reduced;
+        frames(window, cx);
+        assert_eq!(frames(window, cx) > 0, lively, "opening its eyes");
+        cx.advance_clock(second);
+        frames(window, cx);
+        assert_eq!(frames(window, cx), 0, "then it holds still");
+        let blinked = (0..60).any(|_| {
+            cx.advance_clock(second / 10);
+            cx.run_until_parked();
+            frames(window, cx) > 0
+        });
+        assert_eq!(blinked, lively, "a blink");
+        cx.advance_clock(second);
+        frames(window, cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_mouse_move(vorkui::point(px(900.), px(500.)), None, Default::default());
+        assert_eq!(frames(window, cx) > 0, lively, "a glance");
+        cx.advance_clock(second);
+        frames(window, cx);
+        assert_eq!(frames(window, cx), 0);
     }
 }
 
-/// Draws every step and state for review.
+#[test]
+fn both_screens_fit_the_smallest_window() {
+    let cx = &mut TestAppContext::new();
+    let (window, clis) = launch(cx, &store());
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |_, window, _| {
+            window.resize(vorkui::size(px(820.), px(520.)))
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let inside = |visual: &mut VisualTestContext, top: &'static str| {
+        let eyes = visual.debug_bounds("setup-eyes").unwrap();
+        let next = visual.debug_bounds("setup-next").unwrap();
+        assert!(eyes.top() >= px(0.) && eyes.bottom() < next.top());
+        assert!(next.bottom() <= px(512.), "{top}: {next:?}");
+        assert!(visual.debug_bounds(top).is_some());
+    };
+    inside(visual, "setup-name");
+    press(visual, "enter");
+    answer(&clis, visual, [Missing, SignedOut, Missing]);
+    inside(visual, "setup-cli-list");
+    press(visual, "enter");
+    answer(&clis, visual, [SignedIn, SignedIn, unchecked()]);
+    click(visual, "setup-change");
+    inside(visual, "setup-use-omp");
+}
+
+#[test]
+fn arriving_covers_the_chat_until_it_is_ready_and_gives_way_to_typing() {
+    let cx = &mut TestAppContext::new();
+    let (window, clis) = launch(cx, &store());
+    cx.update_window(window.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    press(visual, "enter");
+    answer(&clis, visual, [SignedIn, Missing, Missing]);
+    press(visual, "enter");
+    let closing = |visual: &mut VisualTestContext| {
+        visual.refresh().unwrap();
+        window
+            .update(visual, |shell, _, _| shell.pages.arrival.is_some())
+            .unwrap()
+    };
+    assert!(closing(visual));
+    // The box already has the keyboard, and using it ends the show.
+    visual.simulate_input("hello");
+    press(visual, "backspace");
+    assert!(!closing(visual));
+    window
+        .update(visual, |shell, _, cx| {
+            let chat = shell.bot_manager().read(cx).chat().unwrap();
+            assert_eq!(chat.read(cx).input.read(cx).content, "hell");
+        })
+        .unwrap();
+}
+
+/// Draws both screens in every state for review.
 #[test]
 #[ignore = "Requires Metal and VORKSPACE_UI_PARITY_DIR"]
 fn setup_capture() {
     let output = std::path::PathBuf::from(std::env::var_os("VORKSPACE_UI_PARITY_DIR").unwrap());
     assert!(output.is_absolute() && output.is_dir());
-    let folders = tempfile::tempdir().unwrap();
-    let folders = ["vorkspace", "website"].map(|name| {
-        let path = folders.path().canonicalize().unwrap().join(name);
-        std::fs::create_dir(&path).unwrap();
-        path
-    });
-    let mut cx = vorkui::HeadlessAppContext::new(crate::assets::Assets);
-    let omp = || Unknown("Installed, but omp can’t report whether it’s signed in.".into());
-    let mixed = || [SignedIn, SignedOut, omp()];
-    type Scene<'a> = (
-        &'a str,
-        SetupStep,
-        Option<[CliStatus; 3]>,
-        usize,
-        (f32, f32),
-    );
-    let wide = (1400., 900.);
-    let small = (820., 520.);
-    use SetupStep::{Chief, Clis, Name};
+    use SetupStep::{Chief, Name};
+    type Scene<'a> = (&'a str, SetupStep, Option<[CliStatus; 3]>, (f32, f32));
+    let (usual, small, large) = ((1400., 900.), (820., 520.), (2400., 1400.));
+    let ready = || Some([SignedIn, SignedIn, Missing]);
+    let none = || Some([Missing, Missing, Missing]);
+    let out = || Some([SignedOut, Missing, Missing]);
     let scenes: Vec<Scene> = vec![
-        ("1-asleep", Name, None, 0, wide),
-        ("1-name", Name, None, 0, wide),
-        ("1-name-small", Name, None, 0, small),
-        ("2-checking", Clis, None, 0, wide),
-        ("2-clis", Clis, Some(mixed()), 0, wide),
+        ("1-face", Name, None, usual),
+        ("1-face-small", Name, None, small),
+        ("1-face-large", Name, None, large),
+        ("1-face-asleep", Name, None, usual),
+        ("2-question", Chief, ready(), usual),
+        ("2-question-small", Chief, ready(), small),
+        ("2-question-large", Chief, ready(), large),
+        ("2-question-focus", Chief, ready(), usual),
         (
-            "2-clis-none",
-            Clis,
-            Some([Missing, Missing, Missing]),
-            0,
-            wide,
-        ),
-        ("2-clis-small", Clis, Some(mixed()), 0, small),
-        ("3-chief", Chief, Some(mixed()), 0, wide),
-        ("3-chief-folders", Chief, Some(mixed()), 2, wide),
-        (
-            "3-chief-none",
+            "2-change",
             Chief,
-            Some([Missing, Missing, Missing]),
-            0,
-            wide,
+            Some([SignedIn, SignedIn, unchecked()]),
+            usual,
         ),
-        (
-            "3-chief-omp",
-            Chief,
-            Some([Missing, Missing, omp()]),
-            0,
-            wide,
-        ),
-        ("3-chief-small", Chief, Some(mixed()), 2, small),
-        ("3-model-menu", Chief, Some(mixed()), 0, wide),
-        ("4-chat", Chief, Some(mixed()), 1, wide),
-        ("5-skipped", Name, None, 0, wide),
-        ("6-settings", Name, None, 0, wide),
-        ("6-again", Chief, Some(mixed()), 1, wide),
-        ("7-color-picker", Chief, Some(mixed()), 1, wide),
+        ("2-no-cli", Chief, none(), usual),
+        ("2-no-cli-small", Chief, none(), small),
+        ("2-signed-out", Chief, out(), usual),
+        ("2-signed-out-small", Chief, out(), small),
+        ("2-omp", Chief, Some([Missing, Missing, unchecked()]), usual),
+        ("2-checking", Chief, None, usual),
+        ("3-chat", Chief, ready(), usual),
+        ("3-chat-small", Chief, ready(), small),
+        ("3-arriving-1", Chief, ready(), usual),
+        ("3-arriving-2", Chief, ready(), usual),
+        ("3-arriving-3", Chief, ready(), usual),
+        ("4-again", Chief, ready(), usual),
+        ("5-home", Name, None, usual),
     ];
-    for (name, at, statuses, shared, size) in scenes {
+    let mut cx = vorkui::HeadlessAppContext::new(crate::assets::Assets);
+    for (name, at, statuses, (width, height)) in scenes {
         let store = store();
         {
             let db = locked(&store).unwrap();
@@ -517,113 +749,71 @@ fn setup_capture() {
             db.save_ui_state(&state.to_string()).unwrap();
         }
         let (window, clis) = launch(&mut cx, &store);
-        let (width, height) = size;
-        window
-            .update(&mut cx, |shell, window, cx| {
-                window.resize(vorkui::size(px(width), px(height)));
-                let add = folders[..shared].to_vec();
-                if !add.is_empty() {
-                    shell.change_folders(add, None, cx);
-                }
-            })
-            .unwrap();
+        cx.update_window(window.into(), |_, window, _| {
+            window.activate_window();
+            window.resize(vorkui::size(px(width), px(height)));
+        })
+        .unwrap();
         cx.run_until_parked();
-        for status in statuses.into_iter().flatten() {
+        for status in statuses.clone().into_iter().flatten() {
             clis.try_recv().unwrap().reply.try_send(status).unwrap();
         }
         cx.run_until_parked();
-        let mut act = |step: fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
-            window.update(&mut cx, step).unwrap();
+        if name != "1-face-asleep" {
+            vorkspace_ui::clock::settle_animations(window, &mut cx);
+        }
+        let mut finish = |open_chat: bool| {
+            window
+                .update(&mut cx, |shell, _, cx| shell.finish_setup(open_chat, cx))
+                .unwrap();
             cx.run_until_parked();
         };
         match name {
-            "4-chat" => act(|shell, _, cx| shell.finish_setup(true, cx)),
-            "5-skipped" => act(|shell, _, cx| shell.finish_setup(false, cx)),
-            "6-settings" => act(|shell, window, cx| {
-                shell.open_settings(crate::settings::Section::General, window, cx)
-            }),
-            "6-again" => {
-                act(|shell, _, cx| shell.finish_setup(true, cx));
-                act(|shell, window, cx| shell.open_setup(window, cx));
-                act(|shell, _, cx| {
+            "2-change" => window
+                .update(&mut cx, |shell, _, cx| {
                     let setup = shell.visible_setup().unwrap().clone();
-                    setup.update(cx, |setup, cx| setup.step_for_capture(Chief, cx));
-                });
-                for status in mixed() {
+                    setup.update(cx, |setup, cx| setup.change_for_capture(cx));
+                })
+                .unwrap(),
+            "2-question-focus" => {
+                let visual = &mut VisualTestContext::from_window(window.into(), &mut cx);
+                press(visual, "tab tab tab tab");
+            }
+            "3-chat" | "3-chat-small" => {
+                finish(true);
+                vorkspace_ui::clock::settle_animations(window, &mut cx);
+            }
+            "3-arriving-1" | "3-arriving-2" | "3-arriving-3" => {
+                finish(true);
+                frames(window, &mut cx);
+                let part = name.ends_with('1') as u64 * 60
+                    + name.ends_with('2') as u64 * 140
+                    + name.ends_with('3') as u64 * 250;
+                cx.advance_clock(std::time::Duration::from_millis(part));
+                frames(window, &mut cx);
+            }
+            "4-again" => {
+                finish(true);
+                window
+                    .update(&mut cx, |shell, window, cx| shell.open_setup(window, cx))
+                    .unwrap();
+                cx.run_until_parked();
+                for status in statuses.into_iter().flatten() {
                     clis.try_recv().unwrap().reply.try_send(status).unwrap();
                 }
-                cx.run_until_parked();
-            }
-            "7-color-picker" => {
-                act(|shell, _, cx| shell.finish_setup(true, cx));
-                act(|shell, window, cx| {
-                    shell
-                        .bot_manager()
-                        .update(cx, |bots, cx| bots.open_look_for_capture(window, cx))
-                });
-            }
-            "3-model-menu" => {
                 let visual = &mut VisualTestContext::from_window(window.into(), &mut cx);
-                visual.refresh().unwrap();
-                click(visual, "setup-model");
+                press(visual, "enter");
+                vorkspace_ui::clock::settle_animations(window, &mut cx);
             }
+            "5-home" => finish(false),
             _ => {}
         }
-        if name != "1-asleep" {
-            vorkspace_ui::clock::settle_animations(window, &mut cx);
-        }
+        cx.run_until_parked();
         cx.capture_screenshot(window.into())
             .unwrap()
             .save(output.join(format!("{name}.png")))
             .unwrap();
         cx.update_window(window.into(), |_, window, _| window.remove_window())
             .unwrap();
-    }
-    let window = cx
-        .open_window(vorkui::size(px(760.), px(290.)), |_, cx| {
-            cx.new_entity(|_| LookSheet)
-        })
-        .unwrap();
-    cx.run_until_parked();
-    cx.capture_screenshot(window.into())
-        .unwrap()
-        .save(output.join("7-sizes.png"))
-        .unwrap();
-}
-
-/// Chief at every size the app draws, above a blue Bot for comparison.
-struct LookSheet;
-impl Render for LookSheet {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use vorkspace_core::bot::{Bot, COLOR_CHIEF, COLORS_BOT};
-        let row = |shape: &str, color: u32, status: Option<&'static str>| {
-            let bot = Bot {
-                shape: shape.into(),
-                color,
-                ..Bot::default()
-            };
-            let sizes = [14., 15., 16., 17., 18., 20., 22., 26., 56.];
-            div()
-                .flex()
-                .items_center()
-                .gap_4()
-                .children(sizes.map(|side| match status {
-                    Some(status) => crate::avatar::bot_avatar(&bot, status, side),
-                    None => crate::avatar::waking_avatar(&bot, 0., side),
-                }))
-        };
-        let looks = [("hex", COLOR_CHIEF), ("squircle", COLORS_BOT[0])];
-        div()
-            .size_full()
-            .bg(floating_fill())
-            .p_4()
-            .flex()
-            .gap_6()
-            .children(looks.map(|(shape, color)| {
-                div().flex().flex_col().gap_1().children(
-                    [Some("idle"), Some("working"), Some("needs-you"), None]
-                        .map(|status| row(shape, color, status)),
-                )
-            }))
     }
 }

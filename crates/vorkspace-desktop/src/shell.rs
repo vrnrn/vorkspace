@@ -2359,11 +2359,22 @@ impl Shell {
     ) -> vorkui::Div {
         let body = match self.visible_setup() {
             Some(setup) => setup.clone().into_any_element(),
-            None => self.layout_body(sidebar_width, window, cx),
+            None => {
+                if let Some(setup) = &self.pages.setup {
+                    setup.update(cx, |setup, _| setup.rest());
+                }
+                self.layout_body(sidebar_width, window, cx)
+            }
         };
+        let arrival = self.arrival_cover(window, cx);
         workspace
             .relative()
             .child(body)
+            .when(arrival.is_some(), |d| {
+                d.capture_key_down(cx.listener(|this, _, _, cx| this.cut_arrival(cx)))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.cut_arrival(cx)))
+            })
+            .children(arrival)
             .child(self.notices_overlay(cx))
             .children(self.menu.as_ref().map(|open| {
                 let point = matches!(open.anchor, Anchor::Point(_));

@@ -146,90 +146,6 @@ pub(crate) fn setting_row(
         )
 }
 
-/// Segmented: equal-width options in a hairline frame.
-pub(crate) fn segmented<V: 'static>(
-    id: &'static str,
-    label: &'static str,
-    value: &str,
-    options: &[(&'static str, &str)],
-    cx: &mut Context<V>,
-    change: impl Fn(&mut V, &'static str, &mut Context<V>) + Clone + 'static,
-) -> AnyElement {
-    let selected = options.iter().position(|&(option, _)| value == option);
-    let options: Vec<(&'static str, String)> = options
-        .iter()
-        .map(|&(option, text)| (option, text.to_owned()))
-        .collect();
-    let columns = options.len() as u16;
-    let entity = cx.entity().downgrade();
-    div()
-        .id(SharedString::from(format!("segmented-{id}")))
-        .role(Role::RadioGroup)
-        .aria_label(label)
-        .flex_shrink_0()
-        // The selection is one thumb that slides between the options.
-        .child(vorkspace_ui::glide::GlideList::new(
-            SharedString::from(format!("segmented-glide-{id}")),
-            selected,
-            div()
-                .grid()
-                .grid_cols(columns)
-                .gap(px(2.))
-                .rounded(px(radius::CONTROL))
-                .border_1()
-                .border_color(content(0.1))
-                .p(px(2.))
-                .text_size(px(12.))
-                .line_height(px(16.)),
-            content(0.1),
-            radius::CONTROL - 2. - 1.,
-            move |glide| {
-                let ready = glide.ready();
-                options
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (option, text))| {
-                        let selected = selected == Some(index);
-                        let change = change.clone();
-                        let entity = entity.clone();
-                        div()
-                            .id(SharedString::from(format!("segmented-{id}-{option}")))
-                            .debug_selector(move || format!("settings-{id}-{option}"))
-                            .role(Role::RadioButton)
-                            .aria_label(text.clone())
-                            .aria_selected(selected)
-                            .map(vorkspace_ui::theme::tab_reachable)
-                            .relative()
-                            .min_w_0()
-                            .flex()
-                            .justify_center()
-                            .whitespace_nowrap()
-                            .rounded(px(radius::CONTROL - 2. - 1.))
-                            .px(px(10.))
-                            .py_1()
-                            .cursor_pointer()
-                            .child(glide.probe(index))
-                            .map(|d| {
-                                if selected {
-                                    d.when(!ready, |d| d.bg(content(0.1)))
-                                        .text_color(content(1.))
-                                } else {
-                                    d.text_color(content(0.5))
-                                        .hover(|s| s.text_color(content(1.)))
-                                }
-                            })
-                            .child(text)
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |this, cx| change(this, option, cx)).ok();
-                            })
-                            .into_any_element()
-                    })
-                    .collect()
-            },
-        ))
-        .into_any_element()
-}
-
 struct SelectTrigger<'a> {
     id: &'static str,
     label: &'static str,
@@ -395,6 +311,7 @@ impl SettingsView {
         .into_any_element()
     }
 
+    /// Segmented: equal-width options in a hairline frame.
     pub(super) fn segmented(
         &self,
         id: &'static str,
@@ -404,7 +321,79 @@ impl SettingsView {
         cx: &mut Context<Self>,
         change: impl Fn(&mut Self, &'static str, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
-        segmented(id, label, value, options, cx, change)
+        let selected = options.iter().position(|&(option, _)| value == option);
+        let options: Vec<(&'static str, String)> = options
+            .iter()
+            .map(|&(option, text)| (option, text.to_owned()))
+            .collect();
+        let columns = options.len() as u16;
+        let entity = cx.entity().downgrade();
+        div()
+            .id(SharedString::from(format!("segmented-{id}")))
+            .role(Role::RadioGroup)
+            .aria_label(label)
+            .flex_shrink_0()
+            // The selection is one thumb that slides between the options.
+            .child(vorkspace_ui::glide::GlideList::new(
+                SharedString::from(format!("segmented-glide-{id}")),
+                selected,
+                div()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(px(2.))
+                    .rounded(px(radius::CONTROL))
+                    .border_1()
+                    .border_color(content(0.1))
+                    .p(px(2.))
+                    .text_size(px(12.))
+                    .line_height(px(16.)),
+                content(0.1),
+                radius::CONTROL - 2. - 1.,
+                move |glide| {
+                    let ready = glide.ready();
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (option, text))| {
+                            let selected = selected == Some(index);
+                            let change = change.clone();
+                            let entity = entity.clone();
+                            div()
+                                .id(SharedString::from(format!("segmented-{id}-{option}")))
+                                .debug_selector(move || format!("settings-{id}-{option}"))
+                                .role(Role::RadioButton)
+                                .aria_label(text.clone())
+                                .aria_selected(selected)
+                                .map(vorkspace_ui::theme::tab_reachable)
+                                .relative()
+                                .min_w_0()
+                                .flex()
+                                .justify_center()
+                                .whitespace_nowrap()
+                                .rounded(px(radius::CONTROL - 2. - 1.))
+                                .px(px(10.))
+                                .py_1()
+                                .cursor_pointer()
+                                .child(glide.probe(index))
+                                .map(|d| {
+                                    if selected {
+                                        d.when(!ready, |d| d.bg(content(0.1)))
+                                            .text_color(content(1.))
+                                    } else {
+                                        d.text_color(content(0.5))
+                                            .hover(|s| s.text_color(content(1.)))
+                                    }
+                                })
+                                .child(text)
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |this, cx| change(this, option, cx)).ok();
+                                })
+                                .into_any_element()
+                        })
+                        .collect()
+                },
+            ))
+            .into_any_element()
     }
 
     /// Slider: a 4px track and 12px thumb, then its value, in a 224px row.

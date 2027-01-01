@@ -56,18 +56,13 @@ impl SettingsView {
                 .on_click(
                     cx.listener(|_, _, _, cx| cx.emit(crate::settings::SettingsEvent::Setup)),
                 );
-            rows.push(
-                self.row(
-                    Some("setup"),
-                    false,
-                    "Setup",
-                    Some(
-                        format!("Go through your name, CLIs and {name}’s starting choices again.")
-                            .into(),
-                    ),
-                    vec![open.into_any_element()],
-                ),
-            );
+            rows.push(self.row(
+                Some("setup"),
+                false,
+                "Setup",
+                Some(format!("Go through your name and how {name} works again.").into()),
+                vec![open.into_any_element()],
+            ));
         }
         rows
     }

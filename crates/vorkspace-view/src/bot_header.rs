@@ -3,7 +3,8 @@ use crate::avatar;
 use vorkspace_ui::theme::*;
 use vorkui::{AnyElement, App, FontWeight, canvas, div, prelude::*, px};
 
-const FACE: f32 = 64.;
+/// The pinned avatar's side.
+pub const FACE: f32 = 64.;
 const BACKDROP: f32 = 256.;
 /// Clear of the window's top edge: the Bot page has no title bar.
 pub const TOP: f32 = 24.;

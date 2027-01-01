@@ -33,6 +33,8 @@ pub(super) struct AppPages {
     /// Covers Home while it is open.
     pub(super) setup: Option<Entity<crate::setup::SetupView>>,
     pub(super) setup_events: Option<Subscription>,
+    /// The face closing over Chief's chat as setup ends.
+    pub(super) arrival: Option<crate::setup::Arrival>,
     pub(super) search: Option<search::Open>,
     pub(super) parked_search: Option<search::Open>,
     pub(super) saved_search: Option<(String, vorkspace_core::search::Scope)>,

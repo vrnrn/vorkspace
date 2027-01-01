@@ -119,8 +119,6 @@ impl Shell {
                         view.save_error = result.err();
                         cx.notify();
                     });
-                } else if this.visible_setup().is_some() {
-                    this.show_setup_error(result.err(), cx);
                 } else if let Err(error) = result {
                     this.error = Some(error);
                     cx.notify();
@@ -148,10 +146,6 @@ impl Shell {
     }
 
     pub(super) fn sync_settings_context(&self, cx: &mut Context<Self>) {
-        if let Some(view) = self.pages.setup.clone() {
-            let folders = self.settings_context(cx).folders;
-            view.update(cx, |v, cx| v.set_folders(&folders, cx));
-        }
         if let Some(view) = self.pages.settings.clone() {
             let context = self.settings_context(cx);
             view.update(cx, |v, cx| v.set_context(context, cx));

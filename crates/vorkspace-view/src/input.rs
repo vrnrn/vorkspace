@@ -35,6 +35,7 @@ pub struct Input {
     label: SharedString,
     placeholder: SharedString,
     hint_color: Hsla,
+    ink: Option<Hsla>,
     selection: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -74,6 +75,7 @@ impl Input {
             label: "Message".into(),
             placeholder: "Ask or build...".into(),
             hint_color: content(0.4),
+            ink: None,
             selection: 0..0,
             reversed: false,
             marked: None,
@@ -208,6 +210,10 @@ impl Input {
         self.max_height = self.line_height;
         self.height = self.line_height;
     }
+    /// The caret and hint on a surface where the theme's ink would not show.
+    pub fn set_ink(&mut self, ink: Hsla) {
+        self.ink = Some(ink);
+    }
     pub fn set_max_chars(&mut self, limit: usize) {
         self.max_chars = Some(limit);
     }
@@ -238,7 +244,10 @@ impl Input {
     }
     fn text_color(&self, hint: bool, ink: Hsla) -> Hsla {
         if hint {
-            content(self.hint_color.a)
+            self.ink.map_or_else(
+                || content(self.hint_color.a),
+                |ink| ink.opacity(self.hint_color.a),
+            )
         } else {
             ink
         }

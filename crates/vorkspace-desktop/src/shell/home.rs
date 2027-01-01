@@ -213,7 +213,7 @@ impl Shell {
                         "home-setup",
                         "sliders",
                         "Finish setup",
-                        "Your name, CLIs and how your main Bot starts.",
+                        "Your name and how your main Bot works.",
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.open_setup(window, cx))),
                 )
