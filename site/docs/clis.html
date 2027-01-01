@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CLIs · Vorkspace docs</title>
+<meta name="description" content="The command line agents Vorkspace supports, how to sign in, choose a model and keep them updated.">
+<meta property="og:title" content="CLIs · Vorkspace docs"><meta property="og:description" content="The command line agents Vorkspace supports, how to sign in, choose a model and keep them updated."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>CLIs</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html">Chief and the Bots</a></li><li><a href="tasks-and-home.html">Tasks and Home</a></li><li><a href="sessions.html">Sessions and the window</a></li><li><a href="files-and-search.html">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html" aria-current="page">CLIs</a></li><li><a href="folders-and-permissions.html">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<h1>CLIs</h1>
+<p class="lede">You bring your own CLI. Vorkspace runs the command line agent already on your Mac, signed in as you. One is enough.</p>
+<h2 id="supported">Supported CLIs<a class="anchor" href="#supported" aria-label="Link to “Supported CLIs”">#</a></h2>
+<div class="tw"><table><thead><tr><th>CLI</th><th>Sign in from Terminal</th></tr></thead><tbody>
+<tr><td><a href="https://code.claude.com/docs/en/quickstart">Claude Code</a></td><td><code>claude auth login</code></td></tr>
+<tr><td><a href="https://learn.chatgpt.com/docs/codex/cli">Codex</a></td><td><code>codex login</code></td></tr>
+<tr><td><a href="https://omp.sh/docs">omp</a></td><td>Run <code>omp</code> and follow its setup.</td></tr>
+</tbody></table></div>
+<p>Each name links to that CLI’s own install guide. You need an account with the provider, and it bills you, not Vorkspace.</p>
+<h2 id="connect">Connect one<a class="anchor" href="#connect" aria-label="Link to “Connect one”">#</a></h2>
+<ol class="steps">
+<li><h3 id="install-it-and-sign-in">Install it and sign in<a class="anchor" href="#install-it-and-sign-in" aria-label="Link to “Install it and sign in”">#</a></h3><p>Follow the CLI’s guide. Then run it once in Terminal and send a short message.</p><p class="see">It answers in Terminal. That confirms the install and the account before Vorkspace is involved.</p></li>
+<li><h3 id="open-settings-providers">Open Settings → Providers<a class="anchor" href="#open-settings-providers" aria-label="Link to “Open Settings → Providers”">#</a></h3><p>Press <kbd>⌘,</kbd> and choose <strong>Providers</strong>.</p><figure data-pic="providers"><div class="stage" aria-label="The list of CLIs, two marked Installed and one Not installed"></div><figcaption>Each CLI says whether Vorkspace found it.</figcaption></figure></li>
+<li><h3 id="choose-the-default">Choose the default<a class="anchor" href="#choose-the-default" aria-label="Link to “Choose the default”">#</a></h3><p>Pick a model, then click <strong>Use by default</strong> for the CLI that new chats should start with.</p><p class="see">The button reads <strong>Default</strong>.</p></li>
+</ol>
+<p>If you don’t choose a default, new chats use Codex. So if you only have another CLI, set it here before you open Chief.</p>
+<h2 id="not-found">If it says Not installed<a class="anchor" href="#not-found" aria-label="Link to “If it says Not installed”">#</a></h2>
+<p>Vorkspace looks in your shell’s path and the usual install locations, such as <code>~/.local/bin</code> and <code>/opt/homebrew/bin</code>. If yours is somewhere else:</p>
+<ol>
+<li>Find it in Terminal. For example: <code>which claude</code>.</li>
+<li>In <strong>Settings → Providers</strong>, click the folder icon beside the CLI’s name, then <strong>Edit path</strong>.</li>
+<li>Paste the full path and click <strong>Save path</strong>.</li>
+<li>Restart with <kbd>⌥⌘R</kbd>. The new path applies after a restart.</li>
+</ol>
+<h2 id="models">Choose models<a class="anchor" href="#models" aria-label="Link to “Choose models”">#</a></h2>
+<p>To change the model in a chat, click the model name under the message box, or press <kbd>⌘.</kbd> for recent ones. <kbd>⌘N</kbd> starts a session with your default CLI, and <kbd>⌥⌘N</kbd> always starts one with Claude Code. In <strong>Settings → Providers</strong> you can hide models you never use, or hide a whole CLI from the picker. The models and effort levels come from the CLI.</p>
+<h2 id="switch">Switch CLI in the middle of a chat<a class="anchor" href="#switch" aria-label="Link to “Switch CLI in the middle of a chat”">#</a></h2>
+<p>You can pick a model from another CLI once the current turn has finished. The new agent starts fresh, and your next message includes a short recap of the chat. Choose <strong>Omit recap</strong> if you don’t want to send one.</p>
+<p>To leave the original chat as it is, use <strong>Handoff</strong> under a reply. It opens a new chat with the other CLI.</p>
+<h2 id="commands">Commands and skills<a class="anchor" href="#commands" aria-label="Link to “Commands and skills”">#</a></h2>
+<p>Type <code>/</code> at the start of a message to see what your CLI offers. Use the arrow keys and <kbd>Tab</kbd> to choose.</p>
+<ul>
+<li><strong>Claude Code</strong> lists its commands and skills. If one has the same name as a Vorkspace command, write it as <code>/claude:plan</code> or <code>/claude:compact</code>.</li>
+<li><strong>Codex</strong> skills start with <code>$</code>, and you can type one anywhere in the message. In your own sessions, <code>/review</code> reviews uncommitted changes.</li>
+<li><strong>omp</strong> lists the commands it shares. <code>/omp:plan</code> and <code>/omp:compact</code> pick its own versions.</li>
+</ul>
+<p>Set up MCP servers and general skills in the CLI itself. To stop Vorkspace from running your Claude Code hooks, turn off <strong>Claude Code hooks</strong> in <strong>Settings → Providers</strong>.</p>
+<h2 id="signed-out">If a chat asks you to sign in<a class="anchor" href="#signed-out" aria-label="Link to “If a chat asks you to sign in”">#</a></h2>
+<p>For Claude Code and Codex, click <strong>Sign in</strong> in the chat. The CLI opens its own sign-in page in your browser. For omp, sign in from Terminal. Vorkspace never sees your password.</p>
+<h2 id="limits">If you reach a usage limit<a class="anchor" href="#limits" aria-label="Link to “If you reach a usage limit”">#</a></h2>
+<p>Limits belong to your account with the provider. The chat shows when yours resets, if the CLI says so. Then use <strong>Retry now</strong>, or <strong>Send</strong> if your message is still in the box. <strong>Change model</strong> lets you continue with something else. Vorkspace doesn’t resend your message by itself.</p>
+<h2 id="updates">CLI updates<a class="anchor" href="#updates" aria-label="Link to “CLI updates”">#</a></h2>
+<p>When it starts, Vorkspace updates your installed CLIs using the same method you installed them with, and tells you what changed. It skips CLIs you’ve hidden and any that are busy.</p>
+<p>To decide yourself, turn off <strong>Automatically update CLIs</strong> in <strong>Settings → Providers</strong>. Then use <strong>Settings → General → Check CLI updates</strong> when you want to look. If a copy can’t be updated from here, the result says why. Homebrew and other apps may manage their own.</p>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="files-and-search.html" rel="prev"><span>Previous</span>Files and search</a><a class="next" href="folders-and-permissions.html" rel="next"><span>Next</span>Folders and permissions</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#supported">Supported CLIs</a></li><li><a href="#connect">Connect one</a></li><li><a href="#not-found">If it says Not installed</a></li><li><a href="#models">Choose models</a></li><li><a href="#switch">Switch CLI in the middle of a chat</a></li><li><a href="#commands">Commands and skills</a></li><li><a href="#signed-out">If a chat asks you to sign in</a></li><li><a href="#limits">If you reach a usage limit</a></li><li><a href="#updates">CLI updates</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

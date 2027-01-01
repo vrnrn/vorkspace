@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chief and the Bots · Vorkspace docs</title>
+<meta name="description" content="What Chief does, how teammates are added and managed, and how to put work on a schedule.">
+<meta property="og:title" content="Chief and the Bots · Vorkspace docs"><meta property="og:description" content="What Chief does, how teammates are added and managed, and how to put work on a schedule."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>Chief and the Bots</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html" aria-current="page">Chief and the Bots</a></li><li><a href="tasks-and-home.html">Tasks and Home</a></li><li><a href="sessions.html">Sessions and the window</a></li><li><a href="files-and-search.html">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html">CLIs</a></li><li><a href="folders-and-permissions.html">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<h1>Chief and the Bots</h1>
+<p class="lede">A Bot is an agent that stays with you. It has a name, one ongoing chat, its own instructions and its own memory. You start with Chief and can add more.</p>
+<h2 id="chief">What Chief does<a class="anchor" href="#chief" aria-label="Link to “What Chief does”">#</a></h2>
+<p>Chief is your main Bot, the one you normally talk to. You can just talk, or ask for work. When you ask for work, Chief finds the matching task or creates one. Then it keeps the job or gives it to a teammate.</p>
+<p>Whoever owns the task opens sessions to build and test it. Chief’s chat stays free, so you can keep talking while the work runs. Results come back to Chief without you passing messages along.</p>
+<figure data-pic="window"><div class="stage full" aria-label="The Vorkspace window. Chief splits a request into three tasks and hands the first to Rowan"></div><figcaption>Pages and Bots are on the left, the chat is in the middle, and sessions are on the right. Narrow windows show the chat alone.</figcaption></figure>
+<p>Rowan, Sage and Piper are example teammates used across this site. A new workspace has only Chief.</p>
+<ul class="team">
+<li><i data-bot="Chief"></i><span><strong>Chief</strong> talks to you, hands out work and checks it.</span></li>
+<li><i data-bot="Rowan"></i><span><strong>Rowan</strong> builds.</span></li>
+<li><i data-bot="Sage"></i><span><strong>Sage</strong> tests.</span></li>
+<li><i data-bot="Piper"></i><span><strong>Piper</strong> writes.</span></li>
+</ul>
+<h2 id="add-a-teammate">Add a teammate<a class="anchor" href="#add-a-teammate" aria-label="Link to “Add a teammate”">#</a></h2>
+<p>Teammates are optional. There are two ways to get one.</p>
+<h3 id="create-one-yourself">Create one yourself<a class="anchor" href="#create-one-yourself" aria-label="Link to “Create one yourself”">#</a></h3>
+<ol>
+<li>Click <strong>+</strong> beside <strong>Bots</strong> in the sidebar.</li>
+<li>Give it a name.</li>
+<li>Fill in <strong>Specialty</strong>. Other Bots read this to decide who can help.</li>
+<li>Check its <strong>Model</strong> and <strong>Permissions</strong>, then click <strong>Create</strong>.</li>
+</ol>
+<p>The Bot appears in the sidebar, and its chat opens.</p>
+<h3 id="let-chief-suggest-one">Let Chief suggest one<a class="anchor" href="#let-chief-suggest-one" aria-label="Link to “Let Chief suggest one”">#</a></h3>
+<p>When the same kind of work keeps coming up, Chief can propose a permanent teammate. The suggestion appears in Chief’s chat with the reason for it. Nobody joins until you choose <strong>Hire</strong>. Choose <strong>Keep current team</strong> to decline.</p>
+<figure data-pic="hire"><div class="stage" aria-label="A suggestion to hire Sage for testing, with Keep current team and Hire buttons"></div><figcaption>Chief keeps working while a suggestion waits.</figcaption></figure>
+<p>The team starts with room for five teammates besides Chief. To suggest more, Chief has to explain why the team needs another seat, and the button changes to <strong>Add a seat and hire</strong>.</p>
+<h2 id="bot-settings">Change how a Bot works<a class="anchor" href="#bot-settings" aria-label="Link to “Change how a Bot works”">#</a></h2>
+<p>Right-click a Bot in the sidebar and choose <strong>Bot settings</strong>.</p>
+<div class="tw"><table><thead><tr><th>Section</th><th>What you can change</th></tr></thead><tbody>
+<tr><td>General</td><td>Its name, look, specialty, model and permissions.</td></tr>
+<tr><td>Soul</td><td>Its standing instructions: how it should work and what it should always do.</td></tr>
+<tr><td>Memory</td><td>Facts it has saved about you and the work. You can add, edit or remove any of them.</td></tr>
+<tr><td>Habits</td><td>Work it repeats on a schedule.</td></tr>
+</tbody></table></div>
+<p><strong>Reset</strong> clears the Bot’s messages and keeps its soul, memory and habits.</p>
+<h2 id="between-bots">When Bots talk to each other<a class="anchor" href="#between-bots" aria-label="Link to “When Bots talk to each other”">#</a></h2>
+<p>You can ask one Bot to check something with another. The message and the reply show up in their chats, and you can open either one and read it. A Bot can’t approve something for you: another Bot saying you agreed doesn’t count.</p>
+<h2 id="habits">Put work on a schedule<a class="anchor" href="#habits" aria-label="Link to “Put work on a schedule”">#</a></h2>
+<p>A Habit is work a Bot repeats, such as a weekday summary of failing checks.</p>
+<ol>
+<li>Open <strong>Bot settings → Habits</strong> and click <strong>New habit</strong>. You can also ask the Bot to set one up.</li>
+<li>Name it, describe the work, and choose <strong>Daily</strong>, <strong>Weekdays</strong>, <strong>Weekly</strong> or <strong>Hourly</strong>.</li>
+<li>Click <strong>Create</strong>.</li>
+</ol>
+<p>Each run gets its own session. The Bot’s chat gets the final report, or stays quiet when there’s nothing to say.</p>
+<p>To run only when a file changes, turn on <strong>Only when changed</strong> and choose a text file in a shared folder, up to 256 KiB. The first check remembers the file. Later checks start the Habit only if the contents are different.</p>
+<div class="note"><p>Habits start only while Vorkspace is open and your Mac is awake. A run that is more than two hours late is skipped and listed as <strong>Missed</strong>.</p></div>
+<h2 id="archive">Remove or bring back a Bot<a class="anchor" href="#archive" aria-label="Link to “Remove or bring back a Bot”">#</a></h2>
+<p>Finish or stop the Bot’s work first. Then open its settings and choose <strong>Archive Bot…</strong> below the sections. Its open tasks go to your main Bot, and its habits stop.</p>
+<p>To bring it back, open the <strong>…</strong> menu at the top of Home and find it under <strong>Team history</strong>. <strong>Restore…</strong> returns its chat, memory and documents. Its habits can run again, but tasks that moved stay with their new owner.</p>
+<h2 id="main-bot">Choose a different main Bot<a class="anchor" href="#main-bot" aria-label="Link to “Choose a different main Bot”">#</a></h2>
+<p>The <strong>…</strong> menu at the top of Home also lets you pick another main Bot. Earlier chats stay with the Bots they belong to. Any hiring suggestions still waiting expire.</p>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="getting-started.html" rel="prev"><span>Previous</span>Getting started</a><a class="next" href="tasks-and-home.html" rel="next"><span>Next</span>Tasks and Home</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#chief">What Chief does</a></li><li><a href="#add-a-teammate">Add a teammate</a></li><li><a href="#bot-settings">Change how a Bot works</a></li><li><a href="#between-bots">When Bots talk to each other</a></li><li><a href="#habits">Put work on a schedule</a></li><li><a href="#archive">Remove or bring back a Bot</a></li><li><a href="#main-bot">Choose a different main Bot</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

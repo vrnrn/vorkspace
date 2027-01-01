@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vorkspace branding</title>
+<meta name="description" content="The Vorkspace logo, app icon, colors and banners, ready to download, with a few rules for using them.">
+<meta property="og:type" content="website"><meta property="og:site_name" content="Vorkspace"><meta property="og:title" content="Vorkspace branding"><meta property="og:description" content="The logo, app icon, colors and banners, ready to download.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#171717">
+<link rel="preload" href="fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:Gabarito;src:url(fonts/Gabarito.woff2) format("woff2");font-weight:400 900;font-display:swap}
+:root{--ink:#0d1117;--chief:#e9e6df;--graphite:#171717;--white:#ebebeb;--pad:clamp(20px,2.800vw,40px);--gap:clamp(90px,12vw,180px)}
+*{box-sizing:border-box;min-width:0}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--chief);color:var(--ink);font:500 20px/1.4 Gabarito,ui-rounded,system-ui,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip}
+h1,h2,h3,p{margin:0}h1,h2{font-weight:800;letter-spacing:-.036em;line-height:.95;text-wrap:balance}h2{font-size:clamp(44px,7vw,112px);font-weight:900;letter-spacing:-.045em}h3{font-weight:800;font-size:clamp(24px,2.200vw,34px);letter-spacing:-.028em;line-height:1.05}
+a{color:inherit;text-underline-offset:4px;text-decoration-thickness:2px}button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}:focus-visible{outline:3px solid currentColor;outline-offset:4px;border-radius:8px}
+.top{display:flex;align-items:center;gap:10px;height:72px;padding:0 var(--pad);font-size:17px}.top a{text-decoration:none;padding:12px 8px}.top a:first-child{margin:0 auto 0 -8px}.top a:last-child{margin-right:-8px}.top svg{height:22px;width:auto;fill:currentColor;display:block}.top a:not(:first-child):hover{text-decoration:underline}
+/* the logo, as large as the window allows. Press it and it closes */
+.hero{background:var(--graphite);color:var(--white);min-height:min(100svh,1000px);display:flex;flex-direction:column}
+#logo{display:block;margin:auto 0;padding:30px var(--pad);width:100%}#logo svg{display:block;width:100%;height:auto;fill:currentColor;overflow:visible}#logo:focus-visible{outline-offset:-10px}
+.hero .say{display:flex;justify-content:space-between;align-items:end;gap:24px 40px;padding:0 var(--pad) clamp(28px,4vw,48px)}.hero h1{font-size:clamp(32px,4.400vw,68px)}.hero p{max-width:23em;text-wrap:pretty;color:rgb(235 235 235/.78)}
+section{padding:var(--gap) var(--pad) 0}.lead{max-width:32em;margin-top:22px;text-wrap:pretty}
+/* the files */
+.wide{margin:clamp(36px,4.500vw,68px) calc(var(--pad)*-1) 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.tile{display:flex;flex-direction:column;min-height:clamp(260px,31vw,480px);padding:24px var(--pad) 26px}.tile>div:first-child{flex:1;display:grid;place-items:center;padding:30px 0}.tile img{display:block;max-width:100%;height:auto}
+.dark{background:var(--graphite);color:var(--white)}.pale{background:#fff}.files{display:flex;flex-wrap:wrap;align-items:center;gap:0 22px;font-size:17px}.files b{font-weight:700;margin-right:auto;padding:10px 0}.files a{padding:10px 0}
+.icon{margin-top:var(--gap);padding:0;display:grid;grid-template-columns:minmax(0,1.150fr) minmax(0,1fr);background:#e8b583}.icon>div:first-child{display:grid;place-items:center;padding:clamp(40px,7vw,110px) var(--pad)}.icon img{width:min(100%,480px);height:auto}.icon .txt{display:flex;flex-direction:column;justify-content:center;padding:clamp(20px,5vw,80px) var(--pad) clamp(40px,7vw,110px) 0}.icon .files{margin-top:20px;font-size:20px}
+/* press a color to copy it */
+.sw{margin:clamp(36px,4.500vw,68px) calc(var(--pad)*-1) 0;display:grid;grid-template-columns:repeat(10,minmax(0,1fr))}.sw button{background:var(--c);color:var(--i,var(--ink));grid-column:span 2;min-height:clamp(190px,19vw,300px);padding:20px var(--pad) 22px;display:flex;flex-direction:column;justify-content:flex-end;gap:3px;border-radius:0}.sw button:nth-child(-n+2){grid-column:span 5;min-height:clamp(220px,24vw,380px)}.sw button:focus-visible{outline-offset:-9px}.sw b{font-weight:800;font-size:clamp(22px,2vw,31px);letter-spacing:-.025em;line-height:1.1}.sw span{font-size:17px}
+#faces{margin-top:var(--gap);padding-top:clamp(70px,8vw,130px);background:#fff}.faces{margin:clamp(36px,4.500vw,68px) calc(var(--pad)*-1) 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}.faces button{background:var(--c);min-height:clamp(270px,28vw,440px);padding:20px var(--pad) 22px;display:flex;flex-direction:column;border-radius:0}.faces button:focus-visible{outline-offset:-9px}.faces b{font-weight:800;font-size:clamp(22px,2vw,31px);letter-spacing:-.025em;line-height:1.15}.faces span{font-size:17px}
+.eyes{flex:1;align-self:stretch;display:flex;align-items:center;justify-content:center;gap:clamp(20px,3.400vw,54px)}.eyes i{width:clamp(38px,5.400vw,86px);aspect-ratio:1;border-radius:50%;background:var(--ink);animation:blink 5.400s var(--d,0s) infinite}@keyframes blink{0%,96.500%,100%{scale:1 1}98.200%{scale:1 .06}}
+.rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(36px,4.200vw,64px) clamp(28px,5vw,80px);margin-top:clamp(40px,5vw,76px)}.rules p{margin-top:9px;max-width:27em}
+.ban{display:block;width:calc(100% + var(--pad)*2);margin:clamp(36px,4.500vw,68px) calc(var(--pad)*-1) 0;height:auto;background:var(--graphite)}.ban+.files{margin-top:14px;font-size:20px}
+.end{padding-bottom:var(--gap)}.end p{font-size:clamp(24px,2.600vw,40px);line-height:1.2;letter-spacing:-.02em;max-width:24em;text-wrap:pretty}
+footer{display:flex;align-items:center;flex-wrap:wrap;gap:0 28px;padding:10px var(--pad) 16px;font-size:16px}footer a{height:44px;display:flex;align-items:center;text-decoration:none;white-space:nowrap}footer a:hover{text-decoration:underline}footer a:first-child{font-weight:700;margin-right:auto}
+@media(max-width:820px){.hero{min-height:min(100svh,640px)}.hero .say{display:block}.hero p{margin-top:14px}.wide,.icon,.rules{grid-template-columns:minmax(0,1fr)}.icon .txt{padding:0 var(--pad) 46px}.icon>div:first-child{padding:44px var(--pad) 26px}.icon img{width:min(74%,330px)}.faces{grid-template-columns:repeat(2,minmax(0,1fr))}.sw button{grid-column:span 5;min-height:150px}.sw button:nth-child(-n+2){min-height:190px}.sw button:last-child{grid-column:span 10}.tile{min-height:270px}}
+@media(max-width:430px){footer{gap:0 18px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<header class="hero"><nav class="top" aria-label="Main"><a href="index.html" aria-label="Vorkspace"><svg viewBox="0 0 279.26 174.564" aria-hidden="true"><path d="M0 24L41.569 0L100.785 102.564L160 0L201.569 24L114.641 174.564H86.928ZM160.829 126.564H279.26V174.564H133.116Z"/></svg></a><a href="docs/index.html">Docs</a><a href="https://github.com/vrnrn/vorkspace">GitHub</a></nav>
+<button type="button" id="logo" aria-label="Vorkspace logo. Press to close or open it"><img src="brand/Wordmark.svg" alt="" width="1724" height="279" style="display:block;width:100%;height:auto"></button>
+<div class="say"><h1>The V stays put.<br>The space opens.</h1><p>Press the logo. Closed, it’s the mark. Open, it’s the full name.</p></div></header>
+<main>
+<section id="logos"><h2>Take the logo.</h2><p class="lead">Use the full name where people meet Vorkspace for the first time. Use the mark where the name is already close by, or where the full name would be under 90 pixels wide.</p>
+<div class="wide"><div class="tile dark"><div><img src="brand/Wordmark.svg" alt="The full name, off-white on graphite" width="520" height="84"></div><div class="files"><b>Full name, off-white</b><a href="brand/Wordmark.svg" download>SVG</a><a href="brand/Wordmark-2760.png" download>PNG</a></div></div>
+<div class="tile pale"><div><img src="brand/Wordmark-Graphite.svg" alt="The full name, graphite on white" width="520" height="84"></div><div class="files"><b>Full name, graphite</b><a href="brand/Wordmark-Graphite.svg" download>SVG</a></div></div>
+<div class="tile pale"><div><img src="brand/Mark-Graphite.svg" alt="The mark, graphite on white" width="210" height="131"></div><div class="files"><b>Mark, graphite</b><a href="brand/Mark-Graphite.svg" download>SVG</a></div></div>
+<div class="tile dark"><div><img src="brand/Mark.svg" alt="The mark, off-white on graphite" width="210" height="131"></div><div class="files"><b>Mark, off-white</b><a href="brand/Mark.svg" download>SVG</a><a href="brand/Mark-2048.png" download>PNG</a></div></div></div></section>
+<section class="icon" id="icon"><div><img src="brand/AppIcon.png" alt="The Vorkspace app icon: the off-white mark on graphite" width="1024" height="1024"></div><div class="txt"><h2>The app icon.</h2><p class="lead">For the Dock and anywhere that needs a single icon. The square version is for profile pictures.</p><div class="files"><a href="brand/AppIcon.svg" download>Icon SVG</a><a href="brand/AppIcon.png" download>Icon PNG</a><a href="brand/Avatar.png" download>Square PNG</a></div></div></section>
+<section id="colors"><h2>Take a color.</h2><p class="lead">The app is mostly graphite and off-white. The rest have jobs. Press one to copy it.</p>
+<div class="sw"><button type="button" data-c="#171717" style="--c:#171717;--i:#ebebeb"><b>Graphite</b><span>#171717, surfaces</span></button><button type="button" data-c="#EBEBEB" style="--c:#ebebeb"><b>Off-white</b><span>#EBEBEB, logo and text</span></button><button type="button" data-c="#4DA3F5" style="--c:#4da3f5"><b>Blue</b><span>#4DA3F5, things you can press</span></button><button type="button" data-c="#E8B583" style="--c:#e8b583"><b>Sand</b><span>#E8B583, needs you</span></button><button type="button" data-c="#E37FA6" style="--c:#e37fa6"><b>Pink</b><span>#E37FA6, something failed</span></button><button type="button" data-c="#82C298" style="--c:#82c298"><b>Sage</b><span>#82C298, finished</span></button><button type="button" data-c="#6F84A3" style="--c:#6f84a3"><b>Dusty blue</b><span>#6F84A3, decoration</span></button></div></section>
+<section id="faces"><h2>Meet the faces.</h2><p class="lead">Every Bot has two eyes, a shape and a color. These four are the ones on our website.</p>
+<div class="faces"><button type="button" data-c="#E9E6DF" style="--c:#e9e6df"><div class="eyes"><i></i><i></i></div><b>Chief</b><span>#E9E6DF</span></button><button type="button" data-c="#C17755" style="--c:#c17755;--d:-1.400s"><div class="eyes"><i></i><i></i></div><b>Rowan</b><span>#C17755</span></button><button type="button" data-c="#6E85E8" style="--c:#6e85e8;--d:-3.100s"><div class="eyes"><i></i><i></i></div><b>Piper</b><span>#6E85E8</span></button><button type="button" data-c="#51A581" style="--c:#51a581;--d:-2.200s"><div class="eyes"><i></i><i></i></div><b>Sage</b><span>#51A581</span></button></div></section>
+<section id="banners"><h2>Or a banner.</h2><img class="ban" src="brand/Cover.png" alt="The full name on graphite. Its underscore runs off the right edge and breaks into colored dots" loading="lazy" width="1500" height="500"><div class="files"><a href="brand/Cover.png" download>Cover</a><a href="brand/Social.png" download>Social</a><a href="brand/Readme.png" download>README</a></div></section>
+<section id="rules"><h2>Four small rules.</h2><div class="rules"><div><h3>Write it Vorkspace</h3><p>With a capital V, in every sentence. The lowercase name with the underscore is the logo.</p></div><div><h3>Give it room</h3><p>Leave empty space around the logo, at least as wide as the underscore is thick.</p></div><div><h3>Keep the V plain</h3><p>It’s always off-white or graphite. Only the underscore may take a color.</p></div><div><h3>Use it as it is</h3><p>Don’t redraw it, stretch it or type it in another font. The letters were drawn to fit together.</p></div></div></section>
+<section class="end"><p>There’s more on spacing, motion and small sizes in <a href="brand/Guide.pdf">the full guide</a>. Every file is <a href="https://github.com/vrnrn/vorkspace/tree/main/docs/branding">on GitHub</a>.</p></section>
+</main>
+<footer><a href="https://vrnrn.com">Made by vrnrn</a><a href="index.html">Home</a><a href="docs/index.html">Docs</a><a href="https://github.com/vrnrn/vorkspace/blob/main/LICENSE">License</a></footer>
+<p id="said" role="status" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></p>
+<script src="kit.js"></script>
+<script>
+{
+// The real logo, with its letters apart so the underscore can slide. It opens once, then it's yours to press
+const el=document.querySelector('#logo'),still=matchMedia('(prefers-reduced-motion:reduce)').matches,SLIDE=1444.48;
+el.innerHTML=VK.logo();const svg=el.querySelector('svg'),d=svg.querySelector('path').getAttribute('d').match(/M[^M]+/g),ln=svg.querySelector('.ln');
+svg.querySelector('path').outerHTML=[[0],[1,2],[3],[4],[5],[6,7],[8,9],[10],[11,12]].map(g=>`<path d="${g.map(i=>d[i]).join('')}"/>`).join('');
+const letters=[...svg.children].slice(1,-1),xs=letters.map(e=>e.getBBox().x),c01=v=>Math.max(0,Math.min(1,v)),ease=x=>x<.5?4*x**3:1-(-2*x+2)**3/2;
+let open=still?1:0,at=open,raf=0;const draw=()=>{const s=ease(at);ln.style.transform=`translateX(${(s-1)*SLIDE}px)`;letters.forEach((e,i)=>e.style.opacity=c01((133+s*SLIDE-xs[i]-110)/45))};
+const go=to=>{open=to;if(still){at=to;return draw()}cancelAnimationFrame(raf);let t=performance.now();const step=now=>{const k=(now-t)/1100;t=now;at=to?Math.min(1,at+k):Math.max(0,at-k);draw();if(at!==to)raf=requestAnimationFrame(step)};raf=requestAnimationFrame(step)};
+draw();if(!still)setTimeout(()=>{if(!open&&!at)go(1)},650);el.onclick=()=>go(open?0:1);
+document.querySelectorAll('[data-c]').forEach(b=>{const s=b.querySelector('span'),was=s.textContent;let t=0;b.onclick=async()=>{let ok=true;try{await navigator.clipboard.writeText(b.dataset.c)}catch{ok=false}s.textContent=ok?'Copied '+b.dataset.c:'Copy this: '+b.dataset.c;document.querySelector('#said').textContent=s.textContent;clearTimeout(t);t=setTimeout(()=>s.textContent=was,1600)}});
+}
+</script>
+</body>
+</html>

@@ -17,7 +17,9 @@
     "test": "npm run test:tooling && npm run test:rust",
     "test:rust": "cargo nextest run --locked --cargo-profile verify --workspace && npm run target:prune",
     "target:prune": "node scripts/desktop/prune-target.mjs",
-    "test:tooling": "node --test scripts/desktop/*.test.mjs scripts/checks/*.test.mjs scripts/release/*.test.mjs && python3 scripts/desktop/native-bundle-plist.test.py && python3 scripts/desktop/verify-macos-target.test.py && python3 scripts/release/package-native-update.test.py",
+    "site": "npm run site:build && python3 -m http.server 4173 --bind 127.0.0.1 --directory site-dist",
+    "site:build": "python3 scripts/site/refresh-docs.py && node scripts/site/build.mjs",
+    "test:tooling": "node --test scripts/desktop/*.test.mjs scripts/checks/*.test.mjs scripts/release/*.test.mjs scripts/site/*.test.mjs && python3 scripts/desktop/native-bundle-plist.test.py && python3 scripts/desktop/verify-macos-target.test.py && python3 scripts/release/package-native-update.test.py",
     "assets": "npm ci --prefix embedded/editor && node embedded/editor/build.mjs",
     "set-version": "node scripts/release/bump-version.mjs"
   }

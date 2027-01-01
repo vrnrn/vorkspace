@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Files and search · Vorkspace docs</title>
+<meta name="description" content="Browse and read files in Vorkspace, and search files, folders and conversations.">
+<meta property="og:title" content="Files and search · Vorkspace docs"><meta property="og:description" content="Browse and read files in Vorkspace, and search files, folders and conversations."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>Files and search</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html">Chief and the Bots</a></li><li><a href="tasks-and-home.html">Tasks and Home</a></li><li><a href="sessions.html">Sessions and the window</a></li><li><a href="files-and-search.html" aria-current="page">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html">CLIs</a></li><li><a href="folders-and-permissions.html">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<h1>Files and search</h1>
+<p class="lede">You can open and read the files your team works on without leaving Vorkspace, and search everything from one place.</p>
+<h2 id="browse">Browse your folders<a class="anchor" href="#browse" aria-label="Link to “Browse your folders”">#</a></h2>
+<p>Click the folder icon at the top of the window, or press <kbd>⇧⌘B</kbd>, to show Explorer. The picker above the files chooses which shared folder you see. It also sets where your own new sessions start.</p>
+<p>Right-click a file for <strong>Open in Default App</strong>, <strong>Reveal in Finder</strong> and <strong>Copy Path</strong>. Files your project ignores are hidden. To show them, turn on <strong>Settings → Appearance → Show excluded files</strong>.</p>
+<h2 id="read">Read a file<a class="anchor" href="#read" aria-label="Link to “Read a file”">#</a></h2>
+<p>Files open in a tab. The viewer is read-only, so use <strong>Open in Default App</strong> to edit one yourself.</p>
+<div class="tw"><table><thead><tr><th>File</th><th>What you see</th></tr></thead><tbody>
+<tr><td>Code and text</td><td>Highlighted source, with folding for many languages.</td></tr>
+<tr><td>Markdown, SVG, HTML</td><td>The rendered page. Switch between <strong>Preview</strong> and <strong>Source</strong> at the top.</td></tr>
+<tr><td>Images</td><td>The image, with zoom and a button to copy the original.</td></tr>
+<tr><td>Video</td><td>Opens in your Mac’s default app.</td></tr>
+</tbody></table></div>
+<p>An open file refreshes when it changes on disk. To ask an agent about some lines, select them in the source and click <strong>Add to chat</strong>.</p>
+<h2 id="find-a-file">Find a file by name<a class="anchor" href="#find-a-file" aria-label="Link to “Find a file by name”">#</a></h2>
+<p>Press <kbd>⌘P</kbd> and type part of the name. This looks in the folder you’re currently browsing. Type <code>&gt;</code> first to run a command instead, or press <kbd>⇧⌘P</kbd> to go straight there.</p>
+<h2 id="search">Search everything<a class="anchor" href="#search" aria-label="Link to “Search everything”">#</a></h2>
+<p>Press <kbd>⌘K</kbd>. Choose what to search at the top:</p>
+<div class="tw"><table><thead><tr><th>Scope</th><th>What it finds</th></tr></thead><tbody>
+<tr><td>All</td><td>The best matches of every kind.</td></tr>
+<tr><td>Conversations</td><td>Session names and the messages inside them.</td></tr>
+<tr><td>Files</td><td>File names and text inside files.</td></tr>
+<tr><td>Folders</td><td>Your shared folders.</td></tr>
+<tr><td>File contents</td><td>Text inside files, with extra filters.</td></tr>
+</tbody></table></div>
+<p>Before you type, Search lists recent conversations. <kbd>Esc</kbd> takes you back to where you were.</p>
+<h2 id="text">Find text inside files<a class="anchor" href="#text" aria-label="Link to “Find text inside files”">#</a></h2>
+<p>Press <kbd>⇧⌘F</kbd> to open Search at <strong>File contents</strong>. You can match case, match whole words, use a regular expression, and choose which files to include or exclude. It lists up to 500 matches. Click a match to preview it, or pin it to keep the file open.</p>
+<h2 id="find-here">Find in one file or chat<a class="anchor" href="#find-here" aria-label="Link to “Find in one file or chat”">#</a></h2>
+<p>Press <kbd>⌘F</kbd> while a file or chat is open. <kbd>⌘G</kbd> and <kbd>⇧⌘G</kbd> move between matches. In a chat, <kbd>⌘G</kbd> goes to the older match.</p>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="sessions.html" rel="prev"><span>Previous</span>Sessions and the window</a><a class="next" href="clis.html" rel="next"><span>Next</span>CLIs</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#browse">Browse your folders</a></li><li><a href="#read">Read a file</a></li><li><a href="#find-a-file">Find a file by name</a></li><li><a href="#search">Search everything</a></li><li><a href="#text">Find text inside files</a></li><li><a href="#find-here">Find in one file or chat</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>
