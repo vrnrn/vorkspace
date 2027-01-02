@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Data and privacy · Vorkspace docs</title>
+<meta name="description" content="Where Vorkspace keeps your chats, tasks and settings, and which requests it makes over the network.">
+<meta property="og:title" content="Data and privacy · Vorkspace docs"><meta property="og:description" content="Where Vorkspace keeps your chats, tasks and settings, and which requests it makes over the network."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>Data and privacy</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html">Chief and the Bots</a></li><li><a href="tasks-and-home.html">Tasks and Home</a></li><li><a href="sessions.html">Sessions and the window</a></li><li><a href="files-and-search.html">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html">CLIs</a></li><li><a href="folders-and-permissions.html">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html" aria-current="page">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<h1>Data and privacy</h1>
+<p class="lede">Vorkspace keeps its data on your Mac. There’s no Vorkspace account and no Vorkspace server. Your CLI still talks to its provider, as it does in Terminal.</p>
+<h2 id="where">Where your data lives<a class="anchor" href="#where" aria-label="Link to “Where your data lives”">#</a></h2>
+<p>Your chats, tasks, Bots and settings are in this folder:</p>
+<div class="cmd"><pre tabindex="0"><code>~/Library/Application Support/Vorkspace Local/format-10</code></pre></div>
+<div class="tw"><table><thead><tr><th>Item</th><th>What it holds</th></tr></thead><tbody>
+<tr><td><code>vorkspace.db</code></td><td>Chats, tasks, settings, the list of shared folders, your Bots and the documents they write.</td></tr>
+<tr><td><code>bots/</code></td><td>A folder for each Bot with its instructions, memory and habits.</td></tr>
+<tr><td><code>bot-workspaces/</code></td><td>Shortcuts to those folders, by Bot name.</td></tr>
+<tr><td><code>composer-attachments/</code></td><td>Images you’ve pasted into messages.</td></tr>
+<tr><td><code>diagnostics/</code></td><td>Local logs, created only if something goes wrong.</td></tr>
+</tbody></table></div>
+<p>Your project files stay in their own folders. Your CLI keeps its sign-in and its own conversation history in its own place.</p>
+<h2 id="network">What leaves your Mac<a class="anchor" href="#network" aria-label="Link to “What leaves your Mac”">#</a></h2>
+<p>When you or a Bot sends a message, your CLI sends it to its provider, along with whatever files the agent reads. That provider’s terms and settings apply.</p>
+<p>Vorkspace itself makes these requests. None of them includes your chats or usage.</p>
+<div class="tw"><table><thead><tr><th>Request</th><th>When</th></tr></thead><tbody>
+<tr><td>App updates, from GitHub</td><td>Each time a published build starts.</td></tr>
+<tr><td>CLI updates, from npm or the CLI maker</td><td>At launch, unless you <a href="clis.html#updates">turn them off</a>, and when you check by hand.</td></tr>
+<tr><td>Model prices, from GitHub</td><td>At most once a day while you use Home or Analytics, and when you click <strong>Refresh prices</strong>.</td></tr>
+<tr><td>Release notes, from GitHub</td><td>When you open <strong>What’s new</strong> in a build that doesn’t include them.</td></tr>
+</tbody></table></div>
+<p>The app has no analytics or crash reporting service. Diagnostic logs stay on your Mac and leave out prompts, document text and what you type.</p>
+<h2 id="bots-see">What Bots can see<a class="anchor" href="#bots-see" aria-label="Link to “What Bots can see”">#</a></h2>
+<ul>
+<li>Bots work in the folders you share. That isn’t a wall around the rest of your Mac. See <a href="folders-and-permissions.html#outside">what happens outside your folders</a>.</li>
+<li>Chief can add to your personal action items when you ask, but can’t read them.</li>
+<li>You can read and edit everything a Bot remembers in <strong>Bot settings → Memory</strong>.</li>
+</ul>
+<h2 id="html">Opening HTML files<a class="anchor" href="#html" aria-label="Link to “Opening HTML files”">#</a></h2>
+<p>Local HTML files open in a restricted preview. Their scripts run, but they can’t fetch from the network, submit forms, or control Vorkspace.</p>
+<h2 id="backup">Back up or move your data<a class="anchor" href="#backup" aria-label="Link to “Back up or move your data”">#</a></h2>
+<p>Let running work finish and quit Vorkspace with <kbd>⌘Q</kbd>. Then copy the whole <code>Vorkspace Local</code> folder. Time Machine can back it up like any other folder in your Library, if you haven’t excluded it.</p>
+<h2 id="delete">Delete your data<a class="anchor" href="#delete" aria-label="Link to “Delete your data”">#</a></h2>
+<p>Delete one conversation by right-clicking it in the sessions panel and choosing <strong>Delete</strong>. That’s permanent. To remove everything, follow <a href="download.html#uninstall">Uninstall</a>.</p>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="shortcuts.html" rel="prev"><span>Previous</span>Keyboard shortcuts</a><a class="next" href="troubleshooting.html" rel="next"><span>Next</span>Troubleshooting</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#where">Where your data lives</a></li><li><a href="#network">What leaves your Mac</a></li><li><a href="#bots-see">What Bots can see</a></li><li><a href="#html">Opening HTML files</a></li><li><a href="#backup">Back up or move your data</a></li><li><a href="#delete">Delete your data</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

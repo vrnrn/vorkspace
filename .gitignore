@@ -14,6 +14,7 @@ id_rsa*
 id_ed25519*
 node_modules/
 build/
+site-dist/
 target/
 coverage/
 *.dmg

@@ -18,6 +18,8 @@ One executable serves both the desktop and the on-demand turn runner. A new Send
 | `scripts/desktop/` | Build, package, sign, and run development bundles |
 | `scripts/release/` | Version preparation and signed update packaging |
 | `scripts/checks/`, `scripts/benchmarks/`, `scripts/assets/` | Tooling checks, synthetic benchmarks, and icon generation |
+| `site/`, `wrangler.jsonc` | The website, [vorkspace.vrnrn.com](https://vorkspace.vrnrn.com), and where it is hosted |
+| `scripts/site/` | Website build, shared docs page parts, and tests |
 | `pricing/models.json` | [Standard API prices](home.md#analytics) included in the app and checked for updates on GitHub |
 | `licenses/` | Third-party notices |
 | `docs/`, `docs/eli5/` | Technical guides and plain-English companions |
@@ -36,6 +38,14 @@ In the runtime, `runtime/runner/` connects the app to the separate runner, `runt
 
 ## Generated files and tests
 
-Run `npm run assets` after changing `embedded/editor/`. Cargo reads the committed bundles from `crates/vorkspace-editor/assets/`. The root `build/` and `target/` directories hold disposable output.
+Run `npm run assets` after changing `embedded/editor/`. Cargo reads the committed bundles from `crates/vorkspace-editor/assets/`. The root `build/`, `target/` and `site-dist/` directories hold disposable output.
+
+## Website
+
+`site/index.html` is the main page, `site/branding.html` offers the brand files, and `site/docs/` explains the app to people who use it. All of them are plain HTML. `site/kit.js` and `site/kit.css` draw the parts of the app that the pages show.
+
+Run `npm run site` to build the website and open it at `http://127.0.0.1:4173`. `npm run site:build` only builds it. To change a docs page, edit the text inside its `<article>`. The build then refreshes the navigation and search index on every docs page, copies the brand files from `docs/branding/`, and writes the finished site to `site-dist/` with its link previews and sitemap. The website's address is set in `scripts/site/build.mjs`, `site/robots.txt` and `wrangler.jsonc`.
+
+Cloudflare Workers Builds runs `npm run site:build` and `npx wrangler deploy` on every push to `main`, so a merge updates the website.
 
 Rust tests live beside the modules they exercise. Helpers shared across crates use the `test-support` feature. Tool tests sit beside scripts or under `scripts/checks/`. See [verification](testing.md) for the checks and hardware requirements.

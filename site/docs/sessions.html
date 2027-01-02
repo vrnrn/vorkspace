@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sessions and the window · Vorkspace docs</title>
+<meta name="description" content="Open and read sessions, write messages, and arrange tabs, splits and panels.">
+<meta property="og:title" content="Sessions and the window · Vorkspace docs"><meta property="og:description" content="Open and read sessions, write messages, and arrange tabs, splits and panels."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>Sessions and the window</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html">Chief and the Bots</a></li><li><a href="tasks-and-home.html">Tasks and Home</a></li><li><a href="sessions.html" aria-current="page">Sessions and the window</a></li><li><a href="files-and-search.html">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html">CLIs</a></li><li><a href="folders-and-permissions.html">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<h1>Sessions and the window</h1>
+<p class="lede">A session is one conversation with a coding agent. Bots open sessions to do their work, and you can open your own.</p>
+<h2 id="watch">Watch a Bot’s session<a class="anchor" href="#watch" aria-label="Link to “Watch a Bot’s session”">#</a></h2>
+<p>Click a Bot in the sidebar. The panel on the right lists its sessions. Click one to open it. If the panel is hidden, press <kbd>⌥⌘B</kbd>.</p>
+<p>Each thing the agent does is one line: a file it read, an edit, a command. Click a line to see the full change or the command’s output. When a turn ends, its steps fold up under <strong>Worked for</strong>. To leave them open, turn on <strong>Settings → Chat → Keep finished work open</strong>.</p>
+<figure data-pic="diff"><div class="stage" aria-label="Steps in a session: a file read, an edit opened to show changed lines, and a command"></div><figcaption>Steps in a session, with the edit opened.</figcaption></figure>
+<p>You can’t write in a session while a Bot is using it or has it queued. To change direction, talk to the Bot. Once the session finishes, you can send a message there.</p>
+<h2 id="new">Start your own session<a class="anchor" href="#new" aria-label="Link to “Start your own session”">#</a></h2>
+<p>Press <kbd>⌘N</kbd>. A new session opens in the folder you’re currently browsing, with your default CLI and model. You need at least one shared folder. Use this to work with an agent directly, without Chief or a task.</p>
+<p>The model and access mode are under the message box. New sessions of your own start in <strong>Supervised</strong>, then remember the mode you last picked.</p>
+<h2 id="messages">Write messages<a class="anchor" href="#messages" aria-label="Link to “Write messages”">#</a></h2>
+<div class="tw"><table><thead><tr><th>To do this</th><th>Do this</th></tr></thead><tbody>
+<tr><td>Send</td><td>Press <kbd>Return</kbd>.</td></tr>
+<tr><td>Add a line</td><td>Press <kbd>⇧Return</kbd>.</td></tr>
+<tr><td>Attach files</td><td>Drag them in, paste them, or click <strong>+</strong> and choose <strong>Upload file</strong>. Up to 20 files and 20 MB in total.</td></tr>
+<tr><td>Ask for a plan first</td><td>Click <strong>+</strong> and turn on <strong>Plan mode</strong>, or type <code>/plan</code>.</td></tr>
+<tr><td>Use a command or skill</td><td>Type <code>/</code> at the start of the message.</td></tr>
+<tr><td>Mention a file</td><td>Type <code>@</code> and part of its name. This works in your own sessions, not in Bot chats.</td></tr>
+<tr><td>Dictate</td><td>Click the microphone. It starts macOS Dictation, and nothing is sent until you send it.</td></tr>
+<tr><td>Stop the agent</td><td>Click <strong>Stop</strong>. In a session you can also press <kbd>Esc</kbd>.</td></tr>
+</tbody></table></div>
+<p>Vorkspace saves your draft as you type. If a message can’t be sent yet, it stays in the box.</p>
+<h2 id="failed">Continue after a failure<a class="anchor" href="#failed" aria-label="Link to “Continue after a failure”">#</a></h2>
+<p>When a turn fails, <strong>The last turn failed</strong> appears above the message box. <strong>Continue</strong> asks the agent to pick up where it stopped. <strong>Edit prompt</strong> puts your last message back so you can change it. Neither shows while you have a draft in the box.</p>
+<h2 id="quit">What happens when you quit<a class="anchor" href="#quit" aria-label="Link to “What happens when you quit”">#</a></h2>
+<p>A turn that has already started keeps running after you quit. Open Vorkspace again to read the result or answer a question. Bots can’t message each other, start new sessions or begin scheduled habits until the app is open.</p>
+<p>Closing the window with <kbd>⇧⌘W</kbd> only hides it. Everything keeps going. Click the Dock icon to bring it back.</p>
+<h2 id="tabs">Tabs and splits<a class="anchor" href="#tabs" aria-label="Link to “Tabs and splits”">#</a></h2>
+<ul>
+<li>To see two things side by side, right-click a tab and choose <strong>Split Right</strong> or <strong>Split Down</strong>. You can also drag a tab onto a pane.</li>
+<li>To stack panes in one spot, drop one on another’s title. Click the titles to switch.</li>
+<li>To turn a pane back into a tab, drag its header up to the tab strip.</li>
+<li><kbd>⌘W</kbd> closes the current tab. Your conversation is kept.</li>
+</ul>
+<h2 id="organize">Organize sessions<a class="anchor" href="#organize" aria-label="Link to “Organize sessions”">#</a></h2>
+<p>Open <strong>Sessions</strong> in the sidebar to search and filter every conversation. Right-click a session in the side panel to pin it, rename it, put it in a folder or delete it. These folders only group conversations. They don’t move files on your Mac.</p>
+<p>Deleting a session permanently removes its messages. The task it belonged to keeps its work log.</p>
+<h2 id="appearance">Change how the app looks<a class="anchor" href="#appearance" aria-label="Link to “Change how the app looks”">#</a></h2>
+<p><strong>Settings → Appearance</strong> has the interface scale and transparency. You can also zoom with <kbd>⌘+</kbd> and <kbd>⌘−</kbd>. Chat width is in <strong>Settings → Chat</strong>.</p>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="tasks-and-home.html" rel="prev"><span>Previous</span>Tasks and Home</a><a class="next" href="files-and-search.html" rel="next"><span>Next</span>Files and search</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#watch">Watch a Bot’s session</a></li><li><a href="#new">Start your own session</a></li><li><a href="#messages">Write messages</a></li><li><a href="#failed">Continue after a failure</a></li><li><a href="#quit">What happens when you quit</a></li><li><a href="#tabs">Tabs and splits</a></li><li><a href="#organize">Organize sessions</a></li><li><a href="#appearance">Change how the app looks</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

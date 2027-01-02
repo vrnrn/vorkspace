@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Download · Vorkspace docs</title>
+<meta name="description" content="Download Vorkspace for Mac, install it, keep it up to date, build it from source or remove it.">
+<meta property="og:title" content="Download · Vorkspace docs"><meta property="og:description" content="Download Vorkspace for Mac, install it, keep it up to date, build it from source or remove it."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>Download</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html" aria-current="page">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html">Chief and the Bots</a></li><li><a href="tasks-and-home.html">Tasks and Home</a></li><li><a href="sessions.html">Sessions and the window</a></li><li><a href="files-and-search.html">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html">CLIs</a></li><li><a href="folders-and-permissions.html">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<!-- Before publishing: these docs describe the current main branch. Make sure the latest release was built from it. -->
+<h1>Download</h1>
+<p class="lede">Vorkspace is free. The download is a disk image on GitHub.</p>
+<div class="ctas"><a class="cta" href="https://github.com/vrnrn/vorkspace/releases/latest">Download from GitHub</a></div>
+<p class="fine">Opens the latest release. Under <b>Assets</b>, choose <code>vorkspace_aarch64.dmg</code>.</p>
+<h2 id="what-you-need">What you need<a class="anchor" href="#what-you-need" aria-label="Link to “What you need”">#</a></h2>
+<ul>
+<li>A Mac with Apple silicon.</li>
+<li>macOS 26+.</li>
+<li>At least one supported command line agent, installed and signed in. You bring your own CLI and use your own account. <a href="clis.html">See which ones work</a>.</li>
+</ul>
+<h2 id="install-it">Install it<a class="anchor" href="#install-it" aria-label="Link to “Install it”">#</a></h2>
+<ol class="steps">
+<li><h3 id="open-the-disk-image">Open the disk image<a class="anchor" href="#open-the-disk-image" aria-label="Link to “Open the disk image”">#</a></h3><p>Double-click <code>vorkspace_aarch64.dmg</code> in your Downloads folder.</p><p class="see">A window opens with the vorkspace app and a shortcut to your Applications folder.</p></li>
+<li><h3 id="drag-vorkspace-to-applications">Drag vorkspace to Applications<a class="anchor" href="#drag-vorkspace-to-applications" aria-label="Link to “Drag vorkspace to Applications”">#</a></h3><p>Then eject the disk image.</p></li>
+<li><h3 id="open-vorkspace-from-applications">Open vorkspace from Applications<a class="anchor" href="#open-vorkspace-from-applications" aria-label="Link to “Open vorkspace from Applications”">#</a></h3><p>The app isn’t notarized by Apple, so macOS will probably block it the first time. The next section shows how to allow it.</p><p class="see">When it opens, you land on Home with Chief already on your team.</p></li>
+</ol>
+<h2 id="first-open">If macOS blocks the app<a class="anchor" href="#first-open" aria-label="Link to “If macOS blocks the app”">#</a></h2>
+<p>Published builds carry a signature for updates, but they aren’t registered with Apple. macOS warns you about apps like this. Only continue if you downloaded Vorkspace from its own GitHub page.</p>
+<ol>
+<li>Try to open vorkspace once, then close the warning.</li>
+<li>Open <strong>System Settings</strong> and choose <strong>Privacy &amp; Security</strong>.</li>
+<li>Scroll down and click <strong>Open Anyway</strong>.</li>
+<li>When the warning appears again, click <strong>Open</strong>.</li>
+</ol>
+<p>macOS remembers your choice. Apple explains the same steps in <a href="https://support.apple.com/en-us/102445">Safely open apps on your Mac</a>.</p>
+<h2 id="updates">Updates<a class="anchor" href="#updates" aria-label="Link to “Updates”">#</a></h2>
+<p>Vorkspace looks for a new version each time it starts. When there is one, it offers to install it, then reopens. It checks the update’s signature before replacing the app. Your chats, tasks and settings stay where they are.</p>
+<p>A version released while the app is open is found the next time you start it. To see your version, open <strong>Settings → General</strong>. <strong>What’s new</strong> beside it shows the release notes.</p>
+<p>Your command line agents update separately. See <a href="clis.html#updates">CLI updates</a>.</p>
+<h2 id="build-from-source">Build from source<a class="anchor" href="#build-from-source" aria-label="Link to “Build from source”">#</a></h2>
+<p>You need macOS 26+, Xcode with the macOS 26 SDK and the Metal Toolchain, Rust through <code>rustup</code>, Node.js 24 or newer, and Python 3.</p>
+<div class="cmd"><pre tabindex="0"><code>git clone https://github.com/vrnrn/vorkspace.git
+cd vorkspace
+npm run build</code></pre></div>
+<p>This builds <code>target/release/vorkspace.app</code> and, when it has permission, installs it in Applications, replacing any copy that is there. To build without installing:</p>
+<div class="cmd"><pre tabindex="0"><code>VORKSPACE_NO_INSTALL=1 npm run build</code></pre></div>
+<p>If the build can’t find the Metal compiler, install it:</p>
+<div class="cmd"><pre tabindex="0"><code>xcodebuild -downloadComponent MetalToolchain
+xcrun --kill-cache</code></pre></div>
+<p>A build you make this way doesn’t update itself. The <a href="https://github.com/vrnrn/vorkspace/blob/main/docs/building.md">build guide</a> covers development builds and every option.</p>
+<h2 id="uninstall">Uninstall<a class="anchor" href="#uninstall" aria-label="Link to “Uninstall”">#</a></h2>
+<ol>
+<li>Let running work finish, or stop it. Accepted work can carry on after you quit.</li>
+<li>Quit Vorkspace with <kbd>⌘Q</kbd>.</li>
+<li>Drag vorkspace from Applications to the Trash.</li>
+</ol>
+<p>Your chats, Bots and settings stay on your Mac in case you come back. To remove those too, open Finder, choose <strong>Go → Go to Folder…</strong>, and move these to the Trash:</p>
+<ul>
+<li><code>~/Library/Application Support/Vorkspace Local</code><br>Your chats, tasks, Bots, their memory, settings and pasted images.</li>
+<li><code>~/Library/Caches/Vorkspace</code><br>Small lock files used while CLIs run and update.</li>
+<li><code>~/Library/Preferences/com.vorkspace.native.plist</code><br>macOS preferences for the app.</li>
+</ul>
+<p>Your project folders and your command line agents are separate. Removing Vorkspace doesn’t touch either.</p>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="index.html" rel="prev"><span>Previous</span>Overview</a><a class="next" href="getting-started.html" rel="next"><span>Next</span>Getting started</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#what-you-need">What you need</a></li><li><a href="#install-it">Install it</a></li><li><a href="#first-open">If macOS blocks the app</a></li><li><a href="#updates">Updates</a></li><li><a href="#build-from-source">Build from source</a></li><li><a href="#uninstall">Uninstall</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

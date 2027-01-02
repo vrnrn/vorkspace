@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tasks and Home · Vorkspace docs</title>
+<meta name="description" content="Use Home to see who needs you, follow tasks, keep a personal list and check what work cost.">
+<meta property="og:title" content="Tasks and Home · Vorkspace docs"><meta property="og:description" content="Use Home to see who needs you, follow tasks, keep a personal list and check what work cost."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>Tasks and Home</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html">Chief and the Bots</a></li><li><a href="tasks-and-home.html" aria-current="page">Tasks and Home</a></li><li><a href="sessions.html">Sessions and the window</a></li><li><a href="files-and-search.html">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html">CLIs</a></li><li><a href="folders-and-permissions.html">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<h1>Tasks and Home</h1>
+<p class="lede">Home shows what needs you now. Tasks is the full record of what the team is doing and has done.</p>
+<h2 id="home">Read Home<a class="anchor" href="#home" aria-label="Link to “Read Home”">#</a></h2>
+<p>Press <kbd>⇧⌘H</kbd> from anywhere. Your tabs stay open. Home also appears when you close the last tab.</p>
+<figure data-pic="home"><div class="stage" aria-label="Home with one question under Needs you, two sessions under To read, and two active tasks"></div><figcaption>Home with one question waiting, one failed session and one finished session.</figcaption></figure>
+<div class="tw"><table><thead><tr><th>Section</th><th>What it shows</th></tr></thead><tbody>
+<tr><td>Needs you</td><td>Each chat that is waiting for an answer. Click one to open it. Opening it doesn’t approve anything.</td></tr>
+<tr><td>To read</td><td>Sessions that ended while you were elsewhere, failures first. Opening one clears it.</td></tr>
+<tr><td>Active tasks</td><td>Up to five tasks that are under way. <strong>View all</strong> opens the rest.</td></tr>
+<tr><td>Action items</td><td>Your own list. Bots don’t work on it.</td></tr>
+<tr><td>Token activity and API cost</td><td>What your work has used. See <a href="#analytics">Analytics</a>.</td></tr>
+</tbody></table></div>
+<p><kbd>⌘J</kbd> opens the next thing that’s waiting: requests first, then failed sessions, then unread replies. Keep pressing it to go through them all.</p>
+<h2 id="logo">Read the logo<a class="anchor" href="#logo" aria-label="Link to “Read the logo”">#</a></h2>
+<p>The logo at the top of the sidebar sums up your work from any page. The most urgent state wins.</p>
+<ul class="marks">
+<li><span data-mark="busy"></span><div><strong>Stretching.</strong> A session or Bot is working.</div></li>
+<li><span data-mark="#e8b583"></span><div><strong>Sand.</strong> Something needs you.</div></li>
+<li><span data-mark="#e37fa6"></span><div><strong>Pink.</strong> A session failed.</div></li>
+<li><span data-mark="#82c298"></span><div><strong>Green.</strong> Everything has finished and there’s a reply you haven’t read.</div></li>
+</ul>
+<h2 id="tasks">Follow a task<a class="anchor" href="#tasks" aria-label="Link to “Follow a task”">#</a></h2>
+<p>Open <strong>Tasks</strong> in the sidebar. Chief adds tasks as you ask for work, and you can add your own.</p>
+<ul>
+<li><strong>List</strong> shows every task. Search it, or filter by owner, status, epic or priority.</li>
+<li><strong>Board</strong> shows the same tasks in four columns: To do, In progress, Waiting and Closed.</li>
+<li><strong>Epics</strong> groups tasks that belong to one larger goal.</li>
+</ul>
+<p>Click a task to see what counts as finished, who owns it, what it depends on, its sessions, and a dated work log.</p>
+<figure data-pic="task"><div class="stage" aria-label="A task in review, with acceptance criteria, a work log and a Mark done button"></div><figcaption>A task that is ready for you to check.</figcaption></figure>
+<h3 id="statuses">What each status means<a class="anchor" href="#statuses" aria-label="Link to “What each status means”">#</a></h3>
+<div class="tw"><table><thead><tr><th>Status</th><th>Meaning</th></tr></thead><tbody>
+<tr><td>To do</td><td>Saved, but not started.</td></tr>
+<tr><td>In progress</td><td>The owner is working on it.</td></tr>
+<tr><td>Needs input</td><td>Chief has asked you something. Answer in Chief’s chat.</td></tr>
+<tr><td>Blocked</td><td>The owner can’t continue. The work log says why.</td></tr>
+<tr><td>In review</td><td>A teammate thinks it’s finished. You or Chief decide.</td></tr>
+<tr><td>Done</td><td>You or Chief accepted it.</td></tr>
+<tr><td>Cancelled</td><td>It won’t be done.</td></tr>
+</tbody></table></div>
+<h2 id="new-task">Write a task yourself<a class="anchor" href="#new-task" aria-label="Link to “Write a task yourself”">#</a></h2>
+<ol>
+<li>In <strong>Tasks</strong>, click <strong>New task</strong>.</li>
+<li>Give it a title and an owner. Under <strong>Acceptance criteria</strong>, write one requirement per line.</li>
+<li>If another task has to finish first, put its number in <strong>Depends on</strong>, for example <code>T-7</code>.</li>
+<li>Click <strong>Save</strong>. Nothing runs yet.</li>
+<li>Open the task and click <strong>Start</strong>. Its owner gets a message in chat and begins.</li>
+</ol>
+<p>If no folder is shared yet, the button says <strong>Add folder to start…</strong> and takes you to Settings.</p>
+<h2 id="review">Review and close a task<a class="anchor" href="#review" aria-label="Link to “Review and close a task”">#</a></h2>
+<p>A session ending doesn’t close its task. Teammates stop at <strong>In review</strong>, and only you or Chief can mark it done. Read the work log against the acceptance criteria. Then click <strong>Mark done</strong>, or tell Chief what’s missing.</p>
+<p>The button is unavailable while a session is still running or while a task it depends on is unfinished. Hover over it to see which.</p>
+<h2 id="at-once">Choose how much runs at once<a class="anchor" href="#at-once" aria-label="Link to “Choose how much runs at once”">#</a></h2>
+<p>At first the team can run six working sessions at the same time, with up to three for each Bot. Extra sessions wait as <strong>Queued</strong>, and higher-priority tasks go first. You can change both numbers in <strong>Settings → Execution</strong>. Your direct chats never wait in this queue.</p>
+<p>To withdraw a queued session, open its task and click <strong>Cancel</strong> beside it.</p>
+<h2 id="action-items">Keep a personal list<a class="anchor" href="#action-items" aria-label="Link to “Keep a personal list”">#</a></h2>
+<p>Under <strong>Action items</strong> on Home, click <strong>Add item</strong>. A date and time are optional. A time without a date means today. Overdue items stand out, but they don’t send an alert or start any work.</p>
+<p>You can also tell Chief, “Put ‘Review the release notes’ on my list for tomorrow at 2:30 pm.” Chief can add an item, but can’t read or change your list. To share one, click <strong>Send to Bot</strong> on it.</p>
+<h2 id="analytics">See what it used<a class="anchor" href="#analytics" aria-label="Link to “See what it used”">#</a></h2>
+<p>Click <strong>Analytics</strong> near the bottom of the sidebar.</p>
+<ul>
+<li><strong>Usage</strong> shows tokens and estimated cost over time, and breaks them down by Bot, task, epic, model or day.</li>
+<li><strong>Execution</strong> shows what’s running now, what’s queued, and what happened to your earlier requests.</li>
+<li><strong>Model pricing</strong> lists the rates used for the estimates.</li>
+</ul>
+<div class="note"><p>Costs are estimates at standard API prices. They aren’t your bill, and they don’t reflect a subscription or discounts.</p></div>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="chief-and-bots.html" rel="prev"><span>Previous</span>Chief and the Bots</a><a class="next" href="sessions.html" rel="next"><span>Next</span>Sessions and the window</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#home">Read Home</a></li><li><a href="#logo">Read the logo</a></li><li><a href="#tasks">Follow a task</a></li><li><a href="#new-task">Write a task yourself</a></li><li><a href="#review">Review and close a task</a></li><li><a href="#at-once">Choose how much runs at once</a></li><li><a href="#action-items">Keep a personal list</a></li><li><a href="#analytics">See what it used</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

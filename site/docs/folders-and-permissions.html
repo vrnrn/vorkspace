@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Folders and permissions · Vorkspace docs</title>
+<meta name="description" content="Share folders with your team, choose a permission mode, and answer approval requests.">
+<meta property="og:title" content="Folders and permissions · Vorkspace docs"><meta property="og:description" content="Share folders with your team, choose a permission mode, and answer approval requests."><meta property="og:type" content="article"><meta property="og:site_name" content="Vorkspace">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/Gabarito.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../kit.css">
+<link rel="stylesheet" href="docs.css">
+<script>document.documentElement.className='js'</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="logo" href="../index.html" aria-label="Vorkspace home">Vorkspace</a><a class="here" href="index.html">Docs</a><button class="find js-only" type="button" aria-label="Search docs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><span>Search docs</span><kbd>/</kbd></button><a href="https://github.com/vrnrn/vorkspace">GitHub</a></header>
+<div class="frame">
+<button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu<em>Folders and permissions</em><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.500 5L7 9.500 11.500 5"/></svg></button>
+<nav class="side" id="nav" aria-label="Docs pages"><h2>Start here</h2><ul><li><a href="index.html">Overview</a></li><li><a href="download.html">Download</a></li><li><a href="getting-started.html">Getting started</a></li></ul><h2>Use Vorkspace</h2><ul><li><a href="chief-and-bots.html">Chief and the Bots</a></li><li><a href="tasks-and-home.html">Tasks and Home</a></li><li><a href="sessions.html">Sessions and the window</a></li><li><a href="files-and-search.html">Files and search</a></li></ul><h2>Set it up</h2><ul><li><a href="clis.html">CLIs</a></li><li><a href="folders-and-permissions.html" aria-current="page">Folders and permissions</a></li></ul><h2>Look it up</h2><ul><li><a href="shortcuts.html">Keyboard shortcuts</a></li><li><a href="data-and-privacy.html">Data and privacy</a></li><li><a href="troubleshooting.html">Troubleshooting</a></li></ul></nav>
+<div class="sheet">
+<main id="main" tabindex="-1">
+<article>
+<h1>Folders and permissions</h1>
+<p class="lede">Folders decide where the team works. The permission mode decides what an agent can do without asking you.</p>
+<h2 id="share">Share a folder<a class="anchor" href="#share" aria-label="Link to “Share a folder”">#</a></h2>
+<p>Press <kbd>⌘O</kbd>, or open <strong>Settings → Filesystem</strong>, and click <strong>Add folder</strong>. You can pick more than one.</p>
+<figure data-pic="folders"><div class="stage" aria-label="Two shared folders in Settings, each with a Remove button"></div><figcaption>Each folder includes everything inside it.</figcaption></figure>
+<p>The list is shared. Every Bot and session can use these folders, including Bots you add later. You can talk to Chief without sharing anything.</p>
+<h2 id="remove">Stop sharing a folder<a class="anchor" href="#remove" aria-label="Link to “Stop sharing a folder”">#</a></h2>
+<p>Let running work finish or stop it, then click <strong>Remove</strong>. Your files, tasks and chats stay. An agent that is already running keeps the access it started with. If a parent folder is still shared, the team can still reach what’s inside.</p>
+<h2 id="modes">Choose a permission mode<a class="anchor" href="#modes" aria-label="Link to “Choose a permission mode”">#</a></h2>
+<p>There are five modes. Each Bot has its own setting, and so does each session you start.</p>
+<figure data-pic="access"><div class="stage" aria-label="The access menu with five modes. Supervised is selected"></div><figcaption>The access menu in a session.</figcaption></figure>
+<div class="tw"><table><thead><tr><th>Mode</th><th>What the agent can do</th></tr></thead><tbody>
+<tr><td>Read-only</td><td>Look at files. It can’t change them.</td></tr>
+<tr><td>Supervised</td><td>Ask you before running commands or changing files.</td></tr>
+<tr><td>Auto-accept edits</td><td>Change files without asking. It asks before other actions.</td></tr>
+<tr><td>Auto</td><td>Work without asking you each time. An AI reviewer can allow or deny actions.</td></tr>
+<tr><td>Full access</td><td>Run commands and edit files without prompts, anywhere your account can.</td></tr>
+</tbody></table></div>
+<h3 id="defaults">Where each one starts<a class="anchor" href="#defaults" aria-label="Link to “Where each one starts”">#</a></h3>
+<ul>
+<li><strong>Chief and other Bots</strong> start in Auto. If you’ve picked another mode in a session before opening Chief for the first time, Chief uses that one instead, except Full access, which becomes Auto.</li>
+<li><strong>Your own sessions</strong> start in Supervised, then remember the mode you last picked.</li>
+<li>Some CLIs don’t offer Auto or Auto-accept edits. Those use Supervised instead.</li>
+</ul>
+<h3 id="change">Change it<a class="anchor" href="#change" aria-label="Link to “Change it”">#</a></h3>
+<ul>
+<li><strong>For a Bot:</strong> right-click it in the sidebar, choose <strong>Bot settings</strong>, then <strong>Permissions</strong>. The sessions it starts can’t do more than the Bot itself.</li>
+<li><strong>For your own session:</strong> click the mode under the message box.</li>
+</ul>
+<p>A change applies from the next turn.</p>
+<h2 id="supervised">Work in Supervised mode<a class="anchor" href="#supervised" aria-label="Link to “Work in Supervised mode”">#</a></h2>
+<p>Use Supervised when you want to see each action before it happens. The request appears above the message box, with the exact command or change.</p>
+<figure data-pic="approval"><div class="stage" aria-label="A request to run npm test, with Deny and Allow once buttons"></div><figcaption>Opening a request doesn’t approve it.</figcaption></figure>
+<ul>
+<li><strong>Allow once</strong> lets this one action go ahead.</li>
+<li><strong>Deny</strong> refuses it. The agent is told and can try something else.</li>
+<li><strong>Allow for this chat</strong> appears for some actions. It allows that request for the rest of the chat.</li>
+</ul>
+<p>The agent waits for your answer. Requests also show up under <strong>Needs you</strong> on Home, and <kbd>⌘J</kbd> takes you to the next one.</p>
+<h2 id="outside">What happens outside your folders<a class="anchor" href="#outside" aria-label="Link to “What happens outside your folders”">#</a></h2>
+<p>In every mode except Full access, writes are kept to your shared folders, temporary folders and common build caches. Depending on your CLI, a write somewhere else either fails or needs approval. <a href="troubleshooting.html#write-fails">What to do when a write fails</a>.</p>
+<div class="note"><p>This prevents accidents. It isn’t a security barrier. Agents may still be able to read other files on your Mac, and can use services your CLI is connected to. Don’t use Full access on work you wouldn’t let run unattended.</p></div>
+</article>
+<nav class="pn" aria-label="Previous and next page"><a href="clis.html" rel="prev"><span>Previous</span>CLIs</a><a class="next" href="shortcuts.html" rel="next"><span>Next</span>Keyboard shortcuts</a></nav>
+<p class="foot">Names, messages and files in the pictures are made up. Something wrong on this page? <a href="https://github.com/vrnrn/vorkspace/issues">Open an issue on GitHub</a>.</p>
+</main>
+<nav class="toc" aria-label="On this page"><strong>On this page</strong><ul><li><a href="#share">Share a folder</a></li><li><a href="#remove">Stop sharing a folder</a></li><li><a href="#modes">Choose a permission mode</a></li><li><a href="#supervised">Work in Supervised mode</a></li><li><a href="#outside">What happens outside your folders</a></li></ul></nav>
+</div>
+</div>
+<dialog aria-label="Search docs"><div class="qbar"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.700"/><path d="M10.600 10.600L14 14"/></svg><input type="search" placeholder="Search docs" aria-label="Search docs" role="combobox" aria-expanded="true" aria-controls="hits" autocomplete="off" spellcheck="false"><button type="button">Close</button></div><p id="said" role="status"></p><ul id="hits" role="listbox" aria-label="Results"></ul></dialog>
+<script src="../kit.js"></script>
+<script src="search-index.js"></script>
+<script src="docs.js"></script>
+</body>
+</html>

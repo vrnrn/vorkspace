@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://vorkspace.vrnrn.com/sitemap.xml

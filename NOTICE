@@ -21,6 +21,9 @@ Native window and sidebar glyphs reuse the Hugeicons Stroke Rounded set
 from @hugeicons/core-free-icons 4.3.0, copyright Hugeicons, licensed under MIT.
 Source: https://github.com/hugeicons/hugeicons
 
+The website in site/ uses the same icons, and the Gabarito and Obel Mono fonts under
+the SIL Open Font License. See site/fonts/Gabarito-OFL.txt and site/fonts/ObelMono-OFL.txt.
+
 The bundled Obel Mono faces are distributed under the SIL Open Font License.
 See crates/vorkspace-ui/fonts/obel-mono/OFL.txt and AUTHORS.txt.
 
