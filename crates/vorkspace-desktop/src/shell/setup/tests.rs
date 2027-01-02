@@ -922,6 +922,36 @@ fn arriving_ends_at_once_when_the_chat_cannot_open() {
 }
 
 #[test]
+fn a_chat_with_messages_simply_appears() {
+    let cx = &mut TestAppContext::new();
+    let window = about_to_arrive(cx, &store());
+    window
+        .update(cx, |shell, _, cx| shell.finish_setup(true, cx))
+        .unwrap();
+    cx.run_until_parked();
+    wait(window, cx, 600);
+    window
+        .update(cx, |shell, window, cx| {
+            let chat = shell.bot_manager().read(cx).chat().unwrap();
+            chat.update(cx, |chat, _| chat.summary.has_messages = true);
+            shell.open_setup(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    frames(window, cx);
+    window
+        .update(cx, |shell, _, cx| shell.finish_setup(true, cx))
+        .unwrap();
+    cx.run_until_parked();
+    frames(window, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let header = visual.debug_bounds("bot-chat-header").unwrap();
+    assert_eq!(header.size.height, px(crate::bot_header::CHAT_HEIGHT));
+    // Its small face is beside the name, not where the large one would be.
+    assert!(!arriving(window, cx));
+}
+
+#[test]
 fn arriving_gives_up_on_a_chat_that_never_answers() {
     let cx = &mut TestAppContext::new();
     let window = about_to_arrive(cx, &store());

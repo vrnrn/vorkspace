@@ -137,7 +137,11 @@ impl Shell {
             && !cx.reduce_motion()
             && self.bot_active()
             && self.pages.settings.is_none();
-        if !seen || !goes_on || arrival.done() {
+        // With messages, a small face sits beside the name. Nothing would match.
+        let talked = bots
+            .and_then(|bots| bots.chat())
+            .is_some_and(|chat| chat.read(cx).summary.has_messages);
+        if !seen || !goes_on || (talked && !loading) || arrival.done() {
             self.pages.arrival = None;
             return None;
         }
