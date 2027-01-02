@@ -36,7 +36,7 @@ Once the executable identifies itself as the omp coding agent, its sign-in statu
 
 ## The first message
 
-While Chief’s conversation is empty it offers three starters. A starter fills the message box and never sends. It never replaces text you typed. The last one is about a folder. If none is shared, it opens the folder picker, shares your choice and then fills the box. The starters go away after the first message.
+While Chief’s conversation is empty it offers three starters. A starter fills the message box and never sends. It never replaces text you typed. The last one is about a folder. If none is shared, it opens the folder picker, shares your choice and then fills the box. If the picker cannot open or the folder cannot be saved, **Choose a folder again** reopens the picker. The draft stays untouched. The starters go away after the first message.
 
 ## Motion
 

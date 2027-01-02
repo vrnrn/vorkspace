@@ -686,14 +686,6 @@ fn chief_offers_starters_that_fill_the_box_and_never_send() {
     // Cancelling the folder picker, as tests do, changes nothing.
     click(visual, "bot-starter-2");
     assert_eq!(text(visual), "");
-    click(visual, "bot-starter-0");
-    assert_eq!(text(visual), "Help me plan what to build next.");
-    click(visual, "bot-starter-1");
-    assert_eq!(
-        text(visual),
-        "Help me plan what to build next.",
-        "typed text stays"
-    );
     let share = |visual: &mut VisualTestContext| {
         window
             .update(visual, |shell, window, cx| {
@@ -712,6 +704,30 @@ fn chief_offers_starters_that_fill_the_box_and_never_send() {
             })
             .unwrap();
     };
+    // A rejected share offers the folder picker again in the same chat.
+    locked(&store)
+        .unwrap()
+        .fail_setting_for_test(Some(("bot-roster", "SQLite error /private/storage")));
+    share(visual);
+    assert!(
+        locked(&store)
+            .unwrap()
+            .filesystem_roots()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(text(visual), "");
+    assert!(visual.debug_bounds("bot-error").is_none());
+    assert!(visual.debug_bounds("retry-starter-folder").is_some());
+    locked(&store).unwrap().fail_setting_for_test(None);
+    click(visual, "bot-starter-0");
+    assert_eq!(text(visual), "Help me plan what to build next.");
+    click(visual, "bot-starter-1");
+    assert_eq!(
+        text(visual),
+        "Help me plan what to build next.",
+        "typed text stays"
+    );
     // Something was typed while the folder picker was open.
     share(visual);
     assert_eq!(text(visual), "Help me plan what to build next.");
@@ -720,6 +736,7 @@ fn chief_offers_starters_that_fill_the_box_and_never_send() {
             .update(cx, |input, cx| input.set_text(String::new(), cx))
     });
     share(visual);
+    assert!(visual.debug_bounds("retry-starter-folder").is_none());
     let name = folder.path().file_name().unwrap().to_string_lossy();
     let about = format!("Look around {name} and tell me how it works.");
     assert_eq!(text(visual), about);

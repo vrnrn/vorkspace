@@ -18,6 +18,7 @@ pub(crate) fn folder_starter(folder: &str) -> String {
 pub(super) struct ChatState {
     look: Option<BotLookConfig>,
     requests: Option<vorkui::AnyView>,
+    retry_folder: bool,
     pub(super) show_header: bool,
     pub(super) header_action: Option<crate::bot_header::Activate>,
     pub(super) peer_delivery: Option<PeerDelivery>,
@@ -407,6 +408,15 @@ impl Conversation {
         !self.summary.has_messages && self.composer_vacant(cx)
     }
 
+    pub(crate) fn finish_folder_starter(&mut self, prompt: Option<String>, cx: &mut Context<Self>) {
+        self.bot_ui.retry_folder = prompt.is_none();
+        if let Some(text) = prompt {
+            self.fill_starter(text, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     /// Put a first message in the box, never over something already typed.
     pub(crate) fn fill_starter(&mut self, text: String, cx: &mut Context<Self>) -> bool {
         if !self.can_fill_starter(cx) {
@@ -481,13 +491,17 @@ impl Conversation {
             starters.push(folder_starter(project));
             return self.starters("bot-starter", starters, cx);
         }
+        let retry = self.bot_ui.retry_folder;
+        let label = if retry {
+            "Choose a folder again".into()
+        } else {
+            folder_starter("a folder")
+        };
         let folder = self
-            .starter(
-                "bot-starter",
-                starters.len(),
-                folder_starter("a folder"),
-                cx,
-            )
+            .starter("bot-starter", starters.len(), label, cx)
+            .when(retry, |d| {
+                d.debug_selector(|| "retry-starter-folder".into())
+            })
             .on_click(cx.listener(|this, event: &vorkui::ClickEvent, window, cx| {
                 // A double click must not open the folder picker twice.
                 if this.can_fill_starter(cx) && !crate::controls::repeated(event) {

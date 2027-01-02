@@ -95,10 +95,7 @@ impl Bots {
             let picked = picker.await;
             let _ = this.update(cx, |this, cx| match picked {
                 Ok(paths) => this.start_in_folder(chat, paths, cx),
-                Err(error) => {
-                    this.error = Some(error);
-                    cx.notify();
-                }
+                Err(_) => this.finish_folder_starter(chat, None, cx),
             });
         })
         .detach();
@@ -119,24 +116,22 @@ impl Bots {
             .shared_roster
             .update(cx, |roster, cx| roster.update_filesystem(folders, None, cx));
         cx.spawn(async move |this, cx| {
-            let saved = saved
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Saving the folder was interrupted.".into()));
-            let _ = this.update(cx, |this, cx| match saved {
-                Ok(()) => {
-                    // A split pane can retain a chat that has since been reset.
-                    if let Some(view) = this.chats.values().find(|view| view.downgrade() == chat) {
-                        view.update(cx, |chat, cx| chat.fill_starter(text, cx));
-                    }
-                }
-                Err(error) => {
-                    this.error = Some(error);
-                    cx.notify();
-                }
-            });
+            let prompt = matches!(saved.recv().await, Ok(Ok(()))).then_some(text);
+            let _ = this.update(cx, |this, cx| this.finish_folder_starter(chat, prompt, cx));
         })
         .detach();
+    }
+
+    fn finish_folder_starter(
+        &self,
+        chat: WeakEntity<Conversation>,
+        prompt: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        // A split pane can retain a chat that has since been reset.
+        if let Some(view) = self.chats.values().find(|view| view.downgrade() == chat) {
+            view.update(cx, |chat, cx| chat.finish_folder_starter(prompt, cx));
+        }
     }
 
     fn observe_chat(
