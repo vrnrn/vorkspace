@@ -780,6 +780,8 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(projection.request_origin, None);
+        assert!(matches!(&projection.snapshot.input_result, Some((id, Err(_))) if id == "lost"));
+        assert_eq!(projection.snapshot.accepted_input.as_deref(), Some("next"));
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub struct Update {
     pub provider_turn_id: Option<String>,
     pub turn_ready: bool,
     pub input_result: Option<(String, Result<(), String>)>,
+    /// Reconnect only. The last confirmed live input, which a later refusal
+    /// in `input_result` does not replace.
+    pub accepted_input: Option<String>,
     pub binding: ProviderBinding,
     pub model: Option<String>,
     pub configuration: Option<ProviderConfiguration>,

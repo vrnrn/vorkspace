@@ -176,6 +176,8 @@ impl TurnProjection {
             // A live steer can replace the starting message, including in a reconnect snapshot.
             if let Some((message, Ok(()))) = &update.input_result {
                 this.turn.accepted_bot_message = Some(message.clone());
+            } else if update.accepted_input.is_some() {
+                this.turn.accepted_bot_message = update.accepted_input.take();
             } else if this.turn.accepted_bot_message.is_none() {
                 this.turn.accepted_bot_message.clone_from(&self.message_id);
             }
@@ -669,6 +671,20 @@ mod question_tests {
             assert_eq!(view.accepted_bot_message(), Some("steer"));
             view.begin_turn(cx);
             assert_eq!(view.accepted_bot_message(), None);
+            // A reopened app starts from the runner's snapshot, where a later
+            // refusal must not hide the message Chief is working on.
+            view.project_inbox_update(
+                Update {
+                    reconnected: true,
+                    transition: TurnTransition::MessageAccepted("initial".into()),
+                    input_result: Some(("refused".into(), Err("Refused".into()))),
+                    accepted_input: Some("steer".into()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(view.accepted_bot_message(), Some("steer"));
+            assert!(view.owns_work_request(Some(&replacement), cx));
         });
     }
 
