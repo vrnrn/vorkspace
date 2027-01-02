@@ -30,7 +30,8 @@ When the tools are unavailable, run the executable supplied in the Bot context w
 | --- | --- |
 | Find models | `models.list` returns available providers and models. Starting a session also accepts a short name when it can mean only one model, or the Bot’s own. Otherwise the error lists the IDs to choose from. |
 | Coordinate teammates | `bots.list` reports specialties, availability and headcount. `bots.send` takes `to` and a conversational `message`. Include the assigned `ticket` when handing off work. Put technical context in `details`. |
-| Ask for a decision | Only the main Bot can use `bots.create` to propose a hire or `user.ask` to ask a question in the main Bot’s chat. |
+| Work with another team | `bots.list` and `bots.send` cover the Bot’s own [team](teams.md). A lead also sees other leads under `otherTeams` and can message them while answering the user. Task and epic commands cover the Bot’s own team. |
+| Ask for a decision | Only a team’s lead, called the main Bot here, can use `bots.create` to propose a hire or `user.ask` to ask a question in the main Bot’s chat. |
 | Add a personal action item | The main Bot can use `home.add_item` on direct request. Existing items stay under the user’s control. |
 | Manage work | `tasks.create`, `tasks.update`, `tasks.log`, `tasks.list` and `tasks.read` operate on tickets. `epics.create`, `epics.update` and `epics.list` manage groups of tasks. |
 | Run a working session | `sessions.start` takes a `ticket`, `title` and `instructions`, with optional `cwd`, `harness` and `model`. `sessions.list`, `sessions.read`, `sessions.send` and `sessions.stop` operate on the Bot’s own sessions. |

@@ -195,7 +195,7 @@ pub fn pane_fill() -> Hsla {
             .map_or_else(|| surface(GLASS_PANE_OPACITY), |fills| fills.pane)
     })
 }
-pub fn section_label(label: &'static str) -> Div {
+pub fn section_label(label: impl Into<vorkui::SharedString>) -> Div {
     div()
         .h(px(28.))
         .px_2()
@@ -206,7 +206,7 @@ pub fn section_label(label: &'static str) -> Div {
         .text_size(px(12.))
         .font_weight(vorkui::FontWeight::MEDIUM)
         .text_color(content(0.5))
-        .child(div().flex_1().child(label))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 pub fn icon(path: &'static str, side: f32) -> Svg {
     svg()

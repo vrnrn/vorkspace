@@ -58,6 +58,8 @@ pub struct ArchivedBot {
     pub id: String,
     pub name: String,
     pub at: u64,
+    /// The team it left, which may be gone since.
+    pub team: Option<String>,
 }
 
 #[derive(Debug)]
@@ -221,7 +223,8 @@ impl Store {
             ..Default::default()
         };
         let mut archive = self.conn.prepare(
-            "SELECT json_extract(value,'$.bot.id'),json_extract(value,'$.bot.name'),json_extract(value,'$.at')
+            "SELECT json_extract(value,'$.bot.id'),json_extract(value,'$.bot.name'),json_extract(value,'$.at'),
+                    json_extract(value,'$.bot.team')
              FROM settings WHERE key >= 'team-archive/' AND key < 'team-archive0'
              ORDER BY 3 DESC, key"
         ).map_err(|e| e.to_string())?;
@@ -229,6 +232,7 @@ impl Store {
             .query_map([], |row| {
                 Ok(ArchivedBot {
                     id: row.get(0)?,
+                    team: row.get(3)?,
                     name: row.get(1)?,
                     at: row.get(2)?,
                 })

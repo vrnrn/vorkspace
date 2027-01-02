@@ -27,6 +27,7 @@ pub(crate) use roster::{PreparedRoster, ReportRetry, SharedRoster, initial_acces
 mod scheduler;
 mod search;
 mod tasks;
+mod teams;
 pub(crate) use tasks::LiveTask;
 #[cfg(test)]
 mod tests;
@@ -125,6 +126,8 @@ impl EventEmitter<DocumentSaved> for SharedRoster {}
 pub(crate) struct TabOpened(pub String);
 /// A minute passed under the running sessions in the sidebar.
 pub(crate) struct RailTicked;
+/// A team was folded or unfolded in the sidebar.
+pub(crate) struct TeamsFolded;
 /// The Bot's face shows or hides the workspace's task panel.
 pub(crate) struct TaskPanelToggled;
 #[derive(Clone, Debug)]
@@ -154,6 +157,7 @@ pub(crate) struct Bots {
     roster_revision: u64,
     pending_roster_writes: usize,
     pub(crate) active: Option<String>,
+    /// The first team's lead. The other teams name theirs in the roster.
     main_bot: Option<String>,
     chats: attachments::Chats,
     pending_jump: Option<(i64, usize, String)>,
@@ -185,6 +189,9 @@ pub(crate) struct Bots {
     model_anchor: AnchorSlot,
     access_anchor: AnchorSlot,
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
+    team_window: Option<Entity<teams::TeamWindow>>,
+    /// Teams whose Bots the sidebar hides, by `teams::key`.
+    folded: HashSet<String>,
     menu_anchor: Anchor,
     rail: rail::Rail,
     failed_reports: HashSet<String>,
@@ -199,6 +206,7 @@ impl EventEmitter<TabOpened> for Bots {}
 impl EventEmitter<TaskPanelToggled> for Bots {}
 impl EventEmitter<OpenWorkspacePane> for Bots {}
 impl EventEmitter<RailTicked> for Bots {}
+impl EventEmitter<TeamsFolded> for Bots {}
 impl Bots {
     pub(crate) fn presentation_bot(&self, id: &str) -> Option<Bot> {
         self.roster.get(id).cloned()
@@ -360,6 +368,8 @@ impl Bots {
             model_anchor: AnchorSlot::default(),
             access_anchor: AnchorSlot::default(),
             menu: None,
+            team_window: None,
+            folded: HashSet::new(),
             menu_anchor: Anchor::Point(vorkui::Point::default()),
             rail: rail::Rail::default(),
             failed_reports: HashSet::new(),
@@ -600,7 +610,8 @@ impl Bots {
         self.roster
             .bots
             .retain(|bot| !shared.removed.contains_key(&bot.id));
-        let folders_changed = committed.filesystem_roots() != self.roster.filesystem_roots();
+        let folders_changed =
+            committed.filesystem != self.roster.filesystem || committed.teams != self.roster.teams;
         let changed = match self.roster.rebase_onto(committed) {
             Ok(changed) => changed,
             Err(error) => {
@@ -618,7 +629,8 @@ impl Bots {
         self.roster_loaded = true;
         if folders_changed {
             if let Some(draft) = &mut self.creation {
-                draft.bot.projects = self.roster.filesystem_roots().to_vec();
+                let team = draft.bot.team.as_deref();
+                draft.bot.projects = self.roster.folders(team).to_vec();
             }
             for id in self.chats.keys().cloned().collect::<Vec<_>>() {
                 self.configure_chat(&id, cx);
@@ -735,6 +747,7 @@ impl Bots {
                 if !this.roster.hidden_sessions.contains(&summary.id) {
                     this.roster.hidden_sessions.push(summary.id);
                 }
+                let leads = this.leads(&id);
                 let Some(bot) = this.roster.get_mut(&id) else {
                     return;
                 };
@@ -752,7 +765,7 @@ impl Bots {
                         view.install_transfer(settings, cx);
                     }
                     view.configure_bot(bot, root, cx);
-                    view.set_main_bot(this.main_bot.as_deref());
+                    view.set_main_bot(leads);
                     view.load(cx);
                 });
                 this.attach_chat(id.clone(), view.clone(), cx);
@@ -788,9 +801,10 @@ impl Bots {
     fn configure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         if let (Some(bot), Some(view)) = (self.roster.get(id), self.chats.get(id)) {
             let root = self.root.clone();
+            let leads = self.leads(id);
             view.update(cx, |view, cx| {
                 view.configure_bot(bot, root, cx);
-                view.set_main_bot(self.main_bot.as_deref());
+                view.set_main_bot(leads);
             });
         }
     }
@@ -1075,6 +1089,7 @@ impl Bots {
     /// window hides them while this is open.
     pub(crate) fn dialog_open(&self) -> bool {
         self.creation.is_some()
+            || self.team_window.is_some()
             || (self.active.is_some() && (self.settings.is_some() || self.menu.is_some()))
     }
     pub(crate) fn any_working(&self, cx: &App) -> bool {

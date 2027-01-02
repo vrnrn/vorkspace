@@ -146,7 +146,7 @@ fn chief_teammates_working_and_ordinary_chats_answer_live_questions_and_permissi
                         ..Default::default()
                     };
                     view.configure_bot(&bot, "/tmp".into(), cx);
-                    view.set_main_bot((source == "Chief").then_some(bot.id.as_str()));
+                    view.set_main_bot(source == "Chief");
                     assert_eq!(
                         view.settings.bot.as_ref().unwrap().main_bot,
                         source == "Chief"

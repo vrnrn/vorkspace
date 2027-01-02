@@ -189,200 +189,357 @@ impl Bots {
         }
     }
 
-    pub(crate) fn rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut running: HashMap<String, Vec<AnyElement>> = self
-            .roster
-            .bots
-            .iter()
-            .map(|bot| (bot.id.clone(), self.running_rows(bot, cx)))
-            .filter(|(_, rows)| !rows.is_empty())
-            .collect();
-        self.arm_rail_clock(!running.is_empty(), cx);
-        let roster = &self.roster.bots;
-        for bot in roster {
-            if !self.rail.bounds.contains_key(&bot.id) {
-                self.rail
-                    .bounds
-                    .insert(bot.id.clone(), AnchorSlot::default());
-            }
+    /// What a folded team still says: whether it needs you, and how much runs.
+    fn team_summary(&self, team: Option<&str>, cx: &App) -> (usize, bool) {
+        let shared = self.shared_roster.read(cx);
+        let (mut running, mut needs_you) = (0, false);
+        for bot in self.roster.members(team) {
+            let sessions = shared.running_sessions(&bot.id);
+            running += sessions.len();
+            needs_you |= sessions.iter().any(|session| session.needs_you)
+                || self.activity(&bot.id, cx) == "needs-you";
         }
-        let has = !roster.is_empty();
-        let heading = section_label("Bots")
-            .text_color(content(0.75))
-            .when(has, |d| {
-                d.child(
-                    icon_button("new-bot", "New bot", "plus")
-                        .debug_selector(|| "sidebar-bot-button".into())
-                        .size(px(20.))
-                        .relative()
-                        .mr(px(-2.))
-                        .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
-                )
-            });
+        (running, needs_you)
+    }
+
+    fn team_heading(&self, team: Option<&str>, folded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = team.map(str::to_owned);
+        let key = teams::key(team);
+        let name = self.roster.team_label(team).to_owned();
+        let (running, needs_you) = if folded {
+            self.team_summary(team, cx)
+        } else {
+            (0, false)
+        };
+        let mut state = vec![if folded { "folded" } else { "open" }.to_owned()];
+        if needs_you {
+            state.push("needs you".into());
+        }
+        if running > 0 {
+            state.push(format!("{running} running"));
+        }
+        let slot = self.rail.bounds[&format!("team:{key}")].clone();
+        let (fold, context, options, add) = (id.clone(), id.clone(), id.clone(), id);
         div()
-            .px_2()
-            .pb_3()
-            .child(heading)
-            .when(!has, |d| {
+            .group("team-heading")
+            .relative()
+            .h(px(28.))
+            .pl_2()
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .text_size(px(12.))
+            .font_weight(vorkui::FontWeight::MEDIUM)
+            .text_color(content(0.75))
+            .child(slot.probe())
+            .child(
+                crate::controls::button(
+                    SharedString::from(format!("team-{key}")),
+                    format!("{name}, {}", state.join(", ")),
+                    true,
+                )
+                .debug_selector({
+                    let key = key.clone();
+                    move || format!("team-{key}")
+                })
+                .aria_expanded(!folded)
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap_1()
+                .hover(|s| s.text_color(content(1.)))
+                .child(div().min_w_0().truncate().child(name))
+                .child(
+                    icon(
+                        if folded {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        10.,
+                    )
+                    .when(!folded, |d| {
+                        d.invisible().group_hover("team-heading", |s| s.visible())
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_team(fold.as_deref(), cx))),
+            )
+            .when(needs_you, |d| {
                 d.child(
-                    vorkspace_ui::theme::keyboard_reachable(div().id("new-bot-row"), true)
-                        .debug_selector(|| "new-bot".into())
-                        .role(Role::Button)
-                        .aria_label("New bot")
-                        .h(px(32.))
-                        .px_2()
-                        .rounded(px(radius::CONTROL))
+                    div()
+                        .debug_selector({
+                            let key = key.clone();
+                            move || format!("team-needs-you-{key}")
+                        })
+                        .child(icon("alert-circle", 12.).text_color(warning())),
+                )
+            })
+            .when(running > 0, |d| {
+                d.child(
+                    div()
+                        .debug_selector({
+                            let key = key.clone();
+                            move || format!("team-running-{key}-{running}")
+                        })
+                        .px_1()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .text_color(content(0.75))
-                        .relative()
-                        .hover(|s| {
-                            s.bg(vorkspace_ui::fluid::hover(0.08))
-                                .text_color(content(1.))
-                        })
-                        .child(icon("plus", 16.))
-                        .child("New bot")
-                        .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
+                        .gap_1()
+                        .text_size(px(11.))
+                        .text_color(content(0.55))
+                        .child(div().size(px(5.)).rounded_full().bg(working()))
+                        .child(running.to_string()),
                 )
             })
-            .children(roster.iter().map(|bot| {
-                let active = self.active.as_deref() == Some(&bot.id);
-                let state = self.activity(&bot.id, cx);
-                let unread = self
-                    .chats
-                    .get(&bot.id)
-                    .filter(|_| !active)
-                    .map(|v| {
-                        let view = v.read(cx);
-                        unread_replies(
-                            view.bot_rows(cx),
-                            bot.seen_rows.saturating_sub(view.bot_row_origin(cx)),
-                        )
-                    })
-                    .unwrap_or(0);
-                let label = if unread == 0 {
-                    format!("{}, {state}", bot.label())
-                } else {
-                    format!(
-                        "{}, {state}, {unread} new {}",
-                        bot.label(),
-                        if unread == 1 { "reply" } else { "replies" }
-                    )
-                };
-                let id = bot.id.clone();
-                let options = id.clone();
-                let context = id.clone();
-                let drag = id.clone();
-                let slot = self.rail.bounds[&id].clone();
-                let sessions = running.remove(&id).unwrap_or_default();
-                let row = div()
-                    .id(SharedString::from(format!("bot-rail-{id}")))
+            .child(
+                icon_button("team-options", "Team options", "more-horizontal")
                     .debug_selector({
-                        let id = id.clone();
-                        move || format!("bot-rail-{id}")
+                        let key = key.clone();
+                        move || format!("team-options-{key}")
                     })
-                    .group("bot-rail-row")
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .aria_selected(active)
-                    .h(px(32.))
-                    .px_2()
-                    .rounded(px(radius::CONTROL))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_color(content(if active { 1. } else { 0.75 }))
-                    .when(active, |d| d.bg(content(0.1)))
-                    .hover(|s| {
-                        s.bg(vorkspace_ui::fluid::hover(0.08))
-                            .text_color(content(1.))
-                    })
-                    .child(avatar::bot_avatar(bot, state, 16.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(unread > 0, |d| d.pr(px(24.)))
-                            .group_hover("bot-rail-row", |s| s.pr(px(24.)))
-                            .text_size(px(14.))
-                            .font_weight(vorkui::FontWeight::MEDIUM)
-                            .child(bot.label()),
-                    )
-                    .when(unread > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .group_hover("bot-rail-row", |s| s.invisible())
-                                .child(
-                                    div()
-                                        .debug_selector({
-                                            let id = bot.id.clone();
-                                            move || format!("bot-rail-unread-{id}")
-                                        })
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(success()),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .absolute()
-                            .right_1()
-                            .top(px(4.))
-                            .invisible()
-                            .group_hover("bot-rail-row", |s| s.visible())
-                            .child(
-                                icon_button("bot-options", "Bot options", "more-horizontal")
-                                    .debug_selector({
-                                        let id = bot.id.clone();
-                                        move || format!("bot-rail-options-{id}")
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        cx.stop_propagation();
-                                        this.open_options(&options, None, w, cx);
-                                    })),
-                            ),
-                    )
-                    .child(slot.probe())
+                    .size(px(20.))
+                    .invisible()
+                    .group_hover("team-heading", |s| s.visible())
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if std::mem::take(&mut this.rail.skip_click) {
-                            return;
-                        }
-                        this.open(&id, w, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &vorkui::MouseDownEvent, w, cx| {
-                            this.open_options(&context, Some(event.position), w, cx)
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &vorkui::MouseDownEvent, _, _| {
-                            this.rail.skip_click = false;
-                            this.rail.drag = Some((drag.clone(), event.position, None));
-                        }),
-                    );
-                div().child(row).children(sessions)
-            }))
-            // The Bot view paints its options while open.
-            .when(self.current().is_none(), |d| {
-                d.children(self.options_surface(cx))
-            })
+                        this.open_team_options(options.as_deref(), None, w, cx)
+                    })),
+            )
+            .child(
+                icon_button("new-bot", "New bot", "plus")
+                    .debug_selector(move || format!("team-new-bot-{key}"))
+                    .size(px(20.))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.create_in(add.clone(), w, cx)),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &vorkui::MouseDownEvent, w, cx| {
+                    this.open_team_options(context.as_deref(), Some(event.position), w, cx)
+                }),
+            )
             .into_any_element()
+    }
+
+    /// A quiet row at the end of the list.
+    fn rail_action(id: &'static str, label: &'static str) -> vorkui::Div {
+        vorkspace_ui::theme::keyboard_reachable(div().id(id), true)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .h(px(32.))
+            .px_2()
+            .rounded(px(radius::CONTROL))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(14.))
+            .text_color(content(0.75))
+            .relative()
+            .hover(|s| {
+                s.bg(vorkspace_ui::fluid::hover(0.08))
+                    .text_color(content(1.))
+            })
+            .child(icon("plus", 16.))
+            .child(label)
+    }
+
+    pub(crate) fn rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let teams: Vec<Option<String>> = std::iter::once(None)
+            .chain(self.roster.teams.iter().map(|team| Some(team.id.clone())))
+            .collect();
+        let several = teams.len() > 1;
+        for slot in self.roster.bots.iter().map(|bot| bot.id.clone()).chain(
+            teams
+                .iter()
+                .map(|team| format!("team:{}", teams::key(team.as_deref()))),
+        ) {
+            self.rail.bounds.entry(slot).or_default();
+        }
+        let has = !self.roster.bots.is_empty();
+        let mut list = div().px_2().pb_3();
+        let mut running = false;
+        for (index, team) in teams.iter().enumerate() {
+            let team = team.as_deref();
+            let folded = several && self.folded.contains(&teams::key(team));
+            let mut group = div().when(index > 0, |d| d.pt_3());
+            group = if several {
+                group.child(self.team_heading(team, folded, cx))
+            } else {
+                group.child(
+                    section_label("Bots")
+                        .text_color(content(0.75))
+                        .when(has, |d| {
+                            d.child(
+                                icon_button("new-bot", "New bot", "plus")
+                                    .debug_selector(|| "sidebar-bot-button".into())
+                                    .size(px(20.))
+                                    .relative()
+                                    .mr(px(-2.))
+                                    .on_click(
+                                        cx.listener(move |this, _, w, cx| this.create(w, cx)),
+                                    ),
+                            )
+                        }),
+                )
+            };
+            if !folded {
+                for bot in self.roster.members(team) {
+                    let sessions = self.running_rows(bot, cx);
+                    running |= !sessions.is_empty();
+                    group = group.child(self.bot_row(bot, sessions, cx));
+                }
+            }
+            list = list.child(group);
+        }
+        self.arm_rail_clock(running, cx);
+        list.child(if has {
+            Self::rail_action("new-team", "New team")
+                .mt_2()
+                .text_color(content(0.55))
+                .on_click(cx.listener(|this, _, w, cx| this.new_team(w, cx)))
+        } else {
+            Self::rail_action("new-bot-row", "New bot")
+                .debug_selector(|| "new-bot".into())
+                .on_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
+        })
+        // The Bot view paints its options while open.
+        .when(self.current().is_none(), |d| {
+            d.children(self.options_surface(cx))
+        })
+        .into_any_element()
+    }
+
+    fn bot_row(&self, bot: &Bot, sessions: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.active.as_deref() == Some(&bot.id);
+        let state = self.activity(&bot.id, cx);
+        let unread = self
+            .chats
+            .get(&bot.id)
+            .filter(|_| !active)
+            .map(|v| {
+                let view = v.read(cx);
+                unread_replies(
+                    view.bot_rows(cx),
+                    bot.seen_rows.saturating_sub(view.bot_row_origin(cx)),
+                )
+            })
+            .unwrap_or(0);
+        let label = if unread == 0 {
+            format!("{}, {state}", bot.label())
+        } else {
+            format!(
+                "{}, {state}, {unread} new {}",
+                bot.label(),
+                if unread == 1 { "reply" } else { "replies" }
+            )
+        };
+        let id = bot.id.clone();
+        let options = id.clone();
+        let context = id.clone();
+        let drag = id.clone();
+        let slot = self.rail.bounds[&id].clone();
+        let row = div()
+            .id(SharedString::from(format!("bot-rail-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("bot-rail-{id}")
+            })
+            .group("bot-rail-row")
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_selected(active)
+            .h(px(32.))
+            .px_2()
+            .rounded(px(radius::CONTROL))
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_color(content(if active { 1. } else { 0.75 }))
+            .when(active, |d| d.bg(content(0.1)))
+            .hover(|s| {
+                s.bg(vorkspace_ui::fluid::hover(0.08))
+                    .text_color(content(1.))
+            })
+            .child(avatar::bot_avatar(bot, state, 16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(unread > 0, |d| d.pr(px(24.)))
+                    .group_hover("bot-rail-row", |s| s.pr(px(24.)))
+                    .text_size(px(14.))
+                    .font_weight(vorkui::FontWeight::MEDIUM)
+                    .child(bot.label()),
+            )
+            .when(unread > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_1()
+                        .top(px(4.))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .group_hover("bot-rail-row", |s| s.invisible())
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let id = bot.id.clone();
+                                    move || format!("bot-rail-unread-{id}")
+                                })
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(success()),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .right_1()
+                    .top(px(4.))
+                    .invisible()
+                    .group_hover("bot-rail-row", |s| s.visible())
+                    .child(
+                        icon_button("bot-options", "Bot options", "more-horizontal")
+                            .debug_selector({
+                                let id = bot.id.clone();
+                                move || format!("bot-rail-options-{id}")
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.open_options(&options, None, w, cx);
+                            })),
+                    ),
+            )
+            .child(slot.probe())
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if std::mem::take(&mut this.rail.skip_click) {
+                    return;
+                }
+                this.open(&id, w, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &vorkui::MouseDownEvent, w, cx| {
+                    this.open_options(&context, Some(event.position), w, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &vorkui::MouseDownEvent, _, _| {
+                    this.rail.skip_click = false;
+                    this.rail.drag = Some((drag.clone(), event.position, None));
+                }),
+            );
+        div().child(row).children(sessions).into_any_element()
     }
 }

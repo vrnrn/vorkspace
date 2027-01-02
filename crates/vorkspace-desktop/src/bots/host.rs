@@ -139,7 +139,7 @@ impl Bots {
         // Accepting a reply clears its question in the runner's transaction.
         // A fresh tool call can outrun the corresponding UI notification.
         let refresh = (call.action == "bots.send"
-            && self.main_bot.as_deref() == Some(&bot_id)
+            && self.leads(&bot_id)
             && (self.waiting_for_user(&bot_id, cx)
                 || self.shared_roster.read(cx).has_pending_writes()))
         .then(|| {

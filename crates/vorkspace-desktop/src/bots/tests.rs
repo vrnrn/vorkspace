@@ -15,6 +15,8 @@ mod habit_change_tests;
 mod memory_tests;
 #[path = "task_tests.rs"]
 mod task_tests;
+#[path = "team_tests.rs"]
+mod team_tests;
 impl Bots {
     pub(crate) fn call_during_test_turn(
         &mut self,
@@ -911,9 +913,9 @@ fn global_folder_edits_preserve_bot_conversations_and_update_all_launch_contexts
         let result = s.manager.update(cx, |m, cx| {
             m.shared_roster.update(cx, |roster, cx| {
                 if add {
-                    roster.update_filesystem(vec![path.clone()], None, cx)
+                    roster.update_filesystem(None, vec![path.clone()], None, cx)
                 } else {
-                    roster.update_filesystem(vec![], Some(path_text.clone()), cx)
+                    roster.update_filesystem(None, vec![], Some(path_text.clone()), cx)
                 }
             })
         });
@@ -922,7 +924,7 @@ fn global_folder_edits_preserve_bot_conversations_and_update_all_launch_contexts
         let expected: Vec<_> = add.then(|| path_text.clone()).into_iter().collect();
         s.manager.read_with(cx, |m, cx| {
             assert_eq!(m.chats[&s.id], chat);
-            assert_eq!(m.roster.filesystem_roots(), expected);
+            assert_eq!(m.roster.filesystem, expected);
             assert_eq!(chat.read(cx).summary.id, s.session);
             assert_eq!(
                 chat.read(cx).settings.bot.as_ref().unwrap().projects,

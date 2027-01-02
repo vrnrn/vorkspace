@@ -64,7 +64,10 @@ fn a_new_team_keeps_the_first_one_exactly_as_it_was() {
 
     assert_eq!(roster.filesystem, before.filesystem);
     assert_eq!(roster.get(&chief).unwrap().projects, before.filesystem);
-    assert_eq!(roster.get(&mika).unwrap().projects, [path.clone()]);
+    assert_eq!(
+        roster.get(&mika).unwrap().projects,
+        std::slice::from_ref(&path)
+    );
     assert_eq!(roster.get(&mika).unwrap().specialty, "Leads Video");
     assert_eq!(db.filesystem_roots().unwrap(), ["/repo".to_owned(), path]);
     assert_eq!(
@@ -74,10 +77,10 @@ fn a_new_team_keeps_the_first_one_exactly_as_it_was() {
     );
 
     // A name identifies one team, including the first team's default.
-    assert!(db.rename_team(None, "video").is_err());
-    assert!(db.rename_team(Some(&team), "Team 1").is_err());
-    assert!(db.rename_team(Some(&team), "  ").is_err());
-    let roster = db.rename_team(None, "Software").unwrap();
+    assert!(db.edit_team(None, "video", vec![], vec![]).is_err());
+    assert!(db.edit_team(Some(&team), "Team 1", vec![], vec![]).is_err());
+    assert!(db.edit_team(Some(&team), "  ", vec![], vec![]).is_err());
+    let roster = db.edit_team(None, "Software", vec![], vec![]).unwrap();
     assert_eq!(roster.team_label(None), "Software");
     assert_eq!(roster.team_label(Some(&team)), "Video");
 

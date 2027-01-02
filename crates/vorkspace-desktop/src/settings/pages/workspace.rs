@@ -26,13 +26,14 @@ pub(crate) fn prompt_for_folders(
 }
 
 impl SettingsView {
-    fn choose_folders(&mut self, cx: &mut Context<Self>) {
+    fn choose_folders(&mut self, team: Option<String>, cx: &mut Context<Self>) {
         let picker = prompt_for_folders(cx);
         cx.spawn(async move |this, cx| {
             let selection = picker.await;
             let _ = this.update(cx, |this, cx| match selection {
                 Ok(paths) if paths.is_empty() => {}
                 Ok(paths) => cx.emit(SettingsEvent::Filesystem {
+                    team: team.clone(),
                     add: paths,
                     remove: None,
                 }),
@@ -46,57 +47,96 @@ impl SettingsView {
     }
 
     pub(super) fn filesystem_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let add = secondary_button("add-folders", "Add folder", false, false)
-            .debug_selector(|| "settings-add-folders".into())
-            .child(icon("plus", 13.))
-            .child("Add folder")
-            .on_click(cx.listener(|this, _, _, cx| this.choose_folders(cx)));
-        let mut rows = Vec::new();
-        for (index, root) in self.ctx.folders.iter().enumerate() {
-            let path = Path::new(root);
-            let name = crate::workspace::project_name(root);
-            let pretty = crate::panel_kit::home_relative(path);
-            let remove = root.clone();
-            let label = div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(icon("folder", 16.).text_color(content(0.65)))
-                .child(div().min_w_0().truncate().child(name));
-            let button = secondary_button(
-                ("remove-folder", index),
-                format!("Remove {root}"),
-                false,
-                false,
-            )
-            .debug_selector(move || format!("settings-remove-folder-{index}"))
-            .child("Remove")
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(SettingsEvent::Filesystem {
-                    add: vec![],
-                    remove: Some(remove.clone()),
-                });
-            }));
-            rows.push(self.row(
-                None,
-                index == 0,
-                label,
-                Some(pretty.into()),
-                vec![button.into_any_element()],
+        let several = self.ctx.teams.len() > 1;
+        let first = crate::settings::TeamFolders::default();
+        let teams = if self.ctx.teams.is_empty() {
+            std::slice::from_ref(&first)
+        } else {
+            &self.ctx.teams
+        };
+        let mut groups = Vec::new();
+        let mut number = 0;
+        for (position, team) in teams.iter().enumerate() {
+            let target = team.id.clone();
+            let add = secondary_button(("add-folders", position), "Add folder", false, false)
+                .debug_selector(move || match position {
+                    0 => "settings-add-folders".into(),
+                    _ => format!("settings-add-folders-{position}"),
+                })
+                .child(icon("plus", 13.))
+                .child("Add folder")
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.choose_folders(target.clone(), cx)),
+                );
+            let mut rows = Vec::new();
+            for root in &team.folders {
+                let index = number;
+                number += 1;
+                let (remove, target) = (root.clone(), team.id.clone());
+                let label = div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon("folder", 16.).text_color(content(0.65)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(crate::workspace::project_name(root)),
+                    );
+                let button = secondary_button(
+                    ("remove-folder", index),
+                    format!("Remove {root}"),
+                    false,
+                    false,
+                )
+                .debug_selector(move || format!("settings-remove-folder-{index}"))
+                .child("Remove")
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SettingsEvent::Filesystem {
+                        team: target.clone(),
+                        add: vec![],
+                        remove: Some(remove.clone()),
+                    });
+                }));
+                rows.push(self.row(
+                    None,
+                    rows.is_empty(),
+                    label,
+                    Some(crate::panel_kit::home_relative(Path::new(root)).into()),
+                    vec![button.into_any_element()],
+                ));
+            }
+            if rows.is_empty() {
+                rows.push(note(
+                    "Add a folder to let your team work with its files. You can still chat with its lead.",
+                ));
+            }
+            if let (0, Some(error)) = (position, &self.save_error) {
+                rows.insert(0, note(error.clone()));
+            }
+            let (title, detail) = if several {
+                (
+                    team.name.clone(),
+                    "This team’s Bots and their sessions work in these folders.",
+                )
+            } else {
+                (
+                    "Shared folders".into(),
+                    "Everyone on your team can use these folders and their contents. Removing a folder keeps its files and your session history.",
+                )
+            };
+            groups.push(self.group(
+                (position == 0).then_some("shared-folders"),
+                position == 0,
+                title,
+                Some(detail.into()),
+                Some(add.into_any_element()),
+                rows,
             ));
         }
-        if rows.is_empty() {
-            rows.push(note(
-                "Add a folder to let your team work with its files. You can still chat with your main Bot.",
-            ));
-        }
-        if let Some(error) = &self.save_error {
-            rows.insert(0, note(error.clone()));
-        }
-        vec![self.group(Some("shared-folders"), true, "Shared folders",
-            Some("Everyone on your team can use these folders and their contents. Removing a folder keeps its files and your session history.".into()),
-            Some(add.into_any_element()), rows)]
+        groups
     }
 
     pub(super) fn execution_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

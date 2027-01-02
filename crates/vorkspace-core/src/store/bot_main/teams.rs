@@ -47,23 +47,28 @@ impl Store {
         Ok((committed, id))
     }
 
-    /// `None` is the first team, which only gets a name once there are others.
-    pub fn rename_team(&self, team: Option<&str>, name: &str) -> Result<Roster, String> {
+    /// `None` is the first team, which only needs a name once there are
+    /// others. Folders are given as changes, so a stale window never restores
+    /// one removed elsewhere.
+    pub fn edit_team(
+        &self,
+        team: Option<&str>,
+        name: &str,
+        add: Vec<std::path::PathBuf>,
+        remove: Vec<String>,
+    ) -> Result<Roster, String> {
         let name = team_name(name)?;
-        let tx = self.write_transaction()?;
-        let mut roster = Roster::load(self)?;
-        check_name(&roster, team, &name)?;
-        match team {
-            None => roster.team_name = name,
-            Some(id) => {
-                let team = roster.teams.iter_mut().find(|team| team.id == id);
-                team.ok_or("This team was removed.")?.name = name;
+        self.edit_team_with(team, add, remove, |roster| {
+            check_name(roster, team, &name)?;
+            match team {
+                None => roster.team_name = name,
+                Some(id) => {
+                    let team = roster.teams.iter_mut().find(|team| team.id == id);
+                    team.ok_or("This team was removed.")?.name = name;
+                }
             }
-        }
-        self.save_roster(&roster)?;
-        let committed = Roster::load(self)?;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(committed)
+            Ok(())
+        })
     }
 
     /// Archives the lead with its team. Its chat, memory and finished work

@@ -11,7 +11,7 @@ impl Shell {
         let Some(roster) = roster.committed() else {
             return false;
         };
-        let changed = self.workspace.apply_filesystem(roster.filesystem_roots());
+        let changed = self.workspace.apply_filesystem(&roster.all_folders());
         if changed {
             self.files.mounted.retain(|id, pane| {
                 self.workspace

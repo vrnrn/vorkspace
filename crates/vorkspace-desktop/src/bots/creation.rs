@@ -73,16 +73,8 @@ impl Bots {
             .or(self.active.clone())
     }
 
-    pub(crate) fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_creation(window, cx) {
-            return;
-        }
-        self.save_open_file(cx);
-        self.settings = None;
-        self.picker = None;
-        self.menu = None;
-        self.fields.remove("bot-name");
-        self.fields.remove("bot-specialty");
+    /// What a new Bot starts with until someone chooses otherwise.
+    pub(super) fn new_bot_settings(&self, cx: &App) -> (Kind, Settings) {
         let provider = self
             .prefs
             .default_provider
@@ -95,13 +87,40 @@ impl Bots {
             effort: crate::conversation::preferred_effort(provider.id(), cx),
             ..Default::default()
         };
+        (provider, settings)
+    }
+
+    pub(crate) fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_in(None, window, cx)
+    }
+
+    /// `None` is the first team.
+    pub(super) fn create_in(
+        &mut self,
+        team: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus_creation(window, cx) {
+            return;
+        }
+        self.save_open_file(cx);
+        self.settings = None;
+        self.picker = None;
+        self.menu = None;
+        self.fields.remove("bot-name");
+        self.fields.remove("bot-specialty");
+        let (provider, settings) = self.new_bot_settings(cx);
+        let mut bot = self.roster.draft();
+        bot.projects = self.roster.folders(team.as_deref()).to_vec();
+        bot.team = team;
         let owner = cx.entity();
         let surface = cx.new_entity(|cx| CreationView {
             owner: owner.downgrade(),
             _observe: cx.observe(&owner, |_, _, cx| cx.notify()),
         });
         self.creation = Some(Creation {
-            bot: self.roster.draft(),
+            bot,
             provider,
             settings,
             soul: bot::DEFAULT_SOUL.into(),

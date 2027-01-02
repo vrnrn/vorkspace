@@ -347,11 +347,16 @@ impl Shell {
                 .as_ref()
                 .map(|manager| {
                     let manager = manager.read(cx);
-                    manager
-                        .roster
-                        .bots
-                        .iter()
-                        .map(|bot| {
+                    let roster = &manager.roster;
+                    std::iter::once(None)
+                        .chain(roster.teams.iter().map(|team| Some(team.id.as_str())))
+                        .enumerate()
+                        .flat_map(|(index, team)| {
+                            (0..)
+                                .zip(roster.members(team))
+                                .map(move |(place, bot)| (index > 0 && place == 0, bot))
+                        })
+                        .map(|(starts_team, bot)| {
                             let id = bot.id.clone();
                             let selected = manager.active.as_ref() == Some(&id);
                             let selector = format!("classic-compact-bot-{id}");
@@ -363,6 +368,18 @@ impl Shell {
                                 .debug_selector(move || selector.clone())
                                 .role(Role::Button)
                                 .aria_label(format!("Bot {}, {state}", bot.label()))
+                                // A thin line between teams, in the gap above.
+                                .when(starts_team, |d| {
+                                    d.mt(px(13.)).child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-7.))
+                                            .left(px(4.))
+                                            .h_px()
+                                            .w(px(24.))
+                                            .bg(content(0.08)),
+                                    )
+                                })
                                 .aria_selected(selected)
                                 .focusable()
                                 .tab_stop(true)

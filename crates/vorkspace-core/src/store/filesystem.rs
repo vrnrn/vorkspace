@@ -172,13 +172,22 @@ impl Store {
         add: Vec<PathBuf>,
         remove: Option<String>,
     ) -> Result<Roster, String> {
-        let add = add
-            .into_iter()
-            .map(|path| canonical(&path))
-            .collect::<Result<Vec<_>, _>>()?;
+        self.edit_team_with(team, add, remove.into_iter().collect(), |_| Ok(()))
+    }
+
+    /// Folder changes and anything else about the team are saved together.
+    pub(in crate::store) fn edit_team_with(
+        &self,
+        team: Option<&str>,
+        add: Vec<PathBuf>,
+        remove: Vec<String>,
+        edit: impl FnOnce(&mut Roster) -> Result<(), String>,
+    ) -> Result<Roster, String> {
+        let add = canonical_folders(add)?;
         let tx = self.write_transaction()?;
         let previous = Roster::load(self)?;
         let mut next = previous.clone();
+        edit(&mut next)?;
         let roots = match team {
             None => &mut next.filesystem,
             Some(id) => {
@@ -186,7 +195,7 @@ impl Store {
                 &mut team.ok_or("This team was removed.")?.folders
             }
         };
-        if let Some(remove) = remove {
+        for remove in remove {
             // Each live CLI has the whole set. Its process permissions cannot
             // be changed after launch. Don't claim a revocation has taken
             // effect while any CLI can still be using the previous set.
