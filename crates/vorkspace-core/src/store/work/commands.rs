@@ -23,6 +23,9 @@ impl Store {
         let result = match action {
             "tasks.read" => {
                 let ticket = self.ticket_header(&field(input, "id", 50, false)?)?;
+                if ticket.team.as_deref() != roster.team_id(owner) {
+                    return Err("This task belongs to another team.".into());
+                }
                 let limit = input["logLimit"].as_u64().unwrap_or(50).min(100);
                 let offset = input["logOffset"].as_u64().unwrap_or(0);
                 let total = ticket.entries;
@@ -42,7 +45,7 @@ impl Store {
                 page["logOffset"] = offset.into();
                 page
             }
-            "tasks.list" | "epics.list" => self.list_work(call)?,
+            "tasks.list" | "epics.list" => self.list_work(call, roster.team_id(owner))?,
             _ => {
                 let (_, settings) = self
                     .agent_configuration(call.session)?
@@ -85,7 +88,7 @@ impl Store {
     /// Filter and sort a narrow set of keys in SQLite. The large activity
     /// history and unrelated work never need to be materialized in the app.
     /// The left join preserves the total even for a page past the last item.
-    fn list_work(&self, call: &Call) -> Result<Value, String> {
+    fn list_work(&self, call: &Call, team: Option<&str>) -> Result<Value, String> {
         let tasks = call.action == "tasks.list";
         let input = &call.input;
         let limit = input["limit"].as_u64().unwrap_or(50).min(100);
@@ -99,6 +102,7 @@ impl Store {
                  AND (?2 IS NULL OR json_extract(value,'$.owner')=?2)
                  AND (?3 IS NULL OR json_extract(value,'$.epic')=?3)
                  AND (?4 IS NULL OR json_extract(value,'$.status')=?4)
+                 AND json_extract(value,'$.team') IS ?7
              ), page AS (
                SELECT key, stamp FROM hits ORDER BY stamp DESC, key LIMIT ?5 OFFSET ?6
              )
@@ -119,6 +123,7 @@ impl Store {
                 input["status"].as_str(),
                 limit,
                 offset,
+                team,
             ])
             .map_err(|e| e.to_string())?;
         let mut total: usize = 0;

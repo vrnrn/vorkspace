@@ -838,6 +838,17 @@ impl Shell {
                 cx.notify();
             }),
         );
+        bots.update(cx, |bots, _| {
+            bots.restore_folded_teams(&this.workspace.folded_teams)
+        });
+        this.observations.push(cx.subscribe(
+            bots,
+            |this, bots, _: &crate::bots::TeamsFolded, cx| {
+                this.workspace.folded_teams = bots.read(cx).folded_teams();
+                this.save_layout(cx);
+                this.redraw_sidebar(cx)
+            },
+        ));
         this.observations.push(
             cx.subscribe(bots, |this, _, _: &crate::bots::RailTicked, cx| {
                 this.redraw_sidebar(cx)
@@ -2447,6 +2458,11 @@ impl Shell {
                 self.bots
                     .clone()
                     .and_then(|bots| bots.read(cx).creation_surface()),
+            )
+            .children(
+                self.bots
+                    .clone()
+                    .and_then(|bots| bots.read(cx).team_surface()),
             )
             .children(self.quick_open_modal(window, cx))
             .children(self.notice_modals(window, cx))

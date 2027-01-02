@@ -1,6 +1,6 @@
 # Shared folders, tasks and sessions
 
-Use **Settings → Filesystem → Add folder** to choose one or more folders on your Mac. **File → Manage Folders…** and **⌘O** open the same settings. Each saved folder and its contents are available to every Bot and working session, including Bots you add later. You can chat with Chief before adding any folders.
+Use **Settings → Filesystem → Add folder** to choose one or more folders on your Mac. **File → Manage Folders…** and **⌘O** open the same settings. Each saved folder and its contents are available to every Bot and working session on the team, including Bots you add later. With [several teams](teams.md), each one has its own list on the same page. You can chat with Chief before adding any folders.
 
 The folder picker above Explorer selects what to browse and where a new session starts. Switching folders leaves the shared list alone. Each existing session keeps its working directory. When two folders have the same name, give Chief the full path.
 

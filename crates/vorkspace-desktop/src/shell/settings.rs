@@ -8,9 +8,18 @@ impl Shell {
     fn settings_context(&self, cx: &App) -> SettingsContext {
         let state = self.app_core.read(cx).bot_roster.read(cx);
         SettingsContext {
-            folders: state
+            teams: state
                 .committed()
-                .map(|roster| roster.filesystem_roots().to_vec())
+                .map(|roster| {
+                    std::iter::once(None)
+                        .chain(roster.teams.iter().map(|team| Some(team.id.as_str())))
+                        .map(|team| crate::settings::TeamFolders {
+                            id: team.map(str::to_owned),
+                            name: roster.team_label(team).into(),
+                            folders: roster.folders(team).to_vec(),
+                        })
+                        .collect()
+                })
                 .unwrap_or_default(),
             limits: state.execution_limits(),
             main_bot: self
@@ -45,8 +54,8 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
-                SettingsEvent::Filesystem { add, remove } => {
-                    this.change_folders(add.clone(), remove.clone(), cx);
+                SettingsEvent::Filesystem { team, add, remove } => {
+                    this.change_team_folders(team.clone(), add.clone(), remove.clone(), cx);
                 }
                 SettingsEvent::ExecutionLimit { per_bot, value } => {
                     let shared = this.app_core.read(cx).bot_roster.clone();
@@ -84,14 +93,26 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
         this_update(self, cx);
     }
+    #[cfg(test)]
     pub(crate) fn change_folders(
         &mut self,
         add: Vec<std::path::PathBuf>,
         remove: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.change_team_folders(None, add, remove, cx)
+    }
+    fn change_team_folders(
+        &mut self,
+        team: Option<String>,
+        add: Vec<std::path::PathBuf>,
+        remove: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let shared = self.app_core.read(cx).bot_roster.clone();
-        let result = shared.update(cx, |roster, cx| roster.update_filesystem(add, remove, cx));
+        let result = shared.update(cx, |roster, cx| {
+            roster.update_filesystem(team, add, remove, cx)
+        });
         self.finish_settings_change(result, cx);
     }
 

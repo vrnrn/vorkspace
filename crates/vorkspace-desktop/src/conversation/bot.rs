@@ -61,9 +61,9 @@ impl Conversation {
     pub(crate) fn bot_attention(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.inline_provider_requests(window, cx)
     }
-    pub(crate) fn set_main_bot(&mut self, selected: Option<&str>) {
+    pub(crate) fn set_main_bot(&mut self, leads: bool) {
         if let Some(launch) = &mut self.settings.bot {
-            launch.main_bot = selected == Some(launch.id.as_str());
+            launch.main_bot = leads;
         }
     }
 

@@ -700,7 +700,11 @@ impl Bots {
                             && current_run(current, session, task.started_at)
                             && current.message_id.as_deref() == Some(prompt_id.as_str())
                             && shared.committed().is_some_and(|roster|
-                                roster.accepts_live_update(current, &call, this.main_bot.as_deref())
+                                roster.accepts_live_update(
+                                    current,
+                                    &call,
+                                    roster.lead_of(&bot_id, this.main_bot.as_deref()),
+                                )
                             )
                     });
                     if !current {

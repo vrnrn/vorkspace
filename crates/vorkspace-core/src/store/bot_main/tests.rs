@@ -5,7 +5,7 @@ use crate::{
     store::{AppCommandAdmission, HireDecision, SubmissionInput, TeamSize},
 };
 
-fn submit(db: &Store, session: i64, id: &str, internal: bool, accept: bool) {
+pub(super) fn submit(db: &Store, session: i64, id: &str, internal: bool, accept: bool) {
     let reservation = db
         .reserve_local_submission(
             session,
@@ -28,7 +28,7 @@ fn submit(db: &Store, session: i64, id: &str, internal: bool, accept: bool) {
     }
 }
 
-fn setup(db: &Store) -> (i64, String) {
+pub(super) fn setup(db: &Store) -> (i64, String) {
     db.initialize_main_bot(Some("/repo")).unwrap();
     let mut roster = Roster::load(db).unwrap();
     let session = db
@@ -51,7 +51,7 @@ fn setup(db: &Store) -> (i64, String) {
     (session, roster.bots[0].id.clone())
 }
 
-fn command(db: &Store, session: i64, id: &str, action: &str, input: Value) -> Call {
+pub(super) fn command(db: &Store, session: i64, id: &str, action: &str, input: Value) -> Call {
     assert_eq!(
         db.admit_app_command(session, id, action, &input).unwrap(),
         AppCommandAdmission::Admitted
@@ -72,7 +72,7 @@ fn command(db: &Store, session: i64, id: &str, action: &str, input: Value) -> Ca
     }
 }
 
-fn create(db: &Store, session: i64, id: &str) -> Call {
+pub(super) fn create(db: &Store, session: i64, id: &str) -> Call {
     command(
         db,
         session,
@@ -82,7 +82,7 @@ fn create(db: &Store, session: i64, id: &str) -> Call {
     )
 }
 
-fn team_size(db: &Store) -> TeamSize {
+pub(super) fn team_size(db: &Store) -> TeamSize {
     let team = db.team().unwrap();
     team.size(
         &Roster::load(db).unwrap(),

@@ -43,7 +43,8 @@ impl Shell {
         if team.archived.is_empty() && team.history.is_empty() && state.error.is_none() {
             return None;
         }
-        let size = team.size(shared.committed()?, self.workspace.main_bot.as_deref());
+        let roster = shared.committed()?;
+        let main = self.workspace.main_bot.as_deref();
         let mut section = div()
             .debug_selector(|| "home-team-history".into())
             .w_full()
@@ -62,6 +63,7 @@ impl Shell {
             let id = archive.id.clone();
             let name = archive.name.clone();
             let at = archive.at;
+            let size = team.size(roster, roster.lead(archive.team.as_deref(), main));
             let selector = format!("team-restore-{id}");
             section = section.child(
                 div()

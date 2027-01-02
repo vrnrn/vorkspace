@@ -48,6 +48,9 @@ pub(crate) struct Workspace {
     #[serde(skip)]
     pub sidebar_visible: bool,
     pub project_rail_open: bool,
+    /// Teams folded in the sidebar. The first team's entry is empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folded_teams: Vec<String>,
     pub task_panel_open: bool,
     pub project_rail_width: f32,
     /// Shared width for project tools and Bot details, independent of visibility.
@@ -83,6 +86,7 @@ impl Default for Workspace {
             recent_files: HashMap::new(),
             sidebar_visible: false,
             project_rail_open: true,
+            folded_teams: Vec::new(),
             task_panel_open: true,
             project_rail_width: 200.,
             right_panel_width: crate::file_tools::explorer::WIDTH_DEFAULT,

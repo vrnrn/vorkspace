@@ -111,10 +111,20 @@ impl Bots {
         let Some(first) = folders.first() else {
             return;
         };
+        let team = chat
+            .upgrade()
+            .and_then(|chat| {
+                chat.read(cx)
+                    .settings
+                    .bot
+                    .as_ref()
+                    .map(|bot| bot.id.clone())
+            })
+            .and_then(|bot| self.roster.team_id(&bot).map(str::to_owned));
         let text = folder_starter(&crate::workspace::project_name(&first.to_string_lossy()));
-        let saved = self
-            .shared_roster
-            .update(cx, |roster, cx| roster.update_filesystem(folders, None, cx));
+        let saved = self.shared_roster.update(cx, |roster, cx| {
+            roster.update_filesystem(team, folders, None, cx)
+        });
         cx.spawn(async move |this, cx| {
             let prompt = matches!(saved.recv().await, Ok(Ok(()))).then_some(text);
             let _ = this.update(cx, |this, cx| this.finish_folder_starter(chat, prompt, cx));

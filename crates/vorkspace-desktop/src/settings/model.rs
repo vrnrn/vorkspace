@@ -81,7 +81,7 @@ impl Section {
                 "Find the built-in keyboard shortcuts for each part of Vorkspace."
             }
             Section::Chat => "Chat width and finished work.",
-            Section::Filesystem => "Choose the folders shared by all Bots and sessions.",
+            Section::Filesystem => "Choose the folders your Bots and sessions can use.",
             Section::Execution => {
                 "Control how many working sessions run at once. Direct conversations always stay available."
             }

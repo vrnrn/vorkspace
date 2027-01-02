@@ -28,7 +28,7 @@ Vorkspace saves your name and personal checklist locally. Bots are told your nam
 
 Each task keeps its owner, progress, checks and a list of the sessions that worked on it. You can close a chat or remove a session and still read that work log. If Chief asks you about a task, the answer stays in your chat. The log shows that you replied.
 
-Changing the shared folder list keeps existing chats and files. Archived Bots keep their memory and history. You can restore them from **Home → … → Team history**.
+Changing the shared folder list keeps existing chats and files. Each team’s name, lead and folders are saved together with your Bots. Archived Bots keep their memory and history. You can restore them from **Home → … → Team history**.
 
 Request history remembers which working sessions and Bot messages belong to a request. It keeps small summaries and links to the exact saved messages. It does not copy all their conversations. Continuing a chat keeps the old evidence available. **Analytics → Execution** can show multiple runs of the same session, so retries and their reports stay visible. Editing or deleting its source can remove the preview, and deleting a conversation removes its related history links.
 

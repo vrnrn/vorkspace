@@ -22,6 +22,17 @@ fn canonical(path: &Path) -> Result<String, String> {
         .map_err(|_| "This folder name cannot be represented as text.".into())
 }
 
+pub(crate) fn canonical_folders(folders: Vec<PathBuf>) -> Result<Vec<String>, String> {
+    let mut saved: Vec<String> = Vec::new();
+    for folder in folders {
+        let folder = canonical(&folder)?;
+        if !saved.contains(&folder) {
+            saved.push(folder);
+        }
+    }
+    Ok(saved)
+}
+
 /// The saved folder list, detached from the store. Looking at folders can
 /// hang on a disconnected volume, so do it without holding the database.
 pub struct SharedFolders {
@@ -98,23 +109,35 @@ impl Store {
         roster.save(self)
     }
 
-    /// Saved choices include offline folders, so they can still be removed.
+    /// Every team's folders. Saved choices include offline ones, so they can
+    /// still be removed.
     pub fn filesystem_roots(&self) -> Result<Vec<String>, String> {
         let raw: Option<String> = self
             .conn
             .query_row(
-                "SELECT json_extract(value, '$.filesystem') FROM settings WHERE key = 'bot-roster'",
+                "SELECT json_object('bots', json('[]'), 'hidden_sessions', json('[]'),
+                    'filesystem', json(COALESCE(json_extract(value, '$.filesystem'), '[]')),
+                    'teams', json(COALESCE(json_extract(value, '$.teams'), '[]')))
+                 FROM settings WHERE key = 'bot-roster'",
                 [],
-                |row| row.get::<_, Option<String>>(0),
+                |row| row.get(0),
             )
             .optional()
-            .map_err(|e| e.to_string())?
-            .flatten();
-        raw.map(|roots| {
-            serde_json::from_str(&roots).map_err(|e| format!("Cannot read shared folders: {e}"))
+            .map_err(|e| e.to_string())?;
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        let roster: Roster =
+            serde_json::from_str(&raw).map_err(|e| format!("Cannot read shared folders: {e}"))?;
+        Ok(roster.all_folders())
+    }
+
+    /// One team's folders. `None` is the first team.
+    fn team_folders(&self, team: Option<&str>) -> Result<SharedFolders, String> {
+        Ok(SharedFolders {
+            saved: Roster::load(self)?.folders(team).to_vec(),
+            ..self.shared_folders()?
         })
-        .transpose()
-        .map(Option::unwrap_or_default)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -139,15 +162,40 @@ impl Store {
         add: Vec<PathBuf>,
         remove: Option<String>,
     ) -> Result<Roster, String> {
-        let add = add
-            .into_iter()
-            .map(|path| canonical(&path))
-            .collect::<Result<Vec<_>, _>>()?;
+        self.update_team_folders(None, add, remove)
+    }
+
+    /// The same edit for one team. `None` is the first team.
+    pub fn update_team_folders(
+        &self,
+        team: Option<&str>,
+        add: Vec<PathBuf>,
+        remove: Option<String>,
+    ) -> Result<Roster, String> {
+        self.edit_team_with(team, add, remove.into_iter().collect(), |_| Ok(()))
+    }
+
+    /// Folder changes and anything else about the team are saved together.
+    pub(in crate::store) fn edit_team_with(
+        &self,
+        team: Option<&str>,
+        add: Vec<PathBuf>,
+        remove: Vec<String>,
+        edit: impl FnOnce(&mut Roster) -> Result<(), String>,
+    ) -> Result<Roster, String> {
+        let add = canonical_folders(add)?;
         let tx = self.write_transaction()?;
         let previous = Roster::load(self)?;
         let mut next = previous.clone();
-        let roots = &mut next.filesystem;
-        if let Some(remove) = remove {
+        edit(&mut next)?;
+        let roots = match team {
+            None => &mut next.filesystem,
+            Some(id) => {
+                let team = next.teams.iter_mut().find(|team| team.id == id);
+                &mut team.ok_or("This team was removed.")?.folders
+            }
+        };
+        for remove in remove {
             // Each live CLI has the whole set. Its process permissions cannot
             // be changed after launch. Don't claim a revocation has taken
             // effect while any CLI can still be using the previous set.
@@ -191,11 +239,26 @@ impl Store {
         if self.filesystem_roots()? != folders.shared.saved {
             return Err("The shared folders just changed. Try again.".into());
         }
-        let roots = folders.available;
         let cwd = Path::new(&session.cwd);
+        let roster = Roster::load(self)?;
+        // A Bot and its sessions get their own team's folders. One of the
+        // user's sessions gets those of the team whose folder it is in.
+        let owner = match &settings.bot {
+            Some(bot) => roster.get(&bot.id),
+            None => roster.of_task(session.id),
+        };
+        let team = match owner {
+            Some(owner) => roster.team_id(&owner.id),
+            None => {
+                let path = folders.shared.resolve(cwd)?;
+                roster.team_for_path(Path::new(&path)).flatten()
+            }
+        };
+        let granted = roster.folders(team);
+        let mut roots = folders.available;
+        roots.retain(|root| granted.contains(root));
         let mut own_home = false;
         if let Some(bot) = &mut settings.bot {
-            let roster = Roster::load(self)?;
             let owner = roster
                 .get(&bot.id)
                 .ok_or("This Bot is no longer available.")?;
@@ -250,38 +313,50 @@ impl Store {
     /// Choose the first available directory when omitted. A supplied folder
     /// may be an unambiguous top-level name or a directory nested in a grant.
     pub fn working_directory(&self, requested: Option<&str>) -> Result<String, String> {
-        let folders = self.shared_folders()?;
-        let Some(requested) = requested else {
-            return folders.first_available().map(str::to_owned);
-        };
-        let path = Path::new(requested);
-        if !path.is_absolute() {
-            let mut matches = folders.saved.iter().filter(|root| {
-                Path::new(root)
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(requested))
-                    && folders.still_granted(root)
-            });
-            return match (matches.next(), matches.next()) {
-                (Some(root), None) => Ok(root.clone()),
-                _ => Err("Choose a shared folder by its absolute path.".into()),
-            };
-        }
-        // Look only at the folder this is in. Another one being offline has
-        // nothing to do with it.
-        let resolved = folders.resolve(path)?;
-        if folders
-            .saved
-            .iter()
-            .any(|root| Path::new(&resolved).starts_with(root) && folders.still_granted(root))
-        {
-            return Ok(resolved);
-        }
-        if folders.saved.is_empty() {
-            folders.first_available()?;
-        }
-        Err("This directory is outside the folders in Settings → Filesystem.".into())
+        directory_in(self.shared_folders()?, requested)
     }
+
+    /// The same choice, within the folders of this Bot's team.
+    pub(in crate::store) fn bot_directory(
+        &self,
+        bot: &crate::bot::Bot,
+        requested: Option<&str>,
+    ) -> Result<String, String> {
+        directory_in(self.team_folders(bot.team.as_deref())?, requested)
+    }
+}
+
+fn directory_in(folders: SharedFolders, requested: Option<&str>) -> Result<String, String> {
+    let Some(requested) = requested else {
+        return folders.first_available().map(str::to_owned);
+    };
+    let path = Path::new(requested);
+    if !path.is_absolute() {
+        let mut matches = folders.saved.iter().filter(|root| {
+            Path::new(root)
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(requested))
+                && folders.still_granted(root)
+        });
+        return match (matches.next(), matches.next()) {
+            (Some(root), None) => Ok(root.clone()),
+            _ => Err("Choose a shared folder by its absolute path.".into()),
+        };
+    }
+    // Look only at the folder this is in. Another one being offline has
+    // nothing to do with it.
+    let resolved = folders.resolve(path)?;
+    if folders
+        .saved
+        .iter()
+        .any(|root| Path::new(&resolved).starts_with(root) && folders.still_granted(root))
+    {
+        return Ok(resolved);
+    }
+    if folders.saved.is_empty() {
+        folders.first_available()?;
+    }
+    Err("This directory is outside the folders in Settings → Filesystem.".into())
 }
 
 #[cfg(test)]

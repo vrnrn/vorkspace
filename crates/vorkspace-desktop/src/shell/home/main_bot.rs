@@ -152,7 +152,7 @@ impl Shell {
                 .when(picker, |d| d.bg(content(0.1)))
                 .child(icon("more-horizontal", 16.))
         } else {
-            let choices = roster.bots.iter().any(|bot| !bot.name.trim().is_empty());
+            let choices = roster.members(None).any(|bot| !bot.name.trim().is_empty());
             let label = match (choices, history) {
                 (false, false) => return None,
                 (false, true) => "Team history…",
@@ -207,9 +207,9 @@ impl Shell {
         }
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed()?;
         let current = self.workspace.main_bot.as_deref();
+        // The other teams already have a lead of their own.
         let mut choices = roster
-            .bots
-            .iter()
+            .members(None)
             .filter(|bot| !bot.name.trim().is_empty())
             .peekable();
         let empty = choices.peek().is_none();

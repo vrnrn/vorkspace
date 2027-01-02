@@ -329,12 +329,17 @@ impl Bots {
         let Some(bot) = self.roster.get(id) else {
             return;
         };
+        // A team always has a lead, so the two go together.
+        if let Some(team) = self.roster.team_of(bot).filter(|team| team.lead == id) {
+            let team = team.id.clone();
+            return self.remove_team(&team, window, cx);
+        }
         let name = bot.name.clone();
         let session = bot.session_id;
-        let tasks = if self.main_bot.as_deref().is_some_and(|main| main != id) {
-            "Open tasks go to your main Bot."
-        } else {
-            "If this Bot has open tasks, choose another main Bot first."
+        let lead = self.roster.lead_of(id, self.main_bot.as_deref());
+        let tasks = match lead.and_then(|lead| self.roster.get(lead)) {
+            Some(lead) if lead.id != id => format!("Open tasks go to {}.", lead.label()),
+            _ => "If this Bot has open tasks, choose another main Bot first.".into(),
         };
         let detail = format!(
             "{}’s scheduled habits will stop. {tasks} You can restore the chat, memory and documents from Team history at the top of Home.",

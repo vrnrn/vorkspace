@@ -164,7 +164,7 @@ impl Store {
             call.peer_request.as_deref(),
         )?;
         let requested = input["cwd"].as_str().or_else(|| input["project"].as_str());
-        let cwd = self.working_directory(requested)?;
+        let cwd = self.bot_directory(bot, requested)?;
         let id = input["ticket"]
             .as_str()
             .map(str::to_owned)
@@ -238,7 +238,7 @@ impl Store {
             .agent_configuration(task.session)?
             .ok_or("The working session was removed.")?;
         self.check_worker_access(bot, &settings)?;
-        self.working_directory(Some(&binding.project))?;
+        self.bot_directory(bot, Some(&binding.project))?;
         let ticket = task
             .ticket
             .as_ref()
@@ -543,7 +543,8 @@ impl Store {
                     self.sync_session(&removed.id, task, true)?;
                 }
             }
-            let chief = self.team_lead()?;
+            let main = self.team_lead()?;
+            let chief = before.lead_of(&removed.id, main.as_deref());
             for mut t in self
                 .work_board()?
                 .tickets
@@ -557,7 +558,6 @@ impl Store {
                     ));
                 }
                 let successor = chief
-                    .as_ref()
                     .and_then(|id| next.get(id))
                     .ok_or("Choose a main Bot before removing the owner of open tasks.")?;
                 t.owner = successor.id.clone();

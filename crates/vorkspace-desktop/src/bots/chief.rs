@@ -19,14 +19,20 @@ impl Bots {
         let previous = std::mem::replace(&mut self.main_bot, main);
         for id in previous.iter().chain(self.main_bot.iter()) {
             if let Some(view) = self.chats.get(id) {
-                view.update(cx, |chat, _| chat.set_main_bot(self.main_bot.as_deref()));
+                let leads = self.leads(id);
+                view.update(cx, |chat, _| chat.set_main_bot(leads));
             }
         }
         cx.notify();
     }
 
+    /// Whether this Bot speaks for its own team.
+    pub(super) fn leads(&self, id: &str) -> bool {
+        self.roster.leads(id, self.main_bot.as_deref())
+    }
+
     fn direct_main_request(&self, bot: &Bot, call: &Call) -> bool {
-        self.main_bot.as_deref() == Some(&bot.id)
+        self.leads(&bot.id)
             && bot.session_id == Some(call.session)
             && call.peer_request.is_none()
             && call
@@ -85,44 +91,63 @@ impl Bots {
             return json!({"bots":[]});
         };
         let team = self.shared_roster.read(cx).team();
-        let size = team.size(roster, self.main_bot.as_deref());
-        let others: Vec<_> = roster
-            .bots
-            .iter()
-            .filter(|bot| bot.id != caller)
-            .map(|bot| {
-                let status = self.activity(&bot.id, cx);
-                let access = if let Some(view) = self.chats.get(&bot.id) {
-                    let chat = view.read(cx);
-                    (chat.summary.id == bot.session_id.unwrap_or_default()
-                        && chat.settings.usage_limit.is_none())
-                    .then(|| chat.bot_effective_access())
-                } else if let Some(id) = bot.session_id {
-                    saved.get(&id).copied().flatten()
-                } else if let Some(initial) = &bot.initial_configuration {
-                    delegate_access(&initial.settings)
-                } else {
-                    let provider = self
-                        .prefs
-                        .default_provider
-                        .as_deref()
-                        .and_then(Kind::parse)
-                        .unwrap_or(Kind::Codex);
-                    Some(super::roster::initial_access(&self.prefs, provider))
-                };
-                let eligible = status == "idle"
-                    && sender_access != AccessMode::ReadOnly
-                    && access.is_some_and(|mode| sender_access.permits(mode));
-                json!({
-                    "id":bot.id, "name":bot.label(), "status":status,
-                    "specialty":bot.specialty,
-                    "canDelegate":eligible,
-                })
+        let main = self.main_bot.as_deref();
+        let size = team.size(roster, roster.lead_of(caller, main));
+        let describe = |bot: &Bot| {
+            let status = self.activity(&bot.id, cx);
+            let access = if let Some(view) = self.chats.get(&bot.id) {
+                let chat = view.read(cx);
+                (chat.summary.id == bot.session_id.unwrap_or_default()
+                    && chat.settings.usage_limit.is_none())
+                .then(|| chat.bot_effective_access())
+            } else if let Some(id) = bot.session_id {
+                saved.get(&id).copied().flatten()
+            } else if let Some(initial) = &bot.initial_configuration {
+                delegate_access(&initial.settings)
+            } else {
+                let provider = self
+                    .prefs
+                    .default_provider
+                    .as_deref()
+                    .and_then(Kind::parse)
+                    .unwrap_or(Kind::Codex);
+                Some(super::roster::initial_access(&self.prefs, provider))
+            };
+            let eligible = status == "idle"
+                && sender_access != AccessMode::ReadOnly
+                && access.is_some_and(|mode| sender_access.permits(mode));
+            json!({
+                "id":bot.id, "name":bot.label(), "status":status,
+                "specialty":bot.specialty,
+                "canDelegate":eligible,
             })
+        };
+        let others: Vec<_> = roster
+            .members(roster.team_id(caller))
+            .filter(|bot| bot.id != caller)
+            .map(describe)
             .collect();
         let mut result = json!({"bots":others});
-        if self.main_bot.as_deref() == Some(caller) {
-            let pending: Vec<_> = team.proposals.iter().map(|p| p.candidate.label()).collect();
+        if roster.leads(caller, main) {
+            let leads: Vec<_> = roster
+                .bots
+                .iter()
+                .filter(|bot| !roster.same_team(caller, &bot.id) && roster.leads(&bot.id, main))
+                .map(|bot| {
+                    let mut lead = describe(bot);
+                    lead["team"] = roster.team_label(roster.team_id(&bot.id)).into();
+                    lead
+                })
+                .collect();
+            if !leads.is_empty() {
+                result["otherTeams"] = leads.into();
+            }
+            let pending: Vec<_> = team
+                .proposals
+                .iter()
+                .filter(|p| p.candidate.created_by.as_deref() == Some(caller))
+                .map(|p| p.candidate.label())
+                .collect();
             result["team"] = json!({"headcount":size.headcount,"budget":size.budget,
                 "pending":pending,"recentDecisions":team.history});
         }
@@ -139,7 +164,17 @@ impl Bots {
         if self.waiting_for_user(&target.id, cx) {
             return Err("That Bot is waiting for the user's reply".into());
         }
-        if self.main_bot.as_deref() != Some(&sender.id) {
+        if !self.roster.same_team(&sender.id, &target.id) {
+            // Leads can pass word between teams. Nobody is assigned work there.
+            return if !self.leads(&target.id) {
+                Err("That Bot is on another team".into())
+            } else if !self.direct_main_request(sender, call) {
+                Err("Only message another team when the user asks for it in your own chat".into())
+            } else {
+                Ok(false)
+            };
+        }
+        if !self.leads(&sender.id) {
             return Ok(false);
         }
         if !self.direct_main_request(sender, call) || self.waiting_for_user(&sender.id, cx) {
@@ -251,13 +286,7 @@ impl Bots {
         let Some(roster) = self.shared_roster.read(cx).committed() else {
             return false;
         };
-        quiet_progress(
-            roster,
-            id,
-            self.main_bot.as_deref() == Some(id),
-            row,
-            chat.accepted_bot_message(),
-        )
+        quiet_progress(roster, id, self.leads(id), row, chat.accepted_bot_message())
     }
 }
 

@@ -25,12 +25,21 @@ use vorkui::{
     px,
 };
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TeamFolders {
+    /// Absent for the first team.
+    pub id: Option<String>,
+    pub name: String,
+    pub folders: Vec<String>,
+}
+
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SettingsContext {
     /// The current working directory, or empty when none is available.
     pub cwd: String,
-    pub folders: Vec<String>,
+    /// The first team, then the others.
+    pub teams: Vec<TeamFolders>,
     pub limits: vorkspace_core::work::ExecutionLimits,
     /// The main Bot's name, if there is one to set up.
     pub main_bot: Option<String>,
@@ -38,6 +47,7 @@ pub(crate) struct SettingsContext {
 
 pub(crate) enum SettingsEvent {
     Filesystem {
+        team: Option<String>,
         add: Vec<std::path::PathBuf>,
         remove: Option<String>,
     },

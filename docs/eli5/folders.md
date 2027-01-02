@@ -1,6 +1,6 @@
 # Give the team folders and follow the work
 
-You can start by talking to Chief. When the team needs files, open **Settings → Filesystem → Add folder**. Choose the folders once and every Bot can work in them. **⌘O** takes you back to the same settings.
+You can start by talking to Chief. When the team needs files, open **Settings → Filesystem → Add folder**. Choose the folders once and every Bot on the team can work in them. [Other teams](teams.md) have their own. **⌘O** takes you back to the same settings.
 
 For example, add the folders for your app and its server. Then tell Chief, “Let people edit a document offline. Make sure the server keeps both copies if two people change the same paragraph.”
 

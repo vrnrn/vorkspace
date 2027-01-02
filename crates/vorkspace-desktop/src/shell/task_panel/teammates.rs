@@ -88,12 +88,13 @@ fn participants<'a>(roster: &'a Roster, main: &Bot, project: &str) -> Vec<&'a Bo
 
 impl Shell {
     pub(in crate::shell) fn task_panel_teammates(&self, cx: &Context<Self>) -> Option<Div> {
-        let main_id = self.workspace.main_bot.as_deref()?;
-        if self.task_scope(cx).as_deref() != Some(main_id) {
-            return None;
-        }
+        let scope = self.task_scope(cx)?;
+        let main_id = scope.as_str();
         let manager = self.bots.as_ref()?;
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed()?;
+        if !roster.leads(main_id, self.workspace.main_bot.as_deref()) {
+            return None;
+        }
         let main = roster.get(main_id)?;
         let project = team_project(main, &self.workspace.project)?;
         let bots = manager.read(cx);

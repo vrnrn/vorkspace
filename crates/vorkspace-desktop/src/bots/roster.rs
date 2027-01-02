@@ -606,14 +606,54 @@ impl SharedRoster {
         })
     }
 
+    /// The new team's identity, so its lead can be opened.
+    pub(super) fn create_team(
+        &mut self,
+        team: vorkspace_core::store::NewTeam,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<String, String>> {
+        self.write(cx, move |db| {
+            let (roster, id) = db.create_team(team)?;
+            Ok((Some(roster.into()), id))
+        })
+    }
+
+    pub(super) fn edit_team(
+        &mut self,
+        team: Option<String>,
+        name: String,
+        add: Vec<PathBuf>,
+        remove: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster = db.edit_team(team.as_deref(), &name, add, remove)?;
+            Ok((Some(roster.into()), ()))
+        })
+    }
+
+    pub(super) fn remove_team(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster = db.remove_team(&id)?;
+            let change = Change::Team(db.team()?);
+            Ok((Some(Publication { roster, change }), ()))
+        })
+    }
+
     pub(crate) fn update_filesystem(
         &mut self,
+        team: Option<String>,
         add: Vec<PathBuf>,
         remove: Option<String>,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<(), String>> {
         self.write(cx, move |db| {
-            Ok((Some(db.update_filesystem(add, remove)?.into()), ()))
+            let roster = db.update_team_folders(team.as_deref(), add, remove)?;
+            Ok((Some(roster.into()), ()))
         })
     }
 

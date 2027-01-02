@@ -4,7 +4,7 @@ Tell Chief what you want to build. Chief can keep the task or assign it to an ex
 
 ## Share folders once
 
-Go to **Settings → Filesystem** and choose **Add folder**. Every Bot and working session can use the folders you share, including teammates who join later. You can chat with Chief before sharing anything.
+Go to **Settings → Filesystem** and choose **Add folder**. Every Bot and working session on that team can use the folders you share, including teammates who join later. You can chat with Chief before sharing anything.
 
 You can name the folder you want to work in. Otherwise the team starts with the first available one. If a drive is disconnected, reconnect it to use that folder again.
 

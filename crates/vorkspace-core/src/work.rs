@@ -110,11 +110,18 @@ pub struct Epic {
     pub updated_at: u64,
     pub revision: u64,
     pub origin: Option<RequestOrigin>,
+    /// Absent for the first team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
     pub id: String,
+    /// The owner's team, which outlasts an archived owner. Absent for the
+    /// first team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     pub title: String,
     pub description: String,
     pub owner: String,
