@@ -36,7 +36,7 @@ Use **Pause queue** in **Analytics → Execution** to hold new working sessions 
 
 **Bot work slots** counts sessions started for work by Bots. **Running work** also lists direct chats and other activity. Select a session title to open that conversation. Expand its process count to inspect the tools it started. Session CPU and memory totals each require a reading from every process. CPU is measured per core, so one session can exceed 100%.
 
-While a working session is queued or running, the composer shows its status. The ticket ID opens the task. **Ask** opens the chat of the Bot that started this session, even if the ticket changed hands. Neither shortcut sends or transfers draft text.
+While a working session is queued or running, the composer shows its status. The ticket ID opens the task. **Ask** opens the chat of the Bot that started this session, even if the ticket changed hands. Neither shortcut sends or transfers draft text. You can still attach files to your draft with **+**. The model is shown for reference until the work ends.
 
 The app counts recorded usage in saved conversations. Cache hits are reads divided by all input tokens. When Codex reopens a session, its last reading restores the context indicator. Only requests for the current turn add to the cost.
 

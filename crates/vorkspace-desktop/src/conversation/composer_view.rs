@@ -346,22 +346,39 @@ impl Conversation {
 
     pub(crate) fn composer_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.assignment.is_some() {
+            // The Bot chose the model, so it is a label in the picker's place.
             return div()
-                .pt_2()
-                .px_2()
+                .debug_selector(|| "composer-toolbar".into())
+                .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
-                .gap_2()
-                .text_size(px(12.))
-                .text_color(content(0.6))
-                .child(provider_icon(&self.summary.provider, 14.))
+                .gap(px(2.))
+                .pt_1()
+                .pl_1()
+                .pr_1p5()
+                .child(self.add_button(cx))
                 .child(
                     div()
+                        .debug_selector(|| "assignment-model".into())
+                        .ml_auto()
+                        .pl_2()
                         .min_w_0()
-                        .truncate()
-                        .child(self.assignment_model_label()),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(12.))
+                        .text_color(content(0.6))
+                        .child(provider_icon(&self.summary.provider, 14.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .px_1()
+                                .child(self.assignment_model_label()),
+                        )
+                        .children(self.context_meter(false, cx)),
                 )
-                .children(self.context_meter(false, cx))
                 .into_any_element();
         }
         let wide = self.composer_tools_variant(cx, false);

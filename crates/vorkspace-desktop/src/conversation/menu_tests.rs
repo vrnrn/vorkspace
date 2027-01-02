@@ -24,6 +24,56 @@ fn the_assignment_footer_uses_the_session_model_and_only_explicit_effort() {
 }
 
 #[test]
+fn a_running_assignment_keeps_the_toolbar_where_an_ordinary_chat_has_it() {
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(900.), px(640.)));
+    window
+        .update(visual, |view, _, cx| {
+            view.loaded = true;
+            view.summary.has_messages = true;
+            view.context = Some(vorkspace_core::context::Usage {
+                used: 20,
+                window: Some(100),
+            });
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let add = visual.debug_bounds("composer-add").unwrap();
+    window
+        .update(visual, |view, _, cx| {
+            view.assignment = Some(Assignment {
+                owner: "Chief".into(),
+                ticket: None,
+                state: crate::conversation::AssignmentState::Running,
+            });
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(visual.debug_bounds("composer-add").unwrap(), add);
+    let bar = visual.debug_bounds("composer-toolbar").unwrap();
+    let model = visual.debug_bounds("assignment-model").unwrap();
+    assert_eq!(model.right(), bar.right() - px(6.));
+    assert!(model.left() > bar.center().x);
+    window
+        .update(visual, |view, window, cx| {
+            let (_, items, ..) = view.menu_items(ComposerMenu::Add, &mut Vec::new(), window, cx);
+            let actions: Vec<_> = items
+                .iter()
+                .filter_map(|item| match item {
+                    MenuItem::Action(action) => Some(action.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(actions, ["upload"]);
+        })
+        .unwrap();
+}
+
+#[test]
 fn the_model_picker_includes_effort() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = conversation(cx);

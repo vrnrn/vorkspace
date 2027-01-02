@@ -435,7 +435,7 @@ impl Conversation {
                         .description("Attach files or images")
                         .into(),
                 );
-                if self.settings.bot.is_none() {
+                if self.settings.bot.is_none() && self.assignment.is_none() {
                     items.push(
                         MenuAction::new("plan", "Plan mode")
                             .icon("ai-idea")
