@@ -865,11 +865,16 @@ impl Shell {
         );
         let mut bot_error = bots.read(cx).error.clone();
         let mut bot_working = bots.read(cx).any_working(cx);
+        let mut bot_dialog = bots.read(cx).dialog_open();
         this.observations
             .push(cx.observe(bots, move |this, bots, cx| {
                 let working = bots.read(cx).any_working(cx);
                 if std::mem::replace(&mut bot_working, working) != working {
                     this.redraw_sidebar(cx);
+                }
+                let dialog = bots.read(cx).dialog_open();
+                if std::mem::replace(&mut bot_dialog, dialog) != dialog {
+                    cx.notify();
                 }
                 let error = &bots.read(cx).error;
                 if *error != bot_error {
@@ -1820,7 +1825,11 @@ impl Render for Shell {
         let covers_html = self.menu.is_some()
             || self.quick_open.is_some()
             || self.notification_state.whats_new.is_some()
-            || self.image_lightbox.is_some();
+            || self.image_lightbox.is_some()
+            || self
+                .bots
+                .as_ref()
+                .is_some_and(|bots| bots.read(cx).dialog_open());
         for pane in self.files.mounted.values() {
             pane.update(cx, |pane, cx| pane.cover_html(covers_html, cx));
         }

@@ -462,3 +462,44 @@ fn a_session_never_starts_with_a_model_its_provider_does_not_have() {
         .unwrap();
     assert_eq!(settings.model.as_deref(), Some("gpt-6.1-terra"));
 }
+
+#[test]
+fn bot_settings_hides_a_web_page_open_beside_the_chat() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let path = Path::new(&s.project).join("index.html");
+    std::fs::write(&path, "<h1>Films</h1>").unwrap();
+    s.window
+        .update(cx, |shell, window, cx| {
+            shell.open_file_for_test(
+                crate::file_tools::file_pane::FileTab {
+                    cwd: s.project.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                },
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let covered = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        s.window
+            .update(cx, |shell, _, cx| shell.preview_covered_for_test(cx))
+            .unwrap()
+    };
+    // A new Bot starts with its settings open.
+    s.manager.update(cx, |m, cx| {
+        m.settings = None;
+        cx.notify();
+    });
+    assert!(!covered(cx));
+    s.manager
+        .update(cx, |m, cx| m.show_settings_section("general", cx));
+    assert!(covered(cx));
+    s.manager.update(cx, |m, cx| {
+        m.settings = None;
+        cx.notify();
+    });
+    assert!(!covered(cx));
+}

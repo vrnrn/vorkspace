@@ -1068,6 +1068,12 @@ impl Bots {
         })
         .detach();
     }
+    /// Web previews are native views above everything the app draws, so the
+    /// window hides them while this is open.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.creation.is_some()
+            || (self.active.is_some() && (self.settings.is_some() || self.menu.is_some()))
+    }
     pub(crate) fn any_working(&self, cx: &App) -> bool {
         !self.scheduler.running.is_empty()
             || self

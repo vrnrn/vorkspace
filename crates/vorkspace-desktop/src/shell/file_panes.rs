@@ -225,6 +225,22 @@ impl Shell {
         }
     }
 
+    /// Whether the only open file pane has its web preview hidden.
+    #[cfg(test)]
+    pub(crate) fn preview_covered_for_test(&self, cx: &App) -> bool {
+        assert_eq!(self.files.mounted.len(), 1);
+        let pane = self.files.mounted.values().next().unwrap();
+        pane.read(cx).html_covered()
+    }
+    #[cfg(test)]
+    pub(crate) fn open_file_for_test(
+        &mut self,
+        tab: FileTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file(tab, window, cx);
+    }
     pub(super) fn open_file(&mut self, tab: FileTab, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file_tab(tab, true, window, cx);
     }
