@@ -12,7 +12,7 @@ mod bot_evidence;
 mod bot_main;
 pub use bot_evidence::{BotEvidenceSource, BotWorkEvidence};
 pub use bot_main::team::{HireDecision, HireProposal, Team, TeamSize};
-pub use bot_main::teams::NewTeam;
+pub use bot_main::teams::{NewTeam, TeamEdit};
 mod action_items;
 mod bot_work;
 mod work;

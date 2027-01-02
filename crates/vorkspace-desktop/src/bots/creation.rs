@@ -74,16 +74,20 @@ impl Bots {
     }
 
     /// What a new Bot starts with until someone chooses otherwise.
-    pub(super) fn new_bot_settings(&self, cx: &App) -> (Kind, Settings) {
-        let provider = self
-            .prefs
-            .default_provider
-            .as_deref()
-            .and_then(Kind::parse)
+    pub(super) fn new_bot_settings(&self, team: Option<&str>, cx: &App) -> (Kind, Settings) {
+        let team = self.roster.defaults(team);
+        let own = team.provider.as_deref().and_then(Kind::parse);
+        let provider = own
+            .or_else(|| self.prefs.default_provider.as_deref().and_then(Kind::parse))
             .unwrap_or(Kind::Codex);
+        let model = if own.is_some() {
+            team.model.clone()
+        } else {
+            self.prefs.default_models.get(provider.id()).cloned()
+        };
         let settings = Settings {
             access: AccessMode::Auto.for_provider(provider),
-            model: self.prefs.default_models.get(provider.id()).cloned(),
+            model,
             effort: crate::conversation::preferred_effort(provider.id(), cx),
             ..Default::default()
         };
@@ -110,7 +114,7 @@ impl Bots {
         self.menu = None;
         self.fields.remove("bot-name");
         self.fields.remove("bot-specialty");
-        let (provider, settings) = self.new_bot_settings(cx);
+        let (provider, settings) = self.new_bot_settings(team.as_deref(), cx);
         let mut bot = self.roster.draft();
         bot.projects = self.roster.folders(team.as_deref()).to_vec();
         bot.team = team;

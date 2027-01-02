@@ -287,6 +287,8 @@ impl Store {
         let limits = self.execution_limits()?;
         let mut slots = limits.global;
         let mut available = Vec::with_capacity(before.bots.len());
+        // Each team's own share of the overall limit, where it has one.
+        let mut shares: HashMap<Option<&str>, usize> = HashMap::new();
         for bot in &before.bots {
             let running = bot
                 .tasks
@@ -299,6 +301,11 @@ impl Store {
                 return Ok((before, Vec::new()));
             }
             available.push(limits.per_bot.saturating_sub(running));
+            let team = before.team_id(&bot.id);
+            if let Some(limit) = before.defaults(team).session_limit {
+                let share = shares.entry(team).or_insert(limit);
+                *share = share.saturating_sub(running);
+            }
         }
 
         // One ticket can have many sessions in the queue. Inspect it only
@@ -354,7 +361,8 @@ impl Store {
             if slots == 0 {
                 break;
             }
-            if available[i] == 0 {
+            let mut share = shares.get_mut(&before.team_id(&before.bots[i].id));
+            if available[i] == 0 || share.as_deref() == Some(&0) {
                 continue;
             }
             let bot = &mut next.bots[i];
@@ -365,6 +373,9 @@ impl Store {
             launched.push((bot.id.clone(), s.clone(), prompt));
             slots -= 1;
             available[i] -= 1;
+            if let Some(share) = share.as_mut() {
+                **share -= 1;
+            }
         }
         let saved = self.write_session_roster(&before, next)?;
         tx.commit().map_err(|e| e.to_string())?;

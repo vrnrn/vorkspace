@@ -22,7 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
-pub use teams::WorkTeam;
+pub use teams::{TeamDefaults, WorkTeam};
 
 /// Finished sessions each Bot keeps in full.
 const RECENT_TASKS: usize = 50;
@@ -146,6 +146,9 @@ pub struct Roster {
     /// The first team's name, needed once there is another.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub team_name: String,
+    /// The first team's own settings.
+    #[serde(default, skip_serializing_if = "teams::TeamDefaults::is_empty")]
+    pub team_defaults: teams::TeamDefaults,
     /// Teams beside the first, in sidebar order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<WorkTeam>,

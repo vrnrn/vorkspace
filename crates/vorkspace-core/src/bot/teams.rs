@@ -17,6 +17,37 @@ pub struct WorkTeam {
     pub lead: String,
     /// The only folders its Bots and their sessions are given.
     pub folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "TeamDefaults::is_empty")]
+    pub defaults: TeamDefaults,
+}
+
+/// What a team sets for itself. Anything absent follows the app’s settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TeamDefaults {
+    /// Its share of the overall limit on working sessions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_limit: Option<usize>,
+    /// What Bots the user adds to it start with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl TeamDefaults {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self
+            .session_limit
+            .is_some_and(|limit| !(1..=64).contains(&limit))
+        {
+            return Err("Choose between 1 and 64 working sessions.".into());
+        }
+        Ok(())
+    }
 }
 
 /// A team's name as the user typed it, or why it can't be used.
@@ -64,6 +95,10 @@ impl Roster {
     pub fn folders(&self, team: Option<&str>) -> &[String] {
         team.and_then(|id| self.team(id))
             .map_or(&self.filesystem, |team| &team.folders)
+    }
+    pub fn defaults(&self, team: Option<&str>) -> &TeamDefaults {
+        team.and_then(|id| self.team(id))
+            .map_or(&self.team_defaults, |team| &team.defaults)
     }
     /// Every folder any team has, in the order the teams list them.
     pub fn all_folders(&self) -> Vec<String> {

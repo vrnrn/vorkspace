@@ -336,7 +336,13 @@ impl Shell {
             stack(1.)
                 .flex_1()
                 .child(div().truncate().child(t.title.clone()))
-                .child(quiet(format!("{} · {status}", t.id))),
+                .child(
+                    quiet(match self.team_tag(t.team.as_deref(), cx) {
+                        Some(team) => format!("{} · {status} · {team}", t.id),
+                        None => format!("{} · {status}", t.id),
+                    })
+                    .truncate(),
+                ),
         )
         .when_some(bot, |d, bot| {
             d.child(

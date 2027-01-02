@@ -182,3 +182,109 @@ fn bots_see_their_own_team_and_leads_see_each_other() {
         assert!(send(&id("Rowan"), &mika, true).is_err());
     });
 }
+
+#[test]
+fn tasks_and_epics_can_be_narrowed_to_one_team() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let film = Path::new(&s.project).join("film");
+    std::fs::create_dir(&film).unwrap();
+    {
+        let db = locked(&s.store).unwrap();
+        db.edit_work(
+            "tasks.create",
+            &json!({"title":"Fix the export","owner":s.id}),
+        )
+        .unwrap();
+        db.edit_work("epics.create", &json!({"title":"Release"}))
+            .unwrap();
+    }
+    let board = |v: &mut vorkui::VisualTestContext| {
+        s.window
+            .update(v, |shell, window, cx| {
+                shell.show_home_for_test(window, cx);
+                shell.show_board_for_test(window, cx)
+            })
+            .unwrap();
+    };
+    {
+        let v = &mut visual(&s, cx);
+        board(v);
+        assert!(seen(v, "work-ticket-T-1"));
+        assert!(
+            !seen(v, "work-filter-team"),
+            "one team has nothing to filter"
+        );
+    }
+    let (team, mika) = add_video(&s, &film, cx);
+    locked(&s.store)
+        .unwrap()
+        .edit_work(
+            "tasks.create",
+            &json!({"title":"Cut the intro","owner":mika}),
+        )
+        .unwrap();
+    let v = &mut visual(&s, cx);
+    board(v);
+    assert!(seen(v, "work-ticket-T-1") && seen(v, "work-ticket-T-2"));
+    click(v, "work-filter-team");
+    click(v, &format!("work-filter-team-{team}"));
+    assert!(!seen(v, "work-ticket-T-1") && seen(v, "work-ticket-T-2"));
+    click(v, "work-filter-owner");
+    assert!(seen(v, &format!("work-filter-owner-{mika}")));
+    assert!(!seen(v, &format!("work-filter-owner-{}", s.id)));
+
+    // The choice stays when looking at epics, where a new one joins that team.
+    click(v, "work-view-Epics");
+    assert!(!seen(v, "work-epic-E-1"));
+    click(v, "work-create");
+    v.simulate_input("Launch film");
+    click(v, "work-save");
+    let epics = locked(&s.store).unwrap().work_board().unwrap().epics;
+    let launch = epics.iter().find(|epic| epic.id == "E-2").unwrap();
+    assert_eq!(launch.team.as_ref(), Some(&team));
+}
+
+#[test]
+fn a_teams_settings_apply_to_the_bots_added_to_it() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let film = Path::new(&s.project).join("film");
+    std::fs::create_dir(&film).unwrap();
+    let (team, _) = add_video(&s, &film, cx);
+    let any: vorkui::AnyWindowHandle = s.window.into();
+    let v = &mut visual(&s, cx);
+    let bounds = v.debug_bounds(&format!("team-{team}").leak()[..]).unwrap();
+    let center = v.update(|window, _| window.logical_to_platform_bounds(bounds).center());
+    v.simulate_mouse_down(center, MouseButton::Right, Default::default());
+    v.run_until_parked();
+    any.update(v, |_, w, cx| {
+        s.manager.update(cx, |m, cx| {
+            assert!(m.menu.is_some());
+            m.edit_team_for_test(&team, w, cx)
+        })
+    })
+    .unwrap();
+    assert!(seen(v, "team-model") && seen(v, "team-limit"));
+    click(v, "team-limit");
+    let view = s.manager.read_with(v, |m, _| m.team_surface().unwrap());
+    view.update(v, |view, cx| {
+        assert!(view.picking());
+        view.set_defaults_for_test("claude", "claude-opus-5-6", 2, cx)
+    });
+    click(v, "team-save");
+    any.update(v, |_, w, cx| {
+        s.manager.update(cx, |m, cx| {
+            assert_eq!(m.roster.defaults(Some(&team)).session_limit, Some(2));
+            m.create_in(Some(team.clone()), w, cx);
+            let draft = m.creation.as_ref().unwrap();
+            assert_eq!(draft.provider, Kind::Claude);
+            assert_eq!(draft.settings.model.as_deref(), Some("claude-opus-5-6"));
+            m.cancel_creation(w, cx);
+            m.create(w, cx);
+            let draft = m.creation.as_ref().unwrap();
+            assert_ne!(draft.settings.model.as_deref(), Some("claude-opus-5-6"));
+        })
+    })
+    .unwrap();
+}

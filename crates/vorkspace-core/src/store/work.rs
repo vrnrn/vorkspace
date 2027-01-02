@@ -147,10 +147,25 @@ impl Store {
 
     /// The human board is a separate entry point. A tool cannot supply an actor.
     pub fn edit_work_item(&self, action: &str, input: &Value) -> Result<(Board, String), String> {
-        crate::bot::api::validate(action, input)?;
+        // Bots create epics in their own team, so only the user names one.
+        let mut input = input.clone();
+        let team = match action {
+            "epics.create" => input.as_object_mut().and_then(|input| input.remove("team")),
+            _ => None,
+        };
+        let team = team
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        crate::bot::api::validate(action, &input)?;
         let tx = self.write_transaction()?;
         let roster = Roster::load(self)?;
-        let id = self.change_work(&roster, None, None, action, input)?;
+        let id = if let Some(team) = team {
+            roster.team(team).ok_or("This team was removed.")?;
+            self.change_epic(Some(Some(team)), None, action, &input)?
+        } else {
+            self.change_work(&roster, None, None, action, &input)?
+        };
         tx.commit().map_err(|e| e.to_string())?;
         Ok((self.work_board()?, id))
     }

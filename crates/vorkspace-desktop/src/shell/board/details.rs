@@ -266,7 +266,10 @@ impl Shell {
                     .when_some(self.work_bot(&ticket.owner, cx), |d, b| {
                         d.child(crate::avatar::bot_avatar(b, "idle", 16.))
                     })
-                    .child(quiet(format!("Owned by {owner}"))),
+                    .child(quiet(match self.team_tag(ticket.team.as_deref(), cx) {
+                        Some(team) => format!("Owned by {owner} · {team}"),
+                        None => format!("Owned by {owner}"),
+                    })),
             );
         if let Some(epic) = &ticket.epic {
             let label = data

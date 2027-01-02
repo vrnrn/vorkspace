@@ -139,6 +139,23 @@ impl Shell {
             {
                 continue;
             }
+            // The user’s own session belongs with the team whose folder it is in.
+            let team = match (owner, roster) {
+                (Some(owner), Some(roster)) => match (ticket, roster.get(owner)) {
+                    (Some((ticket, _)), None) => ticket.team.as_deref(),
+                    _ => roster.team_id(owner),
+                },
+                (None, Some(roster)) if f.team.is_some() => {
+                    match roster.team_for_path(std::path::Path::new(&s.cwd)) {
+                        Some(team) => team,
+                        None => continue,
+                    }
+                }
+                _ => None,
+            };
+            if !f.in_team(team) {
+                continue;
+            }
             if !f.search([
                 s.title.as_str(),
                 s.cwd.as_str(),
@@ -147,7 +164,7 @@ impl Shell {
             ]) {
                 continue;
             }
-            rows.push((s, busy, waiting, owner, ticket));
+            rows.push((s, busy, waiting, owner, ticket, team));
         }
         if rows.is_empty() {
             return overview::empty(
@@ -156,13 +173,13 @@ impl Shell {
             );
         }
         // The unique session ID breaks ties, so no stable-sort buffer is needed.
-        rows.sort_unstable_by_key(|(s, busy, waiting, _, _)| {
+        rows.sort_unstable_by_key(|(s, busy, waiting, ..)| {
             std::cmp::Reverse((*waiting, *busy, s.updated_at, s.id))
         });
         let (skip, controls) = self.work_page_controls(rows.len(), true, cx);
         column(2.)
             .children(rows.into_iter().skip(skip).take(PAGE).map(
-                |(s, busy, waiting, owner, ticket)| {
+                |(s, busy, waiting, owner, ticket, team)| {
                     let id = s.id;
                     let name =
                         owner.map_or_else(|| "You".to_string(), |id| self.work_actor(id, cx));
@@ -177,6 +194,9 @@ impl Shell {
                     };
                     let mut label =
                         format!("{name} · {} · {status}", Kind::from_id(&s.provider).label());
+                    if let Some(team) = owner.and_then(|_| self.team_tag(team, cx)) {
+                        label = format!("{team} · {label}");
+                    }
                     if let Some(reason) = ticket
                         .filter(|_| status == "Queued")
                         .and_then(|(t, _)| t.waiting_on(&data.tickets))

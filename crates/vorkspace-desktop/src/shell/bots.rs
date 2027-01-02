@@ -3,6 +3,24 @@ use crate::bots::host_api::{BotsHost, PreparedSession};
 use serde_json::Value;
 use vorkspace_core::session_groups::Groups;
 impl Shell {
+    pub(super) fn several_teams(&self, cx: &App) -> bool {
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
+        roster.is_some_and(|roster| !roster.teams.is_empty())
+    }
+
+    /// A team’s name, once there is more than one to tell apart.
+    pub(super) fn team_tag(&self, team: Option<&str>, cx: &App) -> Option<String> {
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed()?;
+        (!roster.teams.is_empty()).then(|| roster.team_label(team).to_owned())
+    }
+
+    /// The same for the team a Bot works in.
+    pub(super) fn bot_team_tag(&self, bot: &str, cx: &App) -> Option<String> {
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed()?;
+        roster.get(bot)?;
+        self.team_tag(roster.team_id(bot), cx)
+    }
+
     pub(super) fn include_bot_projects(
         &mut self,
         roster: &crate::bots::SharedRoster,
@@ -30,6 +48,16 @@ impl Shell {
             self.quick_open = None;
         }
         changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_home_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_home(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show_board_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_board(None, window, cx);
     }
 
     #[cfg(test)]

@@ -147,6 +147,8 @@ pub(super) struct Draft {
     initial: Value,
     fields: Vec<Field>,
     owner: String,
+    /// The team a new epic goes to. Everything else follows its owner.
+    team: String,
     epic: String,
     status: String,
     priority: String,
@@ -201,6 +203,7 @@ impl Draft {
             initial,
             fields,
             owner,
+            team: String::new(),
             epic,
             status,
             priority,
@@ -251,6 +254,9 @@ impl Draft {
         if patch.is_empty() {
             return None;
         }
+        if matches!(self.kind, Edit::NewEpic) && !self.team.is_empty() {
+            patch.insert("team".into(), json!(self.team));
+        }
         if !is_new {
             patch.insert("id".into(), self.initial["id"].clone());
             // A note only adds to the log. It cannot overwrite anything.
@@ -298,12 +304,19 @@ impl Shell {
             cx.notify();
             return;
         };
-        let owner = work
-            .filters
-            .owner
-            .clone()
-            .or_else(|| self.workspace.main_bot.clone());
-        let draft = Draft::new(edit, initial, owner, cx);
+        let owner = work.filters.owner.clone().or_else(|| {
+            // The lead of the team being looked at, or the first team’s.
+            let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
+            let main = self.workspace.main_bot.as_deref();
+            let team = work.filters.team.as_deref().filter(|id| !id.is_empty());
+            match roster {
+                Some(roster) => roster.lead(team, main).map(str::to_owned),
+                None => main.map(str::to_owned),
+            }
+        });
+        let team = work.filters.team.clone().unwrap_or_default();
+        let mut draft = Draft::new(edit, initial, owner, cx);
+        draft.team = team;
         window.focus(&draft.fields[0].input.focus_handle(cx), cx);
         work.reset_position();
         work.edit = Some(draft);
@@ -407,6 +420,31 @@ impl Shell {
             })
             .children(draft.fields.iter().map(Field::render));
         if let Some(data) = &work.data
+            && matches!(draft.kind, Edit::NewEpic)
+            && self.several_teams(cx)
+        {
+            let choices = self.work_options(Picker::Team, data, cx);
+            body = body.child(
+                column(4.)
+                    .child(quiet("Team"))
+                    .child(row().gap_1().flex_wrap().children(choices.into_iter().map(
+                        |(id, title)| {
+                            chip(format!("work-edit-Team-{id}"), title, draft.team == id).when(
+                                !busy,
+                                |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(draft) = &mut this.pages.board.edit {
+                                            draft.team = id.clone();
+                                            cx.notify();
+                                        }
+                                    }))
+                                },
+                            )
+                        },
+                    ))),
+            );
+        }
+        if let Some(data) = &work.data
             && matches!(draft.kind, Edit::Task(_) | Edit::NewTask(_))
         {
             for (key, label, value) in [
@@ -419,6 +457,13 @@ impl Shell {
                     continue;
                 }
                 let mut choices = self.work_options(key, data, cx);
+                let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
+                if key == Picker::Epic
+                    && let Some(roster) = roster
+                {
+                    let team = roster.team_id(&draft.owner).unwrap_or_default();
+                    self.only_team(key, team, data, &mut choices, cx);
+                }
                 if key == Picker::Status && draft.status != Status::NeedsInput.id() {
                     // Only an open question puts a task in this state.
                     choices.retain(|(id, _)| id != Status::NeedsInput.id());
@@ -426,34 +471,53 @@ impl Shell {
                 if key == Picker::Owner && choices.is_empty() {
                     body = body.child(quiet("Add a Bot to assign the task to before saving."));
                 }
-                body =
-                    body.child(column(4.).child(quiet(label)).child(
-                        row().gap_1().flex_wrap().children(choices.into_iter().map(
-                            |(id, title)| {
-                                chip(format!("work-edit-{label}-{id}"), title, value == &id).when(
-                                    !busy,
-                                    |d| {
-                                        d.on_click(cx.listener(move |this, _, _, cx| {
-                                            let work = &mut this.pages.board;
-                                            if work.saving {
-                                                return;
-                                            }
-                                            if let Some(draft) = &mut work.edit {
-                                                match key {
-                                                    Picker::Owner => draft.owner = id.clone(),
-                                                    Picker::Priority => draft.priority = id.clone(),
-                                                    Picker::Status => draft.status = id.clone(),
-                                                    Picker::Epic => draft.epic = id.clone(),
-                                                    Picker::Provider => return,
+                body = body.child(column(4.).child(quiet(label)).child(
+                    row().gap_1().flex_wrap().children(choices.into_iter().map(
+                        |(id, mut title)| {
+                            if key == Picker::Owner
+                                && let Some(team) = self.bot_team_tag(&id, cx)
+                            {
+                                title = format!("{title} · {team}");
+                            }
+                            chip(format!("work-edit-{label}-{id}"), title, value == &id).when(
+                                !busy,
+                                |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        let shared = this.app_core.read(cx).bot_roster.read(cx);
+                                        let moved = key == Picker::Owner
+                                            && this.pages.board.edit.as_ref().is_some_and(
+                                                |draft| {
+                                                    shared.committed().is_some_and(|roster| {
+                                                        !roster.same_team(&draft.owner, &id)
+                                                    })
+                                                },
+                                            );
+                                        let work = &mut this.pages.board;
+                                        if work.saving {
+                                            return;
+                                        }
+                                        if let Some(draft) = &mut work.edit {
+                                            match key {
+                                                Picker::Owner => {
+                                                    draft.owner = id.clone();
+                                                    // Epics stay with their team.
+                                                    if moved {
+                                                        draft.epic.clear();
+                                                    }
                                                 }
-                                                cx.notify();
+                                                Picker::Priority => draft.priority = id.clone(),
+                                                Picker::Status => draft.status = id.clone(),
+                                                Picker::Epic => draft.epic = id.clone(),
+                                                Picker::Provider | Picker::Team => return,
                                             }
-                                        }))
-                                    },
-                                )
-                            },
-                        )),
-                    ));
+                                            cx.notify();
+                                        }
+                                    }))
+                                },
+                            )
+                        },
+                    )),
+                ));
             }
         }
         body

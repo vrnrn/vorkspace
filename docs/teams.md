@@ -4,13 +4,13 @@ A workspace starts with one team, led by Chief. Add another when you have a seco
 
 ## Add a team
 
-Choose **New team** under the Bots in the sidebar. Name the team and its lead, then add the folders it works in. The lead opens straight away with the default provider, model and access for new Bots. Nothing is sent until you write to it.
+Choose **New team** under the Bots in the sidebar. Name the team and its lead, then add the folders it works in. The lead opens straight away with the app’s default provider, model and access for new Bots. Nothing is sent until you write to it.
 
 With one team, the sidebar lists its Bots under **Bots**. With more, each team’s Bots sit under its name:
 
 - Click the name to fold or unfold the team. A folded team still shows how many sessions are running and whether anything needs you.
 - Use **+** beside the name to add a Bot to that team. Dragging reorders Bots within a team.
-- Right-click the name, or use its **…** button, for **Team settings** and **Remove team…**. Team settings holds the name and folders. Your first team is called **Team 1** until you rename it there.
+- Right-click the name, or use its **…** button, for **Team settings** and **Remove team…**. Team settings holds the name, folders, default model and session limit. Your first team is called **Team 1** until you rename it there.
 
 With the sidebar collapsed, a thin line separates the teams.
 
@@ -29,7 +29,16 @@ Folders guide what each team works on. They are not a wall against a Bot that re
 
 A lead can message another team’s lead only while it is answering you in its own chat, and its instructions say to do so only when you ask. Such a message is a request between two Bots. It assigns no task.
 
-Home, search, Analytics and Settings cover every team. The limits in **Settings → Execution** are shared by all of them.
+## See every team’s work
+
+Home, search, Analytics and Settings cover every team. Once there is more than one, Home, **Tasks** and **Sessions** name the team beside each item, and **Tasks** and **Sessions** gain a **Team** filter. Choosing a team narrows the owner filter to it, and on **Tasks** the epic filter too. A new task then starts with that team’s lead as owner. A new epic asks which team it belongs to.
+
+## Set a team’s limits
+
+In **Team settings**:
+
+- **Sessions at once** caps the working sessions that team can run, so a busy team leaves slots for the others. It is a share of the limits in **Settings → Execution**, which still apply to everyone. Extra work waits in the queue. Lowering the limit lets running sessions finish.
+- **Default model** is what Bots you add to the team start with. Without one, they use the app’s default. Bots the lead proposes start with the lead’s own model. Existing Bots keep theirs.
 
 ## Remove a team
 

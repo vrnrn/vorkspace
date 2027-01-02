@@ -97,7 +97,10 @@ impl Shell {
                     move |this, _, _, cx| {
                         let work = &mut this.pages.board;
                         if (work.view == View::Epics) != (view == View::Epics) {
+                            // The other filters don’t apply to both.
+                            let team = work.filters.team.take();
                             work.filters.clear(cx);
+                            work.filters.team = team;
                         }
                         work.preferred = view;
                         work.select(view);
@@ -174,6 +177,9 @@ impl Shell {
         }
         if let Some(epic) = &ticket.epic {
             meta = meta.child(quiet(epic.clone()));
+        }
+        if let Some(team) = self.team_tag(ticket.team.as_deref(), cx) {
+            meta = meta.child(quiet(team).truncate());
         }
         if !ticket.sessions.is_empty() {
             meta = meta.child(
@@ -262,6 +268,10 @@ impl Shell {
                     .when(total == 0, |d| d.child(quiet("No tasks").px_1().pt_2()))
                     .children(items.into_iter().take(limit).map(|ticket| {
                         let name = self.work_actor(&ticket.owner, cx);
+                        let name = match self.team_tag(ticket.team.as_deref(), cx) {
+                            Some(team) => format!("{name} · {team}"),
+                            None => name,
+                        };
                         self.ticket_link(ticket, cx)
                             .w_full()
                             .min_w_0()
@@ -315,10 +325,9 @@ impl Shell {
             .epics
             .iter()
             .filter(|e| {
-                self.pages
-                    .board
-                    .filters
-                    .search([e.id.as_str(), &e.title, &e.description])
+                let filters = &self.pages.board.filters;
+                filters.in_team(e.team.as_deref())
+                    && filters.search([e.id.as_str(), &e.title, &e.description])
             })
             .collect::<Vec<_>>();
         if epics.is_empty() {
@@ -347,7 +356,10 @@ impl Shell {
                 .child(
                     column(6.)
                         .flex_1()
-                        .child(quiet(id.clone()))
+                        .child(quiet(match self.team_tag(epic.team.as_deref(), cx) {
+                            Some(team) => format!("{id} · {team}"),
+                            None => id.clone(),
+                        }))
                         .child(heading(epic.title.clone()))
                         .when(!epic.description.is_empty(), |d| {
                             d.child(quiet(epic.description.clone()).truncate())
