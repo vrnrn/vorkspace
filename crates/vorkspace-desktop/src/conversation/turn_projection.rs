@@ -481,7 +481,7 @@ impl TurnProjection {
 
         this.summary.updated_at = vorkspace_core::time::now_ms();
         // Inspecting a rejected follow-up says nothing about the enclosing turn.
-        this.turn.details_open = false;
+        this.turn.details_scroll = None;
         this.turn.state = TurnState::Settled(outcome);
 
         this.clear_sign_in();
@@ -596,8 +596,8 @@ mod question_tests {
         view.update(cx, |view, cx| {
             view.composer_draft.refusal = Some(composer_draft::KEPT);
             view.composer_draft.reason = Some("Follow-up refused".into());
-            view.turn.details_open = true;
-            assert!(view.details_text().is_some());
+            view.turn.details_scroll = Some(Default::default());
+            assert!(view.details_text(cx).is_some());
             view.project_inbox_update(
                 Update {
                     status: "Different failure".into(),
@@ -607,7 +607,7 @@ mod question_tests {
                 cx,
             );
             assert_eq!(view.failure_reason(), Some("Different failure"));
-            assert!(view.details_text().is_none());
+            assert!(view.details_text(cx).is_none());
         });
     }
 

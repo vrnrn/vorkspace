@@ -230,7 +230,7 @@ impl Conversation {
                         .gap_1()
                         .child(text)
                         .children(self.details_button("send-details", cx))
-                        .children(self.details_text()),
+                        .children(self.details_text(cx)),
                 )
             })
             .children(self.attachment_chips(cx))

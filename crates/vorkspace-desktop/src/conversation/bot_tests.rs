@@ -93,6 +93,60 @@ fn failed_bot_chat_restores_only_the_failed_human_prompt_and_its_files() {
 }
 
 #[test]
+fn long_failure_details_scroll_by_keyboard_and_reopen_at_the_top() {
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    window
+        .update(visual, |view, window, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            view.summary.provider_id = Some("thread".into());
+            view.bot_post_reports(&[("user", "Check the installer")], cx)
+                .unwrap();
+            view.fail_turn_for_test();
+            view.set_status_for_test(&"Missing package file\n".repeat(21));
+            window.focus(&view.input.focus_handle(cx), cx);
+            cx.notify();
+        })
+        .unwrap();
+    let details = |cx: &mut VisualTestContext| {
+        window
+            .read_with(cx, |view, _| view.turn.details_scroll.clone())
+            .unwrap()
+    };
+    visual.run_until_parked();
+    let key = crate::controls::press_key;
+    key(visual, "shift-tab");
+    assert!(visual.update(|w, _| w.debug_focused("failed-turn-details")));
+    key(visual, "enter");
+    let scroll = details(visual).expect("the disclosure opens from the keyboard");
+    assert!(scroll.max_offset().y > scroll.bounds().size.height);
+    key(visual, "down");
+    let line = scroll.offset().y;
+    assert!(line < px(0.));
+    key(visual, "tab");
+    assert!(visual.update(|w, _| w.debug_focused("failure-details")));
+    key(visual, "pagedown");
+    assert!(scroll.offset().y < line);
+    key(visual, "pageup");
+    key(visual, "up");
+    assert_eq!(scroll.offset().y, px(0.));
+    key(visual, "end");
+    key(visual, "down");
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    key(visual, "home");
+    assert_eq!(scroll.offset().y, px(0.));
+    key(visual, "end");
+    key(visual, "shift-tab");
+    key(visual, "enter");
+    assert!(details(visual).is_none());
+    key(visual, "enter");
+    assert_eq!(details(visual).unwrap().offset().y, px(0.));
+}
+
+#[test]
 fn island_status_distinguishes_finished_work_from_attention_and_active_turns() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = chat(cx);

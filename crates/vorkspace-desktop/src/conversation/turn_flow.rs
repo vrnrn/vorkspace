@@ -11,8 +11,8 @@ pub(super) struct Turn {
     pub(super) state: TurnState,
     // A restored failure may offer recovery without emitting another settlement.
     pub(super) interrupted_revision: Option<i64>,
-    /// Someone asked why this turn failed.
-    pub(super) details_open: bool,
+    /// Kept only while the user is reading this failure.
+    pub(super) details_scroll: Option<vorkui::ScrollHandle>,
     pub(super) access: Option<AccessMode>,
     pub(super) notification_cancelled: bool,
     pub(super) peer: Option<peers::Origin>,
@@ -455,7 +455,7 @@ impl Conversation {
         self.composer_draft.refusal = None;
         self.composer_draft.reason = None;
         self.composer_draft.tried_send = false;
-        self.turn.details_open = false;
+        self.turn.details_scroll = None;
         let launched = if self.turn_in_flight() {
             self.send_live(prompt, origin.clone(), cx)
         } else {

@@ -147,7 +147,7 @@ fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
             view.status = "Streaming…".into();
             assert_eq!(view.composer_draft.refusal, Some("Draft kept"));
             assert_eq!(view.failure_reason(), Some("Turn is closing"));
-            view.turn.details_open = true;
+            view.turn.details_scroll = Some(Default::default());
             assert_eq!(view.input.read(cx).content, "More context");
             assert!(!view.composer_draft.submitting());
             assert!(rx.try_recv().is_err());
@@ -156,7 +156,7 @@ fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
             view.persist_composer(cx);
             assert!(view.composer_draft.refusal.is_none());
             assert!(view.failure_reason().is_none());
-            assert!(!view.turn.details_open);
+            assert!(view.turn.details_scroll.is_none());
         })
         .unwrap();
 }
@@ -523,7 +523,7 @@ fn failed_launch_keeps_the_draft_and_attachments_out_of_sent_history() {
                 // The notice stays short. Asking says what to fix.
                 assert_eq!(view.composer_draft.refusal, Some("Draft kept"));
                 assert_eq!(view.failure_reason().unwrap(), view.status);
-                assert!(!view.turn.details_open);
+                assert!(view.turn.details_scroll.is_none());
                 view.composer_draft.flush().unwrap();
                 let db = locked(&view.store).unwrap();
                 let draft = db.composer_draft(view.summary.id).unwrap().unwrap();

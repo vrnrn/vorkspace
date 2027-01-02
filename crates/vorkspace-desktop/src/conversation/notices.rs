@@ -2,6 +2,8 @@ use super::*;
 use vorkspace_core::limit::Limit;
 use vorkspace_ui::radius;
 
+const DETAILS_LINE: f32 = 17.;
+
 impl Conversation {
     pub(crate) fn refresh_models_after_harness_update(&mut self, cx: &mut Context<Self>) {
         self.refresh_catalog(cx);
@@ -248,24 +250,27 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) -> Option<vorkui::Div> {
         self.failure_reason()?;
-        let open = self.turn.details_open;
+        let open = self.turn.details_scroll.is_some();
         let label = if open { "Hide details" } else { "Details" };
         Some(
             usage_button(id, label)
                 .map(vorkspace_ui::theme::tab_reachable)
                 .aria_expanded(open)
                 .child(label)
+                .on_key_down(cx.listener(Self::scroll_details))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.turn.details_open = !this.turn.details_open;
+                    this.turn.details_scroll = this
+                        .turn
+                        .details_scroll
+                        .is_none()
+                        .then(vorkui::ScrollHandle::new);
                     cx.notify();
                 })),
         )
     }
 
-    pub(super) fn details_text(&self) -> Option<vorkui::Div> {
-        if !self.turn.details_open {
-            return None;
-        }
+    pub(super) fn details_text(&self, cx: &mut Context<Self>) -> Option<vorkui::Div> {
+        let scroll = self.turn.details_scroll.as_ref()?;
         let text = vorkspace_core::response::limit(self.failure_reason()?, 600);
         Some(
             div()
@@ -273,14 +278,51 @@ impl Conversation {
                 .debug_selector(|| "failure-details".into())
                 .role(Role::Status)
                 .aria_label(text.clone())
+                .aria_description("Use Up and Down to scroll.")
+                .map(vorkspace_ui::theme::tab_reachable)
+                .on_key_down(cx.listener(Self::scroll_details))
+                .track_scroll(scroll)
                 .w_full()
                 .max_h(px(120.))
                 .overflow_y_scroll()
                 .text_size(px(12.))
-                .line_height(px(17.))
+                .line_height(px(DETAILS_LINE))
                 .text_color(content(0.65))
                 .child(text),
         )
+    }
+
+    fn scroll_details(
+        &mut self,
+        event: &vorkui::KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scroll) = &self.turn.details_scroll else {
+            return;
+        };
+        if !event.keystroke.modifiers.none() || scroll.max_offset().y == px(0.) {
+            return;
+        }
+        let line = px(DETAILS_LINE);
+        let page = (scroll.bounds().size.height - line).max(line);
+        let offset = scroll.offset();
+        let end = -scroll.max_offset().y;
+        let y = match event.keystroke.key.as_str() {
+            "up" => offset.y + line,
+            "down" => offset.y - line,
+            "pageup" => offset.y + page,
+            "pagedown" => offset.y - page,
+            "home" => px(0.),
+            "end" => end,
+            _ => return,
+        }
+        .clamp(end, px(0.));
+        cx.stop_propagation();
+        if offset.y != y {
+            scroll.set_offset(vorkui::point(offset.x, y));
+            cx.notify();
+        }
     }
 
     /// A refused send keeps its draft. Only offer recovery for accepted work.
@@ -359,7 +401,7 @@ impl Conversation {
                 .flex()
                 .flex_col()
                 .child(row)
-                .children(self.details_text().map(|d| d.px(px(6.)).pb(px(6.))))
+                .children(self.details_text(cx).map(|d| d.px(px(6.)).pb(px(6.))))
                 .into_any_element(),
         )
     }

@@ -316,7 +316,7 @@ impl Conversation {
     pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         // Hidden chats can stay in memory. A previous request for technical
         // details must not expose them when the user returns.
-        if !visible && std::mem::take(&mut self.turn.details_open) {
+        if !visible && self.turn.details_scroll.take().is_some() {
             cx.notify();
         }
         self.transcript

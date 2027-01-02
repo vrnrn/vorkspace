@@ -296,7 +296,7 @@ impl Conversation {
         let state = &mut self.composer_draft;
         state.loading = None;
         if edited {
-            self.turn.details_open = false;
+            self.turn.details_scroll = None;
             state.generation = state.generation.wrapping_add(1);
             state.refusal = None;
             state.reason = None;
