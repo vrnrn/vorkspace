@@ -43,6 +43,41 @@ fn home_greeting_only_rotates_between_visits_and_keeps_the_name_optional() {
 }
 
 #[test]
+fn home_keeps_the_personalized_greeting_when_its_buttons_need_a_new_row() {
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = work_window(cx, 0);
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    win.update(v, |shell, _, cx| {
+        let roster = shell
+            .app_core
+            .read(cx)
+            .bot_roster
+            .read(cx)
+            .committed()
+            .unwrap();
+        shell.workspace.main_bot = Some(roster.bots[0].id.clone());
+        shell.workspace.preferences.profile_name = "Jamie".into();
+        shell.pages.home.greeting = Greeting(2);
+        shell.refresh_dashboard(cx);
+        cx.notify();
+    })
+    .unwrap();
+    v.simulate_resize(vorkui::size(px(1600.), px(820.)));
+    v.run_until_parked();
+    let wide = v.debug_bounds("home-greeting").unwrap();
+    assert!(v.debug_bounds("home-main-bot-open").unwrap().top() < wide.bottom());
+    v.simulate_resize(vorkui::size(px(820.), px(720.)));
+    v.run_until_parked();
+    let narrow = v.debug_bounds("home-greeting").unwrap();
+    let ask = v.debug_bounds("home-main-bot-open").unwrap();
+    assert!(
+        narrow.size.width >= wide.size.width,
+        "narrow {narrow:?}, natural {wide:?}"
+    );
+    assert!(ask.top() >= v.debug_bounds("home-date").unwrap().bottom());
+}
+
+#[test]
 fn profile_name_saves_from_settings_and_can_be_cleared() {
     let cx = &mut TestAppContext::new();
     cx.update(crate::input::bind);

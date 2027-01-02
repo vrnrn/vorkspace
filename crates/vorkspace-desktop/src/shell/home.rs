@@ -128,7 +128,6 @@ impl Shell {
     pub(super) fn home_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let width = self.pane_available_width();
         let inner = page::inner_width(width);
-        let waiting = self.pending_home_count() > 0;
         let first_run = self.home_first_run(cx);
         // Only one route to a waiting Bot. The conversation owns the decision.
         let main_bot = self.main_bot_controls(cx);
@@ -142,9 +141,12 @@ impl Shell {
             .flex_wrap()
             .gap_3()
             .child(
+                // Let the greeting claim its natural width before the actions
+                // wrap. Only truncate when the whole row can't hold the name.
                 div()
-                    .flex_1()
-                    .min_w(px(inner.min(if waiting { 200. } else { 272. })))
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .max_w_full()
                     .flex()
                     .when(inner >= 800., |d| d.items_end().gap_3())
                     .when(inner < 800., |d| d.flex_col().gap_0p5())
