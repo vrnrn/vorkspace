@@ -56,6 +56,10 @@ impl Conversation {
                 settings,
                 revision,
             } = history::InitialRead::read(&store, id, paged);
+            let interrupted = rows.as_ref().is_ok_and(history::InitialRows::interrupted)
+                && locked(&store)
+                    .and_then(|s| s.last_send_interrupted(id))
+                    .unwrap_or(false);
             (
                 rows.map(|rows| rows.prepare(None)),
                 settings,
@@ -68,10 +72,11 @@ impl Conversation {
                 }),
                 locked(&store).and_then(|s| s.session_submission_recovery(id)),
                 revision,
+                interrupted,
             )
         });
         cx.spawn(async move |this, cx| {
-            let (result, settings, context, unconfirmed, rev) = work.await;
+            let (result, settings, context, unconfirmed, rev, interrupted) = work.await;
             let _ = this.update(cx, |this, cx| {
                 let complete_requested = std::mem::take(&mut this.complete_history_requested);
                 this.history_read = history::ReadState::Idle;
@@ -105,6 +110,11 @@ impl Conversation {
                 match result {
                     Ok(history) => {
                         this.loaded_history_revision = Some(rev);
+                        if this.turn.state == TurnState::Idle
+                            && this.submission_recovery_epoch == recovery_epoch
+                        {
+                            this.turn.interrupted_revision = interrupted.then_some(rev);
+                        }
                         match history {
                             history::InitialHistory::Complete(history, turns) => {
                                 this.transcript.update(cx, |v, cx| {

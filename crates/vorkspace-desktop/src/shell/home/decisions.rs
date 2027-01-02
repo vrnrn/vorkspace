@@ -300,20 +300,27 @@ impl Shell {
         if ids.is_empty() {
             return None;
         }
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let rows = ids.iter().take(SHOWN).map(|&id| {
-            let session = self.session_metadata(id, cx);
             let result = self.workspace.unseen_finished[&id];
-            let title = session.display_title();
-            let source = match session.summary.cwd.as_str() {
-                "" => title,
-                cwd => format!("{title} · {}", project_name(cwd)),
+            let source = if let Some(bot) = roster.and_then(|r| r.of_session(id)) {
+                bot.label()
+            } else {
+                let session = self.session_metadata(id, cx);
+                let title = session.display_title();
+                match session.summary.cwd.as_str() {
+                    "" => title,
+                    cwd => format!("{title} · {}", project_name(cwd)),
+                }
             };
             // A session closed since then keeps its result, not its text.
-            let live = self.sessions.get(&id).map(|view| view.peek(cx));
+            let chat = self.notification_chat(id, cx);
+            let live = chat.as_ref().map(|view| view.peek(cx));
             let detail = match result {
-                Completion::Failed => live
-                    .filter(|chat| chat.turn_failed())
-                    .map_or_else(|| "Failed".into(), |chat| chat.failure_text().to_owned()),
+                Completion::Failed => live.filter(|chat| chat.turn_failed()).map_or_else(
+                    || vorkspace_core::transcript::INTERRUPTED_REPLY.into(),
+                    |chat| chat.failure_text().to_owned(),
+                ),
                 Completion::Unconfirmed => result.label().to_owned(),
                 Completion::Done => {
                     let reply = live.map(|chat| chat.notification_reply_body(cx));
@@ -380,15 +387,29 @@ impl Shell {
 
     /// Failures, unconfirmed results, then replies. Newest first within each group.
     pub(in crate::shell) fn unread_sessions(&self, cx: &App) -> Vec<i64> {
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let mut ids: Vec<_> = self
             .workspace
             .unseen_finished
             .keys()
             .copied()
-            .filter(|id| self.has_session(*id, cx) && !self.deleting.contains(id))
+            .filter(|id| {
+                !self.deleting.contains(id)
+                    && (self.has_session(*id, cx)
+                        || roster.and_then(|r| r.of_session(*id)).is_some())
+            })
             .collect();
         ids.sort_by_key(|id| {
-            let updated = self.session_metadata(*id, cx).summary.updated_at;
+            let updated = self
+                .sessions
+                .get(id)
+                .map(|chat| chat.peek(cx).summary.updated_at)
+                .or_else(|| self.directory.get(*id).map(|s| s.summary.updated_at))
+                .or_else(|| {
+                    self.notification_chat(*id, cx)
+                        .map(|chat| chat.peek(cx).summary.updated_at)
+                })
+                .unwrap_or_default();
             (
                 self.workspace.unseen_finished[id],
                 std::cmp::Reverse(updated),

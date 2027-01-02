@@ -29,6 +29,19 @@ pub(super) struct InitialRead {
 }
 
 impl InitialRows {
+    pub(super) fn interrupted(&self) -> bool {
+        let rows = match self {
+            Self::Complete(rows, _) => rows,
+            Self::Window(page) => &page.rows,
+        };
+        rows.last().is_some_and(|row| row.role == "error")
+            && rows
+                .iter()
+                .rev()
+                .find(|row| row.first && row.ends_response())
+                .is_some_and(|row| row.role == "user")
+    }
+
     /// The recent turns, or everything when that is all there is.
     fn recent(store: &vorkspace_core::store::Store, id: i64) -> Result<(Self, i64), String> {
         let page = store.indexed_history_page(id, None, 10)?;

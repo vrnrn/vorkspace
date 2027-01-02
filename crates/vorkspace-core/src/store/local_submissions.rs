@@ -744,6 +744,23 @@ impl Store {
             .map_err(|e| e.to_string());
         rows
     }
+    /// A newer refused or unconfirmed send leaves no transcript row. Check
+    /// the latest attempt before offering recovery for an old interruption.
+    pub fn last_send_interrupted(&self, session: i64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT phase='settled' AND COALESCE(outcome,'')='interrupted'
+                    AND COALESCE(error,'')<>'Stopped'
+             FROM local_submissions WHERE session_id=?1
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|result| result.unwrap_or(false))
+            .map_err(|error| error.to_string())
+    }
+
     /// Only human sends and compactions belong to composer recovery.
     pub fn latest_unconfirmed_submission(
         &self,

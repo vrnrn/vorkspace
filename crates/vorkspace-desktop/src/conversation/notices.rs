@@ -215,7 +215,19 @@ impl Conversation {
 
     /// A refused send keeps its draft. Only offer recovery for accepted work.
     pub(super) fn failure_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.turn_failed()
+        let restored = self.turn.state == TurnState::Idle
+            && self.turn.interrupted_revision.is_some()
+            && self.turn.interrupted_revision == self.loaded_history_revision
+            && self.settings.pending_provider_switch.is_none()
+            && self
+                .transcript
+                .read(cx)
+                .source_rows()
+                .last()
+                .is_some_and(|row| row.role == "error");
+        if !(self.turn_failed() || restored)
+            || self.history_unloaded
+            || self.history_loading()
             || self.has_recovery_notice()
             || self.composer_draft.refusal.is_some()
             || !self.composer_vacant(cx)

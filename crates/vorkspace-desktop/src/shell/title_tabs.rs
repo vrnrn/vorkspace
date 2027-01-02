@@ -54,7 +54,13 @@ impl Shell {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let changed = !missing.is_empty();
+        let before = self.workspace.unseen_finished.len();
+        self.workspace.unseen_finished.retain(|id, _| {
+            self.directory.get(*id).is_some()
+                || self.sessions.contains_key(id)
+                || bots.roster.of_session(*id).is_some()
+        });
+        let changed = !missing.is_empty() || self.workspace.unseen_finished.len() != before;
         for pane in missing {
             // Remove only this leaf; unrelated sessions and drafts in the same
             // tab retain their layout and ownership.

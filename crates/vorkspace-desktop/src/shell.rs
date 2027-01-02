@@ -950,6 +950,13 @@ impl Shell {
             manager.update(cx, |manager, cx| {
                 manager.set_workspace_context(context.as_deref(), cx);
             });
+            if let Some(bot) = context
+                .as_deref()
+                .and_then(|id| manager.read(cx).roster.get(id))
+                && let Some(session) = bot.session_id
+            {
+                self.clear_seen_bot_result(session, cx);
+            }
         }
         self.refresh_pane_visibility(cx);
     }

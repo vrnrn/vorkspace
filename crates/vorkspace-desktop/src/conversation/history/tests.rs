@@ -3,6 +3,76 @@ use std::sync::Mutex;
 use vorkspace_core::{store::Store, transcript::Row};
 
 #[test]
+fn cold_history_only_offers_recovery_for_the_latest_interrupted_send() {
+    let cx = &mut vorkui::TestAppContext::new();
+    for (next, expected) in [
+        (None, true),
+        (Some("uncertain"), false),
+        (Some("failed"), false),
+        (Some("stopped"), false),
+    ] {
+        let mut db = Store::test(Path::new(":memory:")).unwrap();
+        let mut session = db.create("claude", "/work").unwrap();
+        let id = session.id;
+        let rows = [
+            ("user", "Build the index"),
+            ("error", vorkspace_core::transcript::INTERRUPTED_REPLY),
+        ]
+        .map(|(role, text)| Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        });
+        db.write_rows(id, 0, &rows).unwrap();
+        session.has_messages = true;
+        for outcome in std::iter::once("interrupted").chain(next.filter(|s| *s != "stopped")) {
+            db.reserve_local_submission(
+                id,
+                vorkspace_core::store::SubmissionInput {
+                    attempt_id: outcome.into(),
+                    user_turn_id: outcome.into(),
+                    payload_json: serde_json::json!({"text":outcome}).to_string(),
+                    user_turn: None,
+                },
+            )
+            .unwrap();
+            db.dispatch_local_submission(outcome).unwrap();
+            db.settle_local_submission(
+                outcome,
+                outcome,
+                (next == Some("stopped")).then(|| "Stopped".into()),
+            )
+            .unwrap();
+            if outcome == "uncertain" {
+                db.acknowledge_local_submission(id, outcome).unwrap();
+            }
+        }
+        let store = Arc::new(Mutex::new(db));
+        let chat = cx.new_entity(|cx| Conversation::new(session, store, cx));
+        chat.update(cx, |chat, cx| chat.load(cx));
+        cx.foreground_executor()
+            .clone()
+            .block_test(cx.condition(&chat, |chat, _| {
+                chat.composer_draft.ready_for_replacement() && chat.history_ready()
+            }));
+        chat.update(cx, |chat, cx| {
+            assert_eq!(
+                chat.turn_state(),
+                TurnState::Idle,
+                "loading cannot settle work again"
+            );
+            assert_eq!(
+                chat.failure_notice(cx).is_some(),
+                expected,
+                "next = {next:?}"
+            );
+            assert!(chat.input.read(cx).content.is_empty());
+        });
+    }
+}
+
+#[test]
 fn cold_history_restores_composer_text_and_selection() {
     let cx = &mut vorkui::TestAppContext::new();
     let project = tempfile::tempdir().unwrap();

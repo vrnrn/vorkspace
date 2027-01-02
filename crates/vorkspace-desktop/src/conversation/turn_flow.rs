@@ -9,6 +9,8 @@ use vorkspace_core::{agent::LiveInput, bot::peers, process::TurnToken};
 #[derive(Default)]
 pub(super) struct Turn {
     pub(super) state: TurnState,
+    // A restored failure may offer recovery without emitting another settlement.
+    pub(super) interrupted_revision: Option<i64>,
     pub(super) access: Option<AccessMode>,
     pub(super) notification_cancelled: bool,
     pub(super) peer: Option<peers::Origin>,

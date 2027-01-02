@@ -517,6 +517,61 @@ fn stale_row_cannot_open_a_replacement_turn_even_when_request_ids_match() {
 }
 
 #[test]
+fn a_background_bot_failure_appears_on_home_and_opens_via_next_waiting() {
+    let cx = &mut TestAppContext::new();
+    cx.update(bind_keys);
+    let (win, source, _) = work_window(cx, 1);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1280.), px(840.)));
+    win.update(visual, |shell, w, cx| shell.home_chat(source, w, cx))
+        .unwrap();
+    visual.run_until_parked();
+    let chat = win
+        .update(visual, |shell, w, cx| {
+            let chat = shell.notification_chat(source, cx).unwrap();
+            shell.show_home(w, cx);
+            chat
+        })
+        .unwrap();
+    chat.update(visual, |chat, cx| {
+        chat.fail_turn_for_test();
+        cx.emit(SessionChanged::Settled);
+    });
+    visual.run_until_parked();
+    win.update(visual, |shell, _, cx| {
+        assert_eq!(shell.unread_sessions(cx), [source]);
+        assert_eq!(shell.work_status(cx).1, "Vorkspace, session failed");
+        assert!(
+            !shell.has_session(source, cx),
+            "Bot chats stay out of the Sessions list"
+        );
+    })
+    .unwrap();
+    assert!(
+        visual
+            .debug_bounds(&format!("home-unread-{source}"))
+            .is_some()
+    );
+    visual.simulate_keystrokes("cmd-j");
+    visual.run_until_parked();
+    win.update(visual, |shell, _, cx| {
+        assert!(shell.notice_session_visible(source, cx));
+        assert!(shell.unread_sessions(cx).is_empty());
+        assert!(!shell.workspace.unseen_finished.contains_key(&source));
+    })
+    .unwrap();
+    chat.update(visual, |chat, cx| {
+        chat.fail_turn_for_test();
+        cx.emit(SessionChanged::Settled);
+    });
+    visual.run_until_parked();
+    win.update(visual, |shell, _, cx| {
+        assert!(shell.unread_sessions(cx).is_empty())
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_worker_row_opens_the_exact_session_instead_of_the_bot_primary_chat() {
     let cx = &mut TestAppContext::new();
     let (win, source, worker) = work_window(cx, 1);

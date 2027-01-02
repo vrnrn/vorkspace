@@ -8,11 +8,11 @@ Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If i
 
 **Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. If a notice is in the way, close it. The question stays on Home. **Active tasks** shows work already under way. Click a ticket to read it.
 
-**To read** is your catch-up list. Failures come first, in pink. **Check result** means the app couldn’t tell whether the work finished. Check the chat before you try again. Replies you haven’t seen come last, in green. Open one and it leaves the list. The list is still there after you close and reopen the window.
+**To read** is your catch-up list for sessions and Bot chats. Click a Bot’s name to open its chat. Failures come first, in pink. **Check result** means the app couldn’t tell whether the work finished. Check the chat before you try again. Replies you haven’t seen come last, in green. Open one and it leaves the list. The list is still there after you close and reopen the window.
 
 Press **⌘J** to jump to the next thing waiting for you. It goes through questions and requests first, including any you left open before quitting, then works through **To read**.
 
-If a session or Bot chat fails, **Continue** asks it to pick up where it stopped. If your message failed, **Edit prompt** puts it and its files back in the box. You decide whether to send it again. If the message might already have gone through, check the chat. An empty message box has a **Restore a copy** button. If the message is still in the box, **Keep draft** saves it for later without sending.
+If a session or Bot chat fails, **Continue** asks it to pick up where it stopped. If your message failed, **Edit prompt** puts it and its files back in the box. You decide whether to send it again. If you reopen the app, you can pick up an interrupted reply as long as you haven’t tried to send anything else. If the message might already have gone through, check the chat. An empty message box has a **Restore a copy** button. If the message is still in the box, **Keep draft** saves it for later without sending.
 
 ## Keep a personal list
 
