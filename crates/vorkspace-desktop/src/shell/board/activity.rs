@@ -3,6 +3,30 @@
 use crate::markdown::report_preview;
 use vorkspace_core::work::Entry;
 
+pub(super) struct Note {
+    pub formatted: Option<crate::markdown::Note>,
+    pub preview: Option<String>,
+    pub expanded: bool,
+}
+
+impl Note {
+    pub fn prepare(entry: &Entry) -> Option<Self> {
+        if session_event(entry, None).is_some() {
+            return None;
+        }
+        let formatted = crate::markdown::Note::prepare(&entry.text);
+        let preview = entry.long_report().then(|| {
+            report_preview(&entry.text, 240)
+                .unwrap_or_else(|| vorkspace_core::response::clip_body(&entry.text))
+        });
+        (formatted.is_some() || preview.is_some()).then_some(Self {
+            formatted,
+            preview,
+            expanded: false,
+        })
+    }
+}
+
 pub(super) struct Event<'a> {
     pub state: &'a str,
     pub title: &'a str,
@@ -38,6 +62,7 @@ mod tests {
     fn owner_notes_and_questions_survive_and_repeated_summaries_appear_once() {
         let row = |session, text: &str| Entry {
             session,
+            report_from: None,
             text: text.into(),
             at: 5,
             actor: "chief".into(),

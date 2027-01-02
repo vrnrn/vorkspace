@@ -2,6 +2,45 @@ use super::*;
 use crate::shell::tests::window;
 
 #[test]
+fn finished_bot_tabs_only_close_read_standalone_sessions_and_recheck_the_menu() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (win, _, active) = crate::shell::home::tests::work_window(cx, 6);
+    win.update(cx, |shell, w, cx| {
+        let shared = shell.app_core.read(cx).bot_roster.read(cx);
+        let tasks = &shared.committed().unwrap().bots[0].tasks;
+        let ids: Vec<_> = tasks.iter().map(|task| task.session).collect();
+        let [done, pinned, draft, unread, continued, focus] = ids[..] else {
+            panic!("expected six tasks")
+        };
+        assert_eq!(active, focus);
+        for &id in &ids {
+            shell.workspace.open(id);
+        }
+        shell.directory.edit(pinned, |row| row.summary.pinned = true);
+        shell.directory.edit(draft, |row| row.draft = true);
+        shell.directory.edit(continued, |row| row.summary.updated_at = u64::MAX);
+        shell.workspace.unseen_finished.insert(unread, Completion::Done);
+        assert_eq!(shell.finished_bot_tabs(&ids, cx), [done]);
+        let (_, items, _, _) = shell.menu_items(&MenuTarget::Tab(focus), &mut Vec::new(), w, cx);
+        let offers_cleanup = |item: &MenuItem| {
+            matches!(item, MenuItem::Action(action) if action.id == "finished-bots" && !action.danger)
+        };
+        assert!(items.iter().any(offers_cleanup));
+        shell.directory.edit(done, |row| row.draft = true);
+        shell.run_menu(MenuTarget::Tab(focus), "finished-bots", None, w, cx);
+        assert!(shell.workspace.tabs.contains(&done));
+        shell.directory.edit(done, |row| row.draft = false);
+        shell.run_menu(MenuTarget::Tab(focus), "finished-bots", None, w, cx);
+        assert!(!shell.workspace.tabs.contains(&done));
+        assert!(shell.has_session(done, cx));
+        assert_eq!(shell.workspace.active_tab(), Some(active));
+        assert!(ids[1..].iter().all(|id| shell.workspace.tabs.contains(id)));
+        let (_, items, _, _) = shell.menu_items(&MenuTarget::Tab(focus), &mut Vec::new(), w, cx);
+        assert!(!items.iter().any(offers_cleanup));
+    }).unwrap();
+}
+
+#[test]
 fn command_w_closes_search_and_restores_conversation() {
     let cx = &mut vorkui::TestAppContext::new();
     cx.update(|cx| {

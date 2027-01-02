@@ -8,15 +8,22 @@ impl TranscriptView {
     pub(super) fn assignment_message_body(
         &self,
         start: usize,
-        ticket: Option<SharedString>,
-        title: AnyElement,
+        assignment: Assignment,
+        body: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.expanded_prompts.contains(&start);
-        let label = self.assignment_owner.as_ref().map_or_else(
-            || "Instructions".to_owned(),
-            |name| format!("Instructions from {name}"),
-        );
+        let from = |text: &str| match &self.assignment_owner {
+            Some(name) => format!("{text} from {name}"),
+            None => text.to_owned(),
+        };
+        let (heading, label) = match assignment.kind {
+            AssignmentKind::Task(_) => ("Task assignment".to_owned(), from("Instructions")),
+            AssignmentKind::FollowUp { .. } => (
+                from("Follow-up"),
+                if open { "Show less" } else { "Show more" }.to_owned(),
+            ),
+        };
         let byline = div()
             .debug_selector(|| "app-assignment-byline".into())
             .flex()
@@ -27,8 +34,8 @@ impl TranscriptView {
             .text_size(px(12.))
             .line_height(px(18.))
             .text_color(content(0.55))
-            .child("Task assignment")
-            .when_some(ticket, |d, ticket| {
+            .child(heading)
+            .when_some(assignment.ticket, |d, ticket| {
                 d.child(
                     div()
                         .id(("open-assignment-ticket", start))
@@ -91,39 +98,48 @@ impl TranscriptView {
             ))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_prompt(start, cx)));
-        div()
+        let block = div()
             .id(("app-assignment", start))
             .debug_selector(|| "app-assignment".into())
             .min_w_0()
             .w_full()
             .flex()
             .flex_col()
-            .pt_3()
-            .child(byline)
-            .child(title)
-            .child(
+            .pt_3();
+        match assignment.kind {
+            AssignmentKind::Task(_) => block.child(byline).child(body).child(
                 div()
                     .flex()
                     .pt_1()
                     .when(open, |d| d.pb_2())
                     .child(disclosure),
-            )
-            .into_any_element()
+            ),
+            AssignmentKind::FollowUp { expandable } => block
+                .child(byline.when(expandable, |d| d.child(disclosure)))
+                .child(body),
+        }
+        .into_any_element()
     }
 
-    pub(super) fn assignment_instructions(&self, start: usize) -> Option<String> {
+    fn bot_message(&self, start: usize) -> Option<std::borrow::Cow<'_, str>> {
         let rows = self.source.get(start..)?;
         if rows.first()?.role != "bot-system" || !rows[0].first {
             return None;
         }
-        let saved: String = rows
-            .iter()
-            .enumerate()
-            .take_while(|(i, row)| *i == 0 || !row.first)
-            .map(|(_, row)| row.text.as_str())
-            .collect();
+        let count = 1 + rows[1..].iter().take_while(|row| !row.first).count();
+        Some(vorkspace_core::transcript::message_text(&rows[..count]))
+    }
+
+    pub(super) fn assignment_instructions(&self, start: usize) -> Option<String> {
+        let saved = self.bot_message(start)?;
         let (_, instructions) = vorkspace_core::bot::tasks::assignment_presentation(&saved)?;
         Some(instructions.to_owned())
+    }
+
+    pub(super) fn report_text(&self, start: usize) -> Option<String> {
+        let saved = self.bot_message(start)?;
+        let (origin, report) = vorkspace_core::bot::peers::presentation(&saved)?;
+        origin.answer.then(|| report.to_owned())
     }
 
     pub(super) fn main_report_body(
@@ -138,16 +154,6 @@ impl TranscriptView {
             return body;
         }
         let open = self.expanded_prompts.contains(&start);
-        let end = (start + 1..self.source.len())
-            .find(|&index| self.source[index].first)
-            .unwrap_or(self.source.len());
-        let saved: String = self.source[start..end]
-            .iter()
-            .map(|row| row.text.as_str())
-            .collect();
-        let full_report = vorkspace_core::bot::peers::presentation(&saved)
-            .map(|(_, report)| report.to_owned())
-            .unwrap_or(saved);
         div()
             .id(("main-bot-report", start))
             .debug_selector(|| "main-bot-report".into())
@@ -157,63 +163,61 @@ impl TranscriptView {
             .w_full()
             .flex()
             .flex_col()
-            .when(first, |d| {
-                d.pt_2().child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pb_1()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(content(0.55))
-                        .child(Self::bot_pill(
-                            peer.name.clone().into(),
-                            self.peer_looks.get(&peer.id).copied(),
-                        ))
-                        .child("reported")
-                        .child(
-                            div()
-                                .id(("main-report-disclosure", start))
-                                .debug_selector(|| "main-report-disclosure".into())
-                                .role(Role::Button)
-                                .map(vorkspace_ui::theme::tab_reachable)
-                                .aria_label(if open {
-                                    "Hide full report"
-                                } else {
-                                    "Show full report"
-                                })
-                                .aria_expanded(open)
-                                .cursor_pointer()
-                                .hover(|style| style.text_color(content(1.)))
-                                .child(if open { "Hide report" } else { "Show report" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_prompt(start, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id(("copy-main-report", start))
-                                .role(Role::Button)
-                                .map(vorkspace_ui::theme::tab_reachable)
-                                .aria_label("Copy full report")
-                                .cursor_pointer()
-                                .hover(|style| style.text_color(content(1.)))
-                                .child("Copy")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        full_report.clone(),
-                                    ));
-                                })),
-                        ),
-                )
-            })
+            .pt_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pb_1()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(content(0.55))
+                    .child(Self::bot_pill(
+                        peer.name.clone().into(),
+                        self.peer_looks.get(&peer.id).copied(),
+                    ))
+                    .child("reported")
+                    .child(
+                        div()
+                            .id(("main-report-disclosure", start))
+                            .debug_selector(|| "main-report-disclosure".into())
+                            .role(Role::Button)
+                            .map(vorkspace_ui::theme::tab_reachable)
+                            .aria_label(if open {
+                                "Hide full report"
+                            } else {
+                                "Show full report"
+                            })
+                            .aria_expanded(open)
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(content(1.)))
+                            .child(if open { "Hide report" } else { "Show report" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_prompt(start, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("copy-main-report", start))
+                            .role(Role::Button)
+                            .map(vorkspace_ui::theme::tab_reachable)
+                            .aria_label("Copy full report")
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(content(1.)))
+                            .child("Copy")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(text) = this.report_text(start) {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                }
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .min_w_0()
                     .text_color(content(if open { 0.9 } else { 0.6 }))
-                    .when(!open, |d| d.max_h(px(24.)).overflow_hidden())
                     .child(body),
             )
             .into_any_element()
@@ -226,13 +230,9 @@ impl TranscriptView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let end = (start + 1..self.source.len())
-            .find(|&index| self.source[index].first)
-            .unwrap_or(self.source.len());
-        let saved: String = self.source[start..end]
-            .iter()
-            .map(|row| row.text.as_str())
-            .collect();
+        let Some(saved) = self.bot_message(start) else {
+            return body;
+        };
         let Some((message, details)) = main_request_parts(&saved) else {
             return body;
         };
@@ -245,7 +245,6 @@ impl TranscriptView {
         }
         let open = self.expanded_prompts.contains(&start);
         let has_details = details.is_some();
-        let full = main_request_copy(&saved).unwrap_or_default();
         let label = match (has_details, open) {
             (true, false) => "Show details",
             (true, true) => "Hide details",
@@ -297,8 +296,12 @@ impl TranscriptView {
                             .cursor_pointer()
                             .hover(|style| style.text_color(content(1.)))
                             .child("Copy full message")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(text) =
+                                    this.bot_message(start).and_then(|s| main_request_copy(&s))
+                                {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                }
                             })),
                     ),
             )
@@ -519,7 +522,7 @@ impl TranscriptView {
             }))
             .into_any_element()
     }
-    /// A thought in full: one dot, and a line on to the next thought's dot.
+    /// One dot per message, with a line to the next thought's dot.
     pub(super) fn thought_row(
         &mut self,
         md: &MarkdownRow,
@@ -583,6 +586,7 @@ impl TranscriptView {
             first_prose,
             ..
         } = look;
+        let earlier = self.messages[row.message].earlier_updates;
         let body = if let Part::Code { fence, lines } = &md.part {
             self.code(fence.clone(), lines.clone(), ix, cx)
         } else {
@@ -612,6 +616,51 @@ impl TranscriptView {
                 md.gap
             }))
             .pl(px(md.indent.saturating_sub(1) as f32 * 24.))
+            .when(first_prose && earlier > 0, |d| {
+                let open = self.expanded_prompts.contains(&message_start);
+                let label = if open {
+                    "Show less".to_owned()
+                } else {
+                    format!("{earlier} earlier")
+                };
+                d.child(
+                    div()
+                        .id(("progress-updates", message_start))
+                        .debug_selector(move || format!("progress-updates-{message_start}"))
+                        .role(Role::Button)
+                        .map(vorkspace_ui::theme::tab_reachable)
+                        .aria_label(if open {
+                            "Hide earlier updates".to_owned()
+                        } else {
+                            format!("Show {earlier} earlier updates")
+                        })
+                        .aria_expanded(open)
+                        .cursor_pointer()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .h(px(24.))
+                        .gap(px(3.))
+                        .mr(px(9.))
+                        .text_size(px(12.))
+                        .text_color(content(0.65))
+                        .hover(|s| s.text_color(content(1.)))
+                        .child(icon(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            12.,
+                        ))
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle_prompt(message_start, cx)
+                            }),
+                        ),
+                )
+            })
             .when(reasoning, |d| d.italic())
             .when(md.quote > 0, |d| {
                 d.ml(px(4.)).pl_4().border_l_4().border_color(content(0.2))

@@ -2,6 +2,64 @@
 use super::*;
 use vorkspace_ui::radius;
 
+impl Assignment {
+    fn links(&self, session: i64) -> vorkui::Div {
+        let ask = format!("Ask {}", self.owner);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .pl_3()
+            .pr_1p5()
+            .pt_1()
+            .text_size(px(12.))
+            .text_color(content(0.65))
+            .child(
+                div()
+                    .role(Role::Status)
+                    .aria_description(self.notice())
+                    .child(self.label()),
+            )
+            .when_some(self.ticket.clone(), |d, ticket| {
+                d.child(
+                    quiet_control("assignment-ticket", false)
+                        .debug_selector(|| "assignment-ticket".into())
+                        .map(tab_reachable)
+                        .aria_label(format!("Open task {ticket}"))
+                        .child(ticket.clone())
+                        .child(icon("external-link", 11.))
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(
+                                Box::new(crate::task_link::OpenTicket(ticket.to_string())),
+                                cx,
+                            );
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(content(0.55))
+                    .child("Draft only until work finishes"),
+            )
+            .child(
+                quiet_control("ask-session-owner", false)
+                    .debug_selector(|| "ask-session-owner".into())
+                    .map(tab_reachable)
+                    .max_w(px(166.))
+                    .aria_label(ask.clone())
+                    .aria_description("Open the Bot’s chat. Your draft stays in this session.")
+                    .child(div().min_w_0().truncate().child(ask))
+                    .child(icon("external-link", 11.))
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(AskSessionOwner(session)), cx);
+                    }),
+            )
+    }
+}
+
 impl Conversation {
     // The composer in the inset layout: a frosted, rounded box holding the
     // field and its toolbar, with the workspace bar sitting under it.
@@ -83,7 +141,7 @@ impl Conversation {
         let fill = composer_fill();
         let input = self.input.read(cx);
         let has_value = input.has_message_text() || !self.attachments.is_empty();
-        let assignment = self.assignment.map(Assignment::notice);
+        let assignment = self.assignment.as_ref().map(Assignment::notice);
         let blocked = if assignment.is_some() {
             assignment
         } else if has_value && self.turn_in_flight() && !self.composer_draft.submitting() {
@@ -95,9 +153,10 @@ impl Conversation {
         let failure = self.composer_draft.refusal.as_deref();
         let failed = failure.is_some();
         let message = failure
-            .or(assignment)
             .or(blocked.filter(|_| {
-                self.composer_draft.tried_send || self.completion.read(cx).has_selected_skills()
+                assignment.is_none()
+                    && (self.composer_draft.tried_send
+                        || self.completion.read(cx).has_selected_skills())
             }))
             .map(|text| vorkspace_core::response::limit(text, 240));
         let field = self.completion.clone();
@@ -149,6 +208,9 @@ impl Conversation {
                 .size_full(),
             )
             .children(self.local_submission_banner(cx))
+            .when_some(self.assignment.as_ref(), |bar, assignment| {
+                bar.child(assignment.links(self.summary.id))
+            })
             .when_some(message, |bar, text| {
                 bar.child(
                     div()
@@ -257,6 +319,24 @@ impl Conversation {
                 cx.listener(|this, _, window, cx| this.toggle_menu(ComposerMenu::Add, window, cx)),
             )
     }
+    /// Read the assignment's own settings. The owner can switch models
+    /// while a session is running, and catalog defaults can change too.
+    pub(super) fn assignment_model_label(&self) -> SharedString {
+        let model = crate::pickers::model_name(
+            Kind::from_id(&self.summary.provider),
+            self.settings
+                .model
+                .as_deref()
+                .or(self.resolved_model.as_deref()),
+        );
+        match self.settings.effort.as_deref() {
+            Some(level) if !level.is_empty() && level != "default" => {
+                format!("{model} · {}", effort_name(level)).into()
+            }
+            _ => model,
+        }
+    }
+
     pub(crate) fn composer_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.assignment.is_some() {
             return div()
@@ -268,7 +348,12 @@ impl Conversation {
                 .text_size(px(12.))
                 .text_color(content(0.6))
                 .child(provider_icon(&self.summary.provider, 14.))
-                .child(Kind::display_label(&self.summary.provider).to_owned())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(self.assignment_model_label()),
+                )
                 .children(self.context_meter(false, cx))
                 .into_any_element();
         }

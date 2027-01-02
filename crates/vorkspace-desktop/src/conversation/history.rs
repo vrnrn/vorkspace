@@ -145,6 +145,9 @@ impl Conversation {
             && !self.history_unloaded
             && !self.history_loading()
             && !self.turn_in_flight()
+            // Loading a background follow-up emits Loaded before its next
+            // send attempt. Evicting it here would start that read all over.
+            && self.assignment.as_ref().is_none_or(|a| a.state != AssignmentState::Running)
             && self.status == "Ready"
             && self.settings.bot.is_none()
             && self.settings.usage_limit.is_none()

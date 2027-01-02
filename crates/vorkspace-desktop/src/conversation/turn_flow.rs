@@ -479,12 +479,11 @@ impl Conversation {
     /// the conversation is still opening and the caller should try again.
     pub(crate) fn send_task_prompt(
         &mut self,
-        prompt: String,
-        message: String,
+        prompt: &str,
+        message: &str,
         receipt: Option<async_channel::Sender<Result<(), String>>>,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        let prompt = vorkspace_core::bot::tasks::assignment_prompt(&self.summary.title, &prompt);
         let kind = self.execution_provider()?;
         if self.settings.usage_limit.is_some() {
             return Err("This session reached its usage limit".into());
@@ -492,16 +491,22 @@ impl Conversation {
         if self.composer_draft.submitting() {
             return Err("The user is sending a message in this session".into());
         }
-        if self.turn_in_flight() {
+        let live = self.turn_in_flight();
+        if !live && (!self.loaded || self.history_unloaded || self.history_loading()) {
+            self.load(cx);
+            return Ok(false);
+        }
+        let prompt = vorkspace_core::bot::tasks::assignment_prompt(&self.summary.title, prompt);
+        if live {
             self.live_delivery_available(kind, cx)?;
             return if self.offer_live_input(LiveInput {
-                id: message.clone(),
+                id: message.to_owned(),
                 text: prompt,
                 internal: true,
                 ..Default::default()
             }) {
                 self.bot_ui.peer_delivery = receipt.map(|receipt| super::bot::PeerDelivery {
-                    live_id: Some(message),
+                    live_id: Some(message.to_owned()),
                     origin: None,
                     receipt,
                 });
@@ -510,11 +515,7 @@ impl Conversation {
                 Err("The session ended before sending".into())
             };
         }
-        if !self.loaded || self.history_unloaded || self.history_loading() {
-            self.load(cx);
-            return Ok(false);
-        }
-        if self.launch_turn(prompt, PromptSource::Task(message), cx) {
+        if self.launch_turn(prompt, PromptSource::Task(message.to_owned()), cx) {
             Ok(true)
         } else {
             Err(self.status.clone())

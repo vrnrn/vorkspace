@@ -153,7 +153,11 @@ fn chief_teammates_working_and_ordinary_chats_answer_live_questions_and_permissi
                     );
                 }
                 "Working" => {
-                    view.assignment = Some(Assignment::Running);
+                    view.assignment = Some(Assignment {
+                        owner: "Chief".into(),
+                        ticket: None,
+                        state: crate::conversation::AssignmentState::Running,
+                    });
                     // A provider can ask before the first saved transcript row.
                     view.summary.has_messages = false;
                 }

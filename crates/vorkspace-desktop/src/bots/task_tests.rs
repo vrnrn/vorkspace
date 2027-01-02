@@ -63,6 +63,99 @@ fn record(s: &Setup, session: i64, cx: &mut TestAppContext) -> vorkspace_core::b
 }
 
 #[test]
+fn a_paused_queue_is_visible_to_the_bot_and_waiting_cards_are_idle() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let session = start(&s, "held", cx);
+    let list = asked(&s, "check", "sessions.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(list["queuePaused"], true);
+    assert_eq!(list["sessions"][0]["status"], "Queued");
+    roster.read_with(cx, |r, _| {
+        let look = r.task_look(session).unwrap();
+        assert_eq!(look.state, crate::transcript::bot_cards::TaskState::Queued);
+        assert!(look.steps.is_none());
+    });
+    assert!(record(&s, session, cx).queued_prompt.is_some());
+}
+
+#[test]
+fn a_queued_session_links_its_owner_without_sending_the_draft() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let session = start(&s, "held", cx);
+    let chat = s
+        .window
+        .update(cx, |shell, window, cx| {
+            let chat = shell.workspace.active.unwrap();
+            shell.open(session, window, cx);
+            chat
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut visual = vorkui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1260.), px(870.)));
+    let draft = s
+        .window
+        .update(cx, |shell, _, cx| {
+            let view = shell.bot_session_entity(session).unwrap();
+            let draft = view.read(cx).input.clone();
+            draft.update(cx, |input, cx| {
+                input.set_text("Check the archive".into(), cx)
+            });
+            draft
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let ticket = visual.debug_bounds("assignment-ticket").unwrap();
+    visual.simulate_click(ticket.center(), Default::default());
+    visual.run_until_parked();
+    s.window
+        .update(cx, |shell, window, cx| {
+            let active = shell.workspace.active.unwrap();
+            assert_eq!(
+                shell.workspace.app_panes[&active],
+                crate::workspace::AppPane::Board
+            );
+            assert_eq!(draft.read(cx).content, "Check the archive");
+            shell.open(session, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let link = visual.debug_bounds("ask-session-owner").unwrap();
+    visual.simulate_click(link.center(), Default::default());
+    visual.run_until_parked();
+    s.window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(shell.workspace.active, Some(chat));
+            assert!(shell.is_bot_pane(chat));
+            let view = shell.bot_session_entity(session).unwrap();
+            assert!(!view.read(cx).turn_in_flight());
+            assert_eq!(draft.read(cx).content, "Check the archive");
+            assert!(
+                s.manager.read(cx).chats[&s.id]
+                    .read(cx)
+                    .input
+                    .read(cx)
+                    .content
+                    .is_empty()
+            );
+        })
+        .unwrap();
+    assert!(record(&s, session, cx).queued_prompt.is_some());
+}
+
+#[test]
 fn a_bot_starts_a_task_in_its_project_with_no_more_access_than_its_own() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);

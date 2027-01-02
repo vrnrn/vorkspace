@@ -39,10 +39,37 @@ struct RebuildMessage<'a> {
     attachments: Arc<[attachments::Attachment]>,
     parser: MarkdownParser,
     stable_prose: usize,
+    earlier_updates: usize,
     message: usize,
     first: usize,
     folded: bool,
     reaction: bool,
+}
+
+// Providers can send a succession of short progress labels in one message.
+// Only fold that shape. A paragraph of explanation or a link keeps it all open.
+fn earlier_updates(parser: &MarkdownParser) -> usize {
+    use vorkspace_model::markdown_model::Block;
+    let blocks = &parser.tree().blocks;
+    if blocks.len() >= 4
+        && blocks.iter().all(|item| {
+            let Block::Paragraph { runs } = &item.block else {
+                return false;
+            };
+            let [run] = runs.as_slice() else {
+                return false;
+            };
+            run.style.bold
+                && !run.style.code
+                && run.style.link.is_none()
+                && !run.text.contains('\n')
+                && run.text.len() <= 150
+        })
+    {
+        blocks.len() - 1
+    } else {
+        0
+    }
 }
 
 fn append_markdown(
@@ -52,11 +79,15 @@ fn append_markdown(
     message: usize,
     kept_blocks: usize,
     kept_rows: usize,
+    link_tasks: bool,
 ) -> usize {
     let mut ordinal = 16 + kept_rows;
     let mut stable = kept_rows;
     for (ix, block) in parser.tree().blocks.iter().enumerate().skip(kept_blocks) {
-        for row in markdown::rows(&block.block) {
+        for mut row in markdown::rows(&block.block) {
+            if link_tasks {
+                row.link_task_references();
+            }
             rows.push(UiRow {
                 key: (at, ordinal),
                 body: Body::Markdown(row),
@@ -198,6 +229,7 @@ impl TranscriptView {
             message,
             kept,
             last.stable_prose,
+            self.bot,
         );
         self.rows.last_mut().unwrap().last = true;
         if old.is_empty() || self.rows.len() == from {
@@ -720,14 +752,34 @@ impl TranscriptView {
             && let Some((presentation, instructions)) =
                 vorkspace_core::bot::tasks::assignment_presentation(&text)
         {
-            let (brief, ticket) = vorkspace_core::bot::tasks::working_brief(instructions)
-                .unwrap_or((instructions, None));
+            let owner = vorkspace_core::bot::tasks::working_brief(instructions);
+            let (brief, ticket) = owner.unwrap_or((instructions, None));
+            let expanded = self.expanded_prompts.contains(&at);
+            // Every continuation carries the same session title and a fresh
+            // ticket snapshot. Only the owner's brief describes what changed.
+            let (kind, body) = if owner.is_some()
+                && self
+                    .messages
+                    .first()
+                    .is_some_and(|m| m.assignment.is_some())
+            {
+                let preview = vorkspace_core::response::clip_body(brief);
+                let expandable = preview != brief.trim();
+                (
+                    AssignmentKind::FollowUp { expandable },
+                    Some(if expanded { brief.to_owned() } else { preview }),
+                )
+            } else {
+                (
+                    AssignmentKind::Task(presentation.body.into()),
+                    expanded.then(|| brief.to_owned()),
+                )
+            };
             assignment = Some(Assignment {
-                title: presentation.body,
+                kind,
                 ticket: ticket.map(|id| id.to_owned().into()),
             });
-            let expanded = self.expanded_prompts.contains(&at);
-            (expanded.then(|| brief.to_owned()), Arc::default())
+            (body, Arc::default())
         } else if role == "user" {
             (None, attachments::message(&self.source, end))
         } else {
@@ -767,6 +819,7 @@ impl TranscriptView {
             attachments,
             parser,
             stable_prose: 0,
+            earlier_updates: 0,
             message,
             first,
             folded,
@@ -856,8 +909,23 @@ impl TranscriptView {
         } else {
             draft.parser.set_text(draft.text);
         }
-        draft.stable_prose =
-            append_markdown(&mut self.rows, &draft.parser, draft.at, draft.message, 0, 0);
+        if draft.role == "reasoning" {
+            draft.earlier_updates = earlier_updates(&draft.parser);
+        }
+        let skip = if self.expanded_prompts.contains(&draft.at) {
+            0
+        } else {
+            draft.earlier_updates
+        };
+        draft.stable_prose = append_markdown(
+            &mut self.rows,
+            &draft.parser,
+            draft.at,
+            draft.message,
+            skip,
+            0,
+            self.bot && draft.role == "assistant",
+        );
     }
 
     fn rebuild_plain(&mut self, draft: &RebuildMessage<'_>) {
@@ -865,9 +933,13 @@ impl TranscriptView {
         let rows = if draft.display_text.is_some() || draft.assignment.is_some() {
             // The disclosure follows the title. The brief uses the normal
             // bounded, selectable rows so long instructions can scroll.
-            if let Some(assignment) = &draft.assignment {
+            if let Some(Assignment {
+                kind: AssignmentKind::Task(title),
+                ..
+            }) = &draft.assignment
+            {
                 transcript.begin("user");
-                transcript.append(&assignment.title);
+                transcript.append(title);
             }
             if let Some(text) = &draft.display_text {
                 transcript.begin("user");
@@ -995,6 +1067,7 @@ impl TranscriptView {
             role,
             parser,
             stable_prose,
+            earlier_updates,
             message,
             reaction,
             attachments,
@@ -1010,6 +1083,7 @@ impl TranscriptView {
             role,
             parser,
             stable_prose,
+            earlier_updates,
             under_line: building.has_work && building.final_answer == Some(at),
             run: building.turn,
             turn: if self.bot {
@@ -1208,14 +1282,19 @@ impl TranscriptView {
         let mut merged = Vec::new();
         let mut cursor = 0;
         let source = &self.source;
-        let disclosures: HashSet<_> = self
-            .messages
-            .iter()
-            .filter(|message| {
-                message.main_report || message.main_request || message.assignment.is_some()
-            })
-            .map(|message| message.start)
-            .collect();
+        // Check only departing rows. An append need not walk the entire chat
+        // to build a list of every disclosure that could have been closed.
+        let has_disclosure = |start| {
+            self.messages
+                .binary_search_by_key(&start, |m| m.start)
+                .is_ok_and(|ix| {
+                    let m = &self.messages[ix];
+                    m.main_report
+                        || m.main_request
+                        || m.assignment.is_some()
+                        || m.earlier_updates > 0
+                })
+        };
         let keep_old = |row: &UiRow, motions: &mut HashMap<_, Motion>| -> bool {
             // A growing reply can shift a prompt onto a new row. Its former
             // position now holds a continuation, so fading it duplicates it.
@@ -1231,20 +1310,19 @@ impl TranscriptView {
             {
                 return false;
             }
-            // Disclosures use the same immediate replacement as user
-            // Show less. Removed reports or technical details must not remain
-            // visible while an exit animation runs.
-            if matches!(row.body, Body::Plain(_))
+            if wanted.contains(&row.key) {
+                return false;
+            }
+            // The first row now holds the summary. Fading the old tail
+            // would briefly show the last update twice.
+            if matches!(row.body, Body::Plain(_) | Body::Markdown(_))
                 && wanted.contains(&(row.key.0, 16))
-                && disclosures.contains(&row.key.0)
+                && has_disclosure(row.key.0)
             {
                 motions.remove(&row.key);
                 return false;
             }
             if matches!(row.body, Body::Actions { .. }) {
-                return false;
-            }
-            if wanted.contains(&row.key) {
                 return false;
             }
             // A resource can acquire a new source anchor after replacement.

@@ -269,7 +269,12 @@ impl Shell {
         if let Some(row) = self.rename_row(id, cx) {
             return row;
         }
-        let queued = self.directory.assignment(id) == Some(crate::conversation::Assignment::Queued);
+        let waiting = self
+            .directory
+            .assignment(id)
+            .filter(|a| a.state != crate::conversation::AssignmentState::Running);
+        let queued = waiting.is_some();
+        let queue_label = waiting.map_or("", |a| a.label());
         // Show current work in preference to the folder name.
         let progress = self
             .sessions
@@ -312,7 +317,7 @@ impl Shell {
             self.sidebar.selected_sessions.contains(&id) || self.workspace.active == Some(id);
         let anchor = AnchorSlot::default();
         let menu_anchor = anchor.clone();
-        let unread = self.workspace.unseen_finished.contains_key(&id);
+        let unread = self.workspace.unseen_finished.get(&id).copied();
         // Status only: card actions live in the right-click menu,
         // so hovering never changes a card's size.
         let status = if s.needs_input {
@@ -330,17 +335,12 @@ impl Shell {
         } else if queued {
             div()
                 .text_color(content(0.55))
-                .child("Queued")
+                .child(queue_label)
                 .into_any_element()
-        } else if unread && self.session_failed(id) {
+        } else if let Some(result) = unread {
             div()
-                .text_color(vorkspace_ui::theme::danger())
-                .child("Failed")
-                .into_any_element()
-        } else if unread {
-            div()
-                .text_color(vorkspace_ui::theme::success())
-                .child("Done")
+                .text_color(result.color())
+                .child(result.label())
                 .into_any_element()
         } else {
             let now = vorkspace_core::time::now_ms();
@@ -357,9 +357,9 @@ impl Shell {
         } else if s.busy {
             "Working"
         } else if queued {
-            "Queued"
-        } else if unread {
-            "Unread reply"
+            queue_label
+        } else if let Some(result) = unread {
+            result.label()
         } else {
             "Idle"
         };

@@ -42,16 +42,15 @@ fn task_status<'a>(task: &'a BotTask, live: Option<&'a LiveTask>) -> (TaskState,
     if let Some(result) = &task.result {
         return (state(result.outcome), &result.summary);
     }
+    if task.queued_prompt.is_some() {
+        return (TaskState::Queued, "");
+    }
     let state = if live.is_some_and(|live| live.needs_you) {
         TaskState::NeedsYou
     } else {
         TaskState::Working
     };
-    let detail = if task.queued_prompt.is_some() {
-        "Queued"
-    } else {
-        live.map_or("", |live| live.detail.as_str())
-    };
+    let detail = live.map_or("", |live| live.detail.as_str());
     (state, detail)
 }
 
@@ -92,6 +91,55 @@ fn reports_unchanged(
 }
 
 impl SharedRoster {
+    // A clarification can come from a later user message. Keep the original
+    // report route and check the two saved handoffs, never the prompt text.
+    fn accepts_live_update(&self, task: &BotTask, call: &Call, main: Option<&str>) -> bool {
+        if task.peer_request == call.peer_request && task.request_origin == call.request_origin {
+            return true;
+        }
+        let Some(roster) = self.committed() else {
+            return false;
+        };
+        let Some(owner) = roster.of_task(task.session) else {
+            return false;
+        };
+        let (Some(previous), Some(next), Some(ticket)) =
+            (&task.request_origin, &call.request_origin, &task.ticket)
+        else {
+            return false;
+        };
+        if !previous.valid()
+            || !next.valid()
+            || previous.session != next.session
+            || owner.session_id != Some(call.session)
+        {
+            return false;
+        }
+        match (&task.peer_request, &call.peer_request) {
+            (None, None) => next.session == call.session,
+            (Some(before), Some(now)) => {
+                let Some(chief) = main.and_then(|id| roster.get(id)) else {
+                    return false;
+                };
+                if chief.session_id != Some(next.session) || chief.id == owner.id {
+                    return false;
+                }
+                let matches = |id: &str, origin: &bot::RequestOrigin, state| {
+                    owner.asks.iter().any(|ask| {
+                        ask.id == id
+                            && ask.from == chief.id
+                            && ask.ticket.as_ref() == Some(ticket)
+                            && ask.request_origin.as_ref() == Some(origin)
+                            && ask.state == state
+                    })
+                };
+                matches(before, previous, bot::AskState::Delegated)
+                    && matches(now, next, bot::AskState::New)
+            }
+            _ => false,
+        }
+    }
+
     fn owned_task(&self, bot: &str, call: &Call) -> Result<&BotTask, String> {
         let session = vorkspace_core::session::id(&call.input["id"]).ok_or("Provide id")?;
         self.task(session)
@@ -147,7 +195,7 @@ impl SharedRoster {
             "id": task.session,
             "title": task.title,
             "ticket": task.ticket,
-            "status": if task.queued_prompt.is_some() { "Queued" } else { state.label() },
+            "status": state.label(),
             "detail": detail
         })
     }
@@ -235,7 +283,7 @@ impl Bots {
                     .and_then(|roster| roster.get(&bot_id))
                     .into_iter()
                     .flat_map(|bot| bot.tasks.iter().rev().take(50));
-                let mut result = json!({});
+                let mut result = json!({"queuePaused": shared.work_queue_paused()});
                 result["sessions"] =
                     Value::Array(tasks.map(|task| shared.task_summary(task)).collect());
                 Ok(result)
@@ -353,6 +401,7 @@ impl Bots {
         // Taking a prompt is durable. Never take one that cannot be sent.
         if cx.has_global::<crate::Exit>()
             || turn_driver::startup_error(cx).is_some()
+            || self.shared_roster.read(cx).work_queue_paused()
             || !self.shared_roster.read(cx).committed().is_some_and(|r| {
                 r.bots
                     .iter()
@@ -478,7 +527,7 @@ impl Bots {
                     .task_view(session, cx)
                     .ok_or("The session is not available")?;
                 view.update(cx, |view, cx| {
-                    view.send_task_prompt(prompt.clone(), message.clone(), None, cx)
+                    view.send_task_prompt(&prompt, &message, None, cx)
                 })
             });
             if sent != Ok(false) {
@@ -603,13 +652,18 @@ impl Bots {
                 cx,
             );
         }
-        if task.peer_request != call.peer_request || task.request_origin != call.request_origin {
+        if !self
+            .shared_roster
+            .read(cx)
+            .accepts_live_update(&task, &call, self.main_bot.as_deref())
+        {
             return self.finish_call(
                 call,
-                Err("This session is working on another request. Start a session on your own ticket.".into()),
+                Err("This session belongs to a different request. A correction must come through the same Bot and ticket.".into()),
                 cx,
             );
         }
+        let clarification = task.peer_request != call.peer_request;
         let session = task.session;
         let Some(view) = self.owner.task_view(session, cx) else {
             return self.finish_call(call, Err("This session is unavailable.".into()), cx);
@@ -664,14 +718,17 @@ impl Bots {
                     let offered = this
                         .update(cx, |this, cx| {
                             let prompt = prompt?;
-                            if !current(this.shared_roster.read(cx), &owner, &prompt_id) {
+                            let shared = this.shared_roster.read(cx);
+                            if !current(shared, &owner, &prompt_id)
+                                || !shared.task(session).is_some_and(|(_, task)| shared.accepts_live_update(task, &call, this.main_bot.as_deref()))
+                            {
                                 return Err("The session changed before sending.".into());
                             }
                             view.update(cx, |view, cx| {
                                 if !view.owns_running_turn(&token)
                                     || !view.send_task_prompt(
-                                        prompt,
-                                        prompt_id,
+                                        &prompt,
+                                        &prompt_id,
                                         Some(receipt),
                                         cx,
                                     )?
@@ -705,10 +762,14 @@ impl Bots {
                     };
                     let _ = this.update(cx, |this, cx| {
                         let result = match result {
-                            Ok(()) => Ok(json!({
-                                "id":session, "status":"working",
-                                "note":"Its result arrives automatically. End your turn without polling."
-                            })),
+                            Ok(()) => {
+                                let note = if clarification {
+                                    "The running session accepted the correction. Acknowledge it now. Its final report will return on the original assignment."
+                                } else {
+                                    "Its result arrives automatically. End your turn without polling."
+                                };
+                                Ok(json!({"id":session, "status":"working", "note":note}))
+                            }
                             Err((error, unseen)) => {
                                 if unseen {
                                     this.restore_run_message(

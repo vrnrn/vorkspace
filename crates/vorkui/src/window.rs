@@ -92,10 +92,17 @@ pub(crate) struct Signals {
     pub blur: HashMap<FocusHandle, Watchers>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameState {
+    Idle,
+    Scheduled,
+    Submitted,
+}
+
 pub struct Window {
     opened: std::time::Instant,
     pulse: Option<Task<()>>,
-    pub(crate) pulse_views: HashSet<EntityId>,
+    pulse_due: bool,
     handle: AnyWindowHandle,
     pub(crate) native: Option<NativeWindow>,
     root: Option<AnyView>,
@@ -109,7 +116,8 @@ pub struct Window {
     pub(crate) active: bool,
     pub(crate) signals: Signals,
     pub(crate) needs_paint: bool,
-    pub(crate) enqueued: bool,
+    frame_state: FrameState,
+    retrying_frame: bool,
     pub(crate) next_frame: Vec<FrameJob>,
     pub(crate) animation: HashSet<EntityId>,
     pub(crate) invalid: HashSet<EntityId>,
@@ -155,7 +163,7 @@ impl Window {
         let mut w = Self {
             opened: cx.background_executor().now(),
             pulse: None,
-            pulse_views: HashSet::new(),
+            pulse_due: false,
             handle,
             native,
             root: None,
@@ -169,7 +177,8 @@ impl Window {
             active: false,
             signals: Default::default(),
             needs_paint: true,
-            enqueued: false,
+            frame_state: FrameState::Idle,
+            retrying_frame: false,
             next_frame: vec![],
             animation: HashSet::new(),
             invalid: HashSet::new(),
@@ -442,18 +451,25 @@ impl Window {
         self.opacity = old;
         result
     }
-    /// Visible low-rate indicators share a 20 Hz window pulse. A callback that
-    /// doesn't paint an indicator cannot keep that wakeup alive.
-    pub fn pulse(&mut self, cx: &App) -> u64 {
-        if !self.visible || cx.reduce_motion() {
-            return 0;
+    /// Only live paint in the current frame, including its cached segments,
+    /// can keep this 20 Hz clock alive.
+    fn sample_pulses(&mut self, cx: &App) {
+        self.pulse_due = false;
+        if !self.visible || !self.frame.has_pulses() {
+            self.pulse = None;
+            return;
         }
-        self.pulse_views.insert(self.current_view());
+        if cx.reduce_motion() {
+            self.frame.sample_pulses(0);
+            self.pulse = None;
+            return;
+        }
         let elapsed = cx
             .background_executor()
             .now()
             .duration_since(self.opened)
             .as_millis() as u64;
+        self.frame.sample_pulses(elapsed);
         if self.pulse.is_none() {
             const PULSE_MS: u64 = 50;
             let handle = self.handle;
@@ -468,16 +484,12 @@ impl Window {
                         ))
                         .await;
                     let keep_running = handle.update(cx, |_, w, cx| {
-                        if !w.visible || cx.reduce_motion() || w.pulse_views.is_empty() {
-                            w.pulse_views.clear();
+                        if !w.visible || cx.reduce_motion() || !w.frame.has_pulses() {
+                            w.pulse_due = false;
                             w.pulse = None;
                             return false;
                         }
-                        let mut views = std::mem::take(&mut w.pulse_views);
-                        for id in views.drain() {
-                            w.invalidate(id);
-                        }
-                        w.pulse_views = views;
+                        w.pulse_due = true;
                         true
                     });
                     if !keep_running.unwrap_or(false) {
@@ -486,7 +498,6 @@ impl Window {
                 }
             }));
         }
-        elapsed
     }
     #[cfg(feature = "test-support")]
     pub fn pulse_pending(&self) -> bool {
@@ -508,28 +519,68 @@ impl Window {
             self.needs_paint = true;
         }
     }
+    pub(crate) fn needs_frame(&self) -> bool {
+        self.needs_paint || self.pulse_due
+    }
+
+    /// A full draw always wins if input arrived during a pulse. Only a full
+    /// draw changes accessibility nodes, input routing and pinned resources.
+    pub(crate) fn draw_pending(&mut self, cx: &mut App) -> bool {
+        if self.needs_paint {
+            self.draw(cx);
+            true
+        } else {
+            cx.executor
+                .1
+                .measure(timing::Work::Paint, || self.sample_pulses(cx));
+            false
+        }
+    }
     pub(crate) fn schedule_if_needed(&mut self) {
-        if self.enqueued || !self.visible || self.removed {
+        if self.frame_state != FrameState::Idle || !self.visible || self.removed {
             return;
         }
         if let Some(host) = &self.native {
-            if self.needs_paint {
-                self.enqueued = true;
+            if self.needs_frame() {
+                self.frame_state = FrameState::Scheduled;
                 host.invalidate();
             } else if !self.next_frame.is_empty() || !self.animation.is_empty() {
-                self.enqueued = true;
+                self.frame_state = FrameState::Scheduled;
                 host.animate();
             }
         }
     }
-    pub(crate) fn begin_frame(&mut self, cx: &mut App) {
-        self.enqueued = false;
+    // Occlusion can cancel a pending display tick. It cannot cancel work the
+    // GPU already owns, even if the window becomes visible again immediately.
+    pub(crate) fn clear_scheduled_frame(&mut self) {
+        if self.frame_state == FrameState::Scheduled {
+            self.frame_state = FrameState::Idle;
+        }
+    }
+    pub(crate) fn begin_frame(&mut self, cx: &mut App) -> bool {
+        self.clear_scheduled_frame();
+        if !self.visible || self.frame_state == FrameState::Submitted {
+            return false;
+        }
         if !self.animation.is_empty() {
             self.invalid.extend(self.animation.drain());
             self.needs_paint = true;
         }
         for job in std::mem::take(&mut self.next_frame) {
             job(self, cx);
+        }
+        true
+    }
+    pub(crate) fn frame_submitted(&mut self) {
+        self.frame_state = FrameState::Submitted;
+    }
+    pub(crate) fn frame_complete(&mut self, success: bool) {
+        self.frame_state = FrameState::Idle;
+        // A failed final frame would otherwise leave the old pixels on screen
+        // until new input. Retry once on the next display tick, never in a loop.
+        self.retrying_frame = !success && !self.retrying_frame;
+        if self.retrying_frame {
+            self.on_next_frame(|w, _| w.needs_paint = true);
         }
     }
     pub fn draw(&mut self, cx: &mut App) {
@@ -562,10 +613,7 @@ impl Window {
             self.paint_overlays(cx);
         });
         self.views = cx.state.rendering.replace(parent).unwrap();
-        self.pulse_views.retain(|id| self.views.contains(id));
-        if self.pulse_views.is_empty() {
-            self.pulse = None;
-        }
+        self.sample_pulses(cx);
         self.invalid.clear();
         self.cache.retain(&self.mounted);
         self.pins.sort_unstable();
@@ -693,4 +741,92 @@ impl HasWindowHandle for Window {
         // NativeWindow holds the view for at least the lifetime of this borrow.
         Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
     }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[test]
+fn input_and_accessibility_win_over_an_already_scheduled_pulse() {
+    let mut app = TestAppContext::new();
+    let window = app.add_window(|_, _| EmptyView);
+    app.update_window(window.into(), |_, w, cx| {
+        w.access.enabled = true;
+        w.draw(cx);
+        let before = w.debug_a11y_tree_json();
+        w.pulse_due = true;
+        assert!(w.needs_frame());
+        assert!(!w.draw_pending(cx));
+        assert_eq!(w.debug_a11y_tree_json(), before);
+        assert!(!w.needs_frame());
+
+        w.frame_submitted();
+        w.pulse_due = true;
+        w.refresh();
+        assert!(!w.begin_frame(cx));
+        w.frame_complete(true);
+        assert!(w.begin_frame(cx));
+        assert!(w.draw_pending(cx));
+        assert!(!w.needs_frame());
+    })
+    .unwrap();
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[test]
+fn frame_completion_keeps_new_input_and_retries_a_lost_frame_only_once() {
+    let mut app = TestAppContext::new();
+    let window = app.add_window(|_, _| EmptyView);
+    app.update_window(window.into(), |_, w, cx| {
+        w.frame_submitted();
+        w.refresh();
+        w.frame_complete(true);
+        assert!(w.needs_paint);
+        assert_eq!(w.frame_state, FrameState::Idle);
+        w.draw(cx);
+        w.frame_complete(false);
+        assert!(!w.needs_paint);
+        assert!(w.begin_frame(cx));
+        assert!(w.needs_paint);
+        w.draw(cx);
+        w.frame_complete(false);
+        assert!(w.next_frame.is_empty() && !w.needs_paint);
+
+        // An unrelated successful frame restores the next retry.
+        w.frame_complete(true);
+        w.frame_complete(false);
+        assert_eq!(w.next_frame.len(), 1);
+    })
+    .unwrap();
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[test]
+fn hiding_a_window_only_cancels_a_frame_that_has_not_reached_the_gpu() {
+    let mut app = TestAppContext::new();
+    let window = app.add_window(|_, _| EmptyView);
+    app.update_window(window.into(), |_, w, _| {
+        w.frame_state = FrameState::Scheduled;
+        w.visible = false;
+    })
+    .unwrap();
+    app.update_window(window.into(), |_, w, _| {
+        assert_eq!(w.frame_state, FrameState::Idle);
+        w.visible = true;
+    })
+    .unwrap();
+    app.update_window(window.into(), |_, w, _| {
+        w.frame_submitted();
+        w.visible = false;
+        w.on_next_frame(|w, _| w.refresh());
+    })
+    .unwrap();
+    app.update_window(window.into(), |_, w, _| w.visible = true)
+        .unwrap();
+    app.update_window(window.into(), |_, w, cx| {
+        assert!(!w.begin_frame(cx));
+        assert_eq!(w.next_frame.len(), 1);
+        w.frame_complete(true);
+        assert!(w.begin_frame(cx));
+        assert!(w.needs_paint && w.next_frame.is_empty());
+    })
+    .unwrap();
 }

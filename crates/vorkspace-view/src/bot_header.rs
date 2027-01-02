@@ -6,37 +6,50 @@ use vorkui::{AnyElement, App, FontWeight, canvas, div, prelude::*, px};
 /// The pinned avatar's side.
 pub const FACE: f32 = 64.;
 const BACKDROP: f32 = 256.;
+pub const CHAT_HEIGHT: f32 = 48.;
+pub const CHAT_FACE: f32 = 28.;
 /// Clear of the window's top edge: the Bot page has no title bar.
 pub const TOP: f32 = 24.;
 pub const HEIGHT: f32 = TOP + FACE + 2. + 22.;
 
 pub type Activate = std::rc::Rc<dyn Fn(&mut vorkui::Window, &mut App)>;
 
-/// The chat owner supplies only its transcript body, never composer/attention
-/// controls. This is the shared clipping and pass-through contract for identity.
+pub enum Identity {
+    Hidden,
+    Welcome,
+    Chat,
+}
+
+/// A decorative welcome face can float above the empty state. Once there
+/// are messages, keep the identity outside the text and its scroll range.
 pub fn chat_surface(
     body: AnyElement,
     name: &str,
     look: avatar::BotLookConfig,
     status: &str,
-    visible: bool,
+    identity: Identity,
     activate: Option<Activate>,
 ) -> AnyElement {
-    div()
+    let area = div()
         .debug_selector(|| "bot-chat-transcript".into())
         .flex_1()
         .min_h_0()
         .relative()
         .flex()
         .flex_col()
-        .overflow_hidden()
-        .when(visible, |d| d.child(backdrop_mask(true)))
-        .child(body)
-        .when(visible, |d| d.child(backdrop_mask(false)))
-        .when(visible, |d| {
-            d.child(heading(look, name.to_owned(), status, activate))
-        })
-        .into_any_element()
+        .overflow_hidden();
+    match identity {
+        Identity::Hidden => area.child(body),
+        Identity::Welcome => area
+            .child(backdrop_mask(true))
+            .child(body)
+            .child(backdrop_mask(false))
+            .child(heading(look, name.to_owned(), status, activate, true)),
+        Identity::Chat => area
+            .child(heading(look, name.to_owned(), status, activate, false))
+            .child(body),
+    }
+    .into_any_element()
 }
 
 fn backdrop_mask(begin: bool) -> AnyElement {
@@ -74,21 +87,31 @@ fn heading(
     name: String,
     status: &str,
     activate: Option<Activate>,
+    welcome: bool,
 ) -> AnyElement {
-    // The list can scroll behind the identity. Only the start of the
-    // conversation has a top inset, and only the face owns a hitbox.
     div()
         .debug_selector(|| "bot-chat-header".into())
-        .absolute()
-        .top_0()
-        .left_0()
         .w_full()
-        .h(px(HEIGHT))
         .flex()
-        .flex_col()
         .items_center()
-        .pt(px(TOP))
-        .gap(px(2.))
+        .map(|d| {
+            if welcome {
+                d.absolute()
+                    .top_0()
+                    .left_0()
+                    .h(px(HEIGHT))
+                    .flex_col()
+                    .pt(px(TOP))
+                    .gap(px(2.))
+            } else {
+                d.flex_shrink_0()
+                    .h(px(CHAT_HEIGHT))
+                    .max_h(vorkui::relative(0.4))
+                    .overflow_hidden()
+                    .justify_center()
+                    .gap_2()
+            }
+        })
         .text_color(content(1.))
         .child(
             div()
@@ -108,7 +131,11 @@ fn heading(
                                 .cursor_pointer()
                                 .on_click(move |_, window, cx| activate(window, cx))
                         })
-                        .child(avatar::avatar_with_look(look, status, FACE)),
+                        .child(avatar::avatar_with_look(
+                            look,
+                            status,
+                            if welcome { FACE } else { CHAT_FACE },
+                        )),
                 ),
         )
         .child(

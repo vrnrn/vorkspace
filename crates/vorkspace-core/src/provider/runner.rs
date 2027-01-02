@@ -669,6 +669,9 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                     if protocol.omp_missing_resume(&error) {
                         return self.missing_session();
                     }
+                    if protocol.request.kind == Kind::Codex {
+                        return Err(codex::exit_message(&error));
+                    }
                     return Err(format!(
                         "Provider exited before completing the turn. {error}"
                     ));

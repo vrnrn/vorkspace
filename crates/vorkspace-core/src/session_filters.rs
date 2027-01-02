@@ -46,10 +46,11 @@ pub struct Status {
     pub needs_approval: bool,
     pub done: bool,
     pub failed: bool,
+    pub unconfirmed: bool,
 }
 impl Status {
     pub(crate) fn active(self) -> bool {
-        self.working || self.needs_approval || self.done || self.failed
+        self.working || self.needs_approval || self.done || self.failed || self.unconfirmed
     }
     pub(crate) fn matches(self, state: Self) -> bool {
         !self.active()
@@ -57,6 +58,7 @@ impl Status {
             || (self.needs_approval && state.needs_approval)
             || (self.done && state.done)
             || (self.failed && state.failed)
+            || (self.unconfirmed && state.unconfirmed)
     }
 }
 

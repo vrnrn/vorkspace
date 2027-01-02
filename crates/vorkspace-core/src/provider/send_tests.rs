@@ -285,6 +285,20 @@ fn stop_during_input_admission_prevents_the_write() {
 }
 
 #[test]
+fn codex_exit_keeps_the_reason_without_startup_trace_noise() {
+    let noise = r#"{"level":"WARN","fields":{"message":"MCP server startup failed","server_name":"unused"}}"#;
+    let failure = r#"{"level":"ERROR","fields":{"message":"Cannot read settings","error":"permission denied","file":"private-path"}}"#;
+    let plain = "Choose a different configuration.";
+    let summary = "Codex exited before completing the turn.";
+    assert_eq!(codex::exit_message(noise), summary);
+    assert_eq!(
+        codex::exit_message(&format!("{noise}\n{failure}\n{failure}\n{plain}\n{noise}")),
+        format!("{summary}\nCannot read settings — permission denied\n{plain}")
+    );
+    assert!(codex::exit_message(&"🦀".repeat(1000)).chars().count() < 850);
+}
+
+#[test]
 fn provider_exit_or_stop_is_bounded_even_with_inherited_pipes_or_a_partial_write() {
     use std::os::unix::fs::PermissionsExt;
     for case in ["interrupt", "stall-write", "exit"] {
@@ -311,6 +325,8 @@ for line in sys.stdin:
         pathlib.Path('pid').write_text(str(os.getpid()))
         send({"id":frame["id"],"result":{"turn":{"id":"turn"}}})
         if pathlib.Path('exit').exists():
+            print(json.dumps({"level":"WARN","fields":{"message":"optional service offline"}}), file=sys.stderr)
+            print("Failed to save the thread", file=sys.stderr, flush=True)
             independent_tool()
             break
         if pathlib.Path('stall-write').exists():
@@ -380,6 +396,8 @@ for line in sys.stdin:
         let error = worker.join().unwrap().unwrap_err();
         if case == "exit" {
             assert!(error.contains("exited before completing"), "{error}");
+            assert!(error.contains("Failed to save the thread"), "{error}");
+            assert!(!error.contains("optional service"), "{error}");
         }
         assert!(
             start.elapsed() < Duration::from_secs(3),

@@ -138,8 +138,9 @@ pub fn switch(
 /// The existing visual-artifact tooltip, shared by compact icon actions.
 pub struct Tooltip(pub SharedString);
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         vorkspace_ui::fluid::tip()
+            .max_w((window.viewport_size().width - px(8.)).clamp(px(1.), px(400.)))
             .debug_selector(|| "control-tooltip".into())
             .child(self.0.clone())
     }

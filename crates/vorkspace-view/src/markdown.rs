@@ -2,7 +2,9 @@
 use vorkspace_ui::radius;
 mod accessibility;
 mod flow;
+mod note;
 mod report;
+pub use note::Note;
 pub use report::{report_preview, report_text};
 mod search;
 mod table;
@@ -264,6 +266,21 @@ pub struct MarkdownRow {
     pub marker: Option<String>,
     pub gap: f32,
     pub infer_file_links: bool,
+}
+
+impl MarkdownRow {
+    pub(crate) fn link_task_references(&mut self) {
+        use crate::task_link::link_runs;
+
+        if self.quote > 0 {
+            return;
+        }
+        match &mut self.part {
+            Part::Text { runs, .. } => link_runs(runs),
+            Part::Table { cells, .. } => cells.iter_mut().flatten().for_each(link_runs),
+            _ => {}
+        }
+    }
 }
 
 pub fn rows(block: &Block) -> Vec<MarkdownRow> {
@@ -853,7 +870,12 @@ fn code_link(run: &InlineRun, infer_file_links: bool) -> Option<&str> {
         .or_else(|| (infer_file_links && is_file_chip(&run.text)).then_some(run.text.as_str()))
 }
 fn open_link(url: &str, origin: &Origin, window: &mut Window, cx: &mut App) {
-    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+    if let Some(id) = crate::task_link::target(url) {
+        window.dispatch_action(Box::new(crate::task_link::OpenTicket(id.into())), cx);
+    } else if url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("mailto:")
+    {
         cx.open_url(url);
     } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
         window.dispatch_action(

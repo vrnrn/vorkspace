@@ -107,6 +107,10 @@ impl EventEmitter<DashboardChanged> for SharedRoster {}
 pub(crate) struct WorkChanged;
 impl EventEmitter<WorkChanged> for SharedRoster {}
 
+/// A queue control changed. The board and usage history are still current.
+pub(crate) struct ExecutionChanged;
+impl EventEmitter<ExecutionChanged> for SharedRoster {}
+
 /// A roster commit changed persisted task or session data. This event
 /// updates the open views without asking the scheduler to admit more work.
 pub(crate) struct BoardChanged;
@@ -281,6 +285,10 @@ impl Bots {
         cx.subscribe(&shared_roster, |this, _, _: &WorkChanged, cx| {
             this.drain_work_queue(cx);
             this.deliver_cancelled(cx);
+        })
+        .detach();
+        cx.subscribe(&shared_roster, |this, _, _: &ExecutionChanged, cx| {
+            this.drain_work_queue(cx);
         })
         .detach();
         let task_subscription =
@@ -821,18 +829,16 @@ impl Bots {
         let view = view.read(cx);
         let row_count = view.bot_row_count(cx);
         let finished = view.bot_settled() && matches!(event, SessionChanged::Settled);
-        let completion = (finished
-            && !view.notification_was_cancelled()
-            && matches!(
-                view.turn_state(),
-                crate::conversation::TurnState::Settled(_)
-            )
-            && !self.quiet_completion(id, view, cx))
-        .then(|| NotificationFinished {
-            summary: view.summary.clone(),
-            body: view.notification_reply_body(cx),
-            failure: view.turn_failed().then(|| view.failure_text()),
-        });
+        let completion = if finished && !self.quiet_completion(id, view, cx) {
+            view.completion_notice(cx)
+                .map(|(result, body)| NotificationFinished {
+                    summary: view.summary.clone(),
+                    body,
+                    result,
+                })
+        } else {
+            None
+        };
         let session = view.summary.id;
         if event.affects_attention() {
             cx.emit(NotificationChanged(session));

@@ -81,11 +81,25 @@ fn working_call(f: &Setup, owner: &str, id: &str) -> Call {
     }
 }
 fn queue(f: &Setup, owner: &str, id: &str, provider: &str) -> Result<i64, String> {
+    queue_for(f, owner, id, provider, owner)
+}
+fn queue_for(
+    f: &Setup,
+    owner: &str,
+    id: &str,
+    provider: &str,
+    request: &str,
+) -> Result<i64, String> {
     let db = &f.db;
-    let call = working_call(f, owner, id);
+    let mut call = working_call(f, owner, id);
+    call.request_origin.as_mut().unwrap().message_id = request.into();
     let (_, session, result) =
         db.start_work_session(owner, &call, provider, &Default::default())?;
     assert_eq!(result["ticket"], id);
+    assert_eq!(
+        result["note"].as_str().unwrap().contains("paused"),
+        db.work_queue_paused()?
+    );
     assert_eq!(
         db.admit_app_command(call.session, &call.request_id, &call.action, &call.input)?,
         AppCommandAdmission::Completed(Ok(result))
@@ -263,6 +277,64 @@ fn tickets_outlive_chats_and_reassignment_preserves_each_contribution() {
     db.edit_work("tasks.update", &json!({"id":id,"status":"todo"}))
         .unwrap();
     assert_eq!(db.ticket(&id).unwrap().status, Status::Todo);
+}
+
+#[test]
+fn paused_queue_survives_restart_and_keeps_limits_prompts_and_priorities() {
+    let f = setup();
+    let db = &f.db;
+    let ticket = create(db, "Index", &f.chief);
+    let active = queue(&f, &f.chief, &ticket, "codex").unwrap();
+    assert_eq!(db.take_waiting_sessions().unwrap().1[0].1.session, active);
+    let waiting = queue(&f, &f.chief, &ticket, "codex").unwrap();
+    let other = Store::open_existing(&f.root.path().join("workspace.db")).unwrap();
+    assert!(!other.work_queue_paused().unwrap());
+    db.set_work_queue_paused(true).unwrap();
+    assert!(other.take_waiting_sessions().unwrap().1.is_empty());
+    let urgent = create(db, "Hot fix", &f.river);
+    db.edit_work("tasks.update", &json!({"id":urgent,"priority":"urgent"}))
+        .unwrap();
+    let urgent_session = queue(&f, &f.river, &urgent, "codex").unwrap();
+    let cancel = queue(&f, &f.chief, &ticket, "codex").unwrap();
+    db.cancel_queued_session(cancel).unwrap();
+    finish(db, &f.chief, active, TaskOutcome::Done);
+    let limits = ExecutionLimits {
+        global: 1,
+        per_bot: 1,
+    };
+    other.set_execution_limits(limits).unwrap();
+    let restarted = Store::open_existing(&f.root.path().join("workspace.db")).unwrap();
+    assert!(restarted.work_queue_paused().unwrap());
+    let before = db.ticket(&ticket).unwrap();
+    assert!(restarted.take_waiting_sessions().unwrap().1.is_empty());
+    assert_eq!(db.ticket(&ticket).unwrap(), before);
+    restarted.set_work_queue_paused(false).unwrap();
+    assert_eq!(db.execution_limits().unwrap(), limits);
+    let first = db.take_waiting_sessions().unwrap().1;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1.session, urgent_session);
+    assert!(other.take_waiting_sessions().unwrap().1.is_empty());
+    finish(db, &f.river, urgent_session, TaskOutcome::Done);
+    let next = other.take_waiting_sessions().unwrap().1;
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].1.session, waiting);
+    assert_eq!(next[0].2, "Test the actual fix");
+    let prompt = db
+        .working_session_prompt(
+            &f.chief,
+            waiting,
+            next[0].1.message_id.as_deref().unwrap(),
+            &next[0].2,
+        )
+        .unwrap();
+    assert!(prompt.contains("Vorkspace released this session"));
+    assert!(prompt.contains("Separate task holds and approvals still apply"));
+    assert_eq!(
+        crate::bot::tasks::working_brief(&prompt),
+        Some(("Test the actual fix", Some(ticket.as_str())))
+    );
+    finish(db, &f.chief, waiting, TaskOutcome::Done);
+    assert!(db.take_waiting_sessions().unwrap().1.is_empty());
 }
 
 #[test]
@@ -602,6 +674,44 @@ fn handoff(f: &Setup, id: &str) -> Call {
     worker.asks[0].main_assignment = true;
     r.save(&f.db).unwrap();
     call
+}
+
+#[test]
+fn the_ticket_keeps_the_handoff_but_bot_reads_stay_bounded_and_manual_notes_survive() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Verify the recording", &f.river);
+    handoff(&f, &id);
+    let tail = "Playback still needs review.";
+    let answer = format!("**Exported** a movie.\n\n{}\n{tail}", "🦀".repeat(2300));
+    db.record_teammate_reply(
+        &f.river,
+        "handoff",
+        None,
+        &answer,
+        crate::work::ReplySource {
+            completed: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let note = "a".repeat(2400);
+    db.edit_work("tasks.log", &json!({"id":id,"note":note}))
+        .unwrap();
+    let mut read = working_call(&f, &f.chief, &id);
+    read.action = "tasks.read".into();
+    read.input = json!({"id":id,"logLimit":2});
+    let result = db.run_work_command(&f.chief, &read).unwrap();
+    let log = result["log"].as_array().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0]["text"], crate::response::limit(&answer, 2048));
+    assert_eq!(log[1]["text"], note);
+    let ticket = db.ticket(&id).unwrap();
+    let report = &ticket.log[ticket.log.len() - 2];
+    assert_eq!(report.text, answer);
+    assert_eq!(report.report_from, Some(caller(db, &f.river)));
+    assert!(report.long_report());
+    assert!(!ticket.log.last().unwrap().long_report());
 }
 
 #[test]
@@ -982,7 +1092,9 @@ fn stop_and_resume_commit_with_their_receipt_and_only_for_the_expected_run() {
     assert_eq!(db.ticket(&id).unwrap(), stopped);
     assert_eq!(read(), ended);
     assert_eq!(admit(&resume), AppCommandAdmission::Admitted);
+    db.set_work_queue_paused(true).unwrap();
     let (_, value) = change(&ended, &resume).unwrap();
+    assert!(value["note"].as_str().unwrap().contains("paused"));
     assert_eq!(admit(&resume), AppCommandAdmission::Completed(Ok(value)));
     let current = read();
     assert_ne!(current.message_id, initial.message_id);
@@ -995,6 +1107,8 @@ fn stop_and_resume_commit_with_their_receipt_and_only_for_the_expected_run() {
     assert!(change(&initial, &stale).unwrap_err().contains("changed"));
     assert_eq!(read(), current);
     let second = Store::open_existing(&f.root.path().join("workspace.db")).unwrap();
+    assert!(second.take_waiting_sessions().unwrap().1.is_empty());
+    db.set_work_queue_paused(false).unwrap();
     let jobs = second.take_waiting_sessions().unwrap().1;
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].1.message_id, current.message_id);
@@ -1064,6 +1178,53 @@ fn a_peer_cannot_stop_another_request_or_continue_a_handed_off_session() {
 }
 
 #[test]
+fn a_user_stop_survives_report_delivery_but_leaves_unrelated_work_and_new_requests_alone() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Fix sync", &f.chief);
+    let session = queue(&f, &f.chief, &id, "codex").unwrap();
+    db.take_waiting_sessions().unwrap();
+    let sibling = queue(&f, &f.chief, &id, "codex").unwrap();
+    finish(db, &f.chief, session, TaskOutcome::Stopped);
+    let mut roster = Roster::load(db).unwrap();
+    let stopped = &mut roster.get_mut(&f.chief).unwrap().tasks[0];
+    let result = stopped.result.as_mut().unwrap();
+    result.delivered = true;
+    result.batch = Some("sent".into());
+    roster.save(db).unwrap();
+
+    let reopened = Store::open_existing(&f.root.path().join("workspace.db")).unwrap();
+    let old = reopened.ticket(&id).unwrap();
+    let count = db.sessions().unwrap().len();
+    let resume = session_call(&f, session, "sessions.send");
+    db.admit_app_command(
+        resume.session,
+        &resume.request_id,
+        &resume.action,
+        &resume.input,
+    )
+    .unwrap();
+    let task = &roster.get(&f.chief).unwrap().tasks[0];
+    let message = reopened
+        .revise_work_session(&f.chief, task, &resume)
+        .unwrap_err();
+    assert!(message.contains("new request"), "{message}");
+    assert_eq!(queue(&f, &f.chief, &id, "codex").unwrap_err(), message);
+    assert_eq!(db.ticket(&id).unwrap(), old);
+    assert_eq!(db.sessions().unwrap().len(), count);
+    let launches = db.take_waiting_sessions().unwrap().1;
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].1.session, sibling);
+    let other = create(db, "Fix search", &f.chief);
+    queue(&f, &f.chief, &other, "codex").unwrap();
+
+    db.settle_local_submission(&f.chief, "completed", None)
+        .unwrap();
+    accept_request(db, resume.session, "try-again");
+    queue_for(&f, &f.chief, &id, "codex", "try-again").unwrap();
+}
+
+#[test]
 fn closing_or_cancelling_releases_a_session_that_can_never_start() {
     let f = setup();
     let db = &f.db;
@@ -1110,7 +1271,14 @@ fn closing_or_cancelling_releases_a_session_that_can_never_start() {
     // Closing the task withdraws whatever is still queued with it.
     db.edit_work("tasks.update", &json!({"id":second,"dependencies":[]}))
         .unwrap();
-    let again = queue(&f, &f.chief, &second, "codex").unwrap();
+    assert!(queue(&f, &f.chief, &second, "codex")
+        .unwrap_err()
+        .contains("new request"));
+    let chat = caller(db, &f.chief);
+    db.settle_local_submission(&f.chief, "completed", None)
+        .unwrap();
+    accept_request(db, chat, "retry");
+    let again = queue_for(&f, &f.chief, &second, "codex", "retry").unwrap();
     db.edit_work("tasks.update", &json!({"id":second,"status":"cancelled"}))
         .unwrap();
     assert_eq!(task(again).result.unwrap().outcome, TaskOutcome::Stopped);
@@ -1119,7 +1287,10 @@ fn closing_or_cancelling_releases_a_session_that_can_never_start() {
     // Work that is actually running still has to be stopped first.
     db.edit_work("tasks.update", &json!({"id":second,"status":"todo"}))
         .unwrap();
-    let running = queue(&f, &f.chief, &second, "codex").unwrap();
+    db.settle_local_submission("retry", "completed", None)
+        .unwrap();
+    accept_request(db, chat, "reopen");
+    let running = queue_for(&f, &f.chief, &second, "codex", "reopen").unwrap();
     assert_eq!(db.take_waiting_sessions().unwrap().1.len(), 1);
     assert!(db.cancel_queued_session(running).is_err());
     assert!(db

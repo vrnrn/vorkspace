@@ -32,10 +32,7 @@ impl Attention {
             .question
             .as_deref()
             .and_then(|text| text.split_once(" · "))
-            && let Some(number) = key.strip_prefix("T-")
-            && !number.is_empty()
-            && number.len() <= 20
-            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && vorkspace_core::work::is_ticket_id(key)
         {
             name.push_str(" · ");
             name.push_str(key);
@@ -298,7 +295,7 @@ impl Shell {
         }
         let rows = ids.iter().take(SHOWN).map(|&id| {
             let session = self.session_metadata(id, cx);
-            let failed = self.session_failed(id);
+            let result = self.workspace.unseen_finished[&id];
             let title = session.display_title();
             let source = match session.summary.cwd.as_str() {
                 "" => title,
@@ -306,27 +303,20 @@ impl Shell {
             };
             // A session closed since then keeps its result, not its text.
             let live = self.sessions.get(&id).map(|view| view.peek(cx));
-            let (glyph, color, detail) = if failed {
-                let reason = live.filter(|chat| chat.turn_failed());
-                (
-                    "circle-x",
-                    danger(),
-                    reason.map_or_else(
-                        || "Failed".into(),
-                        |chat| format!("Failed · {}", chat.failure_text()),
-                    ),
-                )
-            } else {
-                let reply = live.map(|chat| chat.notification_reply_body(cx));
-                let line = reply
-                    .iter()
-                    .flat_map(|reply| reply.lines())
-                    .find(|line| !line.trim().is_empty());
-                (
-                    "check-circle-2",
-                    success(),
-                    line.map_or_else(|| "Finished".into(), |line| line.trim().to_owned()),
-                )
+            let detail = match result {
+                Completion::Failed => live.filter(|chat| chat.turn_failed()).map_or_else(
+                    || "Failed".into(),
+                    |chat| format!("Failed · {}", chat.failure_text()),
+                ),
+                Completion::Unconfirmed => result.label().to_owned(),
+                Completion::Done => {
+                    let reply = live.map(|chat| chat.notification_reply_body(cx));
+                    let line = reply
+                        .iter()
+                        .flat_map(|reply| reply.lines())
+                        .find(|line| !line.trim().is_empty());
+                    line.map_or_else(|| "Finished".into(), |line| line.trim().to_owned())
+                }
             };
             let key = format!("home-unread-{id}");
             button(
@@ -338,7 +328,7 @@ impl Shell {
             .map(list_row)
             .border_t_1()
             .border_color(content(0.055))
-            .child(icon(glyph, 16.).text_color(color))
+            .child(icon(result.icon(), 16.).text_color(result.color()))
             .child(
                 div()
                     .min_w_0()
@@ -382,7 +372,7 @@ impl Shell {
         )
     }
 
-    /// Unseen finished sessions, failures first, then newest first.
+    /// Failures, unconfirmed results, then replies. Newest first within each group.
     pub(in crate::shell) fn unread_sessions(&self, cx: &App) -> Vec<i64> {
         let mut ids: Vec<_> = self
             .workspace
@@ -393,7 +383,11 @@ impl Shell {
             .collect();
         ids.sort_by_key(|id| {
             let updated = self.session_metadata(*id, cx).summary.updated_at;
-            (!self.session_failed(*id), std::cmp::Reverse(updated), *id)
+            (
+                self.workspace.unseen_finished[id],
+                std::cmp::Reverse(updated),
+                *id,
+            )
         });
         ids
     }

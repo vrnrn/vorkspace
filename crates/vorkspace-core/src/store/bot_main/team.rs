@@ -245,7 +245,15 @@ impl Store {
         provider: &str,
         settings: &Settings,
     ) -> Result<Value, String> {
-        let candidate = chief::specialist(roster, main, &call.input, provider, settings)?;
+        let pending = self.pending_hires()?;
+        let candidate = chief::specialist(
+            roster,
+            pending.iter().map(|p| &p.candidate),
+            main,
+            &call.input,
+            provider,
+            settings,
+        )?;
         let reason = plain_text(&call.input, "reason")?;
         let evidence = call
             .input
@@ -274,7 +282,6 @@ impl Store {
         if declined {
             return Err("The user declined this hire for the current request. Continue with the existing team.".into());
         }
-        let pending = self.pending_hires()?;
         if pending.iter().any(|p| {
             p.candidate.name.eq_ignore_ascii_case(&candidate.name)
                 || p.candidate

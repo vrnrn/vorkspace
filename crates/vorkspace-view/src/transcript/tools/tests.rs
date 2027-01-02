@@ -190,7 +190,83 @@ fn a_long_command_wraps_inside_its_card_at_any_width() {
 }
 
 #[test]
-fn every_thought_shows_in_full_and_joins_only_its_neighbours() {
+fn progress_updates_show_the_latest_and_open_in_place_for_clicks_and_find() {
+    let cx = &mut TestAppContext::new();
+    let text = "**Reading**\n\n**Planning**\n\n**Editing**\n\n**Verifying**";
+    let window = open(cx, vec![row("user", "Check"), row("reasoning", text)]);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let updates = |view: &TranscriptView| {
+        view.rows
+            .iter()
+            .filter_map(|row| match &row.body {
+                Body::Markdown(md) => Some(crate::markdown::row_text(md)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(updates(view), ["Verifying"]);
+            view.streaming(true, cx);
+            view.patch(
+                1,
+                vec![row("reasoning", &format!("{text}\n\n**Measuring"))],
+                cx,
+            );
+            assert_eq!(updates(view), ["Measuring"]);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    click(visual, "progress-updates-1");
+    let all = ["Reading", "Planning", "Editing", "Verifying", "Measuring"];
+    window
+        .update(visual, |view, _, _| assert_eq!(updates(view), all))
+        .unwrap();
+    click(visual, "progress-updates-1");
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(updates(view), ["Measuring"]);
+            view.reveal_search(1, "Planning", cx);
+            assert_eq!(updates(view), all);
+        })
+        .unwrap();
+}
+
+#[test]
+fn progress_updates_leave_mixed_content_short_messages_and_answers_open() {
+    let cx = &mut TestAppContext::new();
+    let short = "**First**\n\n**Second**\n\n**Third**";
+    let window = open(
+        cx,
+        vec![
+            row("user", "Check"),
+            row("reasoning", short),
+            row("reasoning", &format!("{short}\n\nExplanation.")),
+            row(
+                "reasoning",
+                &format!("{short}\n\n**[Result](https://example.com)**"),
+            ),
+            row("reasoning", &format!("{short}\n\n**`make`**")),
+            row("assistant", &format!("{short}\n\n**Fourth**")),
+        ],
+    );
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.messages.iter().all(|m| m.earlier_updates == 0));
+            assert_eq!(
+                view.rows
+                    .iter()
+                    .filter(|r| matches!(r.body, Body::Markdown(_)))
+                    .count(),
+                19
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn ordinary_thoughts_show_in_full_and_join_only_their_neighbours() {
     let cx = &mut TestAppContext::new();
     let window = open(
         cx,

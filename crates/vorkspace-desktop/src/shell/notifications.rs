@@ -71,12 +71,11 @@ impl Shell {
             return;
         };
         let chat = view.read(cx);
-        if chat.responding() {
+        if chat.responding() || chat.checking_outcome() {
             self.notification_state.responding.insert(id);
             return;
         }
         if !self.notification_state.responding.remove(&id)
-            || chat.notification_was_cancelled()
             || self
                 .bots
                 .as_ref()
@@ -85,31 +84,32 @@ impl Shell {
             return;
         }
         let summary = chat.summary.clone();
-        let failure = chat.turn_failed().then(|| chat.failure_text());
-        let reply = chat.notification_reply_body(cx);
-        let ended = if failure.is_some() {
-            "failed"
-        } else {
-            "finished"
+        let Some((result, body)) = chat.completion_notice(cx) else {
+            return;
         };
-        self.announce(format!("{} {ended}", summary.title));
-        self.deliver_turn_notice(&summary, failure.as_deref(), &reply, cx);
+        let verb = match result {
+            Completion::Done => "finished",
+            Completion::Failed => "failed",
+            Completion::Unconfirmed => "has an unconfirmed result",
+        };
+        self.announce(format!("{} {verb}", summary.title));
+        self.deliver_turn_notice(&summary, result, &body, cx);
     }
 
-    /// Say how a turn ended. A failure gives its reason, never the success sound.
     fn deliver_turn_notice(
         &mut self,
         summary: &Session,
-        failure: Option<&str>,
-        reply: &str,
+        result: Completion,
+        body: &str,
         cx: &mut Context<Self>,
     ) {
         use crate::sound::Cue;
-        let (category, body, cue) = match failure {
-            Some(reason) => ("agentFailed", format!("Failed. {reason}"), Cue::Input),
-            None => ("agentFinished", reply.to_owned(), Cue::Finished),
+        let (category, cue) = match result {
+            Completion::Done => ("agentFinished", Cue::Finished),
+            Completion::Failed => ("agentFailed", Cue::Input),
+            Completion::Unconfirmed => ("agentUnconfirmed", Cue::Input),
         };
-        self.deliver_session_notice(summary, category, &body, Some(cue), cx);
+        self.deliver_session_notice(summary, category, body, Some(cue), cx);
     }
 
     pub(super) fn release_session_notice(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -225,12 +225,7 @@ impl Shell {
             self.observations.push(cx.subscribe(
                 &bots,
                 |this, _, event: &crate::bots::NotificationFinished, cx| {
-                    this.deliver_turn_notice(
-                        &event.summary,
-                        event.failure.as_deref(),
-                        &event.body,
-                        cx,
-                    );
+                    this.deliver_turn_notice(&event.summary, event.result, &event.body, cx);
                 },
             ));
         }

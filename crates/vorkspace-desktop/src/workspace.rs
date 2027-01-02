@@ -58,8 +58,8 @@ pub(crate) struct Workspace {
     pub focused: HashMap<i64, i64>,
     pub preferences: vorkspace_ui::preferences::Preferences,
     pub session_filters: vorkspace_core::session_filters::Filters,
-    /// Sessions that ended out of sight, and whether each one failed.
-    pub unseen_finished: std::collections::BTreeMap<i64, bool>,
+    /// Sessions that ended out of sight and their last observed outcome.
+    pub unseen_finished: std::collections::BTreeMap<i64, vorkspace_ui::session_mark::Completion>,
 }
 
 impl Default for Workspace {

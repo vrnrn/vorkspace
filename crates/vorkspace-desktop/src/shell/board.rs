@@ -11,6 +11,7 @@ use vorkspace_ui::{fluid, radius};
 use vorkui::{Div, Hsla};
 
 mod activity;
+mod artifacts;
 mod details;
 mod editor;
 mod filters;
@@ -77,6 +78,8 @@ struct LoadedLog {
     entries: u64,
     from: u64,
     log: Vec<vorkspace_core::work::Entry>,
+    /// Rich or collapsible notes only. Keep disclosure state with the page.
+    notes: HashMap<u64, activity::Note>,
     read: Option<vorkui::Task<()>>,
     error: Option<String>,
 }
@@ -235,7 +238,14 @@ impl Shell {
             if rows.len() as u64 != end - start {
                 return Err("Some entries are missing.".to_owned());
             }
-            Ok(rows)
+            let notes = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entry)| {
+                    activity::Note::prepare(entry).map(|note| (start + i as u64, note))
+                })
+                .collect::<Vec<_>>();
+            Ok((rows, notes))
         });
         log.read = Some(cx.spawn(async move |shell, cx| {
             let result = read.await;
@@ -245,17 +255,20 @@ impl Shell {
                 };
                 log.read = None;
                 match result {
-                    Ok(mut rows) if end == log.from => {
+                    Ok((mut rows, notes)) if end == log.from => {
                         rows.append(&mut log.log);
                         log.log = rows;
                         log.from = start;
+                        log.notes.extend(notes);
                     }
-                    Ok(rows) => {
+                    Ok((rows, notes)) => {
                         // Keep only the requested window, even if a burst of
                         // updates overtook our entire previous page.
                         let drop = from.saturating_sub(log.from) as usize;
                         log.log.drain(..drop.min(log.log.len()));
                         log.from = from.max(log.from);
+                        log.notes.retain(|&index, _| index >= log.from);
+                        log.notes.extend(notes);
                         log.log.extend(rows);
                         log.entries = end;
                     }

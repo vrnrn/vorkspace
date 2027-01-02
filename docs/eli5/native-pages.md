@@ -14,6 +14,12 @@ In Settings, search **Shortcuts** for a key or command. To hear when a Bot or ta
 
 A Bot's documents and settings button sit in the panel on the right. In a small pane, click the Bot face or the button at the top right to see them. Click outside or press Escape to return to the conversation.
 
+After your first message, the Bot's face gets smaller and sits next to its name. You can scroll back through messages without the face covering the text.
+
+When several short progress updates arrive together, you see the latest one. Click **earlier** beside it to read the rest. Find can take you straight to an earlier update.
+
+Click a task number like **T-12** in a Bot's reply to read the ticket. Right-click to copy just the number.
+
 When someone is waiting, **Needs you** appears above Analytics in Settings. Click it to see who needs a response. In a small window the Settings list scrolls and the Back button stays in reach. Analytics puts its figures in pairs so you can read the numbers at larger text sizes.
 
 Close a notice with **×** to keep reading the chat. This leaves the question or approval waiting for you on Home. New requests can still appear.

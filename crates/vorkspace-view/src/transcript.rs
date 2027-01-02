@@ -40,6 +40,7 @@ mod visuals;
 use crate::markdown::{self, Fence, MarkdownRow, Part};
 use crate::popover::{Anchor, AnchorSlot, Side, popover};
 use crate::response_actions::{self, Request as ResponseRequest};
+use crate::task_link::OpenTicket;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -56,13 +57,17 @@ use vorkui::{
     AvailableSpace, Bounds, ClipboardItem, Context, ListAlignment, ListOffset, ListState, Pixels,
     Role, SharedString, Window, canvas, div, list, prelude::*, px, rgb, size,
 };
-vorkui::action_type!(transcript, OpenTicket);
-#[derive(Clone, Debug, PartialEq)]
-pub struct OpenTicket(pub String);
 
+#[derive(Clone)]
 struct Assignment {
-    title: String,
+    kind: AssignmentKind,
     ticket: Option<SharedString>,
+}
+
+#[derive(Clone)]
+enum AssignmentKind {
+    Task(SharedString),
+    FollowUp { expandable: bool },
 }
 
 pub struct QuoteBotResponse {
@@ -106,6 +111,7 @@ struct Message {
     role: String,
     parser: MarkdownParser,
     stable_prose: usize,
+    earlier_updates: usize,
     under_line: bool,
     /// The provider run that owns this message's work receipt and phases.
     run: usize,
@@ -564,21 +570,6 @@ impl TranscriptView {
             name,
         );
     }
-    // A reader at the very top needs to see the first message below the
-    // fixed Bot name. The inset scrolls away with the conversation.
-    fn top_inset(&self) -> Pixels {
-        if !self.bot {
-            return px(TOP_INSET);
-        }
-        let clearance = px(crate::bot_header::HEIGHT + TOP_INSET);
-        let height = self.viewport.size.height;
-        if height > px(0.) {
-            clearance.min(height * 0.5)
-        } else {
-            clearance
-        }
-    }
-
     pub fn bot_mode_with_look(&mut self, look: crate::avatar::BotLookConfig, name: &str) {
         self.bot_look = Some((look, name.to_owned().into()));
         if self.bot {
@@ -987,6 +978,7 @@ impl Render for TranscriptView {
         let after = cx.entity().downgrade();
         div()
             .id("transcript")
+            .debug_selector(|| "transcript-viewport".into())
             .key_context("TranscriptSelection")
             .track_focus(self.selection_focus.as_ref().unwrap())
             .on_action(cx.listener(Self::copy_selection))
@@ -1071,7 +1063,7 @@ impl Render for TranscriptView {
                         }
                     }),
                 )
-                .pt(self.top_inset())
+                .pt(px(TOP_INSET))
                 .size_full(),
             )
             .child(

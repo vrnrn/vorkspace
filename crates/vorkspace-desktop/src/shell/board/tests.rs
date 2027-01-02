@@ -855,6 +855,56 @@ fn a_late_mark_done_does_not_reopen_the_ticket_after_going_back() {
 }
 
 #[test]
+fn a_task_artifact_opens_the_file_viewer_and_keeps_the_explorer_closed() {
+    let cx = &mut TestAppContext::new();
+    let (win, _) = work_window(cx);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("test output.log");
+    std::fs::write(&path, "passed\n").unwrap();
+    win.update(cx, |shell, _, _| {
+        let roots = [root.to_str().unwrap().to_owned()];
+        let db = locked(&shell.store).unwrap();
+        db.share_for_test(&roots).unwrap();
+        db.edit_work("tasks.create", &json!({"title":"Verify build"}))
+            .unwrap();
+        for artifact in [
+            "test output.log",
+            "https://example.com/receipt",
+            "missing.log",
+        ] {
+            db.edit_work(
+                "tasks.log",
+                &json!({"id":"T-1","note":"Report","artifact":artifact}),
+            )
+            .unwrap();
+        }
+        shell.workspace.apply_filesystem(&roots);
+    })
+    .unwrap();
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-1");
+    assert!(visual.debug_bounds("work-open-artifact-1").is_none());
+    click(visual, "work-open-artifact-2");
+    win.update(visual, |shell, _, cx| {
+        assert!(shell.notification_state.file_error.read(cx).is_visible());
+        assert!(shell.workspace.file_panes.is_empty());
+    })
+    .unwrap();
+    click(visual, "work-open-artifact-0");
+    win.update(visual, |shell, _, _| {
+        let id = shell.workspace.active.unwrap();
+        let viewer = &shell.workspace.file_panes[&id];
+        assert_eq!(viewer.tabs.len(), 1);
+        assert_eq!(std::path::Path::new(&viewer.tabs[0].file_path()), path);
+        assert!(!shell.workspace.sidebar_visible);
+        assert!(shell.sessions.is_empty());
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
     let cx = &mut TestAppContext::new();
     let (win, _, _) = populated(cx);
@@ -931,6 +981,60 @@ fn a_long_history_opens_at_the_latest_entries_and_reads_older_ones_on_demand() {
 }
 
 #[test]
+fn the_full_report_toggle_and_copy_note_target_the_same_entry() {
+    let cx = &mut TestAppContext::new();
+    let (win, owner) = work_window(cx);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1200.), px(900.)));
+    let full = format!(
+        "**Verified** startup.\n\n{}\nCheck recovery before shipping.",
+        "More details. ".repeat(160)
+    );
+    win.update(visual, |shell, _, _| {
+        let db = locked(&shell.store).unwrap();
+        db.edit_work(
+            "tasks.create",
+            &json!({"title":"Review startup","owner":owner}),
+        )
+        .unwrap();
+        let entry = vorkspace_core::work::Entry {
+            at: 1,
+            actor: owner.clone(),
+            text: full.clone(),
+            session: None,
+            report_from: Some(42),
+        };
+        db.save_setting(
+            "work-log/T-1/000000000000",
+            &serde_json::to_string(&entry).unwrap(),
+        )
+        .unwrap();
+    })
+    .unwrap();
+    click(visual, "rail-board");
+    click(visual, "work-ticket-T-1");
+    let expanded = |visual: &mut VisualTestContext| {
+        win.update(visual, |shell, _, _| {
+            let note = &shell.pages.board.log.as_ref().unwrap().notes[&0];
+            assert_eq!(note.preview.as_deref(), Some("Verified startup."));
+            assert!(note.formatted.is_some());
+            note.expanded
+        })
+        .unwrap()
+    };
+    assert!(!expanded(visual));
+    click(visual, "work-copy-note-0");
+    assert_eq!(
+        visual.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some(full)
+    );
+    click(visual, "work-report-0");
+    assert!(expanded(visual));
+    click(visual, "work-report-0");
+    assert!(!expanded(visual));
+}
+
+#[test]
 fn a_failed_log_can_be_retried_or_left_and_appended_rows_do_not_reread_history() {
     let cx = &mut TestAppContext::new();
     let (win, _) = work_window(cx);
@@ -974,8 +1078,11 @@ fn a_failed_log_can_be_retried_or_left_and_appended_rows_do_not_reread_history()
             let db = locked(&shell.store).unwrap();
             // A deliberately unreadable older row would break a full reread.
             db.save_setting(FIRST, "broken").unwrap();
-            db.edit_work("tasks.log", &json!({"id":"T-1","note":"Verified startup."}))
-                .unwrap();
+            db.edit_work(
+                "tasks.log",
+                &json!({"id":"T-1","note":"**Verified** startup."}),
+            )
+            .unwrap();
         }
         shell.refresh_board(cx);
     })
@@ -986,11 +1093,19 @@ fn a_failed_log_can_be_retried_or_left_and_appended_rows_do_not_reread_history()
         assert!(log.error.is_none());
         assert_eq!(log.log.len(), 2);
         assert_eq!(serde_json::to_string(&log.log[0]).unwrap(), saved);
-        assert_eq!(log.log[1].text, "Verified startup.");
+        assert_eq!(log.log[1].text, "**Verified** startup.");
+        assert!(log.notes.contains_key(&1));
         locked(&shell.store)
             .unwrap()
             .save_setting(FIRST, &saved)
             .unwrap();
     })
     .unwrap();
+    click(visual, "work-copy-note-1");
+    assert_eq!(
+        visual
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .as_deref(),
+        Some("**Verified** startup.")
+    );
 }

@@ -20,13 +20,21 @@ When you click **Start** on the task, Vorkspace asks its owner to begin. You can
 
 A **session** is a conversation with a coding tool. The owner might use one session to build the search index and another to test it. Both belong to the same task. Their results return automatically. The owner checks the work and records the outcome on the task. A teammate then puts the task up for review, and you or Chief mark it done. You can open the task later to see who did what and which checks passed. If the Bot goes back to the same session for another check, you still have one conversation and you can see both runs. A long work log opens with the most recent entries.
 
+The work log shows tables and lists in notes. Choose **Full report** to read a longer update or **Open chat** to visit the Bot who sent it. **Copy note** copies the saved text even when you see only the first line.
+
+If you change your mind while a Bot is working, tell Chief in the same chat. When the Bot passes your change along, you can read it under **Follow-up** in the working session. Choose **Show more** for a longer message.
+
 **Settings → Execution** lets you choose how many working sessions can run at once. The starting limits are six for the team and three for each Bot. Extra work waits for a free place. Urgent tasks go first. Changing the limit leaves current work running. You can always talk to Chief directly.
+
+If you stop a working session or cancel it while it waits, its Bot gets the news. It needs a new message from you to start more sessions on that task. Other work that was already running or waiting can finish.
 
 Longer conversations can also show a short to-do list above the message box. Click its title to fold it down to the current step. The finished list stays in the chat.
 
+If you need to change a detail while a teammate is working, tell Chief which task you mean. For example, “On T-7, I meant ten pictures in total.” Chief can ask the teammate to pass it into that same session if the provider accepts updates. The teammate can confirm the change right away and still send the final report when the work is done.
+
 ## Let Chief organize the team
 
-Chief starts with room for five teammates. If someone would be useful over time, Chief can suggest a hire in your conversation. Each proposal explains the role. To grow beyond the budget, Chief also needs to explain why the existing team cannot cover the work. You decide whether to approve it. A proposed teammate can start only after you approve the hire.
+Chief starts with room for five teammates. If someone would be useful over time, Chief can suggest a hire in your conversation. Each proposal explains the role and shows the model, effort and access the teammate will use. Changing Chief’s settings later leaves that offer as shown. To grow beyond the budget, Chief also needs to explain why the existing team cannot cover the work. You decide whether to approve it. A proposed teammate can start only after you approve the hire.
 
 Each teammate has a name, a conversation and its own memory. You can open that conversation whenever you want. To retire a teammate, finish outstanding work first and confirm the archive.
 

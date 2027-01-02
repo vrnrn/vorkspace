@@ -1,5 +1,7 @@
 use super::*;
+use crate::conversation::TurnState;
 use std::time::Duration;
+use vorkspace_runtime::runtime::TurnOutcome;
 use vorkui::{TestAppContext, VisualTestContext, WindowHandle};
 
 fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
@@ -195,6 +197,45 @@ fn compact_activity_is_one_control_for_working_sessions_and_expands() {
 }
 
 #[test]
+fn background_receipts_distinguish_failure_uncertainty_and_cancellation() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (window, a, _) = fixture(cx);
+    let transition = |state, expected: Option<Completion>, cx: &mut TestAppContext| {
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |view, cx| {
+                    view.set_turn_state_for_test(state);
+                    cx.emit(SessionChanged::Loaded);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.unseen_finished.get(&a).copied(), expected);
+                let mark = match state {
+                    TurnState::Running | TurnState::CheckingOutcome => MarkState::Working,
+                    _ => expected.map_or(MarkState::Idle, MarkState::Finished),
+                };
+                assert_eq!(shell.session_marks[&a].read(cx).state(), mark);
+                assert_eq!(shell.tab_marks[&a].read(cx).state(), mark);
+            })
+            .unwrap();
+    };
+    transition(TurnState::Running, None, cx);
+    transition(TurnState::CheckingOutcome, None, cx);
+    transition(
+        TurnState::Settled(TurnOutcome::Failed),
+        Some(Completion::Failed),
+        cx,
+    );
+    transition(TurnState::Running, None, cx);
+    transition(TurnState::Unconfirmed, Some(Completion::Unconfirmed), cx);
+    transition(TurnState::Running, None, cx);
+    transition(TurnState::Settled(TurnOutcome::Cancelled), None, cx);
+}
+
+#[test]
 fn fast_completion_and_cancellation_follow_semantic_notifications() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, b) = fixture(cx);
@@ -211,7 +252,7 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     window
         .update(cx, |shell, _, cx| {
             shell.sessions[&a].update(cx, |view, cx| {
-                view.set_running_for_test(false);
+                view.set_turn_state_for_test(TurnState::Settled(TurnOutcome::Completed));
                 cx.emit(SessionChanged::Loaded);
             });
         })
@@ -219,8 +260,14 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            assert!(shell.workspace.unseen_finished.contains_key(&a));
-            assert_eq!(shell.session_marks[&a].read(cx).state(), MarkState::Done);
+            assert_eq!(
+                shell.workspace.unseen_finished.get(&a),
+                Some(&Completion::Done)
+            );
+            assert_eq!(
+                shell.session_marks[&a].read(cx).state(),
+                MarkState::Finished(Completion::Done)
+            );
         })
         .unwrap();
     window
@@ -332,14 +379,14 @@ fn native_activity_capture() {
                     shell.sessions[&id].update(cx, |view, cx| view.sidebar_test_approval(true, cx));
                     let id = shell.directory.ordered()[1];
                     shell.sessions[&id].update(cx, |view, cx| {
-                        view.set_running_for_test(false);
+                        view.set_turn_state_for_test(TurnState::Settled(TurnOutcome::Completed));
                         cx.emit(SessionChanged::Loaded);
                     });
                 }
                 if name == "done" {
                     let id = shell.directory.ordered()[2];
                     shell.sessions[&id].update(cx, |view, cx| {
-                        view.set_running_for_test(false);
+                        view.set_turn_state_for_test(TurnState::Settled(TurnOutcome::Completed));
                         cx.emit(SessionChanged::Loaded);
                     });
                 }
@@ -458,7 +505,7 @@ fn the_mark_shows_the_most_urgent_work_and_clears_once_seen() {
                     if failed {
                         view.fail_turn_for_test();
                     } else {
-                        view.set_running_for_test(false);
+                        view.set_turn_state_for_test(TurnState::Settled(TurnOutcome::Completed));
                     }
                     cx.emit(SessionChanged::Loaded);
                 });
@@ -486,7 +533,10 @@ fn the_mark_shows_the_most_urgent_work_and_clears_once_seen() {
     );
     window
         .update(cx, |shell, w, cx| {
-            assert_eq!(shell.session_marks[&a].read(cx).state(), MarkState::Failed);
+            assert_eq!(
+                shell.session_marks[&a].read(cx).state(),
+                MarkState::Finished(Completion::Failed)
+            );
             shell.open(a, w, cx)
         })
         .unwrap();
@@ -601,7 +651,7 @@ fn finish(window: WindowHandle<Shell>, id: i64, failed: bool, cx: &mut TestAppCo
                 if failed {
                     view.fail_turn_for_test();
                 } else {
-                    view.set_running_for_test(false);
+                    view.set_turn_state_for_test(TurnState::Settled(TurnOutcome::Completed));
                 }
                 cx.emit(SessionChanged::Loaded);
             });
@@ -732,10 +782,13 @@ fn unread_results_outlive_the_window_and_their_loaded_chats() {
                 (b, "/work/vorkspace".to_owned()),
             ];
             let state = Workspace::restore(Some(&saved), &sessions, "/work/vorkspace");
-            assert_eq!(state.unseen_finished, [(a, false), (b, true)].into());
+            assert_eq!(
+                state.unseen_finished,
+                [(a, Completion::Done), (b, Completion::Failed)].into()
+            );
             // A deleted session takes its result with it.
             let state = Workspace::restore(Some(&saved), &sessions[..1], "/work/vorkspace");
-            assert_eq!(state.unseen_finished, [(a, false)].into());
+            assert_eq!(state.unseen_finished, [(a, Completion::Done)].into());
             shell.sessions.clear();
             assert_eq!(shell.unread_sessions(cx), [b, a]);
             assert_eq!(shell.work_status(cx).1, "Vorkspace, session failed");

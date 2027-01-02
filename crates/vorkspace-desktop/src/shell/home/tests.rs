@@ -1052,7 +1052,7 @@ fn an_empty_action_list_is_one_line_beside_other_work_until_an_item_is_added() {
     let quiet = v.debug_bounds("home-action-items").unwrap();
     assert!(quiet.left() > v.debug_bounds("home-active-tasks").unwrap().left());
     win.update(v, |shell, _, cx| {
-        shell.workspace.unseen_finished = [(a, false), (b, true)].into();
+        shell.workspace.unseen_finished = [(a, Completion::Done), (b, Completion::Failed)].into();
         shell.invalidate_chrome(cx);
         cx.notify();
     })

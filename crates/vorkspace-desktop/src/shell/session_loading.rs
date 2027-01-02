@@ -223,7 +223,7 @@ impl Shell {
         });
         view.update(cx, |view, cx| {
             view.draft_hint = draft;
-            view.assignment = self.directory.assignment(id);
+            view.assignment = self.directory.assignment(id).cloned();
             view.transcript.update(cx, |transcript, cx| {
                 // Use the Bot that delegated this exact session. The task
                 // itself may already have a different owner.

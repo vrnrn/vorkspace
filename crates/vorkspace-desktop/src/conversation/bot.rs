@@ -565,15 +565,20 @@ impl Conversation {
                 )
             })
             .child({
-                // Conversation owns the transcript/composer boundary. Keep the
-                // floating identity inside that viewport, including when a
-                // draft or attention control makes the composer grow.
+                use crate::bot_header::Identity;
+                let identity = if !self.bot_ui.show_header || self.finding() {
+                    Identity::Hidden
+                } else if self.summary.has_messages {
+                    Identity::Chat
+                } else {
+                    Identity::Welcome
+                };
                 crate::bot_header::chat_surface(
                     body,
                     &bot.name,
                     self.bot_ui.look.unwrap(),
                     self.bot_status(),
-                    self.bot_ui.show_header && !self.finding(),
+                    identity,
                     self.bot_ui.header_action.clone(),
                 )
             })

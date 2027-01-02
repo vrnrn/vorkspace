@@ -228,7 +228,7 @@ impl Conversation {
         picked: &ModelPicked,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if let Some(assignment) = self.assignment {
+        if let Some(assignment) = &self.assignment {
             return Err(assignment.notice().into());
         }
         // Until the runner accepts this handoff, the old thread is still restorable.

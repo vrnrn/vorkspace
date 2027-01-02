@@ -48,6 +48,12 @@ The title bar Search button and ⌘K open a fixed page. Escape, ⌘W or clicking
 
 Home, Tasks, Sessions and Bots are on the left. Each Bot has a right-hand document panel with access to Bot settings. A 316 px lane fits beside the normal 832 px chat column at 1,148 logical pixels of Bot pane width. In smaller panes the top-right button or Bot face opens an overlay. Escape, an outside click or opening a resource dismisses it. A document opens beside the Bot when space permits, otherwise in its own tab.
 
+An empty Bot chat uses the large welcome face. After the first message, the face and name share a compact row above the scrollable conversation. The row is 48 logical pixels high, capped at 40% of the available space for short panes. Find hides it.
+
+When a provider sends four or more short, bold progress updates in a single reasoning message, the transcript shows the latest and a count of earlier updates. The chevron opens the full message in place. Find opens it automatically for a hit. Ordinary prose, links, user messages and answers stay intact.
+
+In Bot replies, standalone task numbers like T-12 link to the corresponding ticket. Right-click for **Open T-12** or **Copy Task ID**. Formatting happens when the transcript prepares a row. Opening the link looks up the current ticket, so rendering a message never needs a board read. The transcript leaves code, quoted blocks, existing links and the saved message alone. Ordinary sessions don't infer task links.
+
 ## Composer
 
 The microphone focuses the current editor and asks AppKit to start macOS Dictation. The app handles the resulting text through its normal text input path. It does not record audio or send the draft.

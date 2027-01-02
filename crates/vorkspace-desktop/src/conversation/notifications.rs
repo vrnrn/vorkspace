@@ -2,8 +2,39 @@
 
 use super::*;
 use crate::notifications::approvals::{InputKind, PendingInput};
+use vorkspace_ui::session_mark::Completion;
 
 impl Conversation {
+    /// Losing the stream can leave the outcome unknown until the runner's
+    /// receipt is read. Never present a disconnected or cancelled run as done.
+    pub(crate) fn background_completion(&self) -> Option<Completion> {
+        if self.notification_was_cancelled() {
+            return None;
+        }
+        match self.turn_state() {
+            TurnState::Settled(TurnOutcome::Completed) => Some(Completion::Done),
+            TurnState::Settled(TurnOutcome::Failed) => Some(Completion::Failed),
+            TurnState::Unconfirmed => Some(Completion::Unconfirmed),
+            _ => None,
+        }
+    }
+
+    /// Keep Bot and session notifications in sync. A partial reply may
+    /// exist even after a failure, so only read it on confirmed success.
+    pub(crate) fn completion_notice(&self, cx: &vorkui::App) -> Option<(Completion, String)> {
+        let result = self.background_completion()?;
+        let body = match result {
+            Completion::Done => self.notification_reply_body(cx),
+            Completion::Failed => format!("Failed. {}", self.failure_text()),
+            Completion::Unconfirmed => "The session ended without a confirmed result.".into(),
+        };
+        Some((result, body))
+    }
+
+    pub(crate) fn checking_outcome(&self) -> bool {
+        self.turn_state() == TurnState::CheckingOutcome
+    }
+
     pub(crate) fn notification_was_cancelled(&self) -> bool {
         self.turn.notification_cancelled
     }

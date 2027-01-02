@@ -27,7 +27,8 @@ mod workspace;
 
 use vorkspace_view::{
     activity, assets, avatar, bot_header, color_picker, controls, diagrams, file_link,
-    image_lightbox, input, markdown, native_view, panel_kit, popover, response_actions, transcript,
+    image_lightbox, input, markdown, native_view, panel_kit, popover, response_actions, task_link,
+    transcript,
 };
 use vorkui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,

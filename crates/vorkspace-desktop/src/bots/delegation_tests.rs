@@ -166,6 +166,40 @@ for line in sys.stdin:
                 say("MORE-PENDING")
         elif "<bot_peer_message>" in text and '"answer":true' in text:
             say("HEARD " + text.split("</bot_peer_message>")[1].strip())
+        elif "delegate-sampling" in text:
+            team = call("sampling-team", "bots.list", {})["result"]["bots"]
+            river = next(person["id"] for person in team if person["name"] == "River")
+            for key in ("frames", "audio"):
+                created = call("ticket-" + key, "tasks.create", {"title": key, "owner": river})
+                assert created["ok"], created
+            reply = call("assign-sampling", "bots.send", {"to": river, "ticket": "T-1", "message": "start-sampling"})
+            assert reply["ok"], reply
+            say("ASSIGNED-SAMPLING")
+        elif "start-sampling" in text:
+            reply = call("sample-job", "sessions.start", {"ticket": "T-1", "title": "Frame picker",
+                "instructions": "export-duration-fixture"})
+            assert reply["ok"], reply
+            say("SAMPLING-STARTED")
+        elif "export-duration-fixture" in text:
+            open(os.path.join(os.environ["HOME"], "sampling-ready"), "w").close()
+            steer = json.loads(sys.stdin.readline())
+            assert steer["method"] == "turn/steer", steer
+            incoming = "\n".join(item.get("text", "") for item in steer["params"]["input"])
+            assert "Ten frames in total" in incoming and '"id":"T-1"' in incoming, incoming
+            send({"id": steer["id"], "result": {"turnId": "turn"}})
+            wait_for("sample-export")
+            say("answer-ten-frames")
+        elif "clarify-sampling-" in text:
+            ticket = text.split("clarify-sampling-")[-1].strip()
+            reply = call("clarify-" + ticket, "bots.send", {"to": "River", "ticket": ticket, "message": "pass-sampling-" + ticket})
+            assert reply["ok"], reply
+            say("SENT-" + ticket)
+        elif "pass-sampling-" in text:
+            ticket = text.split("pass-sampling-")[-1].split()[0]
+            board = call("read-" + ticket, "tasks.read", {"id": "T-1"})
+            session = board["result"]["sessions"][0]["id"]
+            reply = call("steer-" + ticket, "sessions.send", {"id": session, "message": "Ten frames in total"})
+            say(("ACCEPTED-" if reply["ok"] else "REFUSED-") + ticket)
         elif "chief-live-start" in text:
             worker = propose_and_wait_for_human("live-create", "Live", "Implementation")
             assigned = call("live-start", "bots.send", {"to": worker, "message": "live-followup-worker"})
@@ -1031,6 +1065,60 @@ fn a_confirmed_human_reply_refreshes_the_main_question_before_its_turn_ends() {
             assert!(db.bot_question(chief_session).unwrap().is_none());
             assert_eq!(db.local_submissions(chief_session).unwrap().len(), 5);
         });
+    });
+}
+
+#[test]
+fn chief_can_clarify_the_same_ticket_without_taking_over_its_report() {
+    const TEST: &str = "chief_can_clarify_the_same_ticket_without_taking_over_its_report";
+    run(TEST, |root| {
+        let (mut app, [chief, river]) = fixture(root, TEST, ["Chief", "River"]);
+        app.select_chief(&chief);
+        app.send(&chief, "delegate-sampling");
+        app.wait_for(&chief, "ASSIGNED-SAMPLING");
+        app.wait_for(&river, "SAMPLING-STARTED");
+        app.wait("running worker", |_, _| {
+            root.join("home/sampling-ready").exists()
+        });
+        let current = |app: &Fixture<'_>| {
+            app.manager.read_with(&app.cx, |m, cx| {
+                let worker = m
+                    .shared_roster
+                    .read(cx)
+                    .committed()
+                    .unwrap()
+                    .get(&river)
+                    .unwrap();
+                assert_eq!(worker.tasks.len(), 1);
+                worker.tasks[0].clone()
+            })
+        };
+        let started = current(&app);
+        assert!(started.peer_request.is_some() && started.request_origin.is_some());
+        app.send(&chief, "clarify-sampling-T-2");
+        app.wait_for(&chief, "HEARD REFUSED-T-2");
+        assert_eq!(current(&app), started);
+        app.send(&chief, "clarify-sampling-T-1");
+        app.wait("ticket correction", |m, cx| {
+            let chat = m.chats[&chief].read(cx);
+            let text = prose(chat.bot_rows(cx));
+            chat.bot_settled()
+                && (text.contains("HEARD ACCEPTED-T-1") || text.contains("HEARD REFUSED-T-1"))
+        });
+        let corrected = current(&app);
+        app.release("sample-export");
+        assert!(prose(&app.stored(&chief)).contains("HEARD ACCEPTED-T-1"));
+        assert_eq!(corrected.session, started.session);
+        assert_eq!(corrected.peer_request, started.peer_request);
+        assert_eq!(corrected.request_origin, started.request_origin);
+        assert_ne!(corrected.message_id, started.message_id);
+        app.wait_for_answers();
+        assert_eq!(
+            prose(&app.stored(&chief))
+                .matches("HEARD REPORT answer-ten-frames")
+                .count(),
+            1
+        );
     });
 }
 

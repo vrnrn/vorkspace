@@ -80,7 +80,7 @@ use vorkspace_core::{provider::Kind, store::Session};
 use vorkspace_model::pane_layout::{Edge, LayoutLeaf, PaneNode, Rect, SplitDir};
 use vorkspace_ui::{
     pane_motion::{PaneSlide, ResizeSettle},
-    session_mark::{SessionMark, State as MarkState},
+    session_mark::{Completion, SessionMark, State as MarkState},
     status_mark::StatusMark,
     theme::*,
 };
@@ -555,6 +555,12 @@ impl Shell {
         let resource_stops = cx.subscribe(&resources, |this, _, request: &StopSession, cx| {
             this.stop_resource_turn(request, cx);
         });
+        let resource_opens = cx.subscribe(
+            &resources,
+            |this, _, target: &crate::notifications::delivery::Target, cx| {
+                this.open_notice_target(*target, cx);
+            },
+        );
         let internal = app_core
             .read(cx)
             .bot_roster
@@ -654,7 +660,12 @@ impl Shell {
             },
             resize_settle: None,
             resize_pinned: false,
-            observations: vec![resource_observation, resource_stops, sidebar_search_events],
+            observations: vec![
+                resource_observation,
+                resource_stops,
+                resource_opens,
+                sidebar_search_events,
+            ],
         };
         this.bind_app_core(cx);
         let bots = this.initial_bot_views(cx);
@@ -781,6 +792,13 @@ impl Shell {
                     cx.notify();
                 }
             }));
+        this.observations.push(cx.subscribe(
+            &roster,
+            |this, _, _: &crate::bots::ExecutionChanged, cx| {
+                this.sync_session_assignments(cx);
+                cx.notify()
+            },
+        ));
         this.observations.push(cx.subscribe(
             &roster,
             |this, _, _: &crate::bots::WorkChanged, cx| {
@@ -992,8 +1010,8 @@ impl Shell {
             return;
         };
         let session = view.read(cx);
-        let busy = session.responding();
-        let failed = session.turn_failed();
+        let busy = session.responding()
+            || (session.checking_outcome() && !session.notification_was_cancelled());
         let was_unseen = self.workspace.unseen_finished.get(&id).copied();
         let focused = !self.bot_active()
             && self.pages.settings.is_none()
@@ -1007,20 +1025,21 @@ impl Shell {
             // only finishing its save, so it must not announce a completed turn.
             self.busy_sessions.remove(&id);
             self.workspace.unseen_finished.remove(&id);
-        } else if self.busy_sessions.remove(&id) && !focused {
-            self.workspace.unseen_finished.insert(id, failed);
+        } else if self.busy_sessions.remove(&id)
+            && !focused
+            && let Some(result) = session.background_completion()
+        {
+            self.workspace.unseen_finished.insert(id, result);
         }
         if focused {
             self.workspace.unseen_finished.remove(&id);
         }
         let state = if busy {
             MarkState::Working
-        } else if !self.workspace.unseen_finished.contains_key(&id) {
-            MarkState::Idle
-        } else if self.session_failed(id) {
-            MarkState::Failed
+        } else if let Some(result) = self.workspace.unseen_finished.get(&id) {
+            MarkState::Finished(*result)
         } else {
-            MarkState::Done
+            MarkState::Idle
         };
         // A blocked turn is still busy, but the tab asks for attention first.
         let attention = session.needs_approval();
@@ -2034,8 +2053,18 @@ impl Shell {
         cx: &Context<Self>,
     ) -> vorkui::Div {
         workspace
+            .on_action(cx.listener(
+                |this, event: &crate::conversation::AskSessionOwner, window, cx| {
+                    // Resolve the session itself. A ticket may have moved to a different Bot.
+                    if let Some(owner) = this.task_owner(event.0, cx)
+                        && let Some(manager) = this.bots.clone()
+                    {
+                        manager.update(cx, |bots, cx| bots.open(&owner, window, cx));
+                    }
+                },
+            ))
             .on_action(
-                cx.listener(|this, event: &crate::transcript::OpenTicket, window, cx| {
+                cx.listener(|this, event: &crate::task_link::OpenTicket, window, cx| {
                     this.show_work_ticket(event.0.clone(), window, cx);
                 }),
             )

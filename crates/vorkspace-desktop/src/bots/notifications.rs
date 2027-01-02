@@ -8,8 +8,7 @@ impl EventEmitter<NotificationChanged> for Bots {}
 pub(crate) struct NotificationFinished {
     pub summary: Session,
     pub body: String,
-    /// Why the turn failed, when it did.
-    pub failure: Option<String>,
+    pub result: vorkspace_ui::session_mark::Completion,
 }
 impl EventEmitter<NotificationFinished> for Bots {}
 

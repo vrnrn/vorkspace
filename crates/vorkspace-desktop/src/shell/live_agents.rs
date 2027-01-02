@@ -14,17 +14,6 @@ impl Shell {
             .count()
     }
 
-    pub(super) fn session_failed(&self, id: i64) -> bool {
-        self.workspace.unseen_finished.get(&id) == Some(&true)
-    }
-
-    pub(super) fn any_unseen_failure(&self) -> bool {
-        self.workspace
-            .unseen_finished
-            .values()
-            .any(|failed| *failed)
-    }
-
     /// Everything the logo's underscore shows, most urgent first.
     pub(super) fn work_status(&self, cx: &App) -> (Status, &'static str) {
         let working = self.running_count(cx) > 0
@@ -32,13 +21,16 @@ impl Shell {
                 .bots
                 .as_ref()
                 .is_some_and(|bots| bots.read(cx).any_working(cx));
-        let (color, label) = if self.any_unseen_failure() {
+        let result = self.workspace.unseen_finished.values().copied().min();
+        let (color, label) = if result == Some(Completion::Failed) {
             (Some(danger()), "Vorkspace, session failed")
         } else if self.pending_home_count() > 0 {
             (Some(warning()), "Vorkspace, needs you")
+        } else if result == Some(Completion::Unconfirmed) {
+            (Some(warning()), "Vorkspace, check session result")
         } else if working {
             (None, "Vorkspace, working")
-        } else if !self.workspace.unseen_finished.is_empty() {
+        } else if result == Some(Completion::Done) {
             (Some(success()), "Vorkspace, finished")
         } else {
             (None, "Vorkspace")

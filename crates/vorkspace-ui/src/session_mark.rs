@@ -1,14 +1,16 @@
-//! A session's provider mark, working spinner, circled done check, attention
-//! mark and failure cross, for sidebar rows and title tabs.
+//! A session's provider, activity, outcome or attention mark in rows and tabs.
 use crate::theme::*;
 use std::f32::consts::TAU;
-use vorkui::{AnyElement, Context, Hsla, Render, Role, Window, div, prelude::*, px, rgb};
+use vorkui::{
+    AnyElement, Bounds, Context, Hsla, Render, Role, Window, canvas, div, fill, point, prelude::*,
+    px, rgb, size,
+};
 
 pub struct ProgressDots;
 vorkui::component!(ProgressDots);
 impl RenderOnce for ProgressDots {
-    fn render(self, window: &mut Window, cx: &mut vorkui::App) -> impl IntoElement {
-        dots(None, Some(window.pulse(cx)))
+    fn render(self, _: &mut Window, _: &mut vorkui::App) -> impl IntoElement {
+        dots(None)
     }
 }
 /// One wave across the grid.
@@ -18,42 +20,88 @@ const ROWS: [u32; 3] = [DUSTY_BLUE, SAND, PINK];
 
 /// The 12px grid uses a diagonal traveling wave for working sessions.
 /// Without elapsed time the dots are solid and still.
-fn dots(color: Option<u32>, elapsed_ms: Option<u64>) -> vorkui::Div {
-    let phase = elapsed_ms.map(|ms| (ms % 1_200) as f32 / 1000. / CYCLE_SECS * TAU);
-    div()
-        .size(px(12.))
-        .flex()
-        .flex_col()
-        .children((0..3).map(move |row| {
-            div().flex().children((0..3).map(move |col| {
-                let (alpha, scale) = match phase {
-                    Some(phase) => {
-                        let wave =
-                            (0.5 - 0.5 * (phase - (col + row) as f32 * 0.9).cos()).powf(3.52);
+fn dots(color: Option<u32>) -> vorkui::Div {
+    div().size(px(12.)).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                for (row, tint) in ROWS.into_iter().enumerate() {
+                    let ink: Hsla = rgb(color.unwrap_or(tint)).into();
+                    for col in 0..3 {
+                        let cell = Bounds::new(
+                            bounds.origin + point(px(4. * col as f32), px(4. * row as f32)),
+                            size(px(4.), px(4.)),
+                        );
+                        let dot = move |alpha: f32, scale: f32| {
+                            let radius = px(1.25 * scale);
+                            let origin = cell.center() - point(radius, radius);
+                            fill(
+                                Bounds::new(origin, size(radius * 2., radius * 2.)),
+                                ink.opacity(alpha),
+                            )
+                            .corner_radii(radius)
+                        };
+                        if cx.reduce_motion() {
+                            window.paint_quad(dot(0.9, 1.));
+                            continue;
+                        }
+                        let offset = (col + row) as f32 * 0.9;
                         let peak = 0.93 * (1. - 0.65 * (col as f32 - row as f32).abs() / 2.);
-                        (0.07 + peak * wave, 0.89 + 0.11 * peak * wave)
+                        window.paint_pulsing_quad(cell, move |ms| {
+                            let phase = (ms % 1_200) as f32 / 1000. / CYCLE_SECS * TAU;
+                            let wave = (0.5 - 0.5 * (phase - offset).cos()).powf(3.52);
+                            dot(0.07 + peak * wave, 0.89 + 0.11 * peak * wave)
+                        });
                     }
-                    None => (0.9, 1.),
-                };
-                let mut color: Hsla = rgb(color.unwrap_or(ROWS[row])).into();
-                color.a = alpha;
-                div()
-                    .size(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(2.5 * scale)).rounded_full().bg(color))
-            }))
-        }))
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
+/// Unread outcomes in display order, most urgent first. The workspace
+/// retains the outcome even when the conversation is no longer loaded.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum Completion {
+    Failed,
+    Unconfirmed,
+    Done,
+}
+
+impl Completion {
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Done => "check-circle-2",
+            Self::Failed => "circle-x",
+            Self::Unconfirmed => "circle-alert",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Done => "Done",
+            Self::Failed => "Failed",
+            Self::Unconfirmed => "Check result",
+        }
+    }
+
+    pub fn color(self) -> Hsla {
+        match self {
+            Self::Done => success(),
+            Self::Failed => danger(),
+            Self::Unconfirmed => warning(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Idle,
     Working,
-    Done,
-    /// The last reply ended in an error nobody has seen.
-    Failed,
+    Finished(Completion),
     /// Waiting on an approval or a question.
     Attention,
 }
@@ -104,27 +152,28 @@ impl SessionMark {
     }
 }
 impl Render for SessionMark {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let side = self.side;
         let mark: AnyElement = match self.state {
             State::Idle => provider_icon(&self.provider, side).into_any_element(),
-            State::Working => dots(self.color, Some(window.pulse(cx)))
+            State::Working => dots(self.color)
                 .id("session-working")
                 .role(Role::Image)
                 .aria_label("Working")
                 .into_any_element(),
-            State::Done => div()
-                .id("session-done")
-                .role(Role::Image)
-                .aria_label("Done")
-                .child(icon("check-circle-2", 14.).text_color(success()))
-                .into_any_element(),
-            State::Failed => div()
-                .id("session-failed")
-                .role(Role::Image)
-                .aria_label("Failed")
-                .child(icon("circle-x", 14.).text_color(danger()))
-                .into_any_element(),
+            State::Finished(result) => {
+                let id = match result {
+                    Completion::Done => "session-done",
+                    Completion::Failed => "session-failed",
+                    Completion::Unconfirmed => "session-unconfirmed",
+                };
+                div()
+                    .id(id)
+                    .role(Role::Image)
+                    .aria_label(result.label())
+                    .child(icon(result.icon(), 14.).text_color(result.color()))
+                    .into_any_element()
+            }
             State::Attention => div()
                 .id("session-attention")
                 .role(Role::Image)
@@ -147,6 +196,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn working_grid_keeps_its_geometry_and_stops_on_reduce_motion() {
+        let cx = &mut vorkui::TestAppContext::new();
+        let (mark, mut visual) = cx.add_window_view(|_, _| SessionMark::new("codex".into()));
+        mark.update(&mut visual, |mark, cx| {
+            mark.set("codex", State::Working, cx)
+        });
+        visual.run_until_parked();
+        let dots = |v: &mut vorkui::VisualTestContext| {
+            v.update(|w, _| {
+                w.painted_quads()
+                    .into_iter()
+                    .map(|q| (q.bounds.center(), q.background.as_solid().unwrap().a))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let first = dots(&mut visual);
+        assert_eq!(first.len(), 9);
+        visual.advance_clock(std::time::Duration::from_millis(300));
+        visual.run_until_parked();
+        let next = dots(&mut visual);
+        assert_eq!(first.len(), next.len());
+        assert_ne!(first[0].1, next[0].1);
+        for (a, b) in first.iter().zip(&next) {
+            assert!((a.0.x.0 - b.0.x.0).abs() < 0.001);
+            assert!((a.0.y.0 - b.0.y.0).abs() < 0.001);
+        }
+        vorkui::TestAppContext::update(&mut visual, |cx| cx.set_reduce_motion(true));
+        visual.run_until_parked();
+        assert!(!visual.update(|w, _| w.pulse_pending()));
+        let still = dots(&mut visual);
+        assert_eq!(still.len(), 9);
+        assert!(still.iter().all(|(_, alpha)| *alpha == 0.9));
+    }
+
+    #[test]
     fn visible_spinners_rearm_the_shared_tick_and_completion_stops_it() {
         let cx = &mut vorkui::TestAppContext::new();
         let (mark, mut visual) = cx.add_window_view(|_, _| SessionMark::new("codex".into()));
@@ -161,6 +245,12 @@ mod tests {
         assert!(!render(State::Idle));
         assert!(render(State::Working));
         assert!(render(State::Working));
-        assert!(!render(State::Done));
+        for result in [
+            Completion::Done,
+            Completion::Failed,
+            Completion::Unconfirmed,
+        ] {
+            assert!(!render(State::Finished(result)));
+        }
     }
 }

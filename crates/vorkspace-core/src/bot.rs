@@ -292,12 +292,20 @@ impl Roster {
     }
     /// Prepare an unsaved identity without changing the roster or its storage.
     pub fn draft(&self) -> Bot {
+        self.draft_with_pending(std::iter::empty())
+    }
+
+    /// A second recommendation can arrive before either card is approved.
+    /// Count the faces on those cards without adding them to the team.
+    fn draft_with_pending<'a>(&'a self, pending: impl Iterator<Item = &'a Bot> + Clone) -> Bot {
+        let people = self.bots.iter().chain(pending);
+        let next = people.clone().count();
         let mut bot = Bot {
-            shape: BADGE_SHAPES[self.bots.len() % BADGE_SHAPES.len()].into(),
+            shape: BADGE_SHAPES[next % BADGE_SHAPES.len()].into(),
             color: *COLORS_BOT
                 .iter()
-                .find(|color| !self.bots.iter().any(|m| m.color == **color))
-                .unwrap_or(&COLORS_BOT[self.bots.len() % COLORS_BOT.len()]),
+                .find(|color| !people.clone().any(|m| m.color == **color))
+                .unwrap_or(&COLORS_BOT[next % COLORS_BOT.len()]),
             projects: self.filesystem.clone(),
             ..Default::default()
         };

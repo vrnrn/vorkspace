@@ -1,19 +1,39 @@
 //! Sidebar session rows and keyboard stepping.
 use super::*;
 
+#[derive(Default)]
+pub(super) struct SidebarActivity {
+    pub working: usize,
+    pub unread: usize,
+    pub result: Option<Completion>,
+}
+
+impl SidebarActivity {
+    pub fn label(&self) -> String {
+        match (self.working, self.result) {
+            (0, None) => "Sessions".into(),
+            (0, Some(Completion::Done)) => format!("Sessions, {} finished", self.unread),
+            (0, Some(result)) => format!("Sessions, {} to read, {}", self.unread, result.label()),
+            (working, _) => format!("Sessions, {working} working"),
+        }
+    }
+}
+
 impl Shell {
     /// Both sidebar sizes use the same filters as the list. A count doesn't
     /// need a sorted copy of the full directory on each frame.
-    pub(super) fn sidebar_activity(&self, cx: &App) -> (usize, usize) {
-        self.matching_sessions(cx, |id| {
+    pub(super) fn sidebar_activity(&self, cx: &App) -> SidebarActivity {
+        let mut activity = SidebarActivity::default();
+        for (id, s) in self.matching_sessions(cx, |id| {
             self.sessions.contains_key(&id) || self.workspace.unseen_finished.contains_key(&id)
-        })
-        .fold((0, 0), |(working, unread), (id, s)| {
-            (
-                working + usize::from(s.responding() || s.needs_approval()),
-                unread + usize::from(self.workspace.unseen_finished.contains_key(&id)),
-            )
-        })
+        }) {
+            activity.working += usize::from(s.responding() || s.needs_approval());
+            if let Some(&result) = self.workspace.unseen_finished.get(&id) {
+                activity.unread += 1;
+                activity.result = Some(activity.result.map_or(result, |old| old.min(result)));
+            }
+        }
+        activity
     }
 
     pub(super) fn sidebar_session_ids(&self, cx: &App) -> Vec<i64> {
@@ -74,16 +94,16 @@ impl Shell {
                     return None;
                 }
                 let s = self.session_metadata(id, cx);
+                let result = self.workspace.unseen_finished.get(&id).copied();
                 ((s.summary.has_messages || s.busy || self.directory.assignment(id).is_some())
                     && filters.matches(
                         s.summary,
                         vorkspace_core::session_filters::Status {
                             working: s.responding(),
                             needs_approval: s.needs_approval(),
-                            done: self.workspace.unseen_finished.contains_key(&id)
-                                && !self.session_failed(id),
-                            failed: self.workspace.unseen_finished.contains_key(&id)
-                                && self.session_failed(id),
+                            done: result == Some(Completion::Done),
+                            failed: result == Some(Completion::Failed),
+                            unconfirmed: result == Some(Completion::Unconfirmed),
                         },
                         start,
                     )

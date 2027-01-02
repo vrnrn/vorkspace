@@ -40,8 +40,9 @@ pub fn specialist_settings(source: &Settings) -> Settings {
     }
 }
 
-pub fn specialist(
-    roster: &Roster,
+pub(crate) fn specialist<'a>(
+    roster: &'a Roster,
+    pending: impl Iterator<Item = &'a Bot> + Clone,
     main: &Bot,
     input: &Value,
     provider: &str,
@@ -70,7 +71,7 @@ pub fn specialist(
     {
         return Err("That name is taken. Use bots.list to find the existing Bot.".into());
     }
-    let mut member = roster.draft();
+    let mut member = roster.draft_with_pending(pending);
     member.name = name.into();
     member.specialty = specialty(&role);
     member.created_by = Some(main.id.clone());

@@ -362,9 +362,7 @@ impl Shell {
         };
         // The Sessions button marks finished replies or work in progress
         // across all projects.
-        let (working, unread) = self.sidebar_activity(cx);
-        let (working, unread) = (working > 0, unread > 0);
-        let failed = self.any_unseen_failure();
+        let activity = self.sidebar_activity(cx);
         rail.child(
             div()
                 .flex_shrink_0()
@@ -414,20 +412,12 @@ impl Shell {
                 .child(
                     icon_button("classic-compact-tasks", "Sessions", "message-multiple")
                         .debug_selector(|| "classic-compact-tasks".into())
-                        .aria_label(if failed {
-                            "Sessions, one failed"
-                        } else if unread {
-                            "Sessions, new replies"
-                        } else if working {
-                            "Sessions, working"
-                        } else {
-                            "Sessions"
-                        })
+                        .aria_label(activity.label())
                         .focusable()
                         .tab_stop(true)
                         .size(px(32.))
                         .relative()
-                        .when(unread || working, |d| {
+                        .when(activity.unread > 0 || activity.working > 0, |d| {
                             d.child(
                                 div()
                                     .absolute()
@@ -435,12 +425,10 @@ impl Shell {
                                     .top(px(3.))
                                     .size(px(5.))
                                     .rounded_full()
-                                    .bg(if failed {
-                                        danger()
-                                    } else if unread {
-                                        success()
-                                    } else {
+                                    .bg(if activity.working > 0 {
                                         self::working()
+                                    } else {
+                                        activity.result.expect("unread session").color()
                                     }),
                             )
                         })
