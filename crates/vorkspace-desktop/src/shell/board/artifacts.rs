@@ -12,7 +12,7 @@ struct Artifact {
 }
 
 fn local(reference: &str) -> bool {
-    !reference.is_empty()
+    !reference.trim().is_empty()
         && (!reference.contains("://") || reference.starts_with("file:///"))
         && !reference.starts_with("//")
         && !reference.contains(['\n', '\r', '\0'])
@@ -21,7 +21,7 @@ fn local(reference: &str) -> bool {
             .any(|c| c == Component::ParentDir)
         && (reference.contains('/')
             || Path::new(reference).extension().is_some()
-            || !reference.contains([' ', ':']))
+            || !reference.contains(':'))
 }
 
 fn show_in_finder(path: &Path) -> bool {
@@ -231,8 +231,13 @@ mod tests {
         let root = parent.join("Shared");
         let roots = [root.to_string_lossy().into_owned()];
         std::fs::create_dir_all(root.join("dist/Widget.app")).unwrap();
+        std::fs::create_dir(root.join("Build Output")).unwrap();
+        std::fs::write(root.join("Release Notes"), "Details").unwrap();
+        let notes = locate("Release Notes", &roots).unwrap();
+        assert_eq!(Path::new(&notes.tab.path), root.join("Release Notes"));
+        assert!(!notes.finder);
         std::fs::write(root.join("review.mov"), "").unwrap();
-        for name in ["dist", "dist/Widget.app", "review.mov"] {
+        for name in ["dist", "Build Output", "dist/Widget.app", "review.mov"] {
             assert!(locate(name, &roots).unwrap().finder);
         }
         let outside = parent.join("private.txt");

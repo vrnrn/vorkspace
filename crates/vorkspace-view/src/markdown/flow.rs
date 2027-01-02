@@ -39,9 +39,64 @@ pub(super) enum Piece {
 }
 
 enum Shaped {
-    Text(ShapedLine),
+    Text(Prose),
     Chip { line: ShapedLine, extra: Pixels },
     Break,
+}
+
+struct Prose {
+    line: ShapedLine,
+    logical_widths: Option<Vec<Pixels>>,
+}
+
+impl Shaped {
+    fn prose(line: ShapedLine) -> Self {
+        let logical_widths = Prose::logical_widths(&line);
+        Self::Text(Prose {
+            line,
+            logical_widths,
+        })
+    }
+}
+
+impl Prose {
+    /// Core Text lays glyphs out in visual order. For Hebrew, Arabic or mixed
+    /// runs, subtracting two caret positions does not measure the intervening
+    /// text. Accumulate glyph advances in source order only for reordered lines.
+    fn logical_widths(line: &ShapedLine) -> Option<Vec<Pixels>> {
+        let glyphs = || line.runs().iter().flat_map(|run| &run.glyphs);
+        if line.text.is_ascii() || glyphs().is_sorted_by_key(|g| g.index) {
+            return None;
+        }
+        let mut widths = vec![px(0.); line.text.len() + 1];
+        let width = line.width();
+        let mut visual = glyphs().peekable();
+        // Core Text may put the trailing space of an RTL line left of zero.
+        // Include it in the visual span so its advance stays with the space.
+        let origin = visual.peek().map_or(px(0.), |g| g.position.x.min(px(0.)));
+        let mut left = px(0.);
+        while let Some(glyph) = visual.next() {
+            let right = visual
+                .peek()
+                .map_or(width, |next| (next.position.x - origin).max(left).min(width));
+            if let Some(slot) = widths.get_mut(glyph.index + 1) {
+                *slot += right - left;
+            }
+            left = right;
+        }
+        let mut total = px(0.);
+        for value in &mut widths {
+            total += *value;
+            *value = total;
+        }
+        Some(widths)
+    }
+
+    fn advance(&self, byte: usize) -> Pixels {
+        self.logical_widths
+            .as_ref()
+            .map_or_else(|| self.line.x_for_index(byte), |widths| widths[byte])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,10 +185,10 @@ fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
                 let natural = text.width().ceil() + *extra;
                 // Punctuation right after a chip stays with it.
                 let tail = match shaped.get(piece + 1) {
-                    Some(Shaped::Text(next)) => words(&next.text)
+                    Some(Shaped::Text(next)) => words(&next.line.text)
                         .next()
-                        .filter(|_| !next.text.starts_with(char::is_whitespace))
-                        .map_or(px(0.), |(end, _)| next.x_for_index(end)),
+                        .filter(|_| !next.line.text.starts_with(char::is_whitespace))
+                        .map_or(px(0.), |(end, _)| next.advance(end)),
                     _ => px(0.),
                 };
                 let keep = if natural + tail <= max {
@@ -167,8 +222,8 @@ fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
                 }
             }
             Shaped::Text(text) => {
-                let source = text.text.as_str();
-                let at = |byte| text.x_for_index(byte);
+                let source = text.line.text.as_str();
+                let at = |byte| text.advance(byte);
                 let mut start = 0;
                 let mut word = 0;
                 let mut push = |bytes: Range<usize>, x: Pixels, top: Pixels| {
@@ -269,7 +324,7 @@ impl Element for Flow {
                         style.font_size = (*size).into();
                         let text = StyledText::new(text.clone())
                             .with_highlights(highlights.iter().cloned());
-                        Shaped::Text(text.shape(&style, window))
+                        Shaped::prose(text.shape(&style, window))
                     }
                     Piece::Chip {
                         text, size, icon, ..
@@ -390,7 +445,7 @@ mod tests {
             }
             let line = &mut out.last_mut().unwrap().1;
             match &shaped[placed.piece] {
-                Shaped::Text(text) => line.push_str(&text.text[placed.bytes.clone()]),
+                Shaped::Text(text) => line.push_str(&text.line.text[placed.bytes.clone()]),
                 Shaped::Chip { line: chip, .. } => line.push_str(&format!("[{}]", chip.text)),
                 Shaped::Break => unreachable!(),
             }
@@ -402,7 +457,7 @@ mod tests {
     fn prose_breaks_between_words_and_never_starts_a_line_with_a_space() {
         with_shapes(|shape| {
             let text = "one two three four five six seven";
-            let shaped = [Shaped::Text(shape(text))];
+            let shaped = [Shaped::prose(shape(text))];
             let limit = shape("one two three").width() + px(1.);
             let broken = lines(&shaped, limit);
             assert!(broken.len() > 1);
@@ -416,12 +471,46 @@ mod tests {
     }
 
     #[test]
+    fn right_to_left_prose_wraps_and_leaves_room_for_adjacent_code() {
+        with_shapes(|shape| {
+            for word in ["שלום", "مرحبا", "read שלום"] {
+                let width = shape(word).width();
+                let shaped = [Shaped::prose(shape(word)), chip(shape("x"))];
+                let open = flow(&shaped, None);
+                assert_eq!(open.placed.len(), 2);
+                assert_eq!(open.placed[1].top, px(0.));
+                assert!(
+                    (open.placed[1].x - width).abs() < px(0.1),
+                    "{word} {width:?} {:?}",
+                    open.placed
+                );
+                let narrow = flow(&shaped, Some(width + px(1.)));
+                assert_eq!(narrow.placed[1].top, px(LINE));
+            }
+            let prose = "אבג דהו זחט ";
+            let shaped = [Shaped::prose(shape(prose))];
+            let limit = shape("אבג")
+                .width()
+                .max(shape("דהו").width())
+                .max(shape("זחט").width())
+                .max(px(LINE))
+                + px(2.);
+            let broken = lines(&shaped, limit);
+            assert_eq!(
+                broken.iter().map(|s| s.trim()).collect::<Vec<_>>(),
+                ["אבג", "דהו", "זחט"]
+            );
+            assert!(flow(&shaped, Some(limit)).size.width <= limit.ceil());
+        });
+    }
+
+    #[test]
     fn punctuation_after_a_chip_moves_to_the_next_line_with_it() {
         with_shapes(|shape| {
             let shaped = [
-                Shaped::Text(shape("Read the ")),
+                Shaped::prose(shape("Read the ")),
                 chip(shape("store")),
-                Shaped::Text(shape(", then stop")),
+                Shaped::prose(shape(", then stop")),
             ];
             let through_chip = shape("Read the ").width()
                 + shape("store").width().ceil()
@@ -438,11 +527,11 @@ mod tests {
         with_shapes(|shape| {
             let long = "abcdefghijklmnopqrstuvwxyz";
             let limit = shape("abcdefgh").width();
-            let shaped = [Shaped::Text(shape(long))];
+            let shaped = [Shaped::prose(shape(long))];
             assert_eq!(lines(&shaped, limit).concat(), long);
             assert!(flow(&shaped, Some(limit)).size.width <= limit.ceil());
 
-            let shaped = [chip(shape(long)), Shaped::Text(shape(" after"))];
+            let shaped = [chip(shape(long)), Shaped::prose(shape(" after"))];
             let flowed = flow(&shaped, Some(limit + px(CHIP_PADDING)));
             assert!(flowed.placed[0].height > px(LINE));
             assert_eq!(flowed.placed[1].top, flowed.placed[0].height);
@@ -454,7 +543,7 @@ mod tests {
     fn a_written_line_break_starts_a_line() {
         with_shapes(|shape| {
             let shaped = [
-                Shaped::Text(shape("first ")),
+                Shaped::prose(shape("first ")),
                 Shaped::Break,
                 chip(shape("second")),
                 Shaped::Break,

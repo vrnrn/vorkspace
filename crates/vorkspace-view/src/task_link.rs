@@ -15,9 +15,13 @@ pub(crate) fn target(url: &str) -> Option<&str> {
 
 // Restrict matches to standalone references. Leave paths, URLs, branch names,
 // inline code, existing links and malformed numbers completely alone.
-fn references(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
-    text.match_indices("T-").filter_map(|(start, _)| {
-        let before = text[..start].chars().next_back();
+fn references<'a>(
+    text: &'a str,
+    previous: Option<char>,
+    following: &'a [InlineRun],
+) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    text.match_indices("T-").filter_map(move |(start, _)| {
+        let before = text[..start].chars().next_back().or(previous);
         if before.is_some_and(|c| !c.is_whitespace() && !"([{\"'“‘—–".contains(c)) {
             return None;
         }
@@ -26,7 +30,11 @@ fn references(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
             .take_while(u8::is_ascii_digit)
             .count();
         let end = start + 2 + length;
-        let mut suffix = text[end..].chars();
+        // A style change inside a path or URL isn't a word boundary. Only
+        // inspect the next two rendered characters, even across emphasis.
+        let mut suffix = text[end..]
+            .chars()
+            .chain(following.iter().flat_map(|r| r.text.chars()));
         if let Some(c) = suffix.next() {
             let punctuation = ",;!)]}\"'”’…—–".contains(c)
                 || (matches!(c, '.' | ':' | '?')
@@ -49,7 +57,11 @@ pub(crate) fn link_runs(runs: &mut Vec<InlineRun>) {
         return;
     }
     let mut linked = Vec::with_capacity(runs.len());
-    for run in std::mem::take(runs) {
+    let mut source = std::mem::take(runs).into_iter();
+    let mut previous = None;
+    while let Some(run) = source.next() {
+        let before = previous;
+        previous = run.text.chars().next_back().or(previous);
         if !eligible(&run) {
             linked.push(run);
             continue;
@@ -59,7 +71,7 @@ pub(crate) fn link_runs(runs: &mut Vec<InlineRun>) {
             style: run.style.clone(),
         };
         let mut cursor = 0;
-        for range in references(&run.text) {
+        for range in references(&run.text, before, source.as_slice()) {
             if cursor < range.start {
                 linked.push(fragment(&run.text[cursor..range.start]));
             }
@@ -88,7 +100,9 @@ mod tests {
     fn references_require_a_whole_identifier_and_a_local_route() {
         let prose = "See (T-12), T-1: done. “T-3” — T-2. T-17?";
         assert_eq!(
-            references(prose).map(|r| &prose[r]).collect::<Vec<_>>(),
+            references(prose, None, &[])
+                .map(|r| &prose[r])
+                .collect::<Vec<_>>(),
             ["T-12", "T-1", "T-3", "T-2", "T-17"]
         );
         for literal in [
@@ -107,7 +121,7 @@ mod tests {
             "T-2@host",
             "T-5_",
         ] {
-            assert!(references(literal).next().is_none(), "{literal}");
+            assert!(references(literal, None, &[]).next().is_none(), "{literal}");
         }
         for path in [
             "xT-4",
@@ -117,12 +131,31 @@ mod tests {
             "branch-T-7",
             "λT-1",
         ] {
-            assert!(references(path).next().is_none(), "{path}");
+            assert!(references(path, None, &[]).next().is_none(), "{path}");
         }
         assert_eq!(target("vorkspace://task/T-8"), Some("T-8"));
         assert_eq!(target("vorkspace://task/T-8/other"), None);
         assert_eq!(target("vorkspace://task/T-0"), None);
         assert_eq!(target("https://example.org/T-8"), None);
+    }
+
+    #[test]
+    fn emphasis_inside_a_branch_or_file_name_does_not_create_a_task_link() {
+        let input = "feature/**T-7**/fix **T-8**-test **T-9**.rs **T-10.**rs (**T-11**).";
+        let mut linked = Vec::new();
+        for block in parse_full(input).blocks {
+            for mut row in markdown::rows(&block.block) {
+                row.link_task_references();
+                if let Part::Text { runs, .. } = row.part {
+                    linked.extend(
+                        runs.into_iter()
+                            .filter(|run| run.style.link.is_some())
+                            .map(|run| run.text),
+                    );
+                }
+            }
+        }
+        assert_eq!(linked, ["T-11"]);
     }
 
     #[test]
