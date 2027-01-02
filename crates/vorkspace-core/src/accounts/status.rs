@@ -10,7 +10,9 @@ pub enum CliStatus {
     SignedIn,
     SignedOut,
     Missing,
-    /// The CLI is installed, or may be, and its sign-in is not known.
+    /// A candidate exists but can't run as the requested CLI.
+    Unavailable(String),
+    /// The CLI is installed but its sign-in is not known.
     Unknown(String),
 }
 
@@ -18,14 +20,14 @@ pub enum CliStatus {
 /// result means nothing.
 pub fn status(kind: Kind, cancel: &AtomicBool) -> CliStatus {
     match cli::resolve(kind) {
-        Some(path) if path.is_file() => ask(kind, &path, cancel),
-        Some(_) => CliStatus::Missing,
-        // A program has the right name but did not identify itself as this CLI.
-        None if !cli::candidates(kind).is_empty() => CliStatus::Unknown(format!(
-            "Found a program called {}, but it didn’t respond as expected.",
-            kind.id()
+        Some(path) if cli::usable_binary(kind, &path) => ask(kind, &path, cancel),
+        Some(path) if !path.is_file() => CliStatus::Missing,
+        None if kind != Kind::Omp || cli::candidates(kind).is_empty() => CliStatus::Missing,
+        _ => CliStatus::Unavailable(format!(
+            "I found a program called {}, but I can’t use it as {}.",
+            kind.id(),
+            kind.label()
         )),
-        None => CliStatus::Missing,
     }
 }
 
@@ -42,7 +44,7 @@ fn ask(kind: Kind, binary: &Path, cancel: &AtomicBool) -> CliStatus {
     };
     let _cli = match cli::in_use(kind) {
         Ok(cli) => cli,
-        Err(updating) => return CliStatus::Unknown(updating),
+        Err(updating) => return CliStatus::Unavailable(updating),
     };
     let mut command = Command::new(binary);
     shell_env::apply_gui_env(&mut command);
@@ -167,7 +169,28 @@ echo 'WARNING: a note' >&2; echo 'Logged in using an API key - sk-secret' >&2"#;
         unsafe { std::env::set_var("VORKSPACE_CODEX_BINARY", &path) };
         assert_eq!(status(Kind::Codex, &false.into()), CliStatus::SignedOut);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        unknown(&status(Kind::Codex, &false.into()));
+        assert!(matches!(
+            status(Kind::Codex, &false.into()),
+            CliStatus::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn unrelated_omp_is_not_offered_as_a_cli_with_unknown_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("omp");
+        std::fs::rename(fake(dir.path(), "echo 'OpenMP runtime'"), &binary).unwrap();
+        // Each test runs in a separate process.
+        unsafe { std::env::set_var("VORKSPACE_OMP_BINARY", &binary) };
+        assert!(matches!(
+            status(Kind::Omp, &false.into()),
+            CliStatus::Unavailable(_)
+        ));
+        std::fs::rename(fake(dir.path(), "echo 'omp --mode rpc'"), &binary).unwrap();
+        assert!(matches!(
+            status(Kind::Omp, &false.into()),
+            CliStatus::Unknown(_)
+        ));
     }
 
     #[test]

@@ -60,6 +60,9 @@ impl Shell {
     /// Bot and folder writes land first. Then one save removes the marker, next to the
     /// choices it vouches for, before Chief's chat is prepared from them.
     fn finish_setup(&mut self, open_chat: bool, cx: &mut Context<Self>) {
+        let Some(origin) = self.pages.setup.as_ref().map(Entity::entity_id) else {
+            return;
+        };
         let roster = self.app_core.read(cx).bot_roster.clone();
         let writes = roster.update(cx, |roster, cx| roster.write_barrier(cx));
         cx.spawn(async move |this, cx| {
@@ -67,7 +70,9 @@ impl Shell {
                 let _ = writes.recv().await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some(setup) = this.pages.setup.take() else {
+                // Settings can open a fresh setup while the first one waits.
+                let Some(setup) = this.pages.setup.take_if(|view| view.entity_id() == origin)
+                else {
                     return;
                 };
                 this.pages.setup_events = None;

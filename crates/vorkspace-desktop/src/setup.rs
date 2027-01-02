@@ -65,6 +65,8 @@ pub(crate) struct SetupView {
     bot: Option<Bot>,
     prefs: Preferences,
     name: Entity<Input>,
+    /// The suggestion or last saved name, before any unsubmitted typing.
+    saved_name: String,
     /// One per `Kind::ALL`. `None` while its check runs.
     clis: [Option<CliStatus>; Kind::ALL.len()],
     generation: u64,
@@ -124,7 +126,7 @@ impl SetupView {
             input.set_ink(ink(1.));
             input.set_font_size(15.);
             input.set_max_chars(80);
-            input.set_text(saved, cx);
+            input.set_text(saved.clone(), cx);
             input
         });
         let submitted = cx.subscribe(&name, |this, _, _: &input::Submitted, cx| this.advance(cx));
@@ -134,6 +136,7 @@ impl SetupView {
             cli: prefs.default_provider.as_deref().and_then(Kind::parse),
             prefs,
             name,
+            saved_name: saved,
             clis: Default::default(),
             generation: 0,
             cancel: Default::default(),
@@ -151,6 +154,17 @@ impl SetupView {
 
     pub(crate) fn set_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
         if &self.prefs != prefs {
+            if self.prefs.profile_name != prefs.profile_name
+                && self.name.read(cx).content.as_str() == self.saved_name
+            {
+                self.saved_name.clone_from(&prefs.profile_name);
+                self.name.update(cx, |input, cx| {
+                    input.set_text(prefs.profile_name.clone(), cx)
+                });
+            }
+            if self.prefs.default_provider != prefs.default_provider {
+                self.cli = prefs.default_provider.as_deref().and_then(Kind::parse);
+            }
             self.prefs = prefs.clone();
             cx.notify();
         }
@@ -238,7 +252,8 @@ impl SetupView {
 
     fn advance(&mut self, cx: &mut Context<Self>) {
         if self.step == SetupStep::Name {
-            let name = self.name.read(cx).content.trim().to_owned();
+            self.saved_name = self.name.read(cx).content.to_string();
+            let name = self.saved_name.trim().to_owned();
             self.edit(cx, |prefs| prefs.profile_name = name);
             self.show(SetupStep::Chief, cx);
             return;
@@ -527,6 +542,10 @@ impl SetupView {
                 None => format!("Checking {}…", kind.label()),
                 Some(CliStatus::SignedIn) => String::new(),
                 Some(CliStatus::Unknown(reason)) => format!("{reason} {}", unknown_step(kind)),
+                Some(CliStatus::Unavailable(reason)) => {
+                    help = true;
+                    reason.clone()
+                }
                 Some(CliStatus::SignedOut) => {
                     help = true;
                     format!(
@@ -543,7 +562,12 @@ impl SetupView {
         };
         let guide = self
             .cli
-            .filter(|kind| self.status(*kind) == Some(&CliStatus::Missing))
+            .filter(|kind| {
+                matches!(
+                    self.status(*kind),
+                    Some(CliStatus::Missing | CliStatus::Unavailable(_))
+                )
+            })
             .and_then(|kind| kind.install_guide());
         div()
             .id("setup-cli-note")
@@ -643,10 +667,13 @@ impl SetupView {
                 content(0.6),
                 format!("{reason} {}", unknown_step(kind)),
             ),
+            Some(CliStatus::Unavailable(reason)) => {
+                ("unavailable", "Unavailable", warning(), reason.clone())
+            }
         };
         let mut controls = Vec::new();
         match self.status(kind) {
-            Some(CliStatus::Missing) => {
+            Some(CliStatus::Missing | CliStatus::Unavailable(_)) => {
                 if let Some(url) = kind.install_guide() {
                     controls.push(
                         secondary_button(

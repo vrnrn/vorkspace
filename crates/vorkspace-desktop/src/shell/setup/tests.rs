@@ -432,6 +432,96 @@ fn finishing_saves_the_marker_last_and_opens_chief_ready_to_type() {
 }
 
 #[test]
+fn a_rejected_cli_never_becomes_the_default_or_opens_a_chat() {
+    let cx = &mut TestAppContext::new();
+    let store = store();
+    let (window, clis) = launch(cx, &store);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    press(visual, "enter");
+    answer(
+        &clis,
+        visual,
+        [
+            SignedIn,
+            Missing,
+            CliStatus::Unavailable("Wrong program".into()),
+        ],
+    );
+    click(visual, "setup-use-omp");
+    assert!(visual.debug_bounds("setup-recheck").is_some());
+    click(visual, "setup-next");
+    assert_eq!(step(window, visual), Some(SetupStep::Chief));
+    assert_eq!(saved(&store).preferences.default_provider, None);
+    assert!(locked(&store).unwrap().sessions().unwrap().is_empty());
+}
+
+#[test]
+fn parked_setup_follows_settings_without_replacing_a_name_being_typed() {
+    for editing in [false, true] {
+        let cx = &mut TestAppContext::new();
+        let store = store();
+        let (window, clis) = launch(cx, &store);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        answer(&clis, visual, [SignedIn, SignedIn, Missing]);
+        if editing {
+            press(visual, "cmd-a");
+            visual.simulate_input("Casey");
+        }
+        press(visual, "cmd-,");
+        assert_eq!(step(window, visual), None);
+        window
+            .update(visual, |shell, w, cx| {
+                shell.edit_preferences(Some(w), cx, |prefs| {
+                    prefs.profile_name = "Robin".into();
+                    prefs.default_provider = Some("codex".into());
+                });
+            })
+            .unwrap();
+        press(visual, "escape");
+        press(visual, "enter");
+        assert_eq!(step(window, visual), Some(SetupStep::Chief));
+        assert_eq!(
+            saved(&store).preferences.profile_name,
+            if editing { "Casey" } else { "Robin" }
+        );
+        click(visual, "setup-next");
+        assert_eq!(step(window, visual), None);
+        window
+            .update(visual, |shell, _, cx| {
+                let chat = shell.bot_manager().read(cx).chat().unwrap();
+                assert_eq!(chat.read(cx).summary.provider, "codex");
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn finishing_setup_does_not_close_a_replacement_while_a_folder_write_finishes() {
+    let cx = &mut TestAppContext::new();
+    let store = store();
+    let folder = tempfile::tempdir().unwrap();
+    let (window, _clis) = launch(cx, &store);
+    let replacement = window
+        .update(cx, |shell, window, cx| {
+            shell.change_folders(vec![folder.path().canonicalize().unwrap()], None, cx);
+            shell.finish_setup(false, cx);
+            shell.open_setup(window, cx);
+            shell.pages.setup.as_ref().unwrap().entity_id()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.visible_setup().unwrap().entity_id(), replacement);
+            assert_eq!(shell.workspace.setup, Some(SetupStep::Name));
+            assert!(!shell.workspace.setup_skipped);
+        })
+        .unwrap();
+    assert_eq!(saved(&store).setup, Some(SetupStep::Name));
+    assert_eq!(locked(&store).unwrap().filesystem_roots().unwrap().len(), 1);
+}
+
+#[test]
 fn skipping_either_screen_goes_home_which_offers_it_until_it_is_finished() {
     for screen in [SetupStep::Name, SetupStep::Chief] {
         let cx = &mut TestAppContext::new();

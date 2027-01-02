@@ -2,7 +2,7 @@
 
 A new workspace opens as Chief’s face: an off-white window with two large eyes. Two short screens ask what to call you and how Chief should work. Then you can type your first message. Setup opens in a small window of its own. Later launches fill the screen. Nothing is sent and no provider conversation starts during setup.
 
-Only a workspace with no saved settings, Bots or sessions starts with setup. If you skip it, an empty Home offers **Finish setup** until you do. **Settings → General → Open setup** goes through it again at any time, while there is a main Bot.
+Only a workspace with no saved settings, Bots or sessions starts with setup. If you skip it, Home offers **Finish setup** while the workspace is empty. Adding a folder, starting a session or adding a teammate hides that link. **Settings → General → Open setup** goes through it again at any time, while there is a main Bot.
 
 Chief is only the name your main Bot starts with. Change it in **Bot settings**, and setup, Home and the chat use the new one.
 
@@ -29,9 +29,10 @@ All three CLIs are on offer. Picking one that isn’t ready shows what it needs,
 | **Signed in** | The CLI reported that it is signed in. | None |
 | **Not signed in** | The CLI reported that it is signed out. | Run the command shown in a terminal, then **Check again** |
 | **Not found** | No executable was found in the configured path or usual locations. | Open the install guide |
-| **Couldn’t check** | The CLI gave no clear answer, is being updated, or cannot report its sign-in. | Setup still offers it, with a note |
+| **Unavailable** | The program can’t run, is updating, or another program has the same name. | Check the installation or wait for the update, then **Check again** |
+| **Couldn’t check** | The CLI gave no clear answer or cannot report its sign-in. | Setup still offers it, with a note |
 
-omp always counts as **Couldn’t check** when installed. With none installed, the way out is **Go to Home**. Chief’s conversation waits, because a conversation belongs to one CLI.
+Once the executable identifies itself as the omp coding agent, its sign-in status is **Couldn’t check**. With none installed, the way out is **Go to Home**. Chief’s conversation waits, because a conversation belongs to one CLI.
 
 ## The first message
 
@@ -46,7 +47,7 @@ The eyes open once, blink now and then and glance toward the pointer. They hold 
 | Choice | Owner |
 | --- | --- |
 | Name | `profile_name` in workspace preferences. Home greets you with it. Each Bot turn receives the current value as background data, so the provider sees it. |
-| CLI and access | The same default provider and default access preferences used for other new conversations. Chief’s conversation reads them when it is created. An existing conversation keeps its own. |
+| CLI and access | Choosing a CLI or clicking an access mode sets that default for new conversations. With no saved mode, Chief starts in Auto when available and personal sessions start in Supervised. Existing conversations keep their own settings. |
 | Progress | `setup` in the workspace settings holds the current screen. |
 
 The first launch writes Chief and `setup` in one transaction. Finishing or skipping waits for pending Bot and folder changes, then removes `setup` in the same row as the preferences. Skipping also saves `setup_skipped`, which finishing later removes. Chief’s conversation is created after that. If you quit midway, the next launch opens the same screen with the saved choices.

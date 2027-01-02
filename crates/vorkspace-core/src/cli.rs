@@ -245,6 +245,11 @@ pub(crate) fn candidates(kind: Kind) -> Vec<PathBuf> {
     candidates.retain(|path| executable(path));
     candidates
 }
+/// An explicit path can bypass discovery. Check it before offering it in setup.
+pub(crate) fn usable_binary(kind: Kind, path: &Path) -> bool {
+    executable(path) && discovery::matches(kind, path)
+}
+
 fn executable(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else {
         return false;
