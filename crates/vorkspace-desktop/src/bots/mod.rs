@@ -123,6 +123,8 @@ pub(crate) struct DocumentSaved {
 impl EventEmitter<DocumentSaved> for SharedRoster {}
 
 pub(crate) struct TabOpened(pub String);
+/// A minute passed under the running sessions in the sidebar.
+pub(crate) struct RailTicked;
 /// The Bot's face shows or hides the workspace's task panel.
 pub(crate) struct TaskPanelToggled;
 #[derive(Clone, Debug)]
@@ -196,6 +198,7 @@ impl EventEmitter<Changed> for Bots {}
 impl EventEmitter<TabOpened> for Bots {}
 impl EventEmitter<TaskPanelToggled> for Bots {}
 impl EventEmitter<OpenWorkspacePane> for Bots {}
+impl EventEmitter<RailTicked> for Bots {}
 impl Bots {
     pub(crate) fn presentation_bot(&self, id: &str) -> Option<Bot> {
         self.roster.get(id).cloned()

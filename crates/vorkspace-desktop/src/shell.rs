@@ -838,6 +838,11 @@ impl Shell {
                 cx.notify();
             }),
         );
+        this.observations.push(
+            cx.subscribe(bots, |this, _, _: &crate::bots::RailTicked, cx| {
+                this.redraw_sidebar(cx)
+            }),
+        );
         this.observations.push(cx.subscribe(
             bots,
             |this, _, opened: &crate::bots::TabOpened, cx| {

@@ -78,6 +78,11 @@ impl Shell {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn toggle_rail_for_test(&mut self, cx: &mut Context<Self>) {
+        self.toggle_project_rail(cx);
+    }
+
     pub(super) fn classic_project_rail(
         &mut self,
         window: &mut Window,
@@ -351,6 +356,7 @@ impl Shell {
                             let selected = manager.active.as_ref() == Some(&id);
                             let selector = format!("classic-compact-bot-{id}");
                             let state = manager.activity(&id, cx);
+                            let running = manager.running_count(&id, cx);
                             let manager = self.bots.clone().unwrap();
                             div()
                                 .id(SharedString::from(selector.clone()))
@@ -367,7 +373,21 @@ impl Shell {
                                 .justify_center()
                                 .when(selected, |d| d.bg(content(0.1)))
                                 .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
+                                .relative()
                                 .child(crate::avatar::bot_avatar(bot, state, 16.))
+                                // The open sidebar lists them by name.
+                                .when(running > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(|| "rail-bot-running".into())
+                                            .absolute()
+                                            .right(px(3.))
+                                            .top(px(3.))
+                                            .size(px(5.))
+                                            .rounded_full()
+                                            .bg(self::working()),
+                                    )
+                                })
                                 .on_click(move |_, window, cx| {
                                     manager.update(cx, |manager, cx| manager.open(&id, window, cx));
                                 })
