@@ -484,6 +484,19 @@ impl TurnProjection {
 
         this.sign_in = None;
         if !stopping && this.summary.provider == self.source_provider {
+            if outcome == TurnOutcome::Completed
+                && let Some(text) = settlement.prompt_suggestion
+                && self.source_provider == "claude"
+                && this.summary.provider_id == self.source_provider_id
+                && !this.settings.plan
+                && this.assignment.is_none()
+                && !this.attaching
+                && this.attachments.is_empty()
+                && !this.composer_draft.submitting()
+            {
+                this.input
+                    .update(cx, |input, cx| input.suggest_prompt(text, cx));
+            }
             if outcome == TurnOutcome::Failed {
                 this.detect_sign_in(&self.source_provider);
             }

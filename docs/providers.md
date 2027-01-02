@@ -24,6 +24,8 @@ Quitting Vorkspace leaves accepted turns with a local runner. Reopen to see the 
 
 For user-directed sharing, **Handoff** opens a new chat with another provider and includes a brief recap when you send your next instruction.
 
+After a direct message to Claude Code, an empty composer can show the CLI’s [next prompt suggestion](https://code.claude.com/docs/en/interactive-mode#prompt-suggestions) in dim text. **Tab** or **Right Arrow** inserts it as an editable draft. Typing or **Esc** dismisses it. Claude can skip suggestions and counts the background request toward your usage. Vorkspace uses the existing stream and skips suggestions for automated work.
+
 ## Commands and skills
 
 Type `/` at the start of a message in a standalone chat or a Bot chat. Filter by name, alias or description. Use the arrow keys and **Tab** or click a row. **Enter** accepts an exact command or a row you navigated to. Otherwise it submits the text as written. **Esc** closes suggestions without changing the draft.

@@ -824,6 +824,8 @@ impl Conversation {
         cx.notify();
     }
     pub(super) fn begin_turn(&mut self, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, input::Input::dismiss_prompt_suggestion);
         self.sign_in = None;
         self.submission_generation = self.submission_generation.wrapping_add(1);
         if !self.summary.has_messages {

@@ -34,6 +34,7 @@ pub struct Input {
     focus: FocusHandle,
     label: SharedString,
     placeholder: SharedString,
+    prompt_suggestion: Option<SharedString>,
     hint_color: Hsla,
     ink: Option<Hsla>,
     selection: Range<usize>,
@@ -74,6 +75,7 @@ impl Input {
             content: SharedString::default(),
             label: "Message".into(),
             placeholder: "Ask or build...".into(),
+            prompt_suggestion: None,
             hint_color: content(0.4),
             ink: None,
             selection: 0..0,
@@ -153,6 +155,21 @@ impl Input {
     pub fn set_placeholder(&mut self, text: impl AsRef<str>, cx: &mut Context<Self>) {
         if self.placeholder != text.as_ref() {
             self.placeholder = text.as_ref().into();
+            cx.notify();
+        }
+    }
+    pub fn suggest_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.content.is_empty()
+            && !self.is_composing()
+            && !self.read_only
+            && !text.trim().is_empty()
+        {
+            self.prompt_suggestion = Some(text.into());
+            cx.notify();
+        }
+    }
+    pub fn dismiss_prompt_suggestion(&mut self, cx: &mut Context<Self>) {
+        if self.prompt_suggestion.take().is_some() {
             cx.notify();
         }
     }
@@ -253,6 +270,7 @@ impl Input {
         }
     }
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.prompt_suggestion = None;
         let changed = self.content != text.as_str();
         self.history = Default::default();
         self.content = text.into();

@@ -21,6 +21,7 @@ struct RunningTurn {
     pending_prompt: Option<Box<Settings>>,
     submissions: submissions::Submissions,
     provider_completed: bool,
+    prompt_suggestion: Option<String>,
     last_input: Option<(String, Result<(), String>)>,
     binding: ProviderBinding,
     unsaved_session: Option<String>,
@@ -84,6 +85,7 @@ impl RunningTurn {
             pending_prompt: None,
             submissions: submissions::Submissions::new(store.clone(), &input.summary, settings),
             provider_completed: false,
+            prompt_suggestion: None,
             last_input: None,
             binding: ProviderBinding::Unchanged,
             unsaved_session: None,
@@ -539,6 +541,9 @@ impl RunningTurn {
         }
         let settlement = TurnSettlement {
             outcome,
+            prompt_suggestion: self
+                .prompt_suggestion
+                .filter(|_| outcome == TurnOutcome::Completed),
             refresh_history: !self.pending.unsaved_rows()
                 && self
                     .pending
@@ -652,6 +657,10 @@ pub(super) fn run_turn_using(
                 }
                 provider::SessionStep::Prompt(settings, session) => {
                     turn.record_prompt(settings, session)
+                }
+                provider::SessionStep::PromptSuggestion(text) => {
+                    turn.prompt_suggestion = Some(text);
+                    Ok(())
                 }
                 provider::SessionStep::Input(input) => {
                     // An opening receipt must be attached to its own prompt before

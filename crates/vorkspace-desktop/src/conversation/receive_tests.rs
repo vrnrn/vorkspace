@@ -3,7 +3,7 @@ use vorkspace_core::{store::Store, transcript::Row};
 use vorkui::{TestAppContext, WindowHandle};
 
 use vorkspace_runtime::runtime::{
-    ProviderBinding, TranscriptPatch, TurnOutcome, TurnTransition, Update,
+    ProviderBinding, TranscriptPatch, TurnOutcome, TurnSettlement, TurnTransition, Update,
 };
 
 fn synthetic_row(index: usize) -> Row {
@@ -32,9 +32,13 @@ fn update(index: usize, finished: bool) -> Update {
 }
 
 pub(super) fn loaded_conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
+    loaded_for_provider(cx, "codex")
+}
+
+fn loaded_for_provider(cx: &mut TestAppContext, provider: &str) -> WindowHandle<Conversation> {
     let store = Store::test(Path::new(":memory:")).unwrap();
     let summary = store
-        .create("codex", "/missing/conversation-fixture")
+        .create(provider, "/missing/conversation-fixture")
         .unwrap();
     let window = cx.update(|cx| {
         input::bind(cx);
@@ -50,6 +54,63 @@ pub(super) fn loaded_conversation(cx: &mut TestAppContext) -> WindowHandle<Conve
     });
     cx.run_until_parked();
     window
+}
+
+#[test]
+fn only_the_current_completed_claude_reply_can_offer_an_empty_composer_a_draft() {
+    use TurnOutcome::{Cancelled, Completed};
+    let cx = &mut TestAppContext::new();
+    for (provider, outcome, thread, draft, expected) in [
+        ("claude", Completed, "current", "", "Run lint"),
+        ("claude", Completed, "current", "My draft", "My draft"),
+        ("claude", Completed, "other", "", ""),
+        ("claude", Cancelled, "current", "", ""),
+        ("codex", Completed, "current", "", ""),
+    ] {
+        let window = loaded_for_provider(cx, provider);
+        window
+            .update(cx, |view, w, cx| {
+                w.focus(&view.input.focus_handle(cx), cx);
+                view.begin_turn(cx);
+                view.summary.provider_id = Some(thread.into());
+                view.input
+                    .update(cx, |input, cx| input.set_text(draft.into(), cx));
+                let mut projection = turn_projection::TurnProjection::new(
+                    view.submission_generation,
+                    provider.into(),
+                    Some("current".into()),
+                    None,
+                );
+                projection.apply(
+                    view,
+                    Update {
+                        transition: TurnTransition::Settled(TurnSettlement {
+                            outcome,
+                            refresh_history: false,
+                            usage_limit: None,
+                            prompt_suggestion: Some("Run lint".into()),
+                        }),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                assert_eq!(view.input.read(cx).content, draft);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "right");
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(
+                    view.input.read(cx).content,
+                    expected,
+                    "{provider} {outcome:?} {thread}"
+                );
+                assert!(!view.turn_in_flight());
+            })
+            .unwrap();
+    }
 }
 
 #[test]

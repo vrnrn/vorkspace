@@ -293,6 +293,8 @@ impl Conversation {
                 self.summary.title = format!("New {} session", picked.0.label());
             }
             self.summary.provider = provider.into();
+            self.input
+                .update(cx, input::Input::dismiss_prompt_suggestion);
             self.sign_in = None;
             self.completion
                 .update(cx, |completion, cx| completion.set_provider(provider, cx));

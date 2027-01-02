@@ -84,6 +84,7 @@ impl TurnTransition {
             outcome,
             refresh_history: false,
             usage_limit: None,
+            prompt_suggestion: None,
         })
     }
 }
@@ -94,6 +95,9 @@ pub struct TurnSettlement {
     /// Independent edits were kept in storage. Refresh after the last live patch.
     pub refresh_history: bool,
     pub usage_limit: Option<vorkspace_core::limit::Limit>,
+    /// Ephemeral composer text. Never part of the saved conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestion: Option<String>,
 }
 
 impl Update {

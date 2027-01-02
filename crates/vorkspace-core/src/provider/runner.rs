@@ -157,6 +157,8 @@ pub enum SessionStep<'a> {
     /// Observe timing before the display batch can combine both ends of a
     /// fast edit. Consumers must not do file IO in this callback.
     HabitTool(&'a ToolCall, &'a std::path::Path, Option<u64>),
+    /// A hint for the next draft, separate from the completed reply.
+    PromptSuggestion(String),
     Events(Vec<Event>),
 }
 
@@ -229,6 +231,14 @@ pub(super) fn drive(
         command_probe,
         scratch.as_ref().map(|dir| dir.path()),
     )?;
+    let suggest = request.kind == Kind::Claude
+        && matches!(operation, Operation::Turn)
+        && !request.settings.internal_message
+        && request.settings.habit_run_id.is_none()
+        && !request.settings.plan;
+    if suggest {
+        command.args(["--print", "--prompt-suggestions"]);
+    }
     // Keep the private file alive through startup, including a delayed resume.
     // Bot instructions never enter argv, the slash arguments or saved settings.
     let notice = (request.kind == Kind::Claude && filesystem::external(&request))
@@ -288,9 +298,21 @@ pub(super) fn drive(
         match protocol.request.kind {
             Kind::Omp => wire.finish_omp()?,
             Kind::Claude => {
-                // Claude saves cumulative usage on normal exit. Give it time
-                // to flush without undoing an already confirmed result.
-                wire.close_input(Duration::from_secs(2));
+                // Claude can send its suggestion while flushing usage on exit.
+                // Never extend the existing flush deadline for an optional hint.
+                wire.close_input(Duration::from_secs(2), |line| {
+                    if suggest && line.len() <= 16 * 1024 {
+                        if let Ok(value) = serde_json::from_slice(line) {
+                            protocol.observe_claude_suggestion(&value);
+                        }
+                    }
+                });
+                if let Some(text) = protocol
+                    .claude_suggestion
+                    .filter(|_| suggest && !cancel.load(Ordering::Acquire))
+                {
+                    let _ = emit(SessionStep::PromptSuggestion(text));
+                }
             }
             _ => {}
         }
@@ -723,7 +745,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                     && !protocol.compact
                     && protocol.pending_input.is_none()
                 {
-                    if let Some(context) = self.claude_context() {
+                    if let Some(context) = self.claude_context(protocol) {
                         // Publish the snapshot and Done in one batch, in that order.
                         let at = self
                             .pending
@@ -761,7 +783,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
 
     /// Only after a successful result. A slow, unsupported or closed control
     /// stream leaves the original usage intact and cannot fail the turn.
-    fn claude_context(&mut self) -> Option<Event> {
+    fn claude_context(&mut self, protocol: &mut Protocol) -> Option<Event> {
         let until = Instant::now() + Duration::from_millis(200);
         if !self.wire.stdin.try_final_request(json!({
             "type": "control_request", "request_id": claude::context::REQUEST_ID,
@@ -777,6 +799,7 @@ impl<F: FnMut(SessionStep<'_>) -> Result<(), String>> RunningOperation<'_, F> {
                 _ => return None,
             };
             let value = Self::parse_line(&line).ok()??;
+            protocol.observe_claude_suggestion(&value);
             let reply = &value["response"];
             if value["type"] == "control_response"
                 && reply["request_id"] == claude::context::REQUEST_ID

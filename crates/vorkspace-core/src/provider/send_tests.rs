@@ -202,6 +202,53 @@ for line in sys.stdin:
 }
 
 #[test]
+fn claude_live_input_retires_a_background_suggestion_only_after_sending() {
+    let mut p = protocol(Kind::Claude);
+    let mut out = Vec::new();
+    p.claude_inputs.sent("original".into());
+    p.claude_background.insert("working".into());
+    p.frame(
+        json!({"type":"result","subtype":"success","user_message_uuid":"original","result":"First"}),
+        &mut out,
+    )
+    .unwrap();
+    p.frame(
+        json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Check the footer"}),
+        &mut out,
+    )
+    .unwrap();
+    assert!(!p.done);
+    let message = LiveInput {
+        id: "later".into(),
+        text: "Now check the footer".into(),
+        ..Default::default()
+    };
+    let cancel = AtomicBool::new(false);
+    let rejected = p.send_input(message.clone(), &mut out, &cancel, |_| {
+        Err("Rejected".into())
+    });
+    assert!(rejected.is_err());
+    assert_eq!(p.claude_suggestion.as_deref(), Some("Check the footer"));
+
+    out.clear();
+    p.send_input(message, &mut out, &cancel, |_| Ok(()))
+        .unwrap();
+    let wire: Value = serde_json::from_slice(&out).unwrap();
+    p.claude_background.clear();
+    p.frame(
+        json!({"type":"result","subtype":"success","user_message_uuid":wire["uuid"],"result":"Checked"}),
+        &mut out,
+    )
+    .unwrap();
+    assert!(p.done);
+    assert_eq!(p.claude_suggestion, None);
+    p.observe_claude_suggestion(
+        &json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Run the tests"}),
+    );
+    assert_eq!(p.claude_suggestion.as_deref(), Some("Run the tests"));
+}
+
+#[test]
 fn claude_waits_for_the_exact_live_message_across_intermediate_and_duplicate_results() {
     let mut p = protocol(Kind::Claude);
     let mut out = Vec::new();
@@ -219,6 +266,12 @@ fn claude_waits_for_the_exact_live_message_across_intermediate_and_duplicate_res
     let first = json!({"type":"result","subtype":"success","user_message_uuid":"original","result":"First"});
     for _ in 0..2 {
         let events = p.frame(first.clone(), &mut out).unwrap();
+        p.frame(
+            json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Stale"}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(p.claude_suggestion, None);
         assert!(!events
             .iter()
             .any(|e| matches!(e, Event::Done | Event::InputAccepted(_))));

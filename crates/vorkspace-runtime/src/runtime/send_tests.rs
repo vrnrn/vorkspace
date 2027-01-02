@@ -405,6 +405,88 @@ for line in sys.stdin:
     }
 }
 
+#[test]
+fn claude_prompt_suggestion_survives_exit_without_becoming_history() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().canonicalize().unwrap();
+    let binary = cwd.join("mock-claude");
+    std::fs::write(&binary, r#"#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in
+        --prompt-suggestions) touch enabled ;;
+        --session-id) capture=yes; continue ;;
+    esac
+    if [ "${capture:-}" = yes ]; then session="$arg"; capture=no; fi
+done
+read -r init
+echo '{"type":"control_response","response":{"request_id":"native-init","subtype":"success"}}'
+read -r prompt
+echo '{"type":"prompt_suggestion","session_id":"stale","suggestion":"Wrong chat"}'
+echo '{"type":"result","result":"All tests passed."}'
+read -r context
+hint() { printf '{"type":"prompt_suggestion","session_id":"%s","suggestion":"Run lint"}\n' "$session"; }
+if [ -f early ]; then hint; fi
+echo '{"type":"control_response","response":{"request_id":"native-context","subtype":"error"}}'
+if read -r extra; then exit 1; fi
+if [ ! -f early ]; then hint; fi
+echo '{"type":"prompt_suggestion","session_id":"another","suggestion":"Wrong chat"}'
+"#).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let db = Store::test(&cwd.join("sessions.db")).unwrap();
+    db.share_for_test(&[cwd.to_str().unwrap()]).unwrap();
+    let store = Arc::new(Mutex::new(db));
+    for (early, internal) in [(false, false), (true, false), (true, true)] {
+        if early {
+            std::fs::write(cwd.join("early"), "").unwrap();
+        }
+        let _ = std::fs::remove_file(cwd.join("enabled"));
+        let summary = locked(&store)
+            .unwrap()
+            .create("claude", cwd.to_str().unwrap())
+            .unwrap();
+        let id = summary.id;
+        let (updates, output) = async_channel::unbounded();
+        let (_control, controls) = std::sync::mpsc::channel();
+        run_turn_using(
+            TurnInput {
+                compact: false,
+                message_id: vorkspace_core::session::new_id(),
+                summary,
+                prompt: "Check the build".into(),
+                settings: Settings {
+                    internal_message: internal,
+                    ..Default::default()
+                },
+            },
+            controls,
+            store.clone(),
+            Arc::new(AtomicBool::new(false)),
+            updates,
+            |_| Some(binary.clone()),
+        );
+        let update = std::iter::from_fn(|| output.try_recv().ok())
+            .last()
+            .unwrap();
+        let settled = update.settlement().unwrap();
+        assert_eq!(settled.outcome, TurnOutcome::Completed, "{}", update.status);
+        assert_eq!(cwd.join("enabled").exists(), !internal);
+        assert_eq!(
+            settled.prompt_suggestion.as_deref(),
+            (!internal).then_some("Run lint")
+        );
+        let db = locked(&store).unwrap();
+        assert_ne!(
+            db.session(id).unwrap().unwrap().provider_id.as_deref(),
+            Some("stale")
+        );
+        assert!(db.composer_draft(id).unwrap().is_none());
+        let history = db.load(id).unwrap();
+        assert_eq!(history.rows.last().unwrap().text, "All tests passed.");
+        assert!(history.rows.iter().all(|r| !r.text.contains("Run lint")));
+    }
+}
+
 fn check_claude_runs(
     root: &std::path::Path,
     resume: bool,

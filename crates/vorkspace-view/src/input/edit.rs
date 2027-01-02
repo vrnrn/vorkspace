@@ -84,6 +84,7 @@ impl Input {
                 + self.content[range.end..].encode_utf16().count();
             text = &text[..byte_index(text, limit.saturating_sub(keep))];
         }
+        self.prompt_suggestion = None;
         self.record_edit(range, text, cx);
         let previous = self
             .inline_commands
