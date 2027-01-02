@@ -8,9 +8,10 @@ use std::{
     ops::Range,
     rc::Rc,
 };
+use unicode_segmentation::UnicodeSegmentation;
 use vorkui::{
     AnyElement, App, AvailableSpace, Bounds, Display, Element, HighlightStyle, LayoutId, Pixels,
-    ShapedLine, SharedString, Size, Style, StyledText, Window, point, px, size,
+    ShapedLine, SharedString, Size, Style, StyledText, Window, WindowTextSystem, point, px, size,
 };
 
 /// Every line of prose and every chip is this tall.
@@ -165,7 +166,7 @@ fn words(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     })
 }
 
-fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
+fn flow(system: &WindowTextSystem, shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
     // Nothing useful fits below one line's height, and measuring for a
     // minimum width must not break every letter.
     let max = limit.map_or(px(f32::MAX), |limit| limit.max(px(LINE)));
@@ -224,6 +225,22 @@ fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
             Shaped::Text(text) => {
                 let source = text.line.text.as_str();
                 let at = |byte| text.advance(byte);
+                // A split Arabic word is shaped again when its child is built.
+                // Check only fragments that might fit, never the entire remaining
+                // suffix of a long word on every line.
+                let span = |from: usize, to: usize| {
+                    let width = at(to) - at(from);
+                    if text.logical_widths.is_some()
+                        && width <= max
+                        && ((from > 0 && !source[..from].ends_with(char::is_whitespace))
+                            || (to < source.len()
+                                && !source[to..].starts_with(char::is_whitespace)))
+                    {
+                        system.fragment_width(&text.line, from..to)
+                    } else {
+                        width
+                    }
+                };
                 let mut start = 0;
                 let mut word = 0;
                 let mut push = |bytes: Range<usize>, x: Pixels, top: Pixels| {
@@ -234,7 +251,7 @@ fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
                         } else {
                             bytes.start + kept
                         };
-                        widest = widest.max(x + at(bytes.start + kept) - at(bytes.start));
+                        widest = widest.max(x + span(bytes.start, bytes.start + kept));
                         placed.push(Placed {
                             piece,
                             bytes: bytes.start..end,
@@ -253,8 +270,7 @@ fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
                             .unwrap_or(end.max(word) - word);
                         start = word + skipped;
                     }
-                    if end > start && x + at(end) - at(start) > max && (word > start || x > px(0.))
-                    {
+                    if end > start && (word > start || x > px(0.)) && x + span(start, end) > max {
                         push(start..word, x, top);
                         top += line;
                         x = px(0.);
@@ -263,15 +279,26 @@ fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
                             .unwrap_or(0);
                         start = word + skipped;
                     }
-                    // A word longer than the line breaks between letters.
-                    while end > start && x + at(end) - at(start) > max {
+                    // Keep combining marks with their base, even at a forced break.
+                    while end > start && x + span(start, end) > max {
                         let mut cut = start;
-                        for (ix, ch) in source[start..end].char_indices() {
-                            let after = start + ix + ch.len_utf8();
+                        for (ix, cluster) in source[start..end].grapheme_indices(true) {
+                            let after = start + ix + cluster.len();
                             if cut > start && at(after) - at(start) > max {
                                 break;
                             }
                             cut = after;
+                        }
+                        while text.logical_widths.is_some() && span(start, cut) > max {
+                            let Some((offset, _)) =
+                                source[start..cut].grapheme_indices(true).next_back()
+                            else {
+                                break;
+                            };
+                            if offset == 0 {
+                                break;
+                            }
+                            cut = start + offset;
                         }
                         if cut >= end {
                             break;
@@ -286,7 +313,7 @@ fn flow(shaped: &[Shaped], limit: Option<Pixels>) -> Lines {
                 if start < source.len() {
                     push(start..source.len(), x, top);
                     if x > px(0.) || !source[start..].trim().is_empty() {
-                        x += at(source.len()) - at(start);
+                        x += span(start, source.len());
                     }
                 }
             }
@@ -347,12 +374,13 @@ impl Element for Flow {
             display: Display::Block,
             ..Default::default()
         };
+        let system = window.text_system().clone();
         let id = window.measure_content(style, move |limit| {
             let mut lines = lines.borrow_mut();
             if let Some(lines) = lines.as_ref().filter(|lines| lines.limit == limit) {
                 return lines.size;
             }
-            lines.insert(flow(&shaped, limit)).size
+            lines.insert(flow(&system, &shaped, limit)).size
         });
         (id, ())
     }
@@ -367,7 +395,11 @@ impl Element for Flow {
             .as_ref()
             .is_some_and(|lines| near(lines.size.width) || lines.limit.is_some_and(near))
         {
-            *lines = Some(flow(&self.shaped, Some(bounds.size.width)));
+            *lines = Some(flow(
+                window.text_system(),
+                &self.shaped,
+                Some(bounds.size.width),
+            ));
         }
         self.children.clear();
         for placed in &lines.as_ref().unwrap().placed {
@@ -417,12 +449,15 @@ mod tests {
         }
     }
 
-    fn with_shapes(check: impl Fn(Shape) + 'static) {
+    fn with_shapes(check: impl Fn(Shape, &WindowTextSystem) + 'static) {
         let cx = &mut TestAppContext::new();
         cx.add_window_view(move |_, _| {
             Shaper(Some(Box::new(move |window| {
                 let style = window.text_style();
-                check(&|text| StyledText::new(text.to_owned()).shape(&style, window));
+                check(
+                    &|text| StyledText::new(text.to_owned()).shape(&style, window),
+                    window.text_system(),
+                );
             })))
         });
         cx.run_until_parked();
@@ -436,8 +471,8 @@ mod tests {
     }
 
     /// The words of each line, chips in brackets.
-    fn lines(shaped: &[Shaped], limit: Pixels) -> Vec<String> {
-        let flowed = flow(shaped, Some(limit));
+    fn lines(system: &WindowTextSystem, shaped: &[Shaped], limit: Pixels) -> Vec<String> {
+        let flowed = flow(system, shaped, Some(limit));
         let mut out: Vec<(Pixels, String)> = Vec::new();
         for placed in &flowed.placed {
             if out.last().is_none_or(|(top, _)| *top != placed.top) {
@@ -455,16 +490,16 @@ mod tests {
 
     #[test]
     fn prose_breaks_between_words_and_never_starts_a_line_with_a_space() {
-        with_shapes(|shape| {
+        with_shapes(|shape, system| {
             let text = "one two three four five six seven";
             let shaped = [Shaped::prose(shape(text))];
             let limit = shape("one two three").width() + px(1.);
-            let broken = lines(&shaped, limit);
+            let broken = lines(system, &shaped, limit);
             assert!(broken.len() > 1);
             assert_eq!(broken.join(" "), text);
-            assert!(flow(&shaped, Some(limit)).size.width <= limit.ceil());
+            assert!(flow(system, &shaped, Some(limit)).size.width <= limit.ceil());
             // Without a limit it is one line, as wide as the text.
-            let open = flow(&shaped, None);
+            let open = flow(system, &shaped, None);
             assert_eq!(open.placed.len(), 1);
             assert_eq!(open.size, size(shape(text).width().ceil(), px(LINE)));
         });
@@ -472,11 +507,11 @@ mod tests {
 
     #[test]
     fn right_to_left_prose_wraps_and_leaves_room_for_adjacent_code() {
-        with_shapes(|shape| {
+        with_shapes(|shape, system| {
             for word in ["שלום", "مرحبا", "read שלום"] {
                 let width = shape(word).width();
                 let shaped = [Shaped::prose(shape(word)), chip(shape("x"))];
-                let open = flow(&shaped, None);
+                let open = flow(system, &shaped, None);
                 assert_eq!(open.placed.len(), 2);
                 assert_eq!(open.placed[1].top, px(0.));
                 assert!(
@@ -484,7 +519,7 @@ mod tests {
                     "{word} {width:?} {:?}",
                     open.placed
                 );
-                let narrow = flow(&shaped, Some(width + px(1.)));
+                let narrow = flow(system, &shaped, Some(width + px(1.)));
                 assert_eq!(narrow.placed[1].top, px(LINE));
             }
             let prose = "אבג דהו זחט ";
@@ -495,18 +530,59 @@ mod tests {
                 .max(shape("זחט").width())
                 .max(px(LINE))
                 + px(2.);
-            let broken = lines(&shaped, limit);
+            let broken = lines(system, &shaped, limit);
             assert_eq!(
                 broken.iter().map(|s| s.trim()).collect::<Vec<_>>(),
                 ["אבג", "דהו", "זחט"]
             );
-            assert!(flow(&shaped, Some(limit)).size.width <= limit.ceil());
+            assert!(flow(system, &shaped, Some(limit)).size.width <= limit.ceil());
+        });
+    }
+
+    #[test]
+    fn wrapped_arabic_fragments_fit_after_reshaping_and_stay_clear_of_code() {
+        with_shapes(|shape, system| {
+            for (word, limit) in [
+                ("باستخدام", px(24.)),
+                ("مُسْتَخْدِمُونَ", px(32.)),
+                ("وباستخدامالمكتباتالعربيةللمشروعات", px(90.)),
+            ] {
+                let shaped = [
+                    chip(shape("x")),
+                    Shaped::prose(shape(word)),
+                    chip(shape("y")),
+                ];
+                let flowed = flow(system, &shaped, Some(limit));
+                let mut joined = String::new();
+                for (i, part) in flowed
+                    .placed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.piece == 1)
+                {
+                    let text = &word[part.bytes.clone()];
+                    assert!(
+                        word.grapheme_indices(true)
+                            .any(|(i, _)| i == part.bytes.start)
+                    );
+                    joined.push_str(text);
+                    let right = part.x + shape(text).width();
+                    assert!(
+                        right <= limit,
+                        "{text:?} reaches {right:?}, beyond {limit:?}"
+                    );
+                    if let Some(next) = flowed.placed.get(i + 1).filter(|p| p.top == part.top) {
+                        assert!(right <= next.x, "{text:?} overlaps the next chip");
+                    }
+                }
+                assert_eq!(joined, word);
+            }
         });
     }
 
     #[test]
     fn punctuation_after_a_chip_moves_to_the_next_line_with_it() {
-        with_shapes(|shape| {
+        with_shapes(|shape, system| {
             let shaped = [
                 Shaped::prose(shape("Read the ")),
                 chip(shape("store")),
@@ -516,7 +592,7 @@ mod tests {
                 + shape("store").width().ceil()
                 + px(CHIP_PADDING)
                 + px(0.5);
-            let broken = lines(&shaped, through_chip);
+            let broken = lines(system, &shaped, through_chip);
             assert_eq!(broken[0], "Read the ");
             assert!(broken[1].starts_with("[store],"), "{broken:?}");
         });
@@ -524,15 +600,15 @@ mod tests {
 
     #[test]
     fn a_word_or_chip_wider_than_the_line_still_fits() {
-        with_shapes(|shape| {
+        with_shapes(|shape, system| {
             let long = "abcdefghijklmnopqrstuvwxyz";
             let limit = shape("abcdefgh").width();
             let shaped = [Shaped::prose(shape(long))];
-            assert_eq!(lines(&shaped, limit).concat(), long);
-            assert!(flow(&shaped, Some(limit)).size.width <= limit.ceil());
+            assert_eq!(lines(system, &shaped, limit).concat(), long);
+            assert!(flow(system, &shaped, Some(limit)).size.width <= limit.ceil());
 
             let shaped = [chip(shape(long)), Shaped::prose(shape(" after"))];
-            let flowed = flow(&shaped, Some(limit + px(CHIP_PADDING)));
+            let flowed = flow(system, &shaped, Some(limit + px(CHIP_PADDING)));
             assert!(flowed.placed[0].height > px(LINE));
             assert_eq!(flowed.placed[1].top, flowed.placed[0].height);
             assert_eq!(flowed.size.height, flowed.placed[0].height + px(LINE));
@@ -541,15 +617,15 @@ mod tests {
 
     #[test]
     fn a_written_line_break_starts_a_line() {
-        with_shapes(|shape| {
+        with_shapes(|shape, system| {
             let shaped = [
                 Shaped::prose(shape("first ")),
                 Shaped::Break,
                 chip(shape("second")),
                 Shaped::Break,
             ];
-            assert_eq!(lines(&shaped, px(500.)), ["first ", "[second]"]);
-            assert_eq!(flow(&shaped, None).size.height, px(LINE * 2.));
+            assert_eq!(lines(system, &shaped, px(500.)), ["first ", "[second]"]);
+            assert_eq!(flow(system, &shaped, None).size.height, px(LINE * 2.));
         });
     }
 }

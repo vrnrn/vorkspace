@@ -181,6 +181,14 @@ impl WindowTextSystem {
             rows: vec![row],
         }
     }
+    /// Measure a substring as an independent line, retaining its original fonts.
+    /// Joining letters can change shape and width at the new line boundaries.
+    pub fn fragment_width(&self, line: &ShapedLine, bytes: Range<usize>) -> Pixels {
+        let spans = slice_runs(&line.spans, bytes.clone());
+        self.shape_line((&line.text[bytes]).into(), line.font_size, &spans, None)
+            .width()
+    }
+
     pub fn shape_text(
         &self,
         text: SharedString,
