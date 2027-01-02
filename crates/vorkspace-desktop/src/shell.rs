@@ -791,7 +791,10 @@ impl Shell {
             }));
         this.observations.push(cx.subscribe(
             &roster,
-            |this, _, _: &crate::bots::ExecutionChanged, cx| {
+            |this, roster, _: &crate::bots::ExecutionChanged, cx| {
+                if this.pages.analytics.queue_retry == Some(roster.read(cx).work_queue_paused()) {
+                    this.pages.analytics.queue_retry = None;
+                }
                 this.sync_session_assignments(cx);
                 cx.notify()
             },

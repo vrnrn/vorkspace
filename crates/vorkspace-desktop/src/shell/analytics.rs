@@ -50,6 +50,8 @@ pub(super) struct Analytics {
     prices: Option<PriceSource>,
     pricing_busy: bool,
     queue_busy: bool,
+    /// The desired state of a failed change, until any window saves it.
+    pub(super) queue_retry: Option<bool>,
     extra_waiting: usize,
     price_message: Option<String>,
     report: Option<Report>,
@@ -423,13 +425,15 @@ impl Shell {
     }
 
     pub(super) fn queue_button(&self, paused: bool, cx: &Context<Self>) -> Div {
-        let (id, label, glyph) = if paused {
-            ("resume-work-queue", "Resume queue", "play")
+        let retry = self.pages.analytics.queue_retry == Some(!paused);
+        let (id, normal, again, glyph) = if paused {
+            ("resume-work-queue", "Resume queue", "Retry resume", "play")
         } else {
-            ("pause-work-queue", "Pause queue", "pause")
+            ("pause-work-queue", "Pause queue", "Retry pause", "pause")
         };
+        let label = if retry { again } else { normal };
         secondary_button(id, label, false, self.pages.analytics.queue_busy)
-            .debug_selector(move || id.into())
+            .debug_selector(move || if retry { format!("retry-{id}") } else { id.into() })
             .aria_description(if paused {
                 "Start waiting sessions as space becomes available."
             } else {
@@ -447,15 +451,16 @@ impl Shell {
                 }
                 let saved = shared.update(cx, |roster, cx| roster.set_work_queue_paused(!paused, cx));
                 this.pages.analytics.queue_busy = true;
+                this.pages.analytics.queue_retry = None;
                 cx.notify();
                 cx.spawn(async move |this, cx| {
-                    let result = saved.recv().await.unwrap_or_else(|_| {
-                        Err("Couldn't confirm the queue change. Check Execution.".into())
-                    });
+                    // Resuming the queue can start paid work. Keep the real state
+                    // visible and let the user choose when to retry.
+                    let confirmed = matches!(saved.recv().await, Ok(Ok(())));
                     let _ = this.update(cx, |this, cx| {
                         this.pages.analytics.queue_busy = false;
-                        if let Err(error) = result {
-                            this.error = Some(error);
+                        if !confirmed && shared.read(cx).work_queue_paused() == paused {
+                            this.pages.analytics.queue_retry = Some(!paused);
                         }
                         cx.notify();
                     });
@@ -826,6 +831,38 @@ mod tests {
         click(v, "rail-analytics");
         click(v, "analytics-execution");
         assert!(v.debug_bounds("pause-work-queue").is_some());
+    }
+
+    #[test]
+    fn failed_queue_writes_keep_the_saved_state_and_offer_the_same_action() {
+        let cx = &mut TestAppContext::new();
+        let (win, _, _) = window_with_scale(cx, 80);
+        let v = &mut VisualTestContext::from_window(win.into(), cx);
+        v.simulate_resize(vorkui::size(px(1120.), px(758.)));
+        let db = win.update(v, |shell, _, _| shell.store.clone()).unwrap();
+        v.run_until_parked();
+        click(v, "rail-analytics");
+        click(v, "analytics-execution");
+        for (paused, control, retry) in [
+            (false, "pause-work-queue", "retry-pause-work-queue"),
+            (true, "resume-work-queue", "retry-resume-work-queue"),
+        ] {
+            if paused {
+                click(v, "rail-home");
+            }
+            locked(&db).unwrap().fail_setting_for_test(Some((
+                "work-queue-paused",
+                "SQLite error /private/storage",
+            )));
+            click(v, control);
+            assert_eq!(locked(&db).unwrap().work_queue_paused().unwrap(), paused);
+            assert!(v.debug_bounds("app-error").is_none());
+            assert!(v.debug_bounds(retry).is_some());
+            locked(&db).unwrap().fail_setting_for_test(None);
+            click(v, retry);
+            assert_ne!(locked(&db).unwrap().work_queue_paused().unwrap(), paused);
+            assert!(v.debug_bounds(retry).is_none());
+        }
     }
 
     #[test]

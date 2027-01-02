@@ -46,7 +46,7 @@ Choose **Tasks** to see progress or **Sessions** to read the conversations. By d
 
 Watching a session and want to ask a question? Select **Ask Chief** or the name of the Bot doing that work. You can also click the task number to see the whole ticket. Anything you typed stays in the session.
 
-Need a break before the next batch? Choose **Analytics → Execution → Pause queue**. Work already running can finish. You can keep talking to Chief. Open a task under **Waiting sessions** if you want to cancel it. Even after a restart, new sessions wait until you choose **Resume queue** on Home or in Execution.
+Need a break before the next batch? Choose **Analytics → Execution → Pause queue**. Work already running can finish. You can keep talking to Chief. Open a task under **Waiting sessions** if you want to cancel it. Even after a restart, new sessions wait until you choose **Resume queue** on Home or in Execution. If the button says **Retry pause**, the queue is still running. If it says **Retry resume**, the queue is still paused. Click again when you’re ready.
 
 **Analytics → Execution** shows what’s running. Select a title to jump to that chat. Use the arrow beside its process count to see which tools use the most CPU and memory. Chats with you can run even when all the team’s work slots are full.
 
