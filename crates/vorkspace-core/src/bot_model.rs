@@ -49,6 +49,9 @@ pub struct Bot {
     /// A short, public description shown to other Bots. Private notes stay private.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub specialty: String,
+    /// Absent for the workspace's first team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     /// Who created this Bot, for display only. Grants no access or authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
@@ -195,6 +198,7 @@ impl Default for Bot {
             session_id: None,
             name: String::new(),
             specialty: String::new(),
+            team: None,
             created_by: None,
             initial_configuration: None,
             shape: "squircle".into(),

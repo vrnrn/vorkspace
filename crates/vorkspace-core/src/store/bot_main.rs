@@ -6,6 +6,7 @@ use rusqlite::params;
 use serde_json::{json, Value};
 
 pub(super) mod team;
+pub(super) mod teams;
 #[cfg(test)]
 mod tests;
 
@@ -186,7 +187,7 @@ impl Store {
             .filter(|bot| bot.session_id == Some(call.session))
             .ok_or("This chat no longer belongs to the main Bot")?;
         let selected = self.team_lead()?;
-        if selected.as_deref() != Some(owner) || call.peer_request.is_some() {
+        if !roster.leads(owner, selected.as_deref()) || call.peer_request.is_some() {
             return Err("Only the current main Bot can do that for you".into());
         }
         let origin = call

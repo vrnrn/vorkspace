@@ -12,6 +12,11 @@ use serde_json::{json, Value};
 const BUDGET_KEY: &str = "team-budget";
 const DEFAULT_BUDGET: usize = 5;
 
+/// `None` is the first team.
+fn budget_key(team: Option<&str>) -> String {
+    team.map_or(BUDGET_KEY.into(), |id| format!("{BUDGET_KEY}/{id}"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TeamSize {
     pub headcount: usize,
@@ -57,7 +62,10 @@ pub struct ArchivedBot {
 
 #[derive(Debug)]
 pub struct Team {
+    /// Seats beside the lead: the first team's, then any other team's that
+    /// has grown past the default.
     pub budget: usize,
+    pub budgets: std::collections::HashMap<String, usize>,
     pub proposals: Vec<HireProposal>,
     pub archived: Vec<ArchivedBot>,
     /// Summaries only. Old decisions, their evidence, and past roster
@@ -69,6 +77,7 @@ impl Default for Team {
     fn default() -> Self {
         Self {
             budget: DEFAULT_BUDGET,
+            budgets: Default::default(),
             proposals: Vec::new(),
             archived: Vec::new(),
             history: Vec::new(),
@@ -77,14 +86,18 @@ impl Default for Team {
 }
 
 impl Team {
+    /// The team this lead runs. Without a lead, the first team.
     pub fn size(&self, roster: &Roster, lead: Option<&str>) -> TeamSize {
+        let team = lead.and_then(|lead| roster.team_id(lead));
         TeamSize {
             headcount: roster
-                .bots
-                .iter()
+                .members(team)
                 .filter(|b| Some(b.id.as_str()) != lead)
                 .count(),
-            budget: self.budget,
+            budget: match team {
+                None => self.budget,
+                Some(id) => self.budgets.get(id).copied().unwrap_or(DEFAULT_BUDGET),
+            },
         }
     }
 }
@@ -133,6 +146,10 @@ impl Store {
               AND CASE WHEN ?1 IS NOT NULL THEN json_extract(value,'$.source.session')=?1
                        ELSE json_extract(value,'$.candidate.createdBy') IS NOT
                             (SELECT json_extract(value,'$.main_bot') FROM settings WHERE key='workspace')
+                         AND NOT EXISTS(
+                            SELECT 1 FROM settings roster, json_each(roster.value,'$.teams') team
+                            WHERE roster.key='bot-roster'
+                              AND json_extract(team.value,'$.lead')=json_extract(settings.value,'$.candidate.createdBy'))
                   END"
         ).map_err(|e| e.to_string())?;
         let stale = query
@@ -152,8 +169,8 @@ impl Store {
         Ok(!stale.is_empty())
     }
 
-    fn team_budget(&self) -> Result<usize, String> {
-        self.setting(BUDGET_KEY)?
+    fn team_budget(&self, team: Option<&str>) -> Result<usize, String> {
+        self.setting(&budget_key(team))?
             .map(|value| {
                 value
                     .parse::<usize>()
@@ -161,6 +178,22 @@ impl Store {
             })
             .transpose()
             .map(|n| n.unwrap_or(DEFAULT_BUDGET))
+    }
+
+    /// Budgets of teams beside the first that have been raised.
+    fn team_budgets(&self) -> Result<std::collections::HashMap<String, usize>, String> {
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT substr(key, length('team-budget/') + 1), CAST(value AS INTEGER)
+                 FROM settings WHERE key >= 'team-budget/' AND key < 'team-budget0'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())
     }
 
     fn pending_hires(&self) -> Result<Vec<HireProposal>, String> {
@@ -182,7 +215,8 @@ impl Store {
 
     pub fn team(&self) -> Result<Team, String> {
         let mut team = Team {
-            budget: self.team_budget()?,
+            budget: self.team_budget(None)?,
+            budgets: self.team_budgets()?,
             proposals: self.pending_hires()?,
             ..Default::default()
         };
@@ -231,7 +265,7 @@ impl Store {
         self.save_setting(
             &format!("team-change/{at:020}/{}", crate::bot::new_id()),
             &json!({"bot":bot.id, "name":bot.label(), "action":action, "at":at,
-                "budget":self.team_budget()?, "proposal":proposal})
+                "budget":self.team_budget(bot.team.as_deref())?, "proposal":proposal})
             .to_string(),
         )
     }
@@ -290,9 +324,14 @@ impl Store {
         }) {
             return Err("This chat already has a proposal for that name or specialty. Continue with the existing team.".into());
         }
-        let headcount = roster.bots.len().saturating_sub(1);
-        let budget = self.team_budget()?;
-        let expansion = headcount + pending.len() >= budget;
+        let team = roster.team_id(&main.id);
+        let headcount = roster.members(team).count().saturating_sub(1);
+        let budget = self.team_budget(team)?;
+        let waiting = pending
+            .iter()
+            .filter(|p| p.candidate.created_by.as_ref() == Some(&main.id))
+            .count();
+        let expansion = headcount + waiting >= budget;
         if expansion && evidence.is_none() {
             return Err(format!("The team budget is {budget}. Include evidence from task history and explain why redistributing work would not be enough."));
         }
@@ -321,7 +360,8 @@ impl Store {
         expected: TeamSize,
     ) -> Result<(), String> {
         let current = Team {
-            budget: self.team_budget()?,
+            budget: self.team_budget(None)?,
+            budgets: self.team_budgets()?,
             ..Team::default()
         }
         .size(roster, lead);
@@ -331,12 +371,13 @@ impl Store {
             );
         }
         if current.expanding() {
-            self.save_setting(BUDGET_KEY, &(current.headcount + 1).to_string())?;
+            let team = lead.and_then(|lead| roster.team_id(lead));
+            self.save_setting(&budget_key(team), &(current.headcount + 1).to_string())?;
         }
         Ok(())
     }
 
-    fn add_teammate(&self, roster: &mut Roster, bot: Bot) -> Result<(), String> {
+    pub(super) fn add_teammate(&self, roster: &mut Roster, bot: Bot) -> Result<(), String> {
         if roster
             .bots
             .iter()
@@ -368,7 +409,14 @@ impl Store {
         let action = match decision {
             HireDecision::Decline => "declined",
             HireDecision::Hire(size) => {
-                let lead = self.team_lead()?.ok_or("Choose a main Bot first.")?;
+                let main = self.team_lead()?;
+                let lead = bot
+                    .created_by
+                    .as_deref()
+                    .and_then(|by| roster.lead_of(by, main.as_deref()))
+                    .or(main.as_deref())
+                    .ok_or("Choose a main Bot first.")?
+                    .to_owned();
                 if bot.created_by.as_ref() != Some(&lead)
                     || roster.get(&lead).and_then(|b| b.session_id) != Some(proposal.source.session)
                     || self.session(proposal.source.session)?.is_none()
@@ -403,11 +451,27 @@ impl Store {
         session: Option<i64>,
     ) -> Result<Roster, String> {
         let tx = self.write_transaction()?;
+        self.archive_locked(id, name, session)?;
+        let committed = Roster::load(self)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(committed)
+    }
+
+    /// The caller holds the write transaction.
+    pub(super) fn archive_locked(
+        &self,
+        id: &str,
+        name: &str,
+        session: Option<i64>,
+    ) -> Result<(), String> {
         let roster = Roster::load(self)?;
         let bot = roster
             .get(id)
             .filter(|bot| bot.name == name && bot.session_id == session)
             .ok_or("This Bot changed while the confirmation was open. Review it and try again.")?;
+        if roster.teams.iter().any(|team| team.lead == id) {
+            return Err("This Bot leads its team. Remove the team instead.".into());
+        }
         if bot
             .tasks
             .iter()
@@ -463,10 +527,7 @@ impl Store {
             &format!("team-archive/{id}"),
             &json!({"bot":bot,"at":crate::time::now_ms()}).to_string(),
         )?;
-        self.team_change(bot, "archived", None)?;
-        let committed = Roster::load(self)?;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(committed)
+        self.team_change(bot, "archived", None)
     }
 
     /// An explicit human restore reuses the archived identity and saved chat.
@@ -484,7 +545,13 @@ impl Store {
             return Err("The archive changed. Check Team history on Home and try again.".into());
         }
         let mut roster = Roster::load(self)?;
-        self.confirm_seat(&roster, self.team_lead()?.as_deref(), size)?;
+        // Its old team may be gone. It then returns to the first one.
+        if roster.team_of(&bot).is_none() {
+            bot.team = None;
+        }
+        let main = self.team_lead()?;
+        let lead = roster.lead(bot.team.as_deref(), main.as_deref());
+        self.confirm_seat(&roster, lead, size)?;
         bot.asks.clear();
         bot.tasks.retain_mut(|task| {
             if let Some(result) = &mut task.result {

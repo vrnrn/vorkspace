@@ -251,6 +251,8 @@ impl Roster {
                 self.bots.clone_from(&committed.bots);
                 self.hidden_sessions.clone_from(&committed.hidden_sessions);
                 self.filesystem.clone_from(&committed.filesystem);
+                self.team_name.clone_from(&committed.team_name);
+                self.teams.clone_from(&committed.teams);
                 *self.storage_baseline.lock().map_err(|e| e.to_string())? = remote;
                 return Ok(true);
             }

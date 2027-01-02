@@ -275,6 +275,7 @@ impl Store {
 
     fn change_epic(
         &self,
+        team: Option<Option<&str>>,
         origin: Option<&RequestOrigin>,
         action: &str,
         input: &Value,
@@ -288,10 +289,14 @@ impl Store {
                 updated_at: 0,
                 revision: 0,
                 origin: origin.cloned(),
+                team: team.flatten().map(str::to_owned),
             }
         } else {
             self.read_work(EPIC, &field(input, "id", 50, false)?)?
         };
+        if team.is_some_and(|team| team != epic.team.as_deref()) {
+            return Err("This epic belongs to another team.".into());
+        }
         check_revision(input, epic.revision)?;
         if input.get("title").is_some() {
             epic.title = field(input, "title", 200, false)?;
@@ -340,12 +345,14 @@ impl Store {
         input: &Value,
     ) -> Result<String, String> {
         let chief = self.team_lead()?;
-        let manager = actor.is_none() || actor == chief.as_deref();
+        // The user works across teams. A Bot only ever acts within its own.
+        let team = actor.map(|bot| roster.team_id(bot));
+        let manager = actor.is_none_or(|bot| roster.leads(bot, chief.as_deref()));
         if matches!(action, "epics.create" | "epics.update") {
             if !manager {
                 return Err("Only you or your main Bot can manage epics.".into());
             }
-            return self.change_epic(origin, action, input);
+            return self.change_epic(team, origin, action, input);
         }
         let created = action == "tasks.create";
         let actor_id = actor.unwrap_or("user");
@@ -354,6 +361,7 @@ impl Store {
                 let owner = actor.or(chief.as_deref()).unwrap_or_default().to_string();
                 Ticket {
                     id: self.next_work_id("T")?,
+                    team: None,
                     owner,
                     title: field(input, "title", 200, false)?,
                     description: String::new(),
@@ -377,6 +385,9 @@ impl Store {
             "tasks.log" | "tasks.update" => self.ticket_header(&field(input, "id", 50, false)?)?,
             _ => return Err("Unknown work action".into()),
         };
+        if !created && team.is_some_and(|team| team != ticket.team.as_deref()) {
+            return Err("This task belongs to another team.".into());
+        }
         if action != "tasks.log" {
             check_revision(input, ticket.revision)?;
         }
@@ -422,6 +433,17 @@ impl Store {
             let bot = roster
                 .get(&ticket.owner)
                 .ok_or("Select a current Bot to own the task.")?;
+            let owner_team = roster.team_id(&bot.id);
+            if team.is_some_and(|team| team != owner_team) {
+                return Err("Choose an owner on your own team.".into());
+            }
+            if ticket.team.as_deref() != owner_team {
+                ticket.team = owner_team.map(str::to_owned);
+                // An epic belongs to one team, so it stays behind.
+                if input.get("epic").is_none() {
+                    ticket.epic = None;
+                }
+            }
             if created {
                 changes.push(format!("Created and assigned to {}", bot.label()));
             }
@@ -445,7 +467,9 @@ impl Store {
             let epic = if id.is_empty() {
                 None
             } else {
-                self.read_work::<Epic>(EPIC, &id)?;
+                if self.read_work::<Epic>(EPIC, &id)?.team != ticket.team {
+                    return Err("Choose an epic from the same team.".into());
+                }
                 Some(id)
             };
             if !created && ticket.epic != epic {
@@ -469,6 +493,13 @@ impl Store {
             if ticket.dependencies != dependencies {
                 ticket.dependencies = dependencies;
                 self.validate_dependencies(&ticket)?;
+                if let Some(team) = team {
+                    for id in &ticket.dependencies {
+                        if self.ticket_header(id)?.team.as_deref() != team {
+                            return Err("Depend on tasks from your own team.".into());
+                        }
+                    }
+                }
                 if !created {
                     changes.push("Updated dependencies".into());
                 }

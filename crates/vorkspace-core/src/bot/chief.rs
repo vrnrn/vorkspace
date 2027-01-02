@@ -75,6 +75,7 @@ pub(crate) fn specialist<'a>(
     member.name = name.into();
     member.specialty = specialty(&role);
     member.created_by = Some(main.id.clone());
+    member.team = main.team.clone();
     member.initial_configuration = Some(Box::new(InitialConfiguration {
         provider: provider.into(),
         settings: specialist_settings(settings),

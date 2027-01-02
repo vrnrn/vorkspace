@@ -88,7 +88,8 @@ impl Store {
         } else {
             None
         };
-        if !before.accepts_live_update(expected, call, lead.as_deref()) {
+        let lead = before.lead_of(&owner.id, lead.as_deref());
+        if !before.accepts_live_update(expected, call, lead) {
             return Err("A correction must come through the same Bot and ticket.".into());
         }
         if call.peer_request.is_none() {
@@ -226,7 +227,8 @@ impl Store {
                 );
             }
             let binding = self.session(session)?.ok_or("This session was removed.")?;
-            self.working_directory(Some(&binding.cwd))?;
+            let bot = before.get(owner).ok_or("This Bot was removed.")?;
+            self.bot_directory(bot, Some(&binding.cwd))?;
             current.queued_prompt = Some(crate::bot::api::text(&call.input, "message", 64 * 1024)?);
             current.message_id = Some(crate::bot::new_id());
             current.started_at = now_ms().max(current.started_at.saturating_add(1));
