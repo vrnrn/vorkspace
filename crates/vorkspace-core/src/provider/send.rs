@@ -99,7 +99,7 @@ impl Protocol {
         }
         write_json(stdin, frame)?;
         if kind == Kind::Claude {
-            self.claude_inputs.sent(wire.clone());
+            self.claude_inputs.sent(wire.clone(), message.internal);
             self.claude_result_seen = false;
             self.claude_suggestion = None;
         } else if kind == Kind::Omp {

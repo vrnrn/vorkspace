@@ -55,7 +55,8 @@ impl Protocol {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let frame = self.request.content().claude_input(&id)?;
         self.opening_prompt = Some(frame);
-        self.claude_inputs.sent(id);
+        self.claude_inputs
+            .sent(id, self.request.settings.internal_message);
         self.claude_prompt_sent = true;
         Ok(())
     }

@@ -24,6 +24,11 @@ impl Render for Input {
         field
             .cursor(CursorStyle::IBeam)
             .flex_shrink_0()
+            .when_some(self.prompt_suggestion.as_ref(), |d, hint| {
+                d.aria_description(format!(
+                    "Suggested prompt. {hint} Press Tab or Right Arrow to insert it, or Escape to dismiss."
+                ))
+            })
             .when(!self.content.is_empty(), |d| {
                 d.aria_value(self.content.as_str())
             })

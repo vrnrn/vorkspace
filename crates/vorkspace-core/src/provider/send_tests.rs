@@ -205,7 +205,7 @@ for line in sys.stdin:
 fn claude_live_input_retires_a_background_suggestion_only_after_sending() {
     let mut p = protocol(Kind::Claude);
     let mut out = Vec::new();
-    p.claude_inputs.sent("original".into());
+    p.claude_inputs.sent("original".into(), false);
     p.claude_background.insert("working".into());
     p.frame(
         json!({"type":"result","subtype":"success","user_message_uuid":"original","result":"First"}),
@@ -249,10 +249,54 @@ fn claude_live_input_retires_a_background_suggestion_only_after_sending() {
 }
 
 #[test]
+fn claude_suggests_only_after_a_successfully_sent_human_input_in_this_chat() {
+    let mut p = protocol(Kind::Claude);
+    let mut out = Vec::new();
+    let cancel = AtomicBool::new(false);
+    p.claude_background.insert("background".into());
+    let hint =
+        json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Check the fix"});
+    for (id, internal) in [("human", false), ("peer", true), ("human-again", false)] {
+        let message = LiveInput {
+            id: id.into(),
+            text: "Check the build".into(),
+            internal,
+            ..Default::default()
+        };
+        out.clear();
+        p.send_input(message, &mut out, &cancel, |_| Ok(()))
+            .unwrap();
+        let wire: Value = serde_json::from_slice(&out).unwrap();
+        p.frame(
+            json!({"type":"result","subtype":"success","user_message_uuid":wire["uuid"],"result":"Ready"}),
+            &mut out,
+        ).unwrap();
+        let rejected = LiveInput {
+            id: "refused".into(),
+            text: "Not admitted".into(),
+            internal: !internal,
+            ..Default::default()
+        };
+        assert!(p
+            .send_input(rejected, &mut out, &cancel, |_| Err("Rejected".into()))
+            .is_err());
+        p.observe_claude_suggestion(&hint);
+        assert_eq!(
+            p.claude_suggestion.as_deref(),
+            (!internal).then_some("Check the fix")
+        );
+    }
+    p.request.provider_id = None;
+    p.claude_suggestion = None;
+    p.observe_claude_suggestion(&json!({"type":"prompt_suggestion","suggestion":"Unbound"}));
+    assert_eq!(p.claude_suggestion, None);
+}
+
+#[test]
 fn claude_waits_for_the_exact_live_message_across_intermediate_and_duplicate_results() {
     let mut p = protocol(Kind::Claude);
     let mut out = Vec::new();
-    p.claude_inputs.sent("original".to_string());
+    p.claude_inputs.sent("original".to_string(), false);
     let message = LiveInput {
         id: "later".into(),
         text: "Now check the footer".into(),
@@ -287,7 +331,7 @@ fn a_silent_claude_follow_up_does_not_abort_or_pin_the_original_turn() {
     for answered_first in [true, false] {
         let mut p = protocol(Kind::Claude);
         let mut out = Vec::new();
-        p.claude_inputs.sent("first".into());
+        p.claude_inputs.sent("first".into(), false);
         p.send_input(
             LiveInput {
                 id: "later".into(),

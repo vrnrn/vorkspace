@@ -58,10 +58,13 @@ pub(super) struct Inputs {
     waiting: HashSet<String>,
     pub(super) awaiting_start: HashSet<String>,
     retired: HashSet<String>,
+    // Automated peer messages can arrive in a turn started by the user.
+    latest_internal: bool,
 }
 
 impl Inputs {
-    pub(super) fn sent(&mut self, id: String) {
+    pub(super) fn sent(&mut self, id: String, internal: bool) {
+        self.latest_internal = internal;
         self.waiting.insert(id);
     }
 
@@ -105,9 +108,12 @@ impl Protocol {
     pub(super) fn observe_claude_suggestion(&mut self, frame: &Value) {
         if self.claude_result_seen
             && frame["type"] == "prompt_suggestion"
+            && !self.claude_inputs.latest_internal
             && !self.claude_inputs.pending()
             && frame["parent_tool_use_id"].is_null()
-            && frame["session_id"].as_str() == self.request.provider_id.as_deref()
+            && frame["session_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && self.request.provider_id.as_deref() == Some(id))
         {
             self.claude_suggestion = frame["suggestion"]
                 .as_str()

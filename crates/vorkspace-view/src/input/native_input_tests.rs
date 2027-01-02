@@ -205,6 +205,48 @@ fn prompt_suggestion_is_only_a_hint_until_accepted_and_edits_retire_it() {
 }
 
 #[test]
+fn the_accessibility_tree_describes_a_prompt_suggestion_without_changing_the_value() {
+    let cx = &mut TestAppContext::new();
+    let window = field(cx, false);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.activate_accessibility();
+    let field_aria = |visual: &mut vorkui::VisualTestContext| {
+        visual.run_until_parked();
+        visual.update(|w, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == "MultilineTextInput")
+                .unwrap()["aria"]
+                .clone()
+        })
+    };
+    for key in ["escape", "tab"] {
+        window
+            .update(visual, |input, _, cx| {
+                input.suggest_prompt("Run tests".into(), cx)
+            })
+            .unwrap();
+        let aria = field_aria(visual);
+        assert!(aria["value"].is_null());
+        let hint = aria["description"].as_str().unwrap();
+        for word in ["Run tests", "Tab", "Right Arrow", "Escape"] {
+            assert!(hint.contains(word), "{hint}");
+        }
+        visual.simulate_keystrokes(key);
+        let aria = field_aria(visual);
+        assert!(aria["description"].is_null());
+        assert_eq!(
+            aria["value"].as_str(),
+            (key == "tab").then_some("Run tests")
+        );
+    }
+}
+
+#[test]
 fn inline_commands_preserve_text_geometry_wrapping_and_clipboard() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = field(cx, false);
