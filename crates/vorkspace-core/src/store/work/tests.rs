@@ -1068,6 +1068,7 @@ fn live_input_checks_the_current_request_but_refusal_restores_the_original_answe
     let id = create(db, "Check the export", &f.chief);
     let session = queue(&f, &f.chief, &id, "codex").unwrap();
     let (_, original, _) = db.take_waiting_sessions().unwrap().1.pop().unwrap();
+    accept_request(db, session, original.message_id.as_ref().unwrap());
     let ticket = db.ticket(&id).unwrap();
     let read = || Roster::load(db).unwrap().get(&f.chief).unwrap().tasks[0].clone();
     let mut call = session_call(&f, session, "sessions.send");
@@ -1089,6 +1090,10 @@ fn live_input_checks_the_current_request_but_refusal_restores_the_original_answe
     let updated = read();
     assert_eq!(updated.request_origin, original.request_origin);
     assert_eq!(updated.message_id.as_deref(), Some("update"));
+    assert!(
+        db.prepare_work_steer(&updated, &call, "overlap").is_err(),
+        "a second correction cannot displace a message that never reached the worker"
+    );
     assert!(db.prepare_work_steer(&original, &call, "late").is_err());
     assert!(db
         .restore_work_message(&original, "late")
@@ -1114,6 +1119,50 @@ fn live_input_checks_the_current_request_but_refusal_restores_the_original_answe
     };
     assert!(indexed("update").superseded);
     assert!(!indexed(original.message_id.as_ref().unwrap()).superseded);
+}
+
+#[test]
+fn only_a_confirmed_message_in_the_running_turn_can_be_replaced() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Check the export", &f.chief);
+    let session = queue(&f, &f.chief, &id, "codex").unwrap();
+    let (_, start, _) = db.take_waiting_sessions().unwrap().1.pop().unwrap();
+    let opening = start.message_id.as_ref().unwrap();
+    let call = session_call(&f, session, "sessions.send");
+    let read = || Roster::load(db).unwrap().get(&f.chief).unwrap().tasks[0].clone();
+    let prepare = |message| db.prepare_work_steer(&read(), &call, message);
+    assert!(prepare("premature").is_err());
+    accept_request(db, session, opening);
+    prepare("first").unwrap();
+    let first = read();
+    let receipt = db
+        .begin_live_input(
+            &db.test_source(session).unwrap(),
+            opening,
+            crate::store::SubmissionInput {
+                attempt_id: "first-attempt".into(),
+                user_turn_id: "first".into(),
+                payload_json: "{}".into(),
+                user_turn: Some(
+                    json!({"id":"first","role":"user","text":"Use ten frames","internal":true}),
+                ),
+            },
+        )
+        .unwrap();
+    assert!(prepare("still-unconfirmed").is_err());
+    let tx = db.write_transaction().unwrap();
+    db.settle_live_input(&tx, &receipt, "completed", None)
+        .unwrap();
+    tx.commit().unwrap();
+    prepare("second").unwrap();
+    db.restore_work_message(&first, "second").unwrap().unwrap();
+    assert_eq!(read(), first);
+    db.settle_local_submission(opening, "completed", None)
+        .unwrap();
+    accept_request(db, session, "unrelated");
+    assert!(prepare("different-turn").is_err());
+    assert_eq!(read(), first);
 }
 
 #[test]

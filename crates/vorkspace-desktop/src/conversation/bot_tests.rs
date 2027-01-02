@@ -224,6 +224,7 @@ fn main_followups_require_the_live_peer_and_reject_drafts_approvals_and_human_in
             let (tx, _rx) = std::sync::mpsc::channel();
             view.turn.connect_for_test(tx);
             view.turn.peer = vorkspace_core::bot::peers::origin(&prompt);
+            assert!(view.owns_work_request(Some(&root), cx));
             let generation = view.submission_generation;
             assert!(view.peer_delivery_status(Some(generation)).is_none());
             assert!(
@@ -321,6 +322,7 @@ fn main_followups_require_the_live_peer_and_reject_drafts_approvals_and_human_in
                 view.turn.peer.is_some(),
                 "cached peer metadata alone is not authority"
             );
+            assert!(!view.owns_work_request(Some(&root), cx));
             assert!(
                 view.main_peer_followup_request("sender", Some(&root), cx)
                     .is_none()

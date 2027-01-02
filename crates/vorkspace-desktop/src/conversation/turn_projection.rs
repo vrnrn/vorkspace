@@ -628,6 +628,21 @@ mod question_tests {
                 cx,
             );
             assert_eq!(view.accepted_bot_message(), Some("initial"));
+            let queued = vorkspace_core::bot::RequestOrigin {
+                session: view.summary.id,
+                message_id: "initial".into(),
+            };
+            assert!(view.owns_work_request(Some(&queued), cx));
+            view.input
+                .update(cx, |input, cx| input.set_text("Use ten frames".into(), cx));
+            let pending = view.prepare_composer_submission(cx).unwrap();
+            assert!(!view.owns_work_request(Some(&queued), cx));
+            view.finish_composer_submission(&pending, cx);
+            assert!(view.owns_work_request(Some(&queued), cx));
+            let replacement = vorkspace_core::bot::RequestOrigin {
+                message_id: "steer".into(),
+                ..queued.clone()
+            };
             for result in [Ok(()), Err("Refused".to_owned())] {
                 let id = if result.is_ok() { "steer" } else { "refused" };
                 view.project_inbox_update(
@@ -638,6 +653,10 @@ mod question_tests {
                     cx,
                 );
                 assert_eq!(view.accepted_bot_message(), Some("steer"));
+                // A queued instruction from before the acknowledgement
+                // cannot dispatch, even though it belongs to the same turn.
+                assert!(!view.owns_work_request(Some(&queued), cx));
+                assert!(view.owns_work_request(Some(&replacement), cx));
             }
             view.project_inbox_update(
                 Update {

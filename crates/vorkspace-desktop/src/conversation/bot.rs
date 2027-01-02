@@ -176,6 +176,44 @@ impl Conversation {
                     || (access != AccessMode::ReadOnly && running.permits(access))
             })
     }
+
+    /// The turn stays connected when the user sends a correction. After a
+    /// queued write, check that the caller still speaks for the same request.
+    pub(crate) fn owns_work_request(
+        &self,
+        origin: Option<&vorkspace_core::bot::RequestOrigin>,
+        cx: &App,
+    ) -> bool {
+        let Some(origin) = origin else { return false };
+        let direct = self.summary.id == origin.session;
+        if self
+            .composer_draft
+            .pending_origin()
+            .is_some_and(|id| !direct || id != &origin.message_id)
+        {
+            return false;
+        }
+        if direct && self.accepted_bot_message() == Some(origin.message_id.as_str()) {
+            return true;
+        }
+        // A teammate's assignment or a returned report has its own message
+        // ID. Only a trusted internal prompt can carry an earlier origin.
+        let Some(prompt) = self
+            .bot_rows(cx)
+            .iter()
+            .rev()
+            .find(|row| row.first && row.is_prompt())
+        else {
+            return false;
+        };
+        prompt.role == "bot-system"
+            && vorkspace_core::bot::peers::origin(&prompt.text)
+                .and_then(|peer| peer.request_origin)
+                .or_else(|| vorkspace_core::bot::tasks::request_origin(&prompt.text))
+                .as_ref()
+                == Some(origin)
+    }
+
     pub(crate) fn answering_peer(&self) -> bool {
         self.turn.peer.is_some() || self.turn.reporting
     }

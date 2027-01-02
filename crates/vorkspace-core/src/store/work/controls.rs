@@ -94,6 +94,15 @@ impl Store {
         if call.peer_request.is_none() {
             self.check_work_request(owner, call.request_origin.as_ref(), None)?;
         }
+        // A second writer can see a prepared update before the provider has
+        // acknowledged it. Never use that update as a rollback destination.
+        let previous = expected
+            .message_id
+            .as_deref()
+            .ok_or("The session has no message to update.")?;
+        if !self.accepted_in_running_turn(expected.session, previous)? {
+            return Err("Wait for the worker to confirm its previous message.".into());
+        }
         let prompt = self.checked_work_prompt(owner, expected, &brief)?;
         let mut next = before.clone();
         let current = &mut next.get_mut(&owner.id).expect("cloned owner").tasks[index];

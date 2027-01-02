@@ -631,7 +631,10 @@ impl Bots {
             let (receipt, confirmed) = async_channel::bounded(1);
             let offered = this
                 .update(cx, |this, cx| {
-                    this.operator_view(&call, cx)?;
+                    let caller = this.operator_view(&call, cx)?;
+                    if !caller.read(cx).owns_work_request(call.request_origin.as_ref(), cx) {
+                        return Err("The request changed before the session could be updated.".into());
+                    }
                     let shared = this.shared_roster.read(cx);
                     let current = shared.task(session).is_some_and(|(owner, current)| {
                         owner.id == bot_id

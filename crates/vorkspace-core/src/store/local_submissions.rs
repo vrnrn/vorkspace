@@ -548,6 +548,32 @@ impl Store {
             )
             .map_err(|e| e.to_string())
     }
+
+    /// A working session can replace only a message the provider accepted
+    /// in its current turn. Live inputs finish their own receipt immediately.
+    pub(super) fn accepted_in_running_turn(
+        &self,
+        session: i64,
+        message: &str,
+    ) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(
+                SELECT 1 FROM local_submissions m
+                WHERE m.session_id=?1 AND m.user_turn_id=?2 AND (
+                    m.phase='accepted' OR (m.outcome='completed' AND EXISTS(
+                        SELECT 1 FROM local_submissions opener
+                        WHERE opener.session_id=m.session_id AND opener.phase='accepted'
+                          AND opener.attempt_id=json_extract(m.user_turn_json,'$.openingAttempt')
+                    ))
+                )
+            )",
+                params![session, message],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+    }
+
     pub fn dispatch_submission(
         &self,
         source: &super::ProviderSource,

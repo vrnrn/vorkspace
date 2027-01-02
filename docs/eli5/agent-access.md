@@ -22,15 +22,13 @@ A **session** is a conversation with a coding tool. The owner might use one sess
 
 The work log shows tables and lists in notes. Choose **Full report** to read a longer update or **Open chat** to visit the Bot who sent it. **Copy note** copies the saved text even when you see only the first line.
 
-If you change your mind while a Bot is working, tell Chief in the same chat. When the Bot passes your change along, you can read it under **Follow-up** in the working session. Choose **Show more** for a longer message.
-
 **Settings → Execution** lets you choose how many working sessions can run at once. The starting limits are six for the team and three for each Bot. Extra work waits for a free place. Urgent tasks go first. Changing the limit leaves current work running. You can always talk to Chief directly.
 
 If you stop a working session or cancel it while it waits, its Bot gets the news. It needs a new message from you to start more sessions on that task. Other work that was already running or waiting can finish.
 
 Longer conversations can also show a short to-do list above the message box. Click its title to fold it down to the current step. The finished list stays in the chat.
 
-To change a detail while a Bot is working, tell it in the same chat where you asked for the work. For example, “On T-7, I meant ten pictures in total.” If Chief assigned it to a teammate, Chief can pass the change along. The teammate can confirm the change right away and still send the final report when the work is done.
+To change a detail while a Bot is working, tell it in the same chat where you asked for the work. For example, “On T-7, I meant ten pictures in total.” If Chief assigned it to a teammate, Chief can pass the change along. You can read what the Bot passed along under **Follow-up** in the working session. Choose **Show more** for a longer message. A Bot can pass along another change once the session confirms the last one. You still get the final report in the original chat.
 
 ## Let Chief organize the team
 

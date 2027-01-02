@@ -61,7 +61,7 @@ When you stop a working session or cancel one in the queue, Vorkspace records th
 
 Use the original Bot chat to clarify an instruction. For work you gave a Bot directly, Vorkspace checks the latest accepted message in that chat before forwarding the correction to the running session. For delegated work, Chief sends the correction to the same teammate with the same task ID. Vorkspace checks both assignments and their originating chat before delivery. A different task or sender cannot use that route.
 
-If the provider accepts live input, the correction gets its own acknowledgement. If it refuses, the session keeps the last message it accepted. The session keeps its ID and sends its final report back to the original assignment. The same rule for live corrections gives no additional authority to stop a session or resume finished work.
+A queued correction expires if a newer message takes over the request before delivery. The provider must confirm the preceding message before a Bot can send another correction. If it refuses a correction, the session keeps the last message it accepted. The session keeps its ID and sends its final report back to the original assignment. The same rule for live corrections gives no additional authority to stop a session or resume finished work.
 
 In the working session, the first assignment shows the title and a link to the task. A follow-up shows the owner’s new instructions. **Show more** reveals a longer message. **Copy instructions** includes the ticket snapshot that went to the provider with that message.
 
