@@ -880,10 +880,27 @@ fn a_failed_chat_offers_a_way_on_until_there_is_a_draft() {
     assert!(visual.debug_bounds("failure-details").is_some());
     click(visual, "failed-turn-details");
     assert!(visual.debug_bounds("failure-details").is_none());
+    click(visual, "failed-turn-details");
+    assert!(visual.debug_bounds("failure-details").is_some());
+    click(visual, "rail-home");
+    assert!(show(visual, &|_, _| {}));
+    assert!(
+        visual.debug_bounds("failure-details").is_none(),
+        "reopening a warm chat must not reveal diagnostics"
+    );
+    click(visual, "failed-turn-details");
     assert!(!show(visual, &|view, cx| {
         view.input
             .update(cx, |input, cx| input.set_text("Something else".into(), cx));
     }));
+    assert!(show(visual, &|view, cx| {
+        view.input
+            .update(cx, |input, cx| input.set_text("".into(), cx));
+    }));
+    assert!(
+        visual.debug_bounds("failure-details").is_none(),
+        "clearing a new draft must not reopen details"
+    );
 }
 
 #[test]

@@ -229,10 +229,8 @@ impl Conversation {
         (rows[turn].role == "user").then_some(turn)
     }
 
-    /// What the CLI or the app said about the last failure. Chats, notices and
-    /// reports never repeat it, because it can hold paths and entire traces. It
-    /// is here for a person who asks, and gone when the chat is reopened.
-    pub(super) fn failure_details(&self) -> Option<String> {
+    /// Only an explicit Details click should format or display provider output.
+    pub(super) fn failure_reason(&self) -> Option<&str> {
         let reason = if self.composer_draft.refusal == Some(composer_draft::KEPT) {
             self.composer_draft.reason.as_deref()?
         } else if self.composer_draft.refusal.is_none() && self.turn_failed() {
@@ -241,8 +239,7 @@ impl Conversation {
             return None;
         };
         let reason = reason.trim();
-        (!matches!(reason, "" | "Ready" | "Stopped"))
-            .then(|| vorkspace_core::response::limit(reason, 600))
+        (!matches!(reason, "" | "Ready" | "Stopped")).then_some(reason)
     }
 
     pub(super) fn details_button(
@@ -250,7 +247,7 @@ impl Conversation {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<vorkui::Div> {
-        self.failure_details()?;
+        self.failure_reason()?;
         let open = self.turn.details_open;
         let label = if open { "Hide details" } else { "Details" };
         Some(
@@ -266,7 +263,10 @@ impl Conversation {
     }
 
     pub(super) fn details_text(&self) -> Option<vorkui::Div> {
-        let text = self.failure_details().filter(|_| self.turn.details_open)?;
+        if !self.turn.details_open {
+            return None;
+        }
+        let text = vorkspace_core::response::limit(self.failure_reason()?, 600);
         Some(
             div()
                 .id("failure-details")

@@ -313,6 +313,16 @@ pub(crate) struct Conversation {
     find: Option<find::Find>,
 }
 impl Conversation {
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        // Hidden chats can stay in memory. A previous request for technical
+        // details must not expose them when the user returns.
+        if !visible && std::mem::take(&mut self.turn.details_open) {
+            cx.notify();
+        }
+        self.transcript
+            .update(cx, |view, cx| view.visible(visible, cx));
+    }
+
     pub(crate) fn settings_models(&self) -> Vec<(String, String)> {
         self.catalog
             .iter()

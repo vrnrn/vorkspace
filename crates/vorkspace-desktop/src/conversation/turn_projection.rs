@@ -480,6 +480,8 @@ impl TurnProjection {
         let outcome = settlement.outcome;
 
         this.summary.updated_at = vorkspace_core::time::now_ms();
+        // Inspecting a rejected follow-up says nothing about the enclosing turn.
+        this.turn.details_open = false;
         this.turn.state = TurnState::Settled(outcome);
 
         this.clear_sign_in();
@@ -585,6 +587,28 @@ mod question_tests {
             TurnProjection::append_question(view, request(), cx);
         });
         (view, rx)
+    }
+
+    #[test]
+    fn inspecting_a_rejected_follow_up_does_not_reveal_the_turn_failure() {
+        let cx = &mut TestAppContext::new();
+        let (view, _rx) = conversation(cx);
+        view.update(cx, |view, cx| {
+            view.composer_draft.refusal = Some(composer_draft::KEPT);
+            view.composer_draft.reason = Some("Follow-up refused".into());
+            view.turn.details_open = true;
+            assert!(view.details_text().is_some());
+            view.project_inbox_update(
+                Update {
+                    status: "Different failure".into(),
+                    transition: TurnTransition::settled(TurnOutcome::Failed),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(view.failure_reason(), Some("Different failure"));
+            assert!(view.details_text().is_none());
+        });
     }
 
     #[test]

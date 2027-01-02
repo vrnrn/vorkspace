@@ -478,8 +478,7 @@ impl Bots {
     }
     fn apply_chat_visibility(&self, id: &str, chat: &Entity<Conversation>, cx: &mut App) {
         let shown = self.chat_visible(id, chat);
-        let transcript = chat.read(cx).transcript.clone();
-        transcript.update(cx, |view, cx| view.visible(shown, cx));
+        chat.update(cx, |view, cx| view.set_visible(shown, cx));
     }
     fn sync_peer_looks(&self, cx: &mut Context<Self>) {
         let looks = crate::transcript::peer_looks(&self.roster.bots);
