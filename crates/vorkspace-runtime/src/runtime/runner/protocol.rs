@@ -1,5 +1,8 @@
 use super::*;
-use vorkspace_core::agent::{AccessMode, BotContext, TurnInfo};
+use vorkspace_core::{
+    agent::{AccessMode, BotContext, TurnInfo},
+    store::{IndexedHistoryCursor, Session},
+};
 
 // Settings on disk deliberately exclude per-turn state. Carry just the fields
 // needed to launch. Only the runner can mint bridge credentials and prompt IDs.
@@ -107,6 +110,37 @@ pub(super) enum Request {
     },
     List,
     Agents,
+    /// Every saved session, then each change to one. Keeps the runner open.
+    Watch,
+    Read(Query),
+}
+
+/// What a window on another Mac can ask for. The relay forwards nothing else.
+#[derive(Serialize, Deserialize)]
+pub(super) enum Query {
+    History {
+        session: i64,
+        cursor: Option<IndexedHistoryCursor>,
+        turns: usize,
+    },
+}
+
+/// A session and the revision of its saved history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSession {
+    pub session: Session,
+    pub revision: i64,
+}
+
+/// A new watcher always starts from `All`, so one that fell behind or lost its
+/// connection watches again instead of replaying what it missed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Feed {
+    All(Vec<SavedSession>),
+    Changed {
+        saved: Vec<SavedSession>,
+        removed: Vec<i64>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]

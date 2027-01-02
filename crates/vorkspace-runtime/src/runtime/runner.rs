@@ -16,14 +16,19 @@ use std::{
 };
 use vorkspace_core::{agent::Control, bot::bridge};
 mod client;
+mod host;
 mod protocol;
+mod relay;
+mod remote;
 mod server;
 mod snapshot;
 pub use server::serve_database;
 mod wire;
 pub use client::{Channels, ObserveError};
-pub use protocol::ActiveRun;
-use protocol::{Input, Output, Request, Root, Start};
+pub use protocol::{ActiveRun, Feed, SavedSession};
+use protocol::{Input, Output, Query, Request, Root, Start};
+pub use relay::relay;
+pub use remote::{Address, ConnectError, Link, Remote};
 use wire::{failure, read, write};
 
 #[derive(Clone)]

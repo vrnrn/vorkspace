@@ -16,6 +16,7 @@ mod notifications;
 mod pickers;
 mod preference_writes;
 mod project_mark;
+mod remote_window;
 mod resource_pressure;
 mod search;
 mod session_install;
@@ -162,7 +163,12 @@ fn open_main_window(
 }
 
 fn main() {
-    let Some(launch::Startup {
+    let startup = match launch::prepare() {
+        Some(launch::Launch::App(startup)) => *startup,
+        Some(launch::Launch::Remote(address)) => return remote_window::run(address),
+        None => return,
+    };
+    let launch::Startup {
         db,
         sessions,
         metadata,
@@ -171,10 +177,7 @@ fn main() {
         diagnostics_path,
         runner,
         active,
-    }) = launch::prepare()
-    else {
-        return;
-    };
+    } = startup;
     let application = vorkui::Application::new().with_assets(assets::Assets);
     application.on_reopen(app_menu::reopen_workspace);
     application.run(move |cx: &mut App| {

@@ -24,4 +24,6 @@ Use `VORKSPACE_LOAD_HOME=decisions npm run load:native` to leave two chats waiti
 
 Test installing updates with spare copies of the app and its data. A damaged update should be refused, and a good update should reopen with its saved settings and drafts.
 
+To check chats on another Mac, put the same build on both Macs and run it with `--remote` and `--check-data`. It reports how long connecting and opening chats takes.
+
 The pictures in the README are drawn by the app itself, filled with made-up chats and tasks. If the design changes, a test can draw them again. See [testing](../testing.md).

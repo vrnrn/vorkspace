@@ -30,6 +30,10 @@ Launch with an empty development data directory and a disposable working folder.
 
 The desktop test `tickets_route_work_to_separate_sessions_and_log_both_reports` runs a local CLI stand-in through the runner, app controls and UI. It sets a two-session team limit and a one-session limit per Bot, keeps a second owner’s session queued, sends another user message to Chief and checks the final log and session identities. Core work tests cover rejected starts, retries, reassignment, dependencies and queue recovery. The Home and conversation tests exercise exact request ownership, drafts, switching between requests and stale approval rejection.
 
+## Check chats on another Mac
+
+Copy the same `vorkspace-desktop` build to the other Mac, then run `vorkspace-desktop --remote HOST --remote-app PATH --check-data`. It prints the time to connect and to open each of the 20 most recent chats. Add `--remote-db PATH` to use a disposable database there. Run it without `--check-data` to open the window, put the other Mac to sleep and wake it, and check that the chat stays on screen and the window reconnects.
+
 ## Render and performance checks
 
 List ignored tests with `cargo nextest list --locked --cargo-profile verify --workspace --run-ignored ignored-only`. On a Metal-capable Mac, exercise the renderer with `cargo nextest run --locked --cargo-profile verify -p vorkspace-desktop --run-ignored ignored-only -E 'test(metal_tests::)'`. The `ui_parity_capture` test writes dark-theme desktop captures to an existing absolute directory configured through `VORKSPACE_UI_PARITY_DIR`. The `setup_capture` test draws both setup screens in each state, and Chief’s empty chat, to the same directory. Keep captures outside the repository. Live notices can appear in a capture.

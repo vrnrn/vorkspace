@@ -4,7 +4,7 @@
 //! when the earlier history contains large tools.
 use super::*;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct IndexedHistoryCursor {
     session: i64,
     before: i64,
@@ -12,7 +12,7 @@ pub struct IndexedHistoryCursor {
     row: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct IndexedHistoryPage {
     pub rows: Vec<Row>,
     /// The scalar revision read with these exact rows and turn boundaries.
@@ -22,6 +22,30 @@ pub struct IndexedHistoryPage {
     /// Position of the first row in the complete projected transcript.
     pub global_start: usize,
     pub before: Option<IndexedHistoryCursor>,
+}
+
+/// Where a transcript reads its pages from: this Mac's database, or a host on
+/// another one. Reads block, so call them from a background thread.
+pub trait HistorySource: Send + Sync {
+    fn history_page(
+        &self,
+        session: i64,
+        cursor: Option<&IndexedHistoryCursor>,
+        turns: usize,
+    ) -> Result<IndexedHistoryPage, String>;
+}
+
+impl HistorySource for std::sync::Mutex<Store> {
+    fn history_page(
+        &self,
+        session: i64,
+        cursor: Option<&IndexedHistoryCursor>,
+        turns: usize,
+    ) -> Result<IndexedHistoryPage, String> {
+        self.lock()
+            .map_err(|_| "Native session store unavailable")?
+            .indexed_history_page(session, cursor, turns)
+    }
 }
 
 impl IndexedHistoryCursor {

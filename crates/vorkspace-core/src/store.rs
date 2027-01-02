@@ -37,7 +37,7 @@ mod session_metadata;
 pub use session_metadata::SessionSidebarMetadata;
 mod history_diagnostics;
 mod sessions;
-pub use sessions::{IndexedHistoryCursor, IndexedHistoryPage};
+pub use sessions::{HistorySource, IndexedHistoryCursor, IndexedHistoryPage};
 mod turn_history;
 pub use turn_history::{Prompt, TurnHistory};
 

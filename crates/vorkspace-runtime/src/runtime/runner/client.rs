@@ -7,9 +7,9 @@ use std::{
 use vorkspace_core::process::{Agent, TurnToken};
 
 impl Endpoint {
-    // Only a new Send may launch a runner. Reconnect, Stop and inspections
-    // never launch one and can never cause an old prompt to run again.
-    fn start_if_needed(&self) -> Result<UnixStream, String> {
+    // Only a new Send, or a window on another Mac, may launch a runner.
+    // Reconnect, Stop and inspections never launch one and can never cause an old prompt to run again.
+    pub(super) fn start_if_needed(&self) -> Result<UnixStream, String> {
         static START: Mutex<()> = Mutex::new(());
         let _lock = START.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(socket) = self.connect()? {
@@ -259,7 +259,7 @@ fn forward_controls(
             let mut writer = slot.lock().unwrap_or_else(|e| e.into_inner());
             let input = Input::Control(control);
             if let Some(socket) = writer.as_ref() {
-                if write(socket, &input).is_ok() {
+                if write(&**socket, &input).is_ok() {
                     continue;
                 }
                 let _ = socket.shutdown(Shutdown::Both);
@@ -342,7 +342,7 @@ fn receive(
                         });
                     let guard = target.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(current) = guard.as_ref().filter(|s| Arc::ptr_eq(&source, s)) {
-                        let _ = write(current, &Input::Reply(request_id, value));
+                        let _ = write(&**current, &Input::Reply(request_id, value));
                     }
                 });
             }
