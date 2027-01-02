@@ -348,7 +348,16 @@ impl Render for HarnessUpdates {
                 .py(px(10.))
                 .border_b_1()
                 .border_color(content(0.1))
-                .child(line);
+                .child(line)
+                .when(matches!(state, Some(RowState::Failed)), |d| {
+                    d.child(
+                        div()
+                            .mt(px(6.))
+                            .text_size(px(11.))
+                            .text_color(content(0.65))
+                            .child("Couldn’t update. Try again, or update it from Terminal."),
+                    )
+                });
             panel = panel.child(row);
         }
         super::surface::glass_frame()

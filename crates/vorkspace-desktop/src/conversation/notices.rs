@@ -229,6 +229,60 @@ impl Conversation {
         (rows[turn].role == "user").then_some(turn)
     }
 
+    /// What the CLI or the app said about the last failure. Chats, notices and
+    /// reports never repeat it, because it can hold paths and entire traces. It
+    /// is here for a person who asks, and gone when the chat is reopened.
+    pub(super) fn failure_details(&self) -> Option<String> {
+        let reason = if self.composer_draft.refusal == Some(composer_draft::KEPT) {
+            self.composer_draft.reason.as_deref()?
+        } else if self.composer_draft.refusal.is_none() && self.turn_failed() {
+            &self.status
+        } else {
+            return None;
+        };
+        let reason = reason.trim();
+        (!matches!(reason, "" | "Ready" | "Stopped"))
+            .then(|| vorkspace_core::response::limit(reason, 600))
+    }
+
+    pub(super) fn details_button(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<vorkui::Div> {
+        self.failure_details()?;
+        let open = self.turn.details_open;
+        let label = if open { "Hide details" } else { "Details" };
+        Some(
+            usage_button(id, label)
+                .map(vorkspace_ui::theme::tab_reachable)
+                .aria_expanded(open)
+                .child(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.turn.details_open = !this.turn.details_open;
+                    cx.notify();
+                })),
+        )
+    }
+
+    pub(super) fn details_text(&self) -> Option<vorkui::Div> {
+        let text = self.failure_details().filter(|_| self.turn.details_open)?;
+        Some(
+            div()
+                .id("failure-details")
+                .debug_selector(|| "failure-details".into())
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .w_full()
+                .max_h(px(120.))
+                .overflow_y_scroll()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(content(0.65))
+                .child(text),
+        )
+    }
+
     /// A refused send keeps its draft. Only offer recovery for accepted work.
     pub(super) fn failure_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let restored = self.turn.state == TurnState::Idle
@@ -255,50 +309,57 @@ impl Conversation {
         if !prompt && !resume {
             return None;
         }
+        let details = self.details_button("failed-turn-details", cx);
+        let row = div()
+            .id("failed-turn-notice")
+            .debug_selector(|| "failed-turn-notice".into())
+            .role(Role::Status)
+            .aria_label("Pick up where you left off")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(6.))
+            .pb(px(4.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(content(0.85))
+                    .child("Pick up where you left off"),
+            )
+            // Part of the turn may already have run, so the prompt goes back
+            // to the composer to be checked instead of being sent again.
+            .when(prompt, |d| {
+                d.child(
+                    usage_button(
+                        "edit-failed-prompt",
+                        "Put the last prompt back in the composer",
+                    )
+                    .child("Edit prompt")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(turn) = this.failed_prompt(cx) {
+                            this.recall_prompt(turn, window, cx);
+                        }
+                    })),
+                )
+            })
+            .when(resume, |d| {
+                d.child(
+                    usage_button("continue-failed-turn", "Continue from where it stopped")
+                        .child("Continue")
+                        .on_click(cx.listener(|this, _, _, cx| this.continue_turn(cx))),
+                )
+            })
+            .children(details);
         Some(
             div()
-                .id("failed-turn-notice")
-                .debug_selector(|| "failed-turn-notice".into())
-                .role(Role::Status)
-                .aria_label("Pick up where you left off")
                 .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(6.))
-                .pb(px(4.))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(content(0.85))
-                        .child("Pick up where you left off"),
-                )
-                // Part of the turn may already have run, so the prompt goes back
-                // to the composer to be checked instead of being sent again.
-                .when(prompt, |d| {
-                    d.child(
-                        usage_button(
-                            "edit-failed-prompt",
-                            "Put the last prompt back in the composer",
-                        )
-                        .child("Edit prompt")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(turn) = this.failed_prompt(cx) {
-                                this.recall_prompt(turn, window, cx);
-                            }
-                        })),
-                    )
-                })
-                .when(resume, |d| {
-                    d.child(
-                        usage_button("continue-failed-turn", "Continue from where it stopped")
-                            .child("Continue")
-                            .on_click(cx.listener(|this, _, _, cx| this.continue_turn(cx))),
-                    )
-                })
+                .flex_col()
+                .child(row)
+                .children(self.details_text().map(|d| d.px(px(6.)).pb(px(6.))))
                 .into_any_element(),
         )
     }

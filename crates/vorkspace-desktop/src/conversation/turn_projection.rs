@@ -524,6 +524,7 @@ impl TurnProjection {
             && !this.status.is_empty()
         {
             this.composer_draft.refusal = Some(composer_draft::KEPT);
+            this.composer_draft.reason = Some(this.status.clone());
         }
         this.close_input(cx);
         this.approvals.clear();

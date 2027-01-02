@@ -20,6 +20,8 @@ pub(super) struct State {
     restoring: bool,
     submission: Option<(String, u64)>,
     pub(super) refusal: Option<&'static str>,
+    /// Why the last send was refused, shown only when asked for.
+    pub(super) reason: Option<String>,
     pub(super) tried_send: bool,
 }
 
@@ -46,6 +48,7 @@ impl State {
             restoring: false,
             submission: None,
             refusal: None,
+            reason: None,
             tried_send: false,
         }
     }
@@ -295,6 +298,7 @@ impl Conversation {
         if edited {
             state.generation = state.generation.wrapping_add(1);
             state.refusal = None;
+            state.reason = None;
             state.tried_send = false;
         }
         state.current = Some(snapshot.clone());

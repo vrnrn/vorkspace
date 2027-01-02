@@ -402,6 +402,10 @@ impl Conversation {
         }
     }
     #[cfg(test)]
+    pub(crate) fn set_status_for_test(&mut self, status: &str) {
+        self.status = status.into();
+    }
+    #[cfg(test)]
     pub(crate) fn fail_turn_for_test(&mut self) {
         self.set_running_for_test(false);
         self.turn.state = TurnState::Settled(TurnOutcome::Failed);

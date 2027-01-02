@@ -224,7 +224,13 @@ impl Conversation {
                         .pt_2()
                         .text_size(px(12.))
                         .text_color(content(0.65))
-                        .child(text),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(text)
+                        .children(self.details_button("send-details", cx))
+                        .children(self.details_text()),
                 )
             })
             .children(self.attachment_chips(cx))

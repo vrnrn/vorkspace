@@ -1,3 +1,4 @@
+use super::home::tests::click;
 use super::*;
 use crate::conversation::TurnState;
 use std::time::Duration;
@@ -864,6 +865,21 @@ fn a_failed_chat_offers_a_way_on_until_there_is_a_draft() {
             );
         });
     }));
+    window
+        .update(visual, |shell, _, cx| {
+            shell.sessions[&b].update(cx, |view, cx| {
+                view.set_status_for_test("The model is not available on your plan.");
+                cx.notify();
+            })
+        })
+        .unwrap();
+    visual.run_until_parked();
+    // The reason is one click away, and never there unasked.
+    assert!(visual.debug_bounds("failure-details").is_none());
+    click(visual, "failed-turn-details");
+    assert!(visual.debug_bounds("failure-details").is_some());
+    click(visual, "failed-turn-details");
+    assert!(visual.debug_bounds("failure-details").is_none());
     assert!(!show(visual, &|view, cx| {
         view.input
             .update(cx, |input, cx| input.set_text("Something else".into(), cx));
