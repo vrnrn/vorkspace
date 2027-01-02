@@ -651,8 +651,13 @@ impl Shell {
         let file_error = state.file_error.read(cx).is_visible();
         let cli_update = state.harness.read(cx).is_visible();
         let approvals = !state.approvals.read(cx).is_empty() && !floating;
-        let visible =
-            self.error.is_some() || bot_error.is_some() || file_error || cli_update || approvals;
+        let retry_save = self.app_core.read(cx).settings_need_retry;
+        let visible = retry_save
+            || self.error.is_some()
+            || bot_error.is_some()
+            || file_error
+            || cli_update
+            || approvals;
         // An unanswered request can stay here while the user searches a different chat.
         let inset = if visible && self.visible_find_bar(cx) {
             Conversation::FIND_BAR_BOTTOM
@@ -691,6 +696,39 @@ impl Shell {
                     )
                     .absolute()
                     .inset_0(),
+                )
+            })
+            .when(retry_save, |stack| {
+                stack.child(
+                    crate::notifications::surface::toast_frame()
+                        .role(vorkui::Role::Status)
+                        .p_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(13.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child("Workspace changes aren’t saved yet."),
+                        )
+                        .child(
+                            crate::controls::secondary_button(
+                                "retry-workspace-save",
+                                "Retry saving workspace",
+                                false,
+                                false,
+                            )
+                            .debug_selector(|| "retry-workspace-save".into())
+                            .child("Retry save")
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    shell.app_core.update(cx, AppCore::retry_settings);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
                 )
             })
             .when_some(self.error.clone(), |stack, message| {

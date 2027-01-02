@@ -22,6 +22,8 @@ Click a task number like **T-12** in a Bot's reply to read the ticket. Right-cli
 
 When someone is waiting, **Needs you** appears above Analytics in Settings. Click it to see who needs a response. In a small window the Settings list scrolls and the Back button stays in reach. Analytics puts its figures in pairs so you can read the numbers at larger text sizes.
 
+Vorkspace tries again on its own if it can’t save your workspace. If you see **Retry save**, keep the app open and click it to save your latest changes. It won’t send any messages.
+
 Close a notice with **×** to keep reading the chat. This leaves the question or approval waiting for you on Home. New requests can still appear.
 
 The app uses one dark palette. Appearance settings let you adjust the glass. Menus and dialogs blur whatever is behind them.

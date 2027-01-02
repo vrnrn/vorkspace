@@ -32,6 +32,8 @@ Settings uses Providers as the layout reference. The navigation groups are **App
 
 **Profile** contains the optional name used in the Home greeting. Its single-line field saves as you type. When requests are waiting, **Needs you** in the Settings sidebar opens Home without answering any of them.
 
+The workspace writer keeps the latest layout, preferences and unread marks together. If a write fails, it releases the database lock and tries again after 250 ms with the newest pending changes. A persistent failure offers **Retry save**. This retries the local write without repeating a chat request.
+
 **Shortcuts** filters the built-in keyboard reference by command, group or key. **General → Notifications** alerts you when a Bot or task finishes or needs input, in any folder.
 
 Appearance settings adjust sidebar opacity, blur and main pane glass. Menus, dialogs and notices blur what is behind them.
