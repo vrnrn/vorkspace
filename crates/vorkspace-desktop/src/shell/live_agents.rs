@@ -21,7 +21,7 @@ impl Shell {
                 .bots
                 .as_ref()
                 .is_some_and(|bots| bots.read(cx).any_working(cx));
-        let result = self.workspace.unseen_finished.values().copied().min();
+        let result = self.workspace.unread_outcomes.values().copied().min();
         let (color, label) = if result == Some(Completion::Failed) {
             (Some(danger()), "Vorkspace, session failed")
         } else if self.pending_home_count() > 0 {

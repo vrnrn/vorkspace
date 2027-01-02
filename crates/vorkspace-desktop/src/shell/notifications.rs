@@ -231,7 +231,7 @@ impl Shell {
                     let id = event.summary.id;
                     if bots.read(cx).roster.of_session(id).is_some()
                         && !this.notice_session_visible(id, cx)
-                        && this.workspace.unseen_finished.insert(id, event.result)
+                        && this.workspace.unread_outcomes.insert(id, event.result)
                             != Some(event.result)
                     {
                         this.save_layout(cx);
@@ -403,13 +403,13 @@ impl Shell {
     }
 
     pub(super) fn clear_seen_bot_result(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.workspace.unseen_finished.contains_key(&id)
+        if self.workspace.unread_outcomes.contains_key(&id)
             && (self.notice_session_visible(id, cx)
                 || self
                     .notification_chat(id, cx)
                     .is_some_and(|chat| chat.peek(cx).turn_in_flight()))
         {
-            self.workspace.unseen_finished.remove(&id);
+            self.workspace.unread_outcomes.remove(&id);
             self.save_layout(cx);
             self.invalidate_chrome(cx);
         }

@@ -1019,31 +1019,31 @@ impl Shell {
         let session = view.read(cx);
         let busy = session.responding()
             || (session.checking_outcome() && !session.notification_was_cancelled());
-        let was_unseen = self.workspace.unseen_finished.get(&id).copied();
+        let was_unseen = self.workspace.unread_outcomes.get(&id).copied();
         let focused = !self.bot_active()
             && self.pages.settings.is_none()
             && self.pages.search.is_none()
             && self.workspace.active == Some(id);
         if busy {
             self.busy_sessions.insert(id);
-            self.workspace.unseen_finished.remove(&id);
+            self.workspace.unread_outcomes.remove(&id);
         } else if session.is_stopping() || session.notification_was_cancelled() {
             // Explicit cancellation is already idle in the UI. The worker is
             // only finishing its save, so it must not announce a completed turn.
             self.busy_sessions.remove(&id);
-            self.workspace.unseen_finished.remove(&id);
+            self.workspace.unread_outcomes.remove(&id);
         } else if self.busy_sessions.remove(&id)
             && !focused
             && let Some(result) = session.background_completion()
         {
-            self.workspace.unseen_finished.insert(id, result);
+            self.workspace.unread_outcomes.insert(id, result);
         }
         if focused {
-            self.workspace.unseen_finished.remove(&id);
+            self.workspace.unread_outcomes.remove(&id);
         }
         let state = if busy {
             MarkState::Working
-        } else if let Some(result) = self.workspace.unseen_finished.get(&id) {
+        } else if let Some(result) = self.workspace.unread_outcomes.get(&id) {
             MarkState::Finished(*result)
         } else {
             MarkState::Idle
@@ -1056,7 +1056,7 @@ impl Shell {
             state
         };
         let provider = session.summary.provider.clone();
-        let unseen_changed = self.workspace.unseen_finished.get(&id).copied() != was_unseen;
+        let unseen_changed = self.workspace.unread_outcomes.get(&id).copied() != was_unseen;
         let cwd = session.summary.cwd.clone();
         // A working session's grid takes its project's colour.
         let color = vorkspace_core::project_appearance::project_color(&cwd);

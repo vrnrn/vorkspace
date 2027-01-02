@@ -592,7 +592,7 @@ fn a_background_bot_failure_appears_on_home_and_opens_via_next_waiting() {
     win.update(visual, |shell, _, cx| {
         assert!(shell.notice_session_visible(source, cx));
         assert!(shell.unread_sessions(cx).is_empty());
-        assert!(!shell.workspace.unseen_finished.contains_key(&source));
+        assert!(!shell.workspace.unread_outcomes.contains_key(&source));
     })
     .unwrap();
     chat.update(visual, |chat, cx| {
@@ -1142,7 +1142,7 @@ fn an_empty_action_list_is_one_line_beside_other_work_until_an_item_is_added() {
     let quiet = v.debug_bounds("home-action-items").unwrap();
     assert!(quiet.left() > v.debug_bounds("home-active-tasks").unwrap().left());
     win.update(v, |shell, _, cx| {
-        shell.workspace.unseen_finished = [(a, Completion::Done), (b, Completion::Failed)].into();
+        shell.workspace.unread_outcomes = [(a, Completion::Done), (b, Completion::Failed)].into();
         shell.invalidate_chrome(cx);
         cx.notify();
     })

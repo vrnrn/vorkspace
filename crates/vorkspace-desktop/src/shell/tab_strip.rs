@@ -163,7 +163,7 @@ impl Shell {
                 let session = self.session_metadata(id, cx);
                 let lit = session.responding()
                     || session.needs_approval()
-                    || self.workspace.unseen_finished.contains_key(&id);
+                    || self.workspace.unread_outcomes.contains_key(&id);
                 let title = title(&id);
                 panes.push(TabPane {
                     key: (id, false),
@@ -228,7 +228,7 @@ impl Shell {
                         .cached(StyleRefinement::default().size(px(14.)))
                         .into_any_element()
                 } else if let Some(result) =
-                    lit.and_then(|id| self.workspace.unseen_finished.get(&id))
+                    lit.and_then(|id| self.workspace.unread_outcomes.get(&id))
                 {
                     result.mark()
                 } else {

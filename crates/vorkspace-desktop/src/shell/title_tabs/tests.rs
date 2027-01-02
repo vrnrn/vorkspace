@@ -19,7 +19,7 @@ fn finished_bot_tabs_only_close_read_standalone_sessions_and_recheck_the_menu() 
         shell.directory.edit(pinned, |row| row.summary.pinned = true);
         shell.directory.edit(draft, |row| row.draft = true);
         shell.directory.edit(continued, |row| row.summary.updated_at = u64::MAX);
-        shell.workspace.unseen_finished.insert(unread, Completion::Done);
+        shell.workspace.unread_outcomes.insert(unread, Completion::Done);
         assert_eq!(shell.finished_bot_tabs(&ids, cx), [done]);
         let (_, items, _, _) = shell.menu_items(&MenuTarget::Tab(focus), &mut Vec::new(), w, cx);
         let offers_cleanup = |item: &MenuItem| {

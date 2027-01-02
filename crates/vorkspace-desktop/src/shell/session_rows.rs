@@ -25,10 +25,10 @@ impl Shell {
     pub(super) fn sidebar_activity(&self, cx: &App) -> SidebarActivity {
         let mut activity = SidebarActivity::default();
         for (id, s) in self.matching_sessions(cx, |id| {
-            self.sessions.contains_key(&id) || self.workspace.unseen_finished.contains_key(&id)
+            self.sessions.contains_key(&id) || self.workspace.unread_outcomes.contains_key(&id)
         }) {
             activity.working += usize::from(s.responding() || s.needs_approval());
-            if let Some(&result) = self.workspace.unseen_finished.get(&id) {
+            if let Some(&result) = self.workspace.unread_outcomes.get(&id) {
                 activity.unread += 1;
                 activity.result = Some(activity.result.map_or(result, |old| old.min(result)));
             }
@@ -94,7 +94,7 @@ impl Shell {
                     return None;
                 }
                 let s = self.session_metadata(id, cx);
-                let result = self.workspace.unseen_finished.get(&id).copied();
+                let result = self.workspace.unread_outcomes.get(&id).copied();
                 ((s.summary.has_messages || s.busy || self.directory.assignment(id).is_some())
                     && filters.matches(
                         s.summary,

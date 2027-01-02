@@ -54,13 +54,13 @@ impl Shell {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let before = self.workspace.unseen_finished.len();
-        self.workspace.unseen_finished.retain(|id, _| {
+        let before = self.workspace.unread_outcomes.len();
+        self.workspace.unread_outcomes.retain(|id, _| {
             self.directory.get(*id).is_some()
                 || self.sessions.contains_key(id)
                 || bots.roster.of_session(*id).is_some()
         });
-        let changed = !missing.is_empty() || self.workspace.unseen_finished.len() != before;
+        let changed = !missing.is_empty() || self.workspace.unread_outcomes.len() != before;
         for pane in missing {
             // Remove only this leaf; unrelated sessions and drafts in the same
             // tab retain their layout and ownership.
@@ -226,7 +226,7 @@ impl Shell {
                         .file_panes
                         .get(id)
                         .is_some_and(|f| !f.tabs.is_empty())
-                    || self.workspace.unseen_finished.contains_key(id)
+                    || self.workspace.unread_outcomes.contains_key(id)
                     || self.directory.assignment(*id).is_some()
                     || self.deleting.contains(id)
                 {

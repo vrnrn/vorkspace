@@ -317,7 +317,7 @@ impl Shell {
             self.sidebar.selected_sessions.contains(&id) || self.workspace.active == Some(id);
         let anchor = AnchorSlot::default();
         let menu_anchor = anchor.clone();
-        let unread = self.workspace.unseen_finished.get(&id).copied();
+        let unread = self.workspace.unread_outcomes.get(&id).copied();
         // Status only: card actions live in the right-click menu,
         // so hovering never changes a card's size.
         let status = if s.needs_input {

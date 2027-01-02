@@ -427,7 +427,7 @@ impl Shell {
             self.tab_marks.remove(&id);
             self.forget_search_session(id, cx);
             self.busy_sessions.remove(&id);
-            self.workspace.unseen_finished.remove(&id);
+            self.workspace.unread_outcomes.remove(&id);
             self.sidebar.selected_sessions.remove(&id);
             if self.sidebar.hovered_session == Some(id) {
                 self.sidebar.hovered_session = None;

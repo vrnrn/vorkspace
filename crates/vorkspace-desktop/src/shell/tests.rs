@@ -114,12 +114,12 @@ fn working_marks_animate_independently_and_completed_replies_clear_when_seen() {
     window
         .update(cx, |shell, window, cx| {
             assert!(
-                shell.workspace.unseen_finished.contains_key(&a),
+                shell.workspace.unread_outcomes.contains_key(&a),
                 "a reply completed in the background"
             );
             shell.open(a, window, cx);
             assert!(
-                !shell.workspace.unseen_finished.contains_key(&a),
+                !shell.workspace.unread_outcomes.contains_key(&a),
                 "opening it restores the provider mark"
             );
         })

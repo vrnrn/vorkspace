@@ -5,7 +5,7 @@
 mod panes;
 pub(crate) use panes::AppPane;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf, spot};
 
 #[cfg(test)]
@@ -59,7 +59,8 @@ pub(crate) struct Workspace {
     pub preferences: vorkspace_ui::preferences::Preferences,
     pub session_filters: vorkspace_core::session_filters::Filters,
     /// Sessions that ended out of sight and their last observed outcome.
-    pub unseen_finished: std::collections::BTreeMap<i64, vorkspace_ui::session_mark::Completion>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread_outcomes: BTreeMap<i64, vorkspace_ui::session_mark::Completion>,
 }
 
 impl Default for Workspace {
@@ -87,7 +88,7 @@ impl Default for Workspace {
             focused: Default::default(),
             preferences: vorkspace_ui::preferences::Preferences::default(),
             session_filters: Default::default(),
-            unseen_finished: Default::default(),
+            unread_outcomes: Default::default(),
         }
     }
 }
@@ -136,7 +137,7 @@ impl Workspace {
             })
             .collect();
         state
-            .unseen_finished
+            .unread_outcomes
             .retain(|id, _| sessions.contains_key(id));
         state.file_owners.retain(|id, owner| {
             *id < 0

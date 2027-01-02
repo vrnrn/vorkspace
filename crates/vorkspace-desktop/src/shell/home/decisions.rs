@@ -302,7 +302,7 @@ impl Shell {
         }
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let rows = ids.iter().take(SHOWN).map(|&id| {
-            let result = self.workspace.unseen_finished[&id];
+            let result = self.workspace.unread_outcomes[&id];
             let source = if let Some(bot) = roster.and_then(|r| r.of_session(id)) {
                 bot.label()
             } else {
@@ -390,7 +390,7 @@ impl Shell {
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let mut ids: Vec<_> = self
             .workspace
-            .unseen_finished
+            .unread_outcomes
             .keys()
             .copied()
             .filter(|id| {
@@ -411,7 +411,7 @@ impl Shell {
                 })
                 .unwrap_or_default();
             (
-                self.workspace.unseen_finished[id],
+                self.workspace.unread_outcomes[id],
                 std::cmp::Reverse(updated),
                 *id,
             )

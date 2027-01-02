@@ -96,7 +96,7 @@ fn restoring_large_history_materializes_only_visible_chats() {
     workspace.open(oldest);
     workspace.open(first);
     workspace
-        .unseen_finished
+        .unread_outcomes
         .insert(oldest, Completion::Unconfirmed);
     let saved = serde_json::to_string(&workspace).unwrap();
     let database = Arc::new(Mutex::new(store));
@@ -114,7 +114,7 @@ fn restoring_large_history_materializes_only_visible_chats() {
         .update(cx, |shell, window, cx| {
             assert_eq!(shell.directory.summaries().len(), 1200);
             assert_eq!(
-                shell.workspace.unseen_finished.get(&oldest),
+                shell.workspace.unread_outcomes.get(&oldest),
                 Some(&Completion::Unconfirmed)
             );
             assert!(

@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn unread_outcomes_round_trip_independently_of_window_flags() {
+    use vorkspace_ui::session_mark::Completion;
+
+    let sessions = [(41, "/work".to_owned()), (42, "/work".to_owned())];
+    let saved = serde_json::json!({
+        "project": "/work", "tabs": [41, 42], "active": 42,
+        "preferences": { "profile_name": "Riley" },
+        "unseen_finished": { "41": true, "42": false }
+    });
+    let mut state = Workspace::restore(Some(&saved.to_string()), &sessions, "/work");
+    assert_eq!(state.tabs, [41, 42]);
+    assert_eq!(state.active, Some(42));
+    assert_eq!(state.preferences.profile_name, "Riley");
+    assert!(state.unread_outcomes.is_empty());
+
+    state.unread_outcomes.insert(41, Completion::Unconfirmed);
+    let saved = serde_json::to_string(&state).unwrap();
+    let mut restored = Workspace::restore(Some(&saved), &sessions, "/work");
+    assert_eq!(restored.unread_outcomes, state.unread_outcomes);
+    restored.unread_outcomes.remove(&41);
+    let read = serde_json::to_value(restored).unwrap();
+    assert!(read.get("unread_outcomes").is_none());
+}
+
+#[test]
 fn file_explorer_visibility_is_local_to_the_open_window() {
     let mut state = Workspace::restore(None, &[], "/work");
     assert!(!state.sidebar_visible);

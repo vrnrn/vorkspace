@@ -213,7 +213,7 @@ fn background_receipts_distinguish_failure_uncertainty_and_cancellation() {
         cx.run_until_parked();
         window
             .update(cx, |shell, _, cx| {
-                assert_eq!(shell.workspace.unseen_finished.get(&a).copied(), expected);
+                assert_eq!(shell.workspace.unread_outcomes.get(&a).copied(), expected);
                 let mark = match state {
                     TurnState::Running | TurnState::CheckingOutcome => MarkState::Working,
                     _ => expected.map_or(MarkState::Idle, MarkState::Finished),
@@ -275,7 +275,7 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     window
         .update(cx, |shell, _, cx| {
             assert_eq!(
-                shell.workspace.unseen_finished.get(&a),
+                shell.workspace.unread_outcomes.get(&a),
                 Some(&Completion::Done)
             );
             assert_eq!(
@@ -290,7 +290,7 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            assert!(shell.workspace.unseen_finished.is_empty());
+            assert!(shell.workspace.unread_outcomes.is_empty());
             assert_eq!(shell.running_count(cx), 0);
         })
         .unwrap();
@@ -305,7 +305,7 @@ fn fast_completion_and_cancellation_follow_semantic_notifications() {
     cx.run_until_parked();
     window
         .update(cx, |shell, _, cx| {
-            assert!(shell.workspace.unseen_finished.is_empty());
+            assert!(shell.workspace.unread_outcomes.is_empty());
             assert_eq!(shell.running_count(cx), 0);
         })
         .unwrap();
@@ -777,7 +777,7 @@ fn the_failed_filter_and_done_filter_do_not_overlap() {
             assert_eq!(shell.sidebar_activity(cx).result, Some(Completion::Done));
             shell
                 .workspace
-                .unseen_finished
+                .unread_outcomes
                 .insert(a, Completion::Unconfirmed);
             assert!(shell.sidebar_session_ids(cx).is_empty());
             assert_eq!(shell.sidebar_activity(cx).unread, 0);
@@ -812,12 +812,12 @@ fn unread_results_outlive_the_window_and_their_loaded_chats() {
             ];
             let state = Workspace::restore(Some(&saved), &sessions, "/work/vorkspace");
             assert_eq!(
-                state.unseen_finished,
+                state.unread_outcomes,
                 [(a, Completion::Done), (b, Completion::Failed)].into()
             );
             // A deleted session takes its result with it.
             let state = Workspace::restore(Some(&saved), &sessions[..1], "/work/vorkspace");
-            assert_eq!(state.unseen_finished, [(a, Completion::Done)].into());
+            assert_eq!(state.unread_outcomes, [(a, Completion::Done)].into());
             shell.sessions.clear();
             assert_eq!(shell.unread_sessions(cx), [b, a]);
             assert_eq!(shell.work_status(cx).1, "Vorkspace, session failed");
