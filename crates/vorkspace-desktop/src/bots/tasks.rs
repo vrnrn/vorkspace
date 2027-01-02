@@ -6,7 +6,7 @@ use crate::transcript::bot_cards::{TaskLook, TaskState};
 use serde_json::{Value, json};
 use std::rc::Rc;
 use vorkspace_core::{
-    bot::{BotTask, TaskOutcome, TaskResult, api::text, bridge::Call, tasks},
+    bot::{BotTask, TaskOutcome, TaskResult, bridge::Call, tasks},
     response::last_message,
     time::now_ms,
 };
@@ -91,55 +91,6 @@ fn reports_unchanged(
 }
 
 impl SharedRoster {
-    // A clarification can come from a later user message. Keep the original
-    // report route and check the two saved handoffs, never the prompt text.
-    fn accepts_live_update(&self, task: &BotTask, call: &Call, main: Option<&str>) -> bool {
-        if task.peer_request == call.peer_request && task.request_origin == call.request_origin {
-            return true;
-        }
-        let Some(roster) = self.committed() else {
-            return false;
-        };
-        let Some(owner) = roster.of_task(task.session) else {
-            return false;
-        };
-        let (Some(previous), Some(next), Some(ticket)) =
-            (&task.request_origin, &call.request_origin, &task.ticket)
-        else {
-            return false;
-        };
-        if !previous.valid()
-            || !next.valid()
-            || previous.session != next.session
-            || owner.session_id != Some(call.session)
-        {
-            return false;
-        }
-        match (&task.peer_request, &call.peer_request) {
-            (None, None) => next.session == call.session,
-            (Some(before), Some(now)) => {
-                let Some(chief) = main.and_then(|id| roster.get(id)) else {
-                    return false;
-                };
-                if chief.session_id != Some(next.session) || chief.id == owner.id {
-                    return false;
-                }
-                let matches = |id: &str, origin: &bot::RequestOrigin, state| {
-                    owner.asks.iter().any(|ask| {
-                        ask.id == id
-                            && ask.from == chief.id
-                            && ask.ticket.as_ref() == Some(ticket)
-                            && ask.request_origin.as_ref() == Some(origin)
-                            && ask.state == state
-                    })
-                };
-                matches(before, previous, bot::AskState::Delegated)
-                    && matches(now, next, bot::AskState::New)
-            }
-            _ => false,
-        }
-    }
-
     fn owned_task(&self, bot: &str, call: &Call) -> Result<&BotTask, String> {
         let session = vorkspace_core::session::id(&call.input["id"]).ok_or("Provide id")?;
         self.task(session)
@@ -652,18 +603,8 @@ impl Bots {
                 cx,
             );
         }
-        if !self
-            .shared_roster
-            .read(cx)
-            .accepts_live_update(&task, &call, self.main_bot.as_deref())
-        {
-            return self.finish_call(
-                call,
-                Err("This session belongs to a different request. A correction must come through the same Bot and ticket.".into()),
-                cx,
-            );
-        }
-        let clarification = task.peer_request != call.peer_request;
+        let clarification =
+            task.peer_request != call.peer_request || task.request_origin != call.request_origin;
         let session = task.session;
         let Some(view) = self.owner.task_view(session, cx) else {
             return self.finish_call(call, Err("This session is unavailable.".into()), cx);
@@ -672,150 +613,114 @@ impl Bots {
             Ok(token) => token,
             Err(error) => return self.finish_call(call, Err(error), cx),
         };
-        let brief = match text(&call.input, "message", 64 * 1024) {
-            Ok(text) => text,
-            Err(error) => return self.finish_call(call, Err(error), cx),
-        };
         let prompt_id = bot::new_id();
-        let current_id = prompt_id.clone();
-        let started_at = task.started_at;
-        let previous_id = task.message_id.clone();
-        let hop = call.peer_hop;
-        self.edit_tasks(
-            &bot_id,
-            move |tasks| {
-                if let Some(current) = tasks.iter_mut().find(|current| **current == task) {
-                    current.message_id = Some(current_id);
-                    current.peer_hop = current.peer_hop.max(hop);
+        let reply = call.reply.clone();
+        let saved = self.shared_roster.update(cx, |shared, cx| {
+            shared.prepare_task_message(task.clone(), call, prompt_id.clone(), cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let (call, prompt) = match saved.recv().await.unwrap_or_else(|_| {
+                Err("The session change could not be confirmed.".into())
+            }) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    return;
                 }
-            },
-            move |this, bot, cx| {
-                let current = move |shared: &SharedRoster, bot: &str, id: &str| {
-                    shared.task(session).is_some_and(|(owner, task)| {
-                        owner.id == bot && task.result.is_none() && task.queued_prompt.is_none()
-                            && task.message_id.as_deref() == Some(id)
-                    })
-                };
-                if !current(this.shared_roster.read(cx), bot, &prompt_id) {
-                    return this.finish_call(
-                        call,
-                        Err("The session changed before the message could be sent.".into()),
-                        cx,
-                    );
-                }
-                let store = this.store.clone();
-                let owner = bot.to_owned();
-                let worker = owner.clone();
-                let id = prompt_id.clone();
-                let checked = cx.background_executor().spawn(async move {
-                    locked(&store)?.working_session_prompt(&worker, session, &id, &brief)
-                });
-                cx.spawn(async move |this, cx| {
-                    let prompt = checked.await;
-                    let (receipt, confirmed) = async_channel::bounded(1);
-                    let message = prompt_id.clone();
-                    let bot = owner.clone();
-                    let offered = this
-                        .update(cx, |this, cx| {
-                            let prompt = prompt?;
-                            let shared = this.shared_roster.read(cx);
-                            if !current(shared, &owner, &prompt_id)
-                                || !shared.task(session).is_some_and(|(_, task)| shared.accepts_live_update(task, &call, this.main_bot.as_deref()))
-                            {
-                                return Err("The session changed before sending.".into());
-                            }
-                            view.update(cx, |view, cx| {
-                                if !view.owns_running_turn(&token)
-                                    || !view.send_task_prompt(
-                                        &prompt,
-                                        &prompt_id,
-                                        Some(receipt),
-                                        cx,
-                                    )?
-                                {
-                                    return Err("The session ended before sending.".to_owned());
-                                }
-                                Ok(())
-                            })
-                        })
-                        .map_err(|error| error.to_string())
-                        .and_then(|result| result);
-                    let result = match offered {
-                        Err(error) => Err((error, true)),
-                        Ok(()) => {
-                            let close = confirmed.clone();
-                            let timer = cx.background_executor().timer(STEER_TIMEOUT);
-                            let _timeout = cx.background_executor().spawn(async move {
-                                timer.await;
-                                close.close();
-                            });
-                            match confirmed.recv().await {
-                                Ok(Ok(())) => Ok(()),
-                                // The run never saw this message.
-                                Ok(Err(error)) => Err((error, true)),
-                                Err(_) => Err((
-                                    "The session did not confirm this message. It may still act on it. It was not repeated.".to_owned(),
-                                    false,
-                                )),
-                            }
-                        }
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        let result = match result {
-                            Ok(()) => {
-                                let note = if clarification {
-                                    "The running session accepted the correction. Acknowledge it now. Its final report will return on the original assignment."
-                                } else {
-                                    "Its result arrives automatically. End your turn without polling."
-                                };
-                                Ok(json!({"id":session, "status":"working", "note":note}))
-                            }
-                            Err((error, unseen)) => {
-                                if unseen {
-                                    this.restore_run_message(
-                                        &bot,
-                                        (session, started_at),
-                                        message,
-                                        previous_id,
-                                        cx,
-                                    );
-                                }
-                                Err(error)
-                            }
-                        };
-                        this.finish_call(call, result, cx);
+            };
+            let (receipt, confirmed) = async_channel::bounded(1);
+            let offered = this
+                .update(cx, |this, cx| {
+                    this.operator_view(&call, cx)?;
+                    let shared = this.shared_roster.read(cx);
+                    let current = shared.task(session).is_some_and(|(owner, current)| {
+                        owner.id == bot_id
+                            && current_run(current, session, task.started_at)
+                            && current.message_id.as_deref() == Some(prompt_id.as_str())
+                            && shared.committed().is_some_and(|roster|
+                                roster.accepts_live_update(current, &call, this.main_bot.as_deref())
+                            )
                     });
+                    if !current {
+                        return Err("The session changed before sending.".into());
+                    }
+                    view.update(cx, |view, cx| {
+                        if !view.owns_running_turn(&token)
+                            || !view.send_task_prompt(&prompt, &prompt_id, Some(receipt), cx)?
+                        {
+                            return Err("The session ended before sending.".to_owned());
+                        }
+                        Ok(())
+                    })
                 })
-                .detach();
-            },
-            cx,
-        );
+                .map_err(|error| error.to_string())
+                .and_then(|result| result);
+            let result = match offered {
+                Err(error) => Err((error, true)),
+                Ok(()) => {
+                    let close = confirmed.clone();
+                    let timer = cx.background_executor().timer(STEER_TIMEOUT);
+                    let _timeout = cx.background_executor().spawn(async move {
+                        timer.await;
+                        close.close();
+                    });
+                    match confirmed.recv().await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(error)) => Err((error, true)),
+                        Err(_) => Err((
+                            "The session did not confirm this message. It may still act on it. It was not repeated.".to_owned(),
+                            false,
+                        )),
+                    }
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                let result = match result {
+                    Ok(()) => {
+                        let note = if clarification {
+                            "The running session accepted the correction. Acknowledge it now. Its final report will return on the original assignment."
+                        } else {
+                            "Its result arrives automatically. End your turn without polling."
+                        };
+                        Ok(json!({"id":session, "status":"working", "note":note}))
+                    }
+                    Err((error, unseen)) => {
+                        if unseen {
+                            this.restore_run_message(bot_id, task, prompt_id, cx);
+                        }
+                        Err(error)
+                    }
+                };
+                this.finish_call(call, result, cx);
+            });
+        })
+        .detach();
     }
 
-    /// The answer belongs to the last message the provider accepted. Point the
-    /// run back at it when a follow-up was refused, even if it just finished.
     fn restore_run_message(
         &mut self,
-        bot: &str,
-        (session, started_at): (i64, u64),
+        bot: String,
+        previous: BotTask,
         refused: String,
-        accepted: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.edit_tasks(
-            bot,
-            move |tasks| {
-                if let Some(task) = tasks.iter_mut().find(|task| {
-                    task.session == session
-                        && task.started_at == started_at
-                        && task.message_id.as_ref() == Some(&refused)
-                }) {
-                    task.message_id = accepted;
+        let saved = self.shared_roster.update(cx, |shared, cx| {
+            shared.restore_task_message(previous, refused, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = saved
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The session record was not saved".into()));
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.task_error(error, cx);
+                    return;
                 }
-            },
-            |this, bot, cx| this.deliver_task_results(bot, cx),
-            cx,
-        );
+                this.deliver_task_results(&bot, cx);
+            });
+        })
+        .detach();
     }
 
     fn finish_task(

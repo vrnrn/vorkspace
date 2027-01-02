@@ -11,11 +11,20 @@ impl Store {
     pub(super) fn write_session_roster(
         &self,
         before: &Roster,
-        next: &Roster,
+        next: Roster,
     ) -> Result<Roster, String> {
-        self.sync_work_sessions(before, next)?;
-        self.index_bot_work(before, next)?;
-        let mut next = next.clone();
+        self.sync_work_sessions(before, &next)?;
+        self.index_and_save_roster(before, next)
+    }
+
+    /// State transitions go through write_session_roster first. A live
+    /// correction changes only the message being answered and the hop count.
+    pub(super) fn index_and_save_roster(
+        &self,
+        before: &Roster,
+        mut next: Roster,
+    ) -> Result<Roster, String> {
+        self.index_bot_work(before, &next)?;
         next.retire_finished();
         self.save_setting("bot-roster", &encode(&next)?)?;
         Roster::load(self)
@@ -71,7 +80,7 @@ impl Store {
                 }
             }
         }
-        let roster = self.write_session_roster(&before, &next)?;
+        let roster = self.write_session_roster(&before, next)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(roster)
     }
@@ -182,7 +191,7 @@ impl Store {
                 peer_hop: call.peer_hop,
                 result: None,
             });
-        let saved = self.write_session_roster(&before, &next)?;
+        let saved = self.write_session_roster(&before, next)?;
         self.finish_app_command_with_card(
             call.session,
             &call.request_id,
@@ -216,8 +225,17 @@ impl Store {
                     && s.message_id.as_deref() == Some(message)
             })
             .ok_or("The working session changed before launch.")?;
+        self.checked_work_prompt(bot, task, brief)
+    }
+
+    pub(super) fn checked_work_prompt(
+        &self,
+        bot: &Bot,
+        task: &BotTask,
+        brief: &str,
+    ) -> Result<String, String> {
         let (binding, settings) = self
-            .agent_configuration(session)?
+            .agent_configuration(task.session)?
             .ok_or("The working session was removed.")?;
         self.check_worker_access(bot, &settings)?;
         self.working_directory(Some(&binding.project))?;
@@ -227,7 +245,7 @@ impl Store {
             .map(|id| self.ticket_header(id))
             .transpose()?;
         if let Some(t) = &ticket {
-            self.validate_session_owner(t, owner)?;
+            self.validate_session_owner(t, &bot.id)?;
         }
         Ok(crate::bot::tasks::working_instructions(
             ticket.as_ref(),
@@ -348,7 +366,7 @@ impl Store {
             slots -= 1;
             available[i] -= 1;
         }
-        let saved = self.write_session_roster(&before, &next)?;
+        let saved = self.write_session_roster(&before, next)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok((saved, launched))
     }

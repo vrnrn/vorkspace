@@ -8,13 +8,25 @@ use std::{
 use vorkspace_core::store::{Database, locked};
 use vorkspace_core::{
     agent::{AccessMode, Settings},
-    bot::{Document, Roster, bridge::Call, home},
+    bot::{BotTask, Document, Roster, bridge::Call, home},
     provider::Kind,
     store::{HireDecision, Session, Store, Team, TeamSize},
     work::ExecutionLimits,
 };
 use vorkspace_ui::preferences::Preferences;
 use vorkui::{App, AppContext as _, Context, Entity, Task};
+
+/// An admitted command needs a durable reply even when validation fails.
+fn reject_command<T>(db: &Store, call: &Call, error: String) -> Result<T, String> {
+    db.finish_app_command(
+        call.session,
+        &call.request_id,
+        &call.action,
+        &call.input,
+        &Err(error.clone()),
+    )?;
+    Err(error)
+}
 
 pub(crate) fn initial_access(prefs: &Preferences, provider: Kind) -> AccessMode {
     match prefs.default_access.as_deref().map(AccessMode::from_id) {
@@ -630,16 +642,7 @@ impl SharedRoster {
                 };
                 Ok((Some(Publication { roster, change }), result))
             }
-            Err(error) => {
-                db.finish_app_command(
-                    call.session,
-                    &call.request_id,
-                    &call.action,
-                    &call.input,
-                    &Err(error.clone()),
-                )?;
-                Err(error)
-            }
+            Err(error) => reject_command(db, &call, error),
         })
     }
 
@@ -693,16 +696,7 @@ impl SharedRoster {
                         result,
                     ))
                 }
-                Err(error) => {
-                    db.finish_app_command(
-                        call.session,
-                        &call.request_id,
-                        &call.action,
-                        &call.input,
-                        &Err(error.clone()),
-                    )?;
-                    Err(error)
-                }
+                Err(error) => reject_command(db, &call, error),
             }
         })
     }
@@ -721,16 +715,7 @@ impl SharedRoster {
             let (roster, summary, result) =
                 match db.start_work_session(&bot, &call, provider.id(), &settings) {
                     Ok(saved) => saved,
-                    Err(error) => {
-                        db.finish_app_command(
-                            call.session,
-                            &call.request_id,
-                            &call.action,
-                            &call.input,
-                            &Err(error.clone()),
-                        )?;
-                        return Err(error);
-                    }
+                    Err(error) => return reject_command(db, &call, error),
                 };
             install.track(summary.id);
             let prepared = super::host_api::PreparedSession {
@@ -778,26 +763,47 @@ impl SharedRoster {
         })
     }
 
+    pub(super) fn prepare_task_message(
+        &mut self,
+        expected: BotTask,
+        call: Call,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(Call, String), String>> {
+        self.write(cx, move |db| {
+            match db.prepare_work_steer(&expected, &call, &message) {
+                Ok((roster, prompt)) => Ok((Some(roster.into()), (call, prompt))),
+                Err(error) => reject_command(db, &call, error),
+            }
+        })
+    }
+
+    pub(super) fn restore_task_message(
+        &mut self,
+        previous: BotTask,
+        refused: String,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            Ok((
+                db.restore_work_message(&previous, &refused)?
+                    .map(Into::into),
+                (),
+            ))
+        })
+    }
+
     pub(super) fn revise_task(
         &mut self,
         owner: String,
-        expected: vorkspace_core::bot::BotTask,
+        expected: BotTask,
         call: Call,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
         self.write(cx, move |db| {
             match db.revise_work_session(&owner, &expected, &call) {
                 Ok((roster, value)) => Ok((Some(roster.into()), value)),
-                Err(error) => {
-                    db.finish_app_command(
-                        call.session,
-                        &call.request_id,
-                        &call.action,
-                        &call.input,
-                        &Err(error.clone()),
-                    )?;
-                    Err(error)
-                }
+                Err(error) => reject_command(db, &call, error),
             }
         })
     }
@@ -810,16 +816,7 @@ impl SharedRoster {
     ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
         self.write(cx, move |db| match db.run_work_command(&owner, &call) {
             Ok(value) => Ok((Self::after_edit(db, &call.input)?, value)),
-            Err(error) => {
-                db.finish_app_command(
-                    call.session,
-                    &call.request_id,
-                    &call.action,
-                    &call.input,
-                    &Err(error.clone()),
-                )?;
-                Err(error)
-            }
+            Err(error) => reject_command(db, &call, error),
         })
     }
 

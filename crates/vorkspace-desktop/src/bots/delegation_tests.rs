@@ -175,6 +175,10 @@ for line in sys.stdin:
             reply = call("assign-sampling", "bots.send", {"to": river, "ticket": "T-1", "message": "start-sampling"})
             assert reply["ok"], reply
             say("ASSIGNED-SAMPLING")
+        elif "direct-sampling" in text:
+            reply = start("sample-job", "Frame picker", "export-duration-fixture")
+            assert reply["ok"], reply
+            say("SAMPLING-STARTED")
         elif "start-sampling" in text:
             reply = call("sample-job", "sessions.start", {"ticket": "T-1", "title": "Frame picker",
                 "instructions": "export-duration-fixture"})
@@ -743,6 +747,20 @@ impl Fixture<'_> {
         })
     }
 
+    fn single_task(&self, owner: &str) -> bot::BotTask {
+        self.manager.read_with(&self.cx, |m, cx| {
+            let bot = m
+                .shared_roster
+                .read(cx)
+                .committed()
+                .unwrap()
+                .get(owner)
+                .unwrap();
+            assert_eq!(bot.tasks.len(), 1);
+            bot.tasks[0].clone()
+        })
+    }
+
     fn check_answers(&mut self, beta: &str, requests: &[(&str, &str)]) {
         self.wait_for_answers();
         let rows = self.stored(beta);
@@ -1070,6 +1088,43 @@ fn a_confirmed_human_reply_refreshes_the_main_question_before_its_turn_ends() {
 }
 
 #[test]
+fn a_direct_correction_reaches_the_worker_and_keeps_the_original_report_route() {
+    const TEST: &str = "a_direct_correction_reaches_the_worker_and_keeps_the_original_report_route";
+    run(TEST, |root| {
+        let (mut app, [chief]) = fixture(root, TEST, ["Chief"]);
+        app.select_chief(&chief);
+        app.send(&chief, "direct-sampling");
+        app.wait_for(&chief, "SAMPLING-STARTED");
+        app.wait("running worker", |_, _| {
+            root.join("home/sampling-ready").exists()
+        });
+        let started = app.single_task(&chief);
+        assert!(started.request_origin.is_some() && started.peer_request.is_none());
+        app.send(&chief, "pass-sampling-T-1");
+        app.wait("direct correction", |m, cx| {
+            let chat = m.chats[&chief].read(cx);
+            let text = prose(chat.bot_rows(cx));
+            chat.bot_settled() && (text.contains("ACCEPTED-T-1") || text.contains("REFUSED-T-1"))
+        });
+        let corrected = app.single_task(&chief);
+        app.release("sample-export");
+        assert!(prose(&app.stored(&chief)).contains("ACCEPTED-T-1"));
+        assert_eq!(corrected.session, started.session);
+        assert_eq!(corrected.request_origin, started.request_origin);
+        assert_ne!(corrected.message_id, started.message_id);
+        app.wait_for(&chief, "REPORT answer-ten-frames");
+        let rows = app.stored(&chief);
+        assert_eq!(prose(&rows).matches("REPORT answer-ten-frames").count(), 1);
+        let reports: Vec<_> = rows
+            .iter()
+            .filter(|row| row.role == "bot-system")
+            .filter_map(|row| bot::tasks::request_origin(&row.text))
+            .collect();
+        assert_eq!(reports, [started.request_origin.unwrap()]);
+    });
+}
+
+#[test]
 fn chief_can_clarify_the_same_ticket_without_taking_over_its_report() {
     const TEST: &str = "chief_can_clarify_the_same_ticket_without_taking_over_its_report";
     run(TEST, |root| {
@@ -1081,24 +1136,11 @@ fn chief_can_clarify_the_same_ticket_without_taking_over_its_report() {
         app.wait("running worker", |_, _| {
             root.join("home/sampling-ready").exists()
         });
-        let current = |app: &Fixture<'_>| {
-            app.manager.read_with(&app.cx, |m, cx| {
-                let worker = m
-                    .shared_roster
-                    .read(cx)
-                    .committed()
-                    .unwrap()
-                    .get(&river)
-                    .unwrap();
-                assert_eq!(worker.tasks.len(), 1);
-                worker.tasks[0].clone()
-            })
-        };
-        let started = current(&app);
+        let started = app.single_task(&river);
         assert!(started.peer_request.is_some() && started.request_origin.is_some());
         app.send(&chief, "clarify-sampling-T-2");
         app.wait_for(&chief, "HEARD REFUSED-T-2");
-        assert_eq!(current(&app), started);
+        assert_eq!(app.single_task(&river), started);
         app.send(&chief, "clarify-sampling-T-1");
         app.wait("ticket correction", |m, cx| {
             let chat = m.chats[&chief].read(cx);
@@ -1106,7 +1148,7 @@ fn chief_can_clarify_the_same_ticket_without_taking_over_its_report() {
             chat.bot_settled()
                 && (text.contains("HEARD ACCEPTED-T-1") || text.contains("HEARD REFUSED-T-1"))
         });
-        let corrected = current(&app);
+        let corrected = app.single_task(&river);
         app.release("sample-export");
         assert!(prose(&app.stored(&chief)).contains("HEARD ACCEPTED-T-1"));
         assert_eq!(corrected.session, started.session);

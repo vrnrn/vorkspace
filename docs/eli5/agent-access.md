@@ -30,7 +30,7 @@ If you stop a working session or cancel it while it waits, its Bot gets the news
 
 Longer conversations can also show a short to-do list above the message box. Click its title to fold it down to the current step. The finished list stays in the chat.
 
-If you need to change a detail while a teammate is working, tell Chief which task you mean. For example, “On T-7, I meant ten pictures in total.” Chief can ask the teammate to pass it into that same session if the provider accepts updates. The teammate can confirm the change right away and still send the final report when the work is done.
+To change a detail while a Bot is working, tell it in the same chat where you asked for the work. For example, “On T-7, I meant ten pictures in total.” If Chief assigned it to a teammate, Chief can pass the change along. The teammate can confirm the change right away and still send the final report when the work is done.
 
 ## Let Chief organize the team
 

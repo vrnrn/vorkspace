@@ -269,7 +269,7 @@ impl Store {
             }
         }
         changed
-            .then(|| self.write_session_roster(before, &next))
+            .then(|| self.write_session_roster(before, next))
             .transpose()
     }
 

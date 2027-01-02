@@ -1,9 +1,140 @@
 //! A stop or a queued continuation must settle its own command receipt and
 //! the same working run together. Provider steering has its own live receipt.
 use super::*;
-use crate::bot::{BotTask, TaskOutcome, TaskResult};
+use crate::bot::{AskState, BotTask, TaskOutcome, TaskResult};
+
+impl Roster {
+    /// A correction may come from a later human message. Match the same
+    /// owner's chat or both saved handoffs, never the text of the prompt.
+    pub fn accepts_live_update(&self, task: &BotTask, call: &Call, main: Option<&str>) -> bool {
+        let Some(owner) = self.of_task(task.session) else {
+            return false;
+        };
+        let (Some(previous), Some(next), Some(ticket)) =
+            (&task.request_origin, &call.request_origin, &task.ticket)
+        else {
+            return false;
+        };
+        if !previous.valid()
+            || !next.valid()
+            || previous.session != next.session
+            || owner.session_id != Some(call.session)
+        {
+            return false;
+        }
+        match (&task.peer_request, &call.peer_request) {
+            (None, None) => next.session == call.session,
+            (Some(before), Some(now)) if before == now => {
+                previous == next
+                    && owner.asks.iter().any(|ask| {
+                        ask.id == *before
+                            && ask.request_origin.as_ref() == Some(previous)
+                            && ask.ticket.as_ref().is_none_or(|id| id == ticket)
+                            && ask.state != AskState::Finished
+                    })
+            }
+            (Some(before), Some(now)) => {
+                let Some(chief) = main.and_then(|id| self.get(id)) else {
+                    return false;
+                };
+                if chief.session_id != Some(next.session) || chief.id == owner.id {
+                    return false;
+                }
+                let matches = |id: &str, origin: &RequestOrigin, state| {
+                    owner.asks.iter().any(|ask| {
+                        ask.id == id
+                            && ask.from == chief.id
+                            && ask.ticket.as_ref() == Some(ticket)
+                            && ask.request_origin.as_ref() == Some(origin)
+                            && ask.state == state
+                    })
+                };
+                matches(before, previous, AskState::Delegated) && matches(now, next, AskState::New)
+            }
+            _ => false,
+        }
+    }
+}
 
 impl Store {
+    /// Validate the message that is steering the worker under the same write
+    /// lock as the message change. The original request still owns its report.
+    pub fn prepare_work_steer(
+        &self,
+        expected: &BotTask,
+        call: &Call,
+        message_id: &str,
+    ) -> Result<(Roster, String), String> {
+        if call.action != "sessions.send"
+            || crate::session::id(&call.input["id"]) != Some(expected.session)
+        {
+            return Err("Choose the running session to update.".into());
+        }
+        let brief = crate::bot::api::text(&call.input, "message", 64 * 1024)?;
+        let tx = self.write_transaction()?;
+        let before = Roster::load(self)?;
+        let owner = before
+            .of_session(call.session)
+            .ok_or("The Bot no longer owns this chat.")?;
+        let index = owner
+            .tasks
+            .iter()
+            .position(|task| {
+                task == expected && task.result.is_none() && task.queued_prompt.is_none()
+            })
+            .ok_or("The working session changed. Review its latest state.")?;
+        let lead = if expected.peer_request != call.peer_request {
+            self.team_lead()?
+        } else {
+            None
+        };
+        if !before.accepts_live_update(expected, call, lead.as_deref()) {
+            return Err("A correction must come through the same Bot and ticket.".into());
+        }
+        if call.peer_request.is_none() {
+            self.check_work_request(owner, call.request_origin.as_ref(), None)?;
+        }
+        let prompt = self.checked_work_prompt(owner, expected, &brief)?;
+        let mut next = before.clone();
+        let current = &mut next.get_mut(&owner.id).expect("cloned owner").tasks[index];
+        current.message_id = Some(message_id.into());
+        current.peer_hop = current.peer_hop.max(call.peer_hop);
+        let saved = self.index_and_save_roster(&before, next)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((saved, prompt))
+    }
+
+    /// A refused update never reached the worker. Restore the last accepted
+    /// message even if the user has moved on or the worker just finished.
+    pub fn restore_work_message(
+        &self,
+        previous: &BotTask,
+        refused: &str,
+    ) -> Result<Option<Roster>, String> {
+        let tx = self.write_transaction()?;
+        let before = Roster::load(self)?;
+        let mut next = before.clone();
+        let Some(task) = next
+            .bots
+            .iter_mut()
+            .flat_map(|bot| &mut bot.tasks)
+            .find(|task| {
+                task.session == previous.session
+                    && task.started_at == previous.started_at
+                    && task.message_id.as_deref() == Some(refused)
+                    && task.request_origin == previous.request_origin
+                    && task.peer_request == previous.peer_request
+            })
+        else {
+            return Ok(None);
+        };
+        task.message_id = previous.message_id.clone();
+        task.peer_hop = previous.peer_hop;
+        let saved = self.index_and_save_roster(&before, next)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Some(saved))
+    }
+
     pub fn revise_work_session(
         &self,
         owner: &str,
@@ -96,7 +227,7 @@ impl Store {
             current.result = None;
             json!({"id":session,"status":"queued","note":self.work_queue_note()?})
         };
-        let saved = self.write_session_roster(&before, &next)?;
+        let saved = self.write_session_roster(&before, next)?;
         self.finish_app_command(
             call.session,
             &call.request_id,

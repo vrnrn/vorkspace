@@ -1062,6 +1062,61 @@ fn session_call(f: &Setup, id: i64, command: &str) -> Call {
 }
 
 #[test]
+fn live_input_checks_the_current_request_but_refusal_restores_the_original_answer() {
+    let f = setup();
+    let db = &f.db;
+    let id = create(db, "Check the export", &f.chief);
+    let session = queue(&f, &f.chief, &id, "codex").unwrap();
+    let (_, original, _) = db.take_waiting_sessions().unwrap().1.pop().unwrap();
+    let ticket = db.ticket(&id).unwrap();
+    let read = || Roster::load(db).unwrap().get(&f.chief).unwrap().tasks[0].clone();
+    let mut call = session_call(&f, session, "sessions.send");
+    db.settle_local_submission(&f.chief, "completed", None)
+        .unwrap();
+    accept_request(db, call.session, "correct");
+
+    assert!(db.prepare_work_steer(&original, &call, "stale").is_err());
+    call.request_origin.as_mut().unwrap().message_id = "correct".into();
+    let owner = call.session;
+    call.session = caller(db, &f.river);
+    assert!(db
+        .prepare_work_steer(&original, &call, "wrong-bot")
+        .is_err());
+    call.session = owner;
+    assert_eq!(read(), original);
+    let (_, prompt) = db.prepare_work_steer(&original, &call, "update").unwrap();
+    assert!(prompt.contains("Recheck against the new schema"));
+    let updated = read();
+    assert_eq!(updated.request_origin, original.request_origin);
+    assert_eq!(updated.message_id.as_deref(), Some("update"));
+    assert!(db.prepare_work_steer(&original, &call, "late").is_err());
+    assert!(db
+        .restore_work_message(&original, "late")
+        .unwrap()
+        .is_none());
+    assert_eq!(read(), updated);
+
+    db.settle_local_submission("correct", "completed", None)
+        .unwrap();
+    accept_request(db, owner, "moved-on");
+    db.restore_work_message(&original, "update")
+        .unwrap()
+        .unwrap();
+    assert_eq!(read(), original);
+    assert_eq!(db.ticket(&id).unwrap(), ticket);
+    let indexed = |message: &str| {
+        db.bot_work_record(
+            original.request_origin.as_ref().unwrap(),
+            &format!("task-{session}-{message}"),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert!(indexed("update").superseded);
+    assert!(!indexed(original.message_id.as_ref().unwrap()).superseded);
+}
+
+#[test]
 fn stop_and_resume_commit_with_their_receipt_and_only_for_the_expected_run() {
     let f = setup();
     let db = &f.db;
