@@ -28,7 +28,7 @@ When the tools are unavailable, run the executable supplied in the Bot context w
 
 | Purpose | Actions and constraints |
 | --- | --- |
-| Find models | `models.list` returns available providers and models. |
+| Find models | `models.list` returns available providers and models. Starting a session also accepts a short name when it can mean only one model, or the Bot’s own. Otherwise the error lists the IDs to choose from. |
 | Coordinate teammates | `bots.list` reports specialties, availability and headcount. `bots.send` takes `to` and a conversational `message`. Include the assigned `ticket` when handing off work. Put technical context in `details`. |
 | Ask for a decision | Only the main Bot can use `bots.create` to propose a hire or `user.ask` to ask a question in the main Bot’s chat. |
 | Add a personal action item | The main Bot can use `home.add_item` on direct request. Existing items stay under the user’s control. |

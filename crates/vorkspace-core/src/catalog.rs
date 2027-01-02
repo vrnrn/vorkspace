@@ -26,6 +26,55 @@ pub(crate) fn dated_model_base(id: &str) -> Option<&str> {
     (suffix.len() == 8 && suffix.bytes().all(|c| c.is_ascii_digit())).then_some(base)
 }
 
+/// The launch ID for a model a Bot named, such as "luna" or "GPT-6 Luna". A
+/// short name keeps the Bot's `own` model when it fits. Anything else unclear
+/// is refused with the real IDs, because a CLI rejects a wrong one only after
+/// the session has started.
+pub fn resolve_model(
+    models: &[(String, String)],
+    own: Option<&str>,
+    asked: &str,
+) -> Result<String, String> {
+    let plain = |name: &str| -> String {
+        name.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = plain(asked);
+    let matching = |fits: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        models
+            .iter()
+            .filter(|(id, name)| fits(&plain(id)) || fits(&plain(name)))
+            .map(|(id, _)| id.as_str())
+            .collect()
+    };
+    if let Some((id, _)) = models.iter().find(|(id, _)| id == asked.trim()) {
+        return Ok(id.clone());
+    }
+    let mut found = matching(&|name| name == wanted);
+    if found.is_empty() && !wanted.is_empty() {
+        found = matching(&|name| name.contains(&wanted));
+    }
+    if let Some(own) = own.filter(|own| found.contains(own)) {
+        return Ok(own.to_owned());
+    }
+    match found.as_slice() {
+        [id] => Ok((*id).to_owned()),
+        [] => {
+            let all: Vec<_> = models.iter().map(|(id, _)| id.as_str()).collect();
+            Err(format!(
+                "There is no model called {asked:?}. Use one of these IDs: {}.",
+                all.join(", ")
+            ))
+        }
+        several => Err(format!(
+            "{asked:?} could be several models. Use one of these IDs: {}.",
+            several.join(", ")
+        )),
+    }
+}
+
 pub fn models(kind: Kind) -> Result<ModelRows, String> {
     if !kind.is_supported() {
         return Err("Unknown provider".into());
@@ -304,6 +353,29 @@ fn query_models(kind: Kind) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_model_name_becomes_a_real_id_or_lists_the_choices() {
+        let models = [
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6-luna", "GPT-6-Luna"),
+            ("gpt-5.6-luna", "GPT-5.6-Luna"),
+        ]
+        .map(|(id, name)| (id.to_owned(), name.to_owned()));
+        let resolve = |own, asked| resolve_model(&models, own, asked);
+        assert_eq!(resolve(None, "gpt-5.6-luna").unwrap(), "gpt-5.6-luna");
+        assert_eq!(resolve(None, "GPT 6 Luna").unwrap(), "gpt-6-luna");
+        assert_eq!(resolve(None, "terra").unwrap(), "gpt-6.1-terra");
+        assert_eq!(resolve(Some("gpt-6-luna"), "luna").unwrap(), "gpt-6-luna");
+        let unclear = resolve(Some("gpt-6.1-terra"), "luna").unwrap_err();
+        assert!(unclear.contains("gpt-6-luna, gpt-5.6-luna"), "{unclear}");
+        assert!(!unclear.contains("terra"), "{unclear}");
+        for unknown in ["sol", " "] {
+            assert!(resolve(None, unknown)
+                .unwrap_err()
+                .contains("gpt-6.1-terra"));
+        }
+    }
 
     #[test]
     fn omp_catalog_keeps_the_upstream_provider_in_model_ids() {

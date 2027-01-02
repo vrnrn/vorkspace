@@ -416,3 +416,49 @@ fn resetting_a_chat_tells_the_bot_that_was_waiting() {
     assert_eq!(stage, bot::AskState::Finished);
     assert!(answer.contains("reset this Bot’s chat"), "{answer}");
 }
+
+#[test]
+fn a_session_never_starts_with_a_model_its_provider_does_not_have() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let ticket = asked(
+        &s,
+        "ticket",
+        "tasks.create",
+        json!({"title":"Fix the heading"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, _| {
+            chat.offer_models_for_test(&["gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna"])
+        })
+    });
+    let mut launch = |request: &str, model: &str| {
+        let input =
+            json!({"ticket":ticket["id"],"title":"Fix","instructions":"Fix it","model":model});
+        asked(&s, request, "sessions.start", input, cx)
+            .try_recv()
+            .unwrap()
+    };
+    let refused = launch("unclear", "luna").unwrap_err();
+    assert!(refused.contains("gpt-6-luna, gpt-5.6-luna"), "{refused}");
+    assert!(
+        launch("unknown", "sol")
+            .unwrap_err()
+            .contains("gpt-6.1-terra")
+    );
+    let started = launch("short", "Terra").unwrap()["id"].as_i64().unwrap();
+    let settings = locked(&s.store)
+        .unwrap()
+        .agent_preferences(started)
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings.model.as_deref(), Some("gpt-6.1-terra"));
+}

@@ -32,6 +32,8 @@ To change a detail while a Bot is working, tell it in the same chat where you as
 
 ## Let Chief organize the team
 
+You can ask for a session with a particular model by its short name, such as “luna”. If that could mean more than one model, the Bot sees the full names and picks one before any work starts.
+
 Chief starts with room for five teammates. If someone would be useful over time, Chief can suggest a hire in your conversation. Each proposal explains the role and shows the model, effort and access the teammate will use. Changing Chief’s settings later leaves that offer as shown. To grow beyond the budget, Chief also needs to explain why the existing team cannot cover the work. You decide whether to approve it. A proposed teammate can start only after you approve the hire.
 
 Each teammate has a name, a conversation and its own memory. You can open that conversation whenever you want. To retire a teammate, finish outstanding work first and confirm the archive.

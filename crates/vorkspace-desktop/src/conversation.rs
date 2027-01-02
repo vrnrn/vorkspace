@@ -323,6 +323,24 @@ impl Conversation {
             .update(cx, |view, cx| view.visible(visible, cx));
     }
 
+    #[cfg(test)]
+    pub(crate) fn offer_models_for_test(&mut self, models: &[&str]) {
+        self.catalog = models
+            .iter()
+            .map(|id| Model {
+                id: (*id).into(),
+                name: (*id).into(),
+                alias_target: None,
+                efforts: vec![],
+                default_effort: None,
+                fast: false,
+                thinking: false,
+                default: false,
+                tiers: vec![],
+                long_context: false,
+            })
+            .collect();
+    }
     pub(crate) fn settings_models(&self) -> Vec<(String, String)> {
         self.catalog
             .iter()

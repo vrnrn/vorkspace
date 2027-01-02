@@ -278,6 +278,25 @@ impl Bots {
         .detach();
     }
 
+    /// The models a provider offers, or none if it hasn't been asked yet.
+    pub(super) fn known_models(&self, provider: Kind, cx: &App) -> Vec<(String, String)> {
+        self.chats
+            .values()
+            .map(|view| view.read(cx))
+            .filter(|chat| chat.summary.provider == provider.id())
+            .map(|chat| chat.settings_models())
+            .find(|models| !models.is_empty())
+            .or_else(|| {
+                let rows = vorkspace_core::catalog::cached_models_for(provider)?;
+                Some(
+                    rows.iter()
+                        .map(|m| (m.id.clone(), m.name.clone()))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
     fn session_settings(&self, call: &Call, cx: &App) -> Result<(Kind, Settings), String> {
         if self.scheduler.running.contains_key(&call.session) {
             return Err("A habit run cannot start working sessions. Do the work here.".into());
@@ -289,9 +308,21 @@ impl Bots {
             Some(harness) => Kind::parse(harness).ok_or("Unknown harness. Use models.list")?,
             None => Kind::require(&source.summary.provider)?,
         };
-        let model = call.input["model"].as_str().map(str::to_owned);
+        let same_provider = provider.id() == source.summary.provider;
+        let model = match call.input["model"].as_str() {
+            Some(asked) => {
+                let models = self.known_models(provider, cx);
+                if models.is_empty() {
+                    Some(asked.to_owned())
+                } else {
+                    let own = own.model.as_deref().filter(|_| same_provider);
+                    Some(vorkspace_core::catalog::resolve_model(&models, own, asked)?)
+                }
+            }
+            None => None,
+        };
         // Another harness knows neither this model nor its options.
-        let mut settings = if provider.id() == source.summary.provider && model.is_none() {
+        let mut settings = if same_provider && model.is_none() {
             Settings {
                 model: own.model,
                 effort: own.effort,
