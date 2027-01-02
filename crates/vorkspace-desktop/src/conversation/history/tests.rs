@@ -6,46 +6,58 @@ use vorkspace_core::{store::Store, transcript::Row};
 fn cold_history_only_offers_recovery_for_the_latest_interrupted_send() {
     let cx = &mut vorkui::TestAppContext::new();
     for (next, expected) in [
-        (None, true),
-        (Some("uncertain"), false),
-        (Some("failed"), false),
-        (Some("stopped"), false),
+        ("interrupted", true),
+        ("delivered", true),
+        ("uncertain", false),
+        ("failed", false),
+        ("stopped", false),
     ] {
         let mut db = Store::test(Path::new(":memory:")).unwrap();
         let mut session = db.create("claude", "/work").unwrap();
         let id = session.id;
-        let rows = [
-            ("user", "Build the index"),
-            ("error", vorkspace_core::transcript::INTERRUPTED_REPLY),
-        ]
-        .map(|(role, text)| Row {
+        let input = |key: &str, text: &str| vorkspace_core::store::SubmissionInput {
+            attempt_id: key.into(),
+            user_turn_id: key.into(),
+            payload_json: serde_json::json!({"text":text}).to_string(),
+            user_turn: Some(serde_json::json!({"id":key,"role":"user","text":text})),
+        };
+        let row = |role: &str, text: &str| Row {
             role: role.into(),
             text: text.into(),
             first: true,
             sent_at: None,
-        });
+        };
+        let mut rows = vec![row("user", "Build the index")];
+        db.reserve_local_submission(id, input("first", "Build the index"))
+            .unwrap();
+        db.dispatch_local_submission("first").unwrap();
+        if next == "delivered" {
+            db.begin_live_input(
+                &db.test_source(id).unwrap(),
+                "first",
+                input("followup", "Include hidden files"),
+            )
+            .unwrap();
+            db.settle_local_submission("followup", "completed", None)
+                .unwrap();
+            rows.push(row("user", "Include hidden files"));
+        }
+        db.settle_local_submission(
+            "first",
+            "interrupted",
+            (next == "stopped").then(|| "Stopped".into()),
+        )
+        .unwrap();
+        rows.push(row("error", vorkspace_core::transcript::INTERRUPTED_REPLY));
         db.write_rows(id, 0, &rows).unwrap();
         session.has_messages = true;
-        for outcome in std::iter::once("interrupted").chain(next.filter(|s| *s != "stopped")) {
-            db.reserve_local_submission(
-                id,
-                vorkspace_core::store::SubmissionInput {
-                    attempt_id: outcome.into(),
-                    user_turn_id: outcome.into(),
-                    payload_json: serde_json::json!({"text":outcome}).to_string(),
-                    user_turn: None,
-                },
-            )
-            .unwrap();
-            db.dispatch_local_submission(outcome).unwrap();
-            db.settle_local_submission(
-                outcome,
-                outcome,
-                (next == Some("stopped")).then(|| "Stopped".into()),
-            )
-            .unwrap();
-            if outcome == "uncertain" {
-                db.acknowledge_local_submission(id, outcome).unwrap();
+        if matches!(next, "failed" | "uncertain") {
+            db.reserve_local_submission(id, input("retry", "Make a summary"))
+                .unwrap();
+            db.dispatch_local_submission("retry").unwrap();
+            db.settle_local_submission("retry", next, None).unwrap();
+            if next == "uncertain" {
+                db.acknowledge_local_submission(id, "retry").unwrap();
             }
         }
         let store = Arc::new(Mutex::new(db));

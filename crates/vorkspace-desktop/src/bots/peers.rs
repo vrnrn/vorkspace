@@ -788,9 +788,11 @@ impl Bots {
             for request in waiting {
                 let reason = match db.bot_peer_request_submission(session, &request)? {
                     Some(receipt) if receipt.outcome.as_deref() == Some("failed") => {
-                        receipt.error.unwrap_or_default()
+                        Conversation::peer_failure(receipt.error.as_deref().unwrap_or_default())
                     }
-                    None if sent.as_ref() == Some(&request) => String::new(),
+                    None if sent.as_ref() == Some(&request) => {
+                        "Check the recipient’s chat before trying again."
+                    }
                     _ => continue,
                 };
                 failed.push((request, reason));

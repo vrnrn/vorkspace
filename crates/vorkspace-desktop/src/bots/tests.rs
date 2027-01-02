@@ -2705,12 +2705,15 @@ fn direct_peers_wait_for_live_delivery_and_reuse_the_command_receipt() {
     assert!(controls.try_recv().is_err());
 
     destination.update(cx, |chat, cx| {
-        chat.test_peer_result(input.id, Err("The recipient CLI is closing".into()));
+        chat.test_peer_result(
+            input.id,
+            Err("The recipient CLI is closing\n/private/provider-trace".into()),
+        );
         assert_eq!(chat.input.read(cx).content, "Keep my unsent draft");
     });
     cx.run_until_parked();
     let error = result.try_recv().unwrap().unwrap_err();
-    assert_eq!(error, "The recipient CLI is closing");
+    assert_eq!(error, "Check the recipient’s chat before trying again.");
     assert_eq!(
         request(cx, "live-peer", None, 0)
             .try_recv()

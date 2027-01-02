@@ -13,13 +13,9 @@ impl Conversation {
         self.sign_in_event = None;
     }
 
-    pub(super) fn detect_sign_in(&mut self, cx: &mut Context<Self>) {
-        let kind = Kind::from_id(&self.summary.provider);
-        if vorkspace_core::accounts::login_arguments(kind).is_none() {
-            return;
-        }
-        let status = self.status.to_ascii_lowercase();
-        if [
+    fn needs_sign_in(status: &str) -> bool {
+        let status = status.to_ascii_lowercase();
+        [
             "not signed in",
             "not logged in",
             "not authenticated",
@@ -32,6 +28,26 @@ impl Conversation {
         ]
         .iter()
         .any(|s| status.contains(s))
+    }
+
+    /// The receiving CLI's diagnostics must not become the sending Bot's
+    /// reply, tool output or stored handoff. Only pass on a useful next step.
+    pub(crate) fn peer_failure(status: &str) -> &'static str {
+        if Self::needs_sign_in(status) {
+            "The recipient’s provider is not signed in."
+        } else if Limit::from_error(status).is_some() {
+            "The recipient has reached its usage limit."
+        } else if status.contains("no active turn to steer") {
+            "The recipient has no active turn to steer."
+        } else {
+            "Check the recipient’s chat before trying again."
+        }
+    }
+
+    pub(super) fn detect_sign_in(&mut self, cx: &mut Context<Self>) {
+        let kind = Kind::from_id(&self.summary.provider);
+        if vorkspace_core::accounts::login_arguments(kind).is_some()
+            && Self::needs_sign_in(&self.status)
         {
             self.sign_in = Some(kind);
             self.sign_in_event = crate::accounts::get(cx).map(|accounts| {

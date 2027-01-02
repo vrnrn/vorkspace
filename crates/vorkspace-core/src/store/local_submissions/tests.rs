@@ -22,6 +22,24 @@ fn input(id: &str) -> SubmissionInput {
 }
 
 #[test]
+fn the_latest_reservation_wins_for_recovery_even_if_the_clock_moves_back() {
+    let store = db();
+    for (id, outcome) in [("first", "interrupted"), ("next", "failed")] {
+        store.reserve_local_submission(1, input(id)).unwrap();
+        store.dispatch_local_submission(id).unwrap();
+        store.settle_local_submission(id, outcome, None).unwrap();
+    }
+    store
+        .conn
+        .execute(
+            "UPDATE local_submissions SET created_at=0 WHERE attempt_id='next'",
+            [],
+        )
+        .unwrap();
+    assert!(!store.last_send_interrupted(1).unwrap());
+}
+
+#[test]
 fn a_missing_session_owner_cannot_create_an_unreachable_receipt() {
     let conn = db();
     conn.conn.execute("DELETE FROM sessions", []).unwrap();

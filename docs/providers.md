@@ -51,6 +51,8 @@ Explicit Plan turns ask Codex to wait for decisions. Vorkspace displays the comp
 
 Each provider uses the same signed-in identity across shared folders. The CLI owns its account and credentials. When a turn fails because the CLI is signed out, the chat offers **Sign in**, which starts the CLI’s own browser sign-in. Vorkspace discards the sign-in command’s output. A successful sign-in clears the prompt for that provider without sending your draft.
 
+If a provider disconnects, unfinished tools retain any output already received. A short status marks an interrupted reply or compaction. Vorkspace keeps provider diagnostics out of these status messages and the delivery reports passed between Bots.
+
 When a CLI reports a rate limit, the conversation shows the reset time if supplied. If the refused prompt is in the composer, use **Send** to try it again. When the composer is empty and the provider session is still available, **Retry now** asks the agent to continue. Vorkspace never resends your own message. Results and replies from other Bots wait during the limit and are delivered once the reset time passes or you dismiss the notice.
 
 A finished turn releases its provider process. The next turn starts a fresh process and can resume the same native conversation. Bot permissions are scoped to the active turn.

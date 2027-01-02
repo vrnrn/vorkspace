@@ -747,18 +747,25 @@ impl Store {
     /// A newer refused or unconfirmed send leaves no transcript row. Check
     /// the latest attempt before offering recovery for an old interruption.
     pub fn last_send_interrupted(&self, session: i64) -> Result<bool, String> {
-        self.conn
+        // Filter *after* choosing the last reservation. Its delivery must be
+        // certain before looking at the outcome of the turn it joined.
+        let message: Option<String> = self
+            .conn
             .query_row(
-                "SELECT phase='settled' AND COALESCE(outcome,'')='interrupted'
-                    AND COALESCE(error,'')<>'Stopped'
-             FROM local_submissions WHERE session_id=?1
-             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                "SELECT user_turn_id FROM local_submissions
+             WHERE rowid=(SELECT MAX(rowid) FROM local_submissions WHERE session_id=?1)
+               AND phase='settled' AND outcome IN ('completed','interrupted')",
                 [session],
                 |row| row.get(0),
             )
             .optional()
-            .map(|result| result.unwrap_or(false))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        let Some(message) = message else {
+            return Ok(false);
+        };
+        Ok(self.run_receipt(session, &message)?.is_some_and(|run| {
+            run.outcome.as_deref() == Some("interrupted") && run.error.as_deref() != Some("Stopped")
+        }))
     }
 
     /// Only human sends and compactions belong to composer recovery.

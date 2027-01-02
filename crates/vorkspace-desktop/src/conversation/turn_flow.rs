@@ -788,7 +788,10 @@ impl Conversation {
             let error = if self.status == "Ready" || self.status == "Stopping…" {
                 "The turn ended before the recipient confirmed delivery".into()
             } else {
-                format!("The recipient did not confirm delivery. {}", self.status)
+                format!(
+                    "The recipient did not confirm delivery. {}",
+                    Self::peer_failure(&self.status)
+                )
             };
             let _ = delivery.receipt.try_send(Err(error));
         }

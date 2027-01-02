@@ -186,7 +186,12 @@ pub(super) fn run_using(
             }
             Err(_) => ToolState::Failed,
         };
-        tool.output = result.as_ref().err().cloned().unwrap_or_default();
+        // The provider error stays in Finished, away from saved tool output.
+        tool.output = match tool.state {
+            ToolState::Failed => "Compaction interrupted".into(),
+            ToolState::Cancelled => "Cancelled".into(),
+            _ => String::new(),
+        };
         current_row.text = serde_json::to_string(&tool).map_err(|error| error.to_string())?;
         let owner = locked(&store)?;
         owner.begin_settlement()?;

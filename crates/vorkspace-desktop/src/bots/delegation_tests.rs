@@ -79,7 +79,7 @@ for line in sys.stdin:
         thread = params.get("threadId") or f"thread-{os.getpid()}"
         held = os.path.join(os.environ["HOME"], "held-" + thread)
         if os.path.exists(os.path.join(os.environ["HOME"], "fail-start")):
-            send({"id": request["id"], "error": {"code": -32000, "message": "not signed in"}})
+            send({"id": request["id"], "error": {"code": -32000, "message": "not signed in\nTraceback: /private/peer-provider"}})
             break
         if method == "thread/resume" and os.path.exists(held) and not os.path.exists(os.path.join(os.environ["HOME"], "release-report")):
             send({"id": request["id"], "error": {"code": -32000, "message": f"thread {thread} already has an active writer"}})
@@ -290,6 +290,7 @@ for line in sys.stdin:
             reply = call("failing-peer", "bots.send", {"to": "Beta", "message": "instant-peer-report"})
             os.remove(flag)
             assert not reply["ok"] and "not signed in" in reply["error"], reply
+            assert "/private/peer-provider" not in reply["error"], reply
             say("PEER-REFUSED")
         elif "refuse-steer" in text:
             steer = json.loads(sys.stdin.readline())
@@ -1530,6 +1531,16 @@ fn a_teammate_that_cannot_start_releases_its_assignment() {
         app.send(&alpha, "ask failing peer");
         app.wait_for(&alpha, "HEARD (The assignment was not delivered.");
         app.wait_for_answers();
+        app.manager.read_with(&app.cx, |m, cx| {
+            let rows = m.chats[&alpha].read(cx).bot_rows(cx);
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| r.text.contains("/private/peer-provider")),
+                "a failed assignment forwarded the provider's diagnostics into the sender's chat"
+            );
+            assert!(prose(rows).contains("not signed in"));
+        });
         // The same teammate can take work again without a relaunch.
         app.send(&alpha, "ask instant peer");
         app.wait_for(&alpha, "HEARD IMMEDIATE-PEER-REPORT");

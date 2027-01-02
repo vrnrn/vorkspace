@@ -149,9 +149,12 @@ impl Conversation {
         };
         let result = match delivery.live_id.as_ref() {
             None if turn_ready => Some(Ok(())),
-            Some(expected) => input
-                .filter(|(id, _)| id == expected)
-                .map(|(_, result)| result.clone()),
+            Some(expected) => input.filter(|(id, _)| id == expected).map(|(_, result)| {
+                result
+                    .as_ref()
+                    .copied()
+                    .map_err(|error| Self::peer_failure(error).to_owned())
+            }),
             _ => None,
         };
         if let Some(result) = result

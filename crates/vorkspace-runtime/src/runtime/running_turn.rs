@@ -393,10 +393,11 @@ impl RunningTurn {
                 if tool.output.is_empty() {
                     tool.output = if cancelled {
                         "Cancelled".into()
+                    } else if result.is_err() {
+                        // The transport's diagnostic isn't output from this tool.
+                        "Interrupted".into()
                     } else {
-                        result.as_ref().err().cloned().unwrap_or_else(|| {
-                            "No completion result was received before the turn ended.".into()
-                        })
+                        "No completion result was received before the turn ended.".into()
                     };
                 }
                 row.text = serde_json::to_string(&tool).unwrap();
@@ -834,6 +835,13 @@ fn interrupted_turn_keeps_diagnostics_in_the_result_and_out_of_history() {
     turn.prepare_history().unwrap();
     turn.submissions.claim().unwrap();
     turn.record_prompt(&Settings::default(), None).unwrap();
+    for (name, output) in [("empty", ""), ("partial", "12 checks passed")] {
+        let mut tool = ToolCall::new(name, "run");
+        tool.output = output.into();
+        turn.transcript.begin("tool");
+        turn.transcript
+            .append(&serde_json::to_string(&tool).unwrap());
+    }
     let reason = "Traceback (most recent call last):\n  File /private/provider";
     turn.finish(Err(reason.into()));
     let update = std::iter::from_fn(|| rx.try_recv().ok()).last().unwrap();
@@ -850,6 +858,14 @@ fn interrupted_turn_keeps_diagnostics_in_the_result_and_out_of_history() {
     let label = saved.last().unwrap();
     assert_eq!(label.role, "error");
     assert_eq!(label.text, "Reply interrupted");
+    let tools: Vec<ToolCall> = saved
+        .iter()
+        .filter(|row| row.role == "tool")
+        .map(|row| serde_json::from_str(&row.text).unwrap())
+        .collect();
+    assert_eq!(tools.len(), 2);
+    assert!(tools.iter().all(|tool| tool.state == ToolState::Failed));
+    assert_eq!(tools[1].output, "12 checks passed");
 }
 
 #[test]
