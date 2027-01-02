@@ -30,8 +30,36 @@ pub(super) fn unread_replies(rows: &[vorkspace_core::transcript::Row], seen: usi
     count
 }
 
+/// How many running sessions a Bot lists before it only counts them.
+const RUNNING_SHOWN: usize = 3;
+const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A line under a Bot's name.
+fn session_row(id: impl Into<vorkui::ElementId>, label: SharedString) -> vorkui::Div {
+    crate::controls::button(id, label, true)
+        .w_full()
+        .min_w_0()
+        .h(px(26.))
+        // The marks start where the Bot's name does.
+        .pl(px(32.))
+        .pr_2()
+        .rounded(px(radius::CONTROL))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(content(0.6))
+        .hover(|s| {
+            s.bg(vorkspace_ui::fluid::hover(0.08))
+                .text_color(content(1.))
+        })
+}
+
 #[derive(Default)]
 pub(super) struct Rail {
+    /// Wakes the sidebar for the minutes beside running sessions, and only
+    /// while there are some.
+    clock: Option<vorkui::Task<()>>,
     pub(super) bounds: HashMap<String, AnchorSlot>,
     drag: Option<(String, vorkui::Point<vorkui::Pixels>, Option<String>)>,
     skip_click: bool,
@@ -75,7 +103,101 @@ impl Bots {
         }
     }
 
+    /// How many of this Bot's sessions are at work.
+    pub(crate) fn running_count(&self, bot: &str, cx: &App) -> usize {
+        self.shared_roster.read(cx).running_sessions(bot).len()
+    }
+
+    fn running_rows(&self, bot: &Bot, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = vorkspace_core::time::now_ms();
+        let running = self.shared_roster.read(cx).running_sessions(&bot.id);
+        // One line more never hides behind a count of one.
+        let shown = if running.len() > RUNNING_SHOWN + 1 {
+            RUNNING_SHOWN
+        } else {
+            running.len()
+        };
+        let mut rows: Vec<_> = running[..shown]
+            .iter()
+            .map(|task| {
+                let (session, needs_you) = (task.session, task.needs_you);
+                let time = vorkspace_core::time::relative(task.started_at, now);
+                let state = if needs_you { "needs you" } else { "working" };
+                session_row(
+                    ("bot-session", session as u64),
+                    format!("{}, {state}", task.title).into(),
+                )
+                .debug_selector(move || format!("bot-session-{session}"))
+                .child(div().size(px(12.)).flex_shrink_0().child(if needs_you {
+                    icon("alert-circle", 12.)
+                        .text_color(warning())
+                        .into_any_element()
+                } else {
+                    vorkspace_ui::session_mark::ProgressDots.into_any_element()
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(task.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(content(0.45))
+                        .child(time),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_task(&serde_json::json!({ "session": session }), cx)
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let more = running.len() - shown;
+        if more > 0 {
+            let id = bot.id.clone();
+            rows.push(
+                session_row(
+                    SharedString::from(format!("bot-more-{id}")),
+                    format!("{more} more running sessions, {}", bot.label()).into(),
+                )
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("bot-more-{id}")
+                })
+                .child(format!("{more} more"))
+                .on_click(cx.listener(move |this, _, w, cx| this.open(&id, w, cx)))
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    fn arm_rail_clock(&mut self, running: bool, cx: &mut Context<Self>) {
+        if !running {
+            self.rail.clock = None;
+        } else if self.rail.clock.is_none() {
+            self.rail.clock = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(MINUTE).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.rail.clock = None;
+                    cx.emit(RailTicked);
+                });
+            }));
+        }
+    }
+
     pub(crate) fn rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut running: HashMap<String, Vec<AnyElement>> = self
+            .roster
+            .bots
+            .iter()
+            .map(|bot| (bot.id.clone(), self.running_rows(bot, cx)))
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect();
+        self.arm_rail_clock(!running.is_empty(), cx);
         let roster = &self.roster.bots;
         for bot in roster {
             if !self.rail.bounds.contains_key(&bot.id) {
@@ -154,7 +276,8 @@ impl Bots {
                 let context = id.clone();
                 let drag = id.clone();
                 let slot = self.rail.bounds[&id].clone();
-                div()
+                let sessions = running.remove(&id).unwrap_or_default();
+                let row = div()
                     .id(SharedString::from(format!("bot-rail-{id}")))
                     .debug_selector({
                         let id = id.clone();
@@ -253,7 +376,8 @@ impl Bots {
                             this.rail.skip_click = false;
                             this.rail.drag = Some((drag.clone(), event.position, None));
                         }),
-                    )
+                    );
+                div().child(row).children(sessions)
             }))
             // The Bot view paints its options while open.
             .when(self.current().is_none(), |d| {

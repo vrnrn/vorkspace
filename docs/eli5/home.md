@@ -6,6 +6,8 @@ Put your name in **Settings → Profile** if you’d like Home to greet you by n
 
 Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If it’s stretching, something is working. Sand means someone needs you or a result needs checking, pink means a session failed, and sage means there’s finished work you haven’t read. Open that session and the color goes away. The logo isn’t a button. It’s just there to tell you how things are going.
 
+When a Bot is working, its running sessions appear under its name in the sidebar. Click one to watch. They go away when they finish.
+
 **Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. If a notice is in the way, close it. The question stays on Home. **Active tasks** shows work already under way. Click a ticket to read it.
 
 **To read** is your catch-up list for sessions and Bot chats. Click a Bot’s name to open its chat. Failures come first, in pink. **Check result** means the app couldn’t tell whether the work finished. Check the chat before you try again. Replies you haven’t seen come last, in green. Open one and it leaves the list. The list is still there after you close and reopen the window.

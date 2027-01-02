@@ -27,6 +27,13 @@ pub(crate) struct LiveTask {
     pub(crate) detail: String,
     pub(crate) steps: Option<(usize, usize)>,
 }
+/// A session under its Bot's name in the sidebar.
+pub(super) struct RunningSession {
+    pub(super) session: i64,
+    pub(super) title: SharedString,
+    pub(super) started_at: u64,
+    pub(super) needs_you: bool,
+}
 pub(crate) struct TaskMoved(pub String);
 impl EventEmitter<TaskMoved> for SharedRoster {}
 
@@ -91,6 +98,27 @@ fn reports_unchanged(
 }
 
 impl SharedRoster {
+    /// A Bot's sessions at work now, those waiting for you first, then the
+    /// longest running. Queued ones haven't started, so they are not here.
+    pub(super) fn running_sessions(&self, bot: &str) -> Vec<RunningSession> {
+        let mut running: Vec<_> = self
+            .committed()
+            .and_then(|roster| roster.get(bot))
+            .into_iter()
+            .flat_map(|bot| &bot.tasks)
+            .filter(|task| task.result.is_none() && task.queued_prompt.is_none())
+            .map(|task| RunningSession {
+                session: task.session,
+                title: task.title.clone().into(),
+                started_at: task.started_at,
+                needs_you: task_status(task, self.live_tasks.get(&task.session)).0
+                    == TaskState::NeedsYou,
+            })
+            .collect();
+        running.sort_by_key(|task| (!task.needs_you, task.started_at));
+        running
+    }
+
     fn owned_task(&self, bot: &str, call: &Call) -> Result<&BotTask, String> {
         let session = vorkspace_core::session::id(&call.input["id"]).ok_or("Provide id")?;
         self.task(session)

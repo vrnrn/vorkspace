@@ -1,5 +1,5 @@
 use super::*;
-use vorkspace_core::bot::TaskOutcome;
+use vorkspace_core::bot::{TaskOutcome, TaskResult};
 
 const ASKED: &str = "user-request";
 
@@ -502,4 +502,133 @@ fn bot_settings_hides_a_web_page_open_beside_the_chat() {
         cx.notify();
     });
     assert!(!covered(cx));
+}
+
+#[test]
+fn the_sidebar_lists_a_bots_running_sessions_until_they_finish() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let ids: Vec<_> = ["a", "b", "c", "d", "e"]
+        .map(|name| start(&s, name, cx))
+        .into();
+    s.manager.update(cx, |m, cx| {
+        m.settings = None;
+        cx.notify();
+    });
+    let (window, more) = (s.window, format!("bot-more-{}", s.id));
+    let seen = |cx: &mut TestAppContext, id: &str| {
+        let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(vorkui::size(px(1200.), px(900.)));
+        visual.run_until_parked();
+        visual.debug_bounds(&id.to_owned().leak()[..])
+    };
+    let row = |id: i64| format!("bot-session-{id}");
+    assert!(
+        seen(cx, &row(ids[0])).is_none(),
+        "a queued session is not at work"
+    );
+
+    // The oldest leads, whatever order they were recorded in.
+    let edit = |cx: &mut TestAppContext, change: fn(usize, &mut vorkspace_core::bot::BotTask)| {
+        s.manager.update(cx, |m, cx| {
+            m.edit_tasks_for_test(
+                &s.id,
+                move |tasks| tasks.iter_mut().enumerate().for_each(|(i, t)| change(i, t)),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    };
+    edit(cx, |i, task| {
+        task.queued_prompt = None;
+        task.started_at = 1_000 - i as u64;
+    });
+    let (fifth, fourth) = (
+        seen(cx, &row(ids[4])).unwrap(),
+        seen(cx, &row(ids[3])).unwrap(),
+    );
+    assert!(fifth.bottom() <= fourth.top());
+    assert!(seen(cx, &row(ids[2])).is_some());
+    assert!(seen(cx, &row(ids[1])).is_none() && seen(cx, &more).is_some());
+
+    // One that needs an answer comes first, even past the limit.
+    roster.update(cx, |r, cx| {
+        let live = LiveTask {
+            needs_you: true,
+            detail: String::new(),
+            steps: None,
+        };
+        r.publish_task(ids[0], live, cx);
+    });
+    s.manager.update(cx, |_, cx| cx.emit(RailTicked));
+    assert!(seen(cx, &row(ids[0])).unwrap().bottom() <= seen(cx, &row(ids[4])).unwrap().top());
+
+    let target = seen(cx, &row(ids[4])).unwrap();
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_click(target.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(cx, |shell, _, _| {
+            assert_eq!(shell.workspace.active, Some(ids[4]))
+        })
+        .unwrap();
+
+    window
+        .update(cx, |shell, _, cx| shell.toggle_rail_for_test(cx))
+        .unwrap();
+    assert!(seen(cx, "rail-bot-running").is_some());
+    assert!(seen(cx, &row(ids[4])).is_none());
+    window
+        .update(cx, |shell, _, cx| shell.toggle_rail_for_test(cx))
+        .unwrap();
+
+    edit(cx, |_, task| {
+        task.result = Some(TaskResult {
+            outcome: TaskOutcome::Done,
+            finished_at: 2_000,
+            summary: "Done".into(),
+            end_row: None,
+            history_revision: None,
+            batch: None,
+            delivered: true,
+        })
+    });
+    assert!(seen(cx, &row(ids[4])).is_none() && seen(cx, &more).is_none());
+}
+
+#[test]
+fn the_sidebar_clock_runs_only_beside_running_sessions() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    start(&s, "held", cx);
+    let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _ticked = cx.update(|cx| {
+        let ticks = ticks.clone();
+        cx.subscribe(&s.manager, move |_, _: &RailTicked, _| {
+            ticks.set(ticks.get() + 1)
+        })
+    });
+    let pass = |cx: &mut TestAppContext, minutes: u64| {
+        for _ in 0..minutes {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(60));
+            cx.run_until_parked();
+        }
+    };
+    pass(cx, 3);
+    assert_eq!(ticks.get(), 0, "waiting work keeps the app idle");
+    s.manager.update(cx, |m, cx| {
+        m.edit_tasks_for_test(&s.id, |tasks| tasks[0].queued_prompt = None, cx)
+    });
+    pass(cx, 2);
+    assert_eq!(ticks.get(), 2);
 }
