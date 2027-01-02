@@ -36,6 +36,8 @@ In the core, `database.rs` validates and opens SQLite, `store/` owns persisted c
 
 In the runtime, `runtime/runner/` connects the app to the separate runner, `runtime/running_turn/` applies provider events, and `runtime/submissions.rs` ties a send to its exact input revision. The runner can complete and save a reply after the window closes. The core’s `bot/habits.rs` validates and edits schedules. The top-level `schedule.rs` coordinates the Bot rules and the store to reconcile saved outcomes and claim due work. The desktop’s `bots/scheduler.rs` owns the timer, active views and approval deadlines while the app is open.
 
+For [chats on another Mac](architecture.md#chats-on-another-mac), the desktop’s `remote_window.rs` draws the window. In the runtime, `runner/remote.rs` runs SSH, `runner/relay.rs` is the program it starts on the other Mac, and `runner/host.rs` reads saved chats and reports changes.
+
 ## Generated files and tests
 
 Run `npm run assets` after changing `embedded/editor/`. Cargo reads the committed bundles from `crates/vorkspace-editor/assets/`. The root `build/`, `target/` and `site-dist/` directories hold disposable output.

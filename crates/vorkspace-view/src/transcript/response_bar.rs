@@ -213,32 +213,34 @@ impl TranscriptView {
                 })),
             );
         }
-        let anchor = self
-            .action_anchors
-            .entry((turn, "handoff"))
-            .or_default()
-            .clone();
-        let active = self.target_action == Some(turn);
-        actions = actions.child(
-            response_actions::button(
-                turn,
-                "response-handoff",
-                "Handoff",
-                "response-handoff",
-                active,
-            )
-            .aria_expanded(active)
-            .child(anchor.probe())
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                this.action_hover(turn, "handoff", *hovered, cx)
-            }))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(ResponseRequest::Target {
+        if !self.elsewhere {
+            let anchor = self
+                .action_anchors
+                .entry((turn, "handoff"))
+                .or_default()
+                .clone();
+            let active = self.target_action == Some(turn);
+            actions = actions.child(
+                response_actions::button(
                     turn,
-                    anchor: anchor.clone(),
-                })
-            })),
-        );
+                    "response-handoff",
+                    "Handoff",
+                    "response-handoff",
+                    active,
+                )
+                .aria_expanded(active)
+                .child(anchor.probe())
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    this.action_hover(turn, "handoff", *hovered, cx)
+                }))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ResponseRequest::Target {
+                        turn,
+                        anchor: anchor.clone(),
+                    })
+                })),
+            );
+        }
         if metrics.is_some() {
             actions = actions.child(self.response_metrics_button(turn, cx));
         }

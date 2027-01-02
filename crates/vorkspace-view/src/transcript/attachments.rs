@@ -377,13 +377,14 @@ impl TranscriptView {
             .flex_wrap()
             .gap_1p5()
             .children(files.iter().enumerate().map(|(ix, file)| {
+                let local = file.path.as_ref().filter(|_| !self.elsewhere).cloned();
                 if file.image {
                     let image_source =
                         file.data
                             .as_ref()
                             .map(|data| (data.clone(), None))
                             .or_else(|| {
-                                file.path.as_ref().map(|path| {
+                                local.as_ref().map(|path| {
                                     (
                                         Arc::from(path.to_string_lossy().as_ref()),
                                         Some(path.clone()),
@@ -430,7 +431,7 @@ impl TranscriptView {
                             data: data.clone(),
                             mime: file.mime.clone(),
                         })
-                        .or_else(|| file.path.clone().map(crate::image_lightbox::Source::Path));
+                        .or_else(|| local.map(crate::image_lightbox::Source::Path));
                     let alt = file.name.clone();
                     div()
                         .id(SharedString::from(format!("attachment-{key}-{ix}")))

@@ -475,6 +475,9 @@ pub struct TranscriptView {
     /// Display name of the Bot that started this working session.
     pub assignment_owner: Option<SharedString>,
     pub file_source: crate::file_link::Origin,
+    /// Read from another Mac. Its paths may name other files on this one, and
+    /// no conversation here answers the reply's actions.
+    pub elsewhere: bool,
     expanded: HashSet<usize>,
     todo_lists: Vec<vorkspace_core::tool::Todos>,
     pinned_todos: Option<usize>,
@@ -728,6 +731,7 @@ impl TranscriptView {
             document: false,
             assignment_owner: None,
             file_source: None,
+            elsewhere: false,
             expanded: HashSet::new(),
             todo_lists: Vec::new(),
             pinned_todos: None,

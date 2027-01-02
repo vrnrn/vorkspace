@@ -4,7 +4,7 @@ use super::*;
 const PAGE_TURNS: usize = 10;
 
 pub(super) struct StorageHistory {
-    store: vorkspace_core::store::Database,
+    store: Arc<dyn vorkspace_core::store::HistorySource>,
     session: i64,
     origin: usize,
     cursor: Option<vorkspace_core::store::IndexedHistoryCursor>,
@@ -123,7 +123,7 @@ impl TranscriptView {
         &mut self,
         page: vorkspace_core::store::IndexedHistoryPage,
         prepared: PreparedHistory,
-        store: vorkspace_core::store::Database,
+        store: Arc<dyn vorkspace_core::store::HistorySource>,
         session: i64,
         cx: &mut Context<Self>,
     ) {
@@ -131,12 +131,55 @@ impl TranscriptView {
         self.attach_storage(page, store, session, cx);
     }
 
+    /// Bring a newer recent page into the window without moving the reader or
+    /// dropping the older pages they opened. False when the page doesn't
+    /// continue what is loaded, so the caller installs it as new.
+    pub fn refresh_storage_history(
+        &mut self,
+        page: &mut vorkspace_core::store::IndexedHistoryPage,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(state) = self.storage_history.as_mut() else {
+            return false;
+        };
+        let Some(at) = page.global_start.checked_sub(state.origin) else {
+            return false;
+        };
+        let loaded = self.source.get(at..).unwrap_or_default();
+        let same = loaded
+            .iter()
+            .zip(&page.rows)
+            .take_while(|(old, new)| old == new)
+            .count();
+        // Turns only add to the end. Anything else rewrote the conversation.
+        if same == 0 || page.rows.len() < loaded.len() {
+            return false;
+        }
+        state.turns.retain(|&turn, _| turn < page.global_start);
+        state.turns.extend(std::mem::take(&mut page.turns));
+        let origin = state.origin;
+        self.turns = state
+            .turns
+            .iter()
+            .filter_map(|(&turn, info)| Some((turn.checked_sub(origin)?, info.clone())))
+            .collect();
+        // Start at a whole message, which may have grown.
+        let first = page.rows[..same].iter().rposition(|row| row.first);
+        let first = first.unwrap_or(0);
+        if same < page.rows.len() {
+            self.patch(at + first, page.rows.split_off(first), cx);
+        } else {
+            self.rebuild(at, cx);
+        }
+        true
+    }
+
     /// Bring back the recent page of a view that was suspended at its tail.
     pub fn restore_storage_history(
         &mut self,
         page: vorkspace_core::store::IndexedHistoryPage,
         prepared: PreparedHistory,
-        store: vorkspace_core::store::Database,
+        store: Arc<dyn vorkspace_core::store::HistorySource>,
         session: i64,
         cx: &mut Context<Self>,
     ) {
@@ -150,7 +193,7 @@ impl TranscriptView {
     fn attach_storage(
         &mut self,
         page: vorkspace_core::store::IndexedHistoryPage,
-        store: vorkspace_core::store::Database,
+        store: Arc<dyn vorkspace_core::store::HistorySource>,
         session: i64,
         cx: &mut Context<Self>,
     ) {
@@ -425,11 +468,7 @@ impl TranscriptView {
         self.history_loading = true;
         self.list.pause_following_tail();
         let work = cx.background_executor().spawn(async move {
-            let page = vorkspace_core::store::locked(&store)?.indexed_history_page(
-                session,
-                Some(&cursor),
-                PAGE_TURNS,
-            )?;
+            let page = store.history_page(session, Some(&cursor), PAGE_TURNS)?;
             let parsers = prepare_parsers(&page.rows, 0);
             Ok::<_, String>((page, parsers))
         });

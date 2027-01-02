@@ -24,6 +24,16 @@ Codex, Claude Code and omp own their credentials, conversation context and conti
 
 Operator checks the calling Bot, active turn and current access before performing app actions. A direct Bot message enters the recipient’s ordinary or live-input send path and returns its delivery result to the sender. The app schedules Habits while open. Each occurrence has a separate provider conversation, and its durable receipt supports recovery of the outcome and report. [Agent access](agent-access.md)
 
+## Chats on another Mac
+
+`vorkspace-desktop --remote HOST` opens a read-only window over the saved chats of Vorkspace on another Mac. It opens no local database. The Mac’s own OpenSSH makes the connection with the person’s keys and host settings, so Vorkspace listens on no network port and stores no credentials. There is no terminal for a password or host key question. Connect once with `ssh HOST` first.
+
+SSH starts a relay, which is the same executable on the other Mac. The relay starts that Mac’s runner if needed and passes frames between it and the window. It forwards only requests to read saved history. Both ends exchange internal types, so the relay refuses a window from a different build, identified by the executable’s linker UUID. The other Mac needs an existing database, because connecting never creates one.
+
+The window first receives every saved session with its history revision, then each change. The runner notices commits from any process by checking SQLite’s data version, and it stays running while a window is connected. A change to the open chat reads its newest page again and extends the transcript in place. Text that the other Mac has not saved yet does not appear. Chats load ten turns at a time, as they do locally.
+
+A lost connection leaves the loaded chat on screen and retries with increasing delays of up to 30 seconds. Every new connection begins with the full session list, so no missed change needs replaying. A missing app, missing data or a different build stops the retries and shows the reason. File paths in these chats can only be copied, because the same path on this Mac may be a different file.
+
 ## History and files
 
 SQLite stores ordered transcript blocks and uses revisions to protect committed history. A conversation loads its ten most recent turns and reads earlier ones from storage when scrolling or following a search result, including while a turn is running. A long chat therefore does not stay in memory in full. Hidden, settled chats beyond a small cache release their rows and load them again when shown. A handoff reads the earlier turns it needs in the background. Find (⌘F) searches Bot chats and standalone sessions one conversation at a time. It reads earlier turns on demand, newest match first. A matching tool shows a highlighted excerpt while its full output stays folded. Incoming changes can be combined within a frame. Status-only updates can leave transcript layout alone.

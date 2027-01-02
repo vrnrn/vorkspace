@@ -5,11 +5,12 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
-use vorkspace_core::store::Database;
+use vorkspace_core::store::{Database, HistorySource};
 use vorkspace_core::{
     store::{Session, SessionSidebarMetadata, Store},
     transcript::Transcript,
 };
+use vorkspace_runtime::runtime::runner::{Address, Feed, Link, Remote};
 
 const HELP: &str =
     "vorkspace-desktop [--cwd PATH] [--dev-data | --vorkspace-data | --vorkspace-db PATH]
@@ -18,10 +19,16 @@ The default database uses the current format folder under ~/Library/Application 
 --vorkspace-data selects the default Vorkspace database.
 --vorkspace-db PATH opens a current database or creates one in an empty directory.
 --fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.
+--remote HOST shows the saved chats of Vorkspace on another Mac, read-only, over SSH.
+--remote-app PATH and --remote-db PATH name its executable and database there.
 visual docs prints the native visual SDK reference.
 visual check/show --input FILE validates or publishes native session visuals.
 visual-mcp runs the session visual tool server over standard input/output.
---check-data validates and lists the selected store read-only, then exits.";
+--check-data validates and lists the selected store read-only, then exits.
+With --remote it checks the connection and how long opening a chat takes.";
+
+/// Where a release build is installed.
+const REMOTE_APP: &str = "/Applications/vorkspace.app/Contents/MacOS/vorkspace-desktop";
 
 #[derive(Debug, PartialEq, Eq)]
 enum DataSource {
@@ -42,6 +49,7 @@ struct Options {
     cwd: Option<PathBuf>,
     check_data: bool,
     samples: Samples,
+    remote: Option<Address>,
 }
 
 impl Options {
@@ -53,6 +61,9 @@ impl Options {
         let mut cwd = None;
         let mut check_data = false;
         let mut samples = Samples::default();
+        let mut remote = None;
+        let mut remote_app = None;
+        let mut remote_db = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--fixture" => samples.long = true,
@@ -66,6 +77,11 @@ impl Options {
                 }
                 "--check-data" => check_data = true,
                 "--cwd" => cwd = Some(args.next().ok_or("--cwd needs a path")?.into()),
+                "--remote" => remote = Some(args.next().ok_or("--remote needs an SSH host")?),
+                "--remote-app" => {
+                    remote_app = Some(args.next().ok_or("--remote-app needs a path")?)
+                }
+                "--remote-db" => remote_db = Some(args.next().ok_or("--remote-db needs a path")?),
                 "--help" | "-h" => return Ok(None),
                 _ => return Err(format!("Unknown option: {arg}")),
             }
@@ -76,7 +92,15 @@ impl Options {
                     .into(),
             );
         }
+        if remote.is_none() && (remote_app.is_some() || remote_db.is_some()) {
+            return Err("--remote-app and --remote-db need --remote HOST.".into());
+        }
         Ok(Some(Self {
+            remote: remote.map(|host| Address {
+                host,
+                app: remote_app.unwrap_or_else(|| REMOTE_APP.into()),
+                database: remote_db,
+            }),
             source: if desktop {
                 DataSource::Desktop(desktop_db)
             } else {
@@ -204,12 +228,28 @@ pub(crate) struct Startup {
     pub diagnostics_path: Option<PathBuf>,
 }
 
-pub(crate) fn prepare() -> Option<Startup> {
+pub(crate) enum Launch {
+    App(Box<Startup>),
+    Remote(Address),
+}
+
+pub(crate) fn prepare() -> Option<Launch> {
     let mut args = std::env::args().skip(1).peekable();
     match args.peek().map(String::as_str) {
         Some("--vorkspace-runner") => {
             let path = args.nth(1).unwrap_or_else(|| fail("Missing database.", 2));
             vorkspace_runtime::runtime::runner::serve_database(Path::new(&path))
+                .unwrap_or_else(|error| fail(&error, 1));
+            return None;
+        }
+        Some("--vorkspace-relay") => {
+            let build = args.nth(1).unwrap_or_else(|| fail("Missing build.", 2));
+            let database = args
+                .next()
+                .map(PathBuf::from)
+                .map_or_else(|| DataSource::Desktop(None).database(), Ok);
+            database
+                .and_then(|path| vorkspace_runtime::runtime::runner::relay(&build, &path))
                 .unwrap_or_else(|error| fail(&error, 1));
             return None;
         }
@@ -242,6 +282,13 @@ pub(crate) fn prepare() -> Option<Startup> {
         println!("{HELP}");
         return None;
     };
+    if let Some(address) = options.remote {
+        if !options.check_data {
+            return Some(Launch::Remote(address));
+        }
+        check_remote(&address).unwrap_or_else(|error| fail(&error, 1));
+        return None;
+    }
     let database = options
         .source
         .database()
@@ -261,7 +308,31 @@ pub(crate) fn prepare() -> Option<Startup> {
         );
         return None;
     }
-    Some(prepare_startup(db, &database, options).unwrap_or_else(|error| fail(&error, 1)))
+    let startup = prepare_startup(db, &database, options).unwrap_or_else(|error| fail(&error, 1));
+    Some(Launch::App(Box::new(startup)))
+}
+
+fn check_remote(address: &Address) -> Result<(), String> {
+    let began = Instant::now();
+    let (remote, feed) = Remote::connect(address).map_err(|error| error.message)?;
+    let Ok(Feed::All(mut saved)) = feed.recv_blocking() else {
+        return Err("The connection to that Mac was lost.".into());
+    };
+    eprintln!("{} saved sessions in {:?}.", saved.len(), began.elapsed());
+    saved.sort_by_key(|saved| std::cmp::Reverse(saved.session.updated_at));
+    let link = Link::default();
+    link.set(Some(remote));
+    for saved in saved.iter().filter(|s| s.session.has_messages).take(20) {
+        let began = Instant::now();
+        let page = link.history_page(saved.session.id, None, 10)?;
+        let bytes: usize = page.rows.iter().map(|row| row.text.len()).sum();
+        let took = began.elapsed();
+        eprintln!(
+            "Session {}: {bytes} bytes of text in {took:?}",
+            saved.session.id
+        );
+    }
+    Ok(())
 }
 
 // Directory ownership spans the database, Bot homes and attachments.
@@ -427,6 +498,7 @@ mod tests {
                 cwd: specified.then(|| dir.clone()),
                 check_data: false,
                 samples: Samples::default(),
+                remote: None,
             };
             let startup = prepare_startup(db, &database, options).unwrap();
             assert!(startup.sessions.is_empty());
@@ -492,6 +564,7 @@ mod tests {
                 cwd: Some(folder.clone()),
                 check_data: false,
                 samples: Samples::default(),
+                remote: None,
             },
         )
         .unwrap();
@@ -620,5 +693,35 @@ mod tests {
         let alias = dir.path().join("hardlink.db");
         std::fs::hard_link(&db, &alias).unwrap();
         assert!(same_database(&db, &alias));
+    }
+
+    #[test]
+    fn another_mac_is_addressed_by_its_ssh_host_and_optional_paths() {
+        let parse = |args: &[&str]| {
+            Options::parse(args.iter().map(|arg| arg.to_string()), true)
+                .map(|options| options.unwrap().remote)
+        };
+        let remote = parse(&["--remote", "mini"]).unwrap().unwrap();
+        assert_eq!(
+            (remote.host.as_str(), remote.app.as_str()),
+            ("mini", REMOTE_APP)
+        );
+        assert_eq!(remote.database, None);
+        let args = [
+            "--remote-app",
+            "bin/v",
+            "--remote",
+            "mini",
+            "--remote-db",
+            "x.db",
+        ];
+        let remote = parse(&args).unwrap().unwrap();
+        assert_eq!(
+            (remote.app.as_str(), remote.database.as_deref()),
+            ("bin/v", Some("x.db"))
+        );
+        assert_eq!(parse(&[]).unwrap(), None);
+        assert!(parse(&["--remote-app", "bin/v"]).is_err());
+        assert!(parse(&["--remote"]).is_err());
     }
 }

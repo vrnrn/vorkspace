@@ -22,7 +22,7 @@ enum Event {
     Connected(UnixStream),
     Request(UnixStream, Option<Request>),
     Done(String, Option<Box<Update>>),
-    ToolStopped,
+    WorkDone,
 }
 
 struct Live {
@@ -316,7 +316,7 @@ struct Service {
     endpoint: Endpoint,
     active: HashMap<String, Live>,
     events: mpsc::Sender<Event>,
-    stopping_tools: usize,
+    working: usize,
     // Connections remain open until their decoder returns, so the fd identifies
     // its slot. Reads can finish out of order without blocking the service loop.
     decoding: VecDeque<(RawFd, Option<(UnixStream, Request)>)>,
@@ -431,8 +431,8 @@ impl Service {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::ToolStopped => {
-                self.stopping_tools -= 1;
+            Event::WorkDone => {
+                self.working -= 1;
             }
             Event::Done(id, terminal) => {
                 if let Some(live) = self.active.remove(&id) {
@@ -488,6 +488,17 @@ impl Service {
         }
     }
 
+    /// Storage reads stay off this loop, and hold the runner open until done.
+    fn work(&mut self, work: impl FnOnce(&Path) + Send + 'static) {
+        let events = self.events.clone();
+        let database = self.endpoint.database.clone();
+        self.working += 1;
+        thread::spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&database)));
+            let _ = events.send(Event::WorkDone);
+        });
+    }
+
     fn request(&mut self, socket: UnixStream, request: Request) {
         match request {
             Request::Start(start) => self.start(socket, *start),
@@ -524,13 +535,22 @@ impl Service {
                 let turn = process::TurnToken::from(&run.cancel);
                 let events = self.events.clone();
                 // A requested escalation must finish even if the GUI or turn exits.
-                self.stopping_tools += 1;
+                self.working += 1;
                 thread::spawn(move || {
                     let result = vorkspace_core::resources::stop_tool(pid, &identity, &turn);
                     reply(socket, result);
-                    let _ = events.send(Event::ToolStopped);
+                    let _ = events.send(Event::WorkDone);
                 });
             }
+            Request::Watch => self.work(move |database| {
+                if let Err(error) = host::watch(&socket, database) {
+                    // Only a watcher still waiting for its first reply reads this.
+                    let _ = write(&socket, &Err::<(), _>(error));
+                }
+            }),
+            Request::Read(query) => self.work(move |database| {
+                let _ = write(&socket, &host::read(database, query));
+            }),
             Request::Agents => {
                 let mut roots = Vec::new();
                 for agent in process::agents() {
@@ -573,7 +593,10 @@ fn listen(endpoint: &Endpoint) -> Result<(std::fs::File, UnixListener), String> 
 
 pub fn serve_database(path: &Path) -> Result<(), String> {
     // The launching app passed one end of a private socket as standard input.
-    let parent = unsafe { UnixStream::from_raw_fd(0) };
+    serve_for(unsafe { UnixStream::from_raw_fd(0) }, path)
+}
+
+pub(super) fn serve_for(parent: UnixStream, path: &Path) -> Result<(), String> {
     let endpoint = Endpoint::for_database(path)?;
     let (_lock, listener) = match listen(&endpoint) {
         Ok(parts) => parts,
@@ -587,7 +610,7 @@ pub fn serve_database(path: &Path) -> Result<(), String> {
         endpoint,
         active: HashMap::new(),
         events: events.clone(),
-        stopping_tools: 0,
+        working: 0,
         decoding: VecDeque::new(),
     };
     thread::spawn(move || {
@@ -603,14 +626,12 @@ pub fn serve_database(path: &Path) -> Result<(), String> {
     write(&parent, &Ok::<_, String>(()))?;
     let _ = parent.shutdown(Shutdown::Both);
     loop {
-        let event = if service.active.is_empty()
-            && service.stopping_tools == 0
-            && service.decoding.is_empty()
-        {
-            rx.recv_timeout(Duration::from_secs(3)).ok()
-        } else {
-            rx.recv().ok()
-        };
+        let event =
+            if service.active.is_empty() && service.working == 0 && service.decoding.is_empty() {
+                rx.recv_timeout(Duration::from_secs(3)).ok()
+            } else {
+                rx.recv().ok()
+            };
         let Some(event) = event else { break };
         service.handle(event);
     }

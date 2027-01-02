@@ -3,7 +3,7 @@ mod agent;
 pub(super) mod blocks;
 mod history_window;
 mod incremental;
-pub use history_window::{IndexedHistoryCursor, IndexedHistoryPage};
+pub use history_window::{HistorySource, IndexedHistoryCursor, IndexedHistoryPage};
 mod receipts;
 #[cfg(test)]
 use receipts::project_turns;
@@ -165,6 +165,16 @@ impl Store {
              FROM sessions",
         ))?;
         let rows = sql(query.query_map([], read_session))?;
+        sql(rows.collect())
+    }
+
+    /// Every session with the revision of its saved history, from one snapshot.
+    pub fn session_revisions(&self) -> Result<Vec<(Session, i64)>, String> {
+        let mut query = sql(self.conn.prepare(
+            "SELECT id,title,harness,cwd,provider_session_id,updated_at,has_messages,pinned,revision
+             FROM sessions JOIN session_history_revisions ON session_id=id",
+        ))?;
+        let rows = sql(query.query_map([], |row| Ok((read_session(row)?, row.get(8)?))))?;
         sql(rows.collect())
     }
 

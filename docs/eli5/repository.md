@@ -12,6 +12,8 @@ The desktop’s `shell/board` folder shows tasks and sessions. The core keeps th
 
 The desktop’s `file_tools` folder contains Explorer, Quick Open, and the read-only viewer. The `vorkspace-editor` crate and `embedded/editor` provide code highlighting, folding, and Find. The desktop’s `bots` folder contains Bot settings and the timer that runs while the app is open. The core keeps the rules for each Habit separate from the code that checks saved results and starts due work. When you switch between chats, the desktop keeps a small list of recent conversations ready and loads older messages when you need them.
 
+The desktop’s `remote_window.rs` shows chats saved on another Mac. The code that connects the two Macs is in the runtime’s `runner` folder.
+
 `site` holds the website: the main page, a branding page and the help pages. Run `npm run site` to see it on your own Mac. Once a change reaches the `main` branch, Cloudflare builds the website again and puts it online.
 
 `scripts` contains developer tools for building, testing, measuring, and packaging. Tests sit near the code they check. `docs` explains the app, and `docs/eli5` covers the same topics in simpler language.

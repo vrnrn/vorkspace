@@ -141,26 +141,29 @@ pub(super) fn authenticate(stream: &UnixStream) -> Result<(), String> {
 
 const MAX_FRAME: usize = 256 * 1024 * 1024;
 
-pub(super) fn read<T: serde::de::DeserializeOwned>(mut socket: &UnixStream) -> Result<T, String> {
+pub(super) fn read<T: serde::de::DeserializeOwned>(from: impl Read) -> Result<T, String> {
+    serde_json::from_slice(&read_bytes(from)?).map_err(failure)
+}
+
+pub(super) fn read_bytes(mut from: impl Read) -> Result<Vec<u8>, String> {
     let mut size = [0; 4];
-    socket.read_exact(&mut size).map_err(failure)?;
+    from.read_exact(&mut size).map_err(failure)?;
     let len = u32::from_be_bytes(size) as usize;
     if len > MAX_FRAME {
         return Err("Runner message too large.".into());
     }
     let mut bytes = Vec::with_capacity(len.min(64 * 1024));
-    socket
-        .take(len as u64)
+    from.take(len as u64)
         .read_to_end(&mut bytes)
         .map_err(failure)?;
     if bytes.len() != len {
         return Err("Incomplete runner message.".into());
     }
-    serde_json::from_slice(&bytes).map_err(failure)
+    Ok(bytes)
 }
 
-pub(super) fn write(mut socket: &UnixStream, value: &impl Serialize) -> Result<(), String> {
-    socket.write_all(&encode(value)?).map_err(failure)
+pub(super) fn write(mut to: impl Write, value: &impl Serialize) -> Result<(), String> {
+    to.write_all(&encode(value)?).map_err(failure)
 }
 
 pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>, String> {

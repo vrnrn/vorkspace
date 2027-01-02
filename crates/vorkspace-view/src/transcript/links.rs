@@ -64,7 +64,7 @@ impl Target {
             base: base.map(str::to_owned),
         })
     }
-    fn items(&self) -> Vec<MenuItem> {
+    fn items(&self, elsewhere: bool) -> Vec<MenuItem> {
         match self {
             Self::Task(id) => vec![
                 MenuAction::new("open-task", format!("Open {id}")).into(),
@@ -75,6 +75,9 @@ impl Target {
                 MenuAction::new("copy-link", "Copy Link Address").into(),
             ],
             Self::File { path, base, .. } => {
+                if elsewhere {
+                    return vec![MenuAction::new("copy-path", "Copy Path").into()];
+                }
                 let mut items = Vec::new();
                 if !files::document::opens_externally(Path::new(path)) {
                     items.push(MenuAction::new("open-vorkspace", "Open in vorkspace").into());
@@ -116,7 +119,8 @@ impl TranscriptView {
         } else {
             "Link actions"
         };
-        let menu = cx.new_entity(|cx| Menu::new(label, target.items(), window, cx));
+        let elsewhere = self.elsewhere;
+        let menu = cx.new_entity(|cx| Menu::new(label, target.items(elsewhere), window, cx));
         let events = cx.subscribe_in(
             &menu,
             window,

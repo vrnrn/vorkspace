@@ -540,3 +540,56 @@ fn a_slow_page_cannot_restore_a_dismissed_or_superseded_search() {
         });
     }
 }
+
+#[test]
+fn a_refreshed_page_extends_the_window_without_moving_the_reader() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (store, id) = indexed_conversation(&dir, 70);
+    let mut page = store.indexed_history_page(id, None, 10).unwrap();
+    let prepared = PreparedHistory::new(std::mem::take(&mut page.rows));
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.install_storage_history(page, prepared, store.clone(), id, cx);
+        view.load_older_history(cx);
+    });
+    cx.run_until_parked();
+    let grown: Vec<_> = (0..74)
+        .map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            let more = if i == 69 { " and more" } else { "" };
+            serde_json::json!({"id":format!("block-{i}"),"role":role,"text":format!("needle {i}{more}")})
+        })
+        .collect();
+    let read = |blocks: &[serde_json::Value]| {
+        let store = store.lock().unwrap();
+        store.seed_blocks(id, blocks).unwrap();
+        store.indexed_history_page(id, None, 10).unwrap()
+    };
+    let mut page = read(&grown);
+    view.update(cx, |view, cx| {
+        view.list.pause_following_tail();
+        view.list.scroll_to(ListOffset {
+            item_ix: 4,
+            offset_in_item: px(7.),
+        });
+        let key = view.rows[4].key;
+        assert!(view.refresh_storage_history(&mut page, cx));
+        assert_eq!(view.storage_origin(), Some(30));
+        assert_eq!(view.source.len(), 44);
+        assert_eq!(view.source[39].text, "needle 69 and more");
+        assert_eq!(view.source[43].text, "needle 73");
+        let offset = view.list.logical_scroll_top();
+        assert_eq!(view.rows[offset.item_ix].key, key);
+        assert_eq!(offset.offset_in_item, px(7.));
+    });
+    // A conversation that lost rows or was rewritten is not a continuation.
+    let mut shorter = read(&grown[..72]);
+    let mut rewritten = read(&[serde_json::json!({"id":"new","role":"user","text":"Other"})]);
+    view.update(cx, |view, cx| {
+        assert!(!view.refresh_storage_history(&mut shorter, cx));
+        assert!(!view.refresh_storage_history(&mut rewritten, cx));
+        assert_eq!(view.source.len(), 44);
+    });
+}
