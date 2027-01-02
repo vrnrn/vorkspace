@@ -621,14 +621,14 @@ impl SharedRoster {
     pub(super) fn edit_team(
         &mut self,
         team: Option<String>,
-        name: String,
-        add: Vec<PathBuf>,
-        remove: Vec<String>,
+        edit: vorkspace_core::store::TeamEdit,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<(), String>> {
         self.write(cx, move |db| {
-            let roster = db.edit_team(team.as_deref(), &name, add, remove)?;
-            Ok((Some(roster.into()), ()))
+            let roster = db.edit_team(team.as_deref(), edit)?;
+            // A higher limit can let waiting sessions start.
+            let change = Change::Execution(db.execution_limits()?);
+            Ok((Some(Publication { roster, change }), ()))
         })
     }
 

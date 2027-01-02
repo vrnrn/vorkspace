@@ -2,9 +2,19 @@
 //! so none of it is exposed to the Bot bridge.
 use crate::{
     agent::Settings,
-    bot::{teams::team_name, Bot, InitialConfiguration, Roster, WorkTeam},
+    bot::{teams::team_name, Bot, InitialConfiguration, Roster, TeamDefaults, WorkTeam},
     store::Store,
 };
+
+/// What Team settings saves. Folders are given as changes, so a stale window
+/// never restores one removed elsewhere.
+#[derive(Default)]
+pub struct TeamEdit {
+    pub name: String,
+    pub defaults: TeamDefaults,
+    pub add: Vec<std::path::PathBuf>,
+    pub remove: Vec<String>,
+}
 
 /// What the New team window collects.
 pub struct NewTeam {
@@ -40,6 +50,7 @@ impl Store {
             name,
             lead: lead.id.clone(),
             folders,
+            defaults: TeamDefaults::default(),
         });
         self.add_teammate(&mut roster, lead)?;
         let committed = Roster::load(self)?;
@@ -47,24 +58,22 @@ impl Store {
         Ok((committed, id))
     }
 
-    /// `None` is the first team, which only needs a name once there are
-    /// others. Folders are given as changes, so a stale window never restores
-    /// one removed elsewhere.
-    pub fn edit_team(
-        &self,
-        team: Option<&str>,
-        name: &str,
-        add: Vec<std::path::PathBuf>,
-        remove: Vec<String>,
-    ) -> Result<Roster, String> {
-        let name = team_name(name)?;
-        self.edit_team_with(team, add, remove, |roster| {
+    /// `None` is the first team, which only needs a name once there are others.
+    pub fn edit_team(&self, team: Option<&str>, change: TeamEdit) -> Result<Roster, String> {
+        let name = team_name(&change.name)?;
+        change.defaults.validate()?;
+        self.edit_team_with(team, change.add, change.remove, |roster| {
             check_name(roster, team, &name)?;
             match team {
-                None => roster.team_name = name,
+                None => {
+                    roster.team_name = name;
+                    roster.team_defaults = change.defaults;
+                }
                 Some(id) => {
                     let team = roster.teams.iter_mut().find(|team| team.id == id);
-                    team.ok_or("This team was removed.")?.name = name;
+                    let team = team.ok_or("This team was removed.")?;
+                    team.name = name;
+                    team.defaults = change.defaults;
                 }
             }
             Ok(())

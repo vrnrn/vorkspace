@@ -219,7 +219,10 @@ impl Shell {
                         .text_color(content(0.7))
                         .into_any_element()
                 });
-            let summary = row.summary();
+            let mut summary = row.summary();
+            if let Some(team) = bot.and_then(|bot| self.bot_team_tag(&bot.id, cx)) {
+                summary = format!("{summary} · {team}");
+            }
             let key = format!("home-attention-{session}");
             rows.push(
                 button(

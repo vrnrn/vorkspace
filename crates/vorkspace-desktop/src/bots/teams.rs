@@ -1,11 +1,15 @@
 //! The sidebar's teams, and the window that adds or changes one.
 use super::*;
+use crate::pickers::{ModelList, ModelPicked};
 use crate::{
     controls::{primary_button, secondary_button},
     input::Input,
     popover::MenuAction,
 };
-use vorkspace_core::{bot::teams::NAME_CHARS, store::NewTeam};
+use vorkspace_core::{
+    bot::{TeamDefaults, teams::NAME_CHARS},
+    store::{NewTeam, TeamEdit},
+};
 use vorkui::FocusHandle;
 
 /// The first team's key wherever a team needs one. Others use their ID.
@@ -28,6 +32,12 @@ pub(crate) struct TeamWindow {
     /// What the window opened with, so only changes are saved.
     saved: Vec<String>,
     folders: Vec<String>,
+    defaults: TeamDefaults,
+    /// The limit shared by every team, which caps this team's own.
+    overall: usize,
+    picker: Option<(Entity<Menu>, AnchorSlot, Vec<Subscription>)>,
+    model_slot: AnchorSlot,
+    limit_slot: AnchorSlot,
     error: Option<String>,
     saving: bool,
     previous_focus: Option<FocusHandle>,
@@ -73,8 +83,8 @@ impl TeamWindow {
     fn new(
         owner: &Entity<Bots>,
         target: Target,
-        name: String,
-        folders: Vec<String>,
+        (name, folders, defaults): (String, Vec<String>, TeamDefaults),
+        overall: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -109,6 +119,11 @@ impl TeamWindow {
             lead,
             saved: folders.clone(),
             folders,
+            defaults,
+            overall,
+            picker: None,
+            model_slot: AnchorSlot::default(),
+            limit_slot: AnchorSlot::default(),
             error: None,
             saving: false,
             previous_focus,
@@ -173,7 +188,7 @@ impl TeamWindow {
         let shared = owner.read(cx).shared_roster.clone();
         let (created, edited) = match &self.target {
             Target::New => {
-                let (provider, settings) = owner.read(cx).new_bot_settings(cx);
+                let (provider, settings) = owner.read(cx).new_bot_settings(None, cx);
                 let mut lead = owner.read(cx).roster.draft();
                 lead.name = self.lead.read(cx).content.trim().to_owned();
                 let team = NewTeam {
@@ -193,10 +208,14 @@ impl TeamWindow {
                     .filter(|folder| !self.folders.contains(folder))
                     .cloned()
                     .collect();
-                let (team, add) = (team.clone(), added(self));
-                let saved = shared.update(cx, |shared, cx| {
-                    shared.edit_team(team, name, add, removed, cx)
-                });
+                let team = team.clone();
+                let edit = TeamEdit {
+                    name,
+                    defaults: self.defaults.clone(),
+                    add: added(self),
+                    remove: removed,
+                };
+                let saved = shared.update(cx, |shared, cx| shared.edit_team(team, edit, cx));
                 (None, Some(saved))
             }
         };
@@ -228,6 +247,155 @@ impl TeamWindow {
             });
         })
         .detach();
+    }
+
+    fn show_picker(
+        &mut self,
+        menu: Entity<Menu>,
+        slot: AnchorSlot,
+        picked: Subscription,
+        cx: &mut Context<Self>,
+    ) {
+        let closed = cx.subscribe(&menu, |this, _, _: &MenuEvent, cx| {
+            this.picker = None;
+            cx.notify();
+        });
+        self.picker = Some((menu, slot, vec![picked, closed]));
+        cx.notify();
+    }
+
+    fn pick_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let provider = self.defaults.provider.as_deref().and_then(Kind::parse);
+        let provider = provider.unwrap_or_else(|| {
+            let owner = self.owner.upgrade();
+            owner.map_or(Kind::Codex, |owner| {
+                owner.read(cx).new_bot_settings(None, cx).0
+            })
+        });
+        let model = self.defaults.model.clone();
+        let list = cx.new_entity(|cx| ModelList::new_for(provider, model, cx));
+        let focus = list.read(cx).search_focus(cx);
+        let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
+            this.defaults.provider = Some(picked.0.id().into());
+            this.defaults.model = picked.1.clone();
+            this.picker = None;
+            cx.notify();
+        });
+        let menu = cx.new_entity(|cx| {
+            let items = vec![crate::popover::MenuItem::Custom(list.into(), focus)];
+            Menu::new("Model", items, window, cx).width(400.)
+        });
+        self.show_picker(menu, self.model_slot.clone(), picked, cx);
+    }
+
+    fn pick_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.defaults.session_limit;
+        // A higher share than the overall limit would promise what can't run.
+        let most = self.overall.max(current.unwrap_or(0));
+        let items = std::iter::once((String::new(), "No separate limit".to_owned(), None))
+            .chain((1..=most).map(|n| (n.to_string(), n.to_string(), Some(n))))
+            .map(|(id, label, value)| MenuAction::new(id, label).checked(value == current).into())
+            .collect();
+        let menu = cx.new_entity(|cx| Menu::new("Sessions at once", items, window, cx).width(180.));
+        let picked = cx.subscribe(&menu, |this, _, event: &MenuEvent, _| {
+            if let MenuEvent::Picked(value, _) = event {
+                this.defaults.session_limit = value.parse().ok();
+            }
+        });
+        self.show_picker(menu, self.limit_slot.clone(), picked, cx);
+    }
+
+    /// A row that says what is chosen and opens its choices.
+    fn choice(
+        id: &'static str,
+        title: &'static str,
+        value: SharedString,
+        slot: &AnchorSlot,
+    ) -> vorkui::Div {
+        crate::controls::button(id, format!("{title}, {value}"), true)
+            .debug_selector(move || id.into())
+            .relative()
+            .h(px(28.))
+            .px_2()
+            .rounded(px(vorkspace_ui::radius::CONTROL))
+            .border_1()
+            .border_color(content(0.1))
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(12.))
+            .text_color(content(0.85))
+            .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
+            .child(slot.probe())
+            .child(div().max_w(px(170.)).truncate().child(value))
+            .child(icon("chevron-down", 11.))
+    }
+
+    fn defaults_section(&self, cx: &mut Context<Self>) -> vorkui::Div {
+        let model = match self.defaults.provider.as_deref().and_then(Kind::parse) {
+            Some(kind) => crate::pickers::model_name(kind, self.defaults.model.as_deref()),
+            None => "App default".into(),
+        };
+        let limit = self
+            .defaults
+            .session_limit
+            .map_or("No separate limit".into(), |limit| limit.to_string());
+        let line = |title, detail, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(label(title, detail).p_0().flex_1().min_w_0())
+                .child(control)
+        };
+        let own_model = self.defaults.provider.is_some();
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(line(
+                "Default model",
+                "New Bots you add to this team start with it.",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(own_model, |d| {
+                        d.child(
+                            crate::controls::icon_button(
+                                "team-model-clear",
+                                "Use the app default model",
+                                true,
+                            )
+                            .debug_selector(|| "team-model-clear".into())
+                            .size(px(24.))
+                            .child(icon("close", 12.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.defaults.provider = None;
+                                this.defaults.model = None;
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .child(
+                        Self::choice("team-model", "Default model", model, &self.model_slot)
+                            .on_click(cx.listener(|this, _, w, cx| this.pick_model(w, cx))),
+                    )
+                    .into_any_element(),
+            ))
+            .child(line(
+                "Sessions at once",
+                "Keeps this team from using every slot.",
+                Self::choice(
+                    "team-limit",
+                    "Sessions at once",
+                    limit.into(),
+                    &self.limit_slot,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.pick_limit(w, cx)))
+                .into_any_element(),
+            ))
     }
 
     fn folder_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -308,7 +476,7 @@ impl Render for TeamWindow {
             )
             .on_key_down(
                 cx.listener(|this, event: &vorkui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
+                    if event.keystroke.key == "escape" && this.picker.is_none() {
                         cx.stop_propagation();
                         this.close(window, cx);
                     }
@@ -378,7 +546,8 @@ impl Render for TeamWindow {
                                         ),
                                 ),
                             ),
-                    ),
+                    )
+                    .when(!new, |d| d.child(self.defaults_section(cx))),
             )
             .child(
                 div()
@@ -439,6 +608,12 @@ impl Render for TeamWindow {
                         px((size.height.as_f32() * 0.16).max(12.)),
                     )),
                 )
+                .when_some(self.picker.as_ref(), |popover, (menu, ..)| {
+                    let menu = menu.read(cx);
+                    popover
+                        .ignore(menu.surface_region())
+                        .ignore(menu.submenu_region())
+                })
                 .modal_surface()
                 .without_animation()
                 .priority(70)
@@ -449,6 +624,12 @@ impl Render for TeamWindow {
                 })
                 .child(body),
             )
+            .children(self.picker.as_ref().map(|(menu, slot, _)| {
+                menu_popover(menu, Anchor::Slot(slot.clone()), cx)
+                    .align(crate::popover::Align::End)
+                    .without_animation()
+                    .priority(90)
+            }))
     }
 }
 
@@ -484,7 +665,7 @@ impl Bots {
             return;
         }
         self.menu = None;
-        let (name, folders) = match &target {
+        let current = match &target {
             Target::New => Default::default(),
             Target::Edit(team) => {
                 let team = team.as_deref();
@@ -494,11 +675,14 @@ impl Bots {
                 (
                     self.roster.team_label(team).to_owned(),
                     self.roster.folders(team).to_vec(),
+                    self.roster.defaults(team).clone(),
                 )
             }
         };
         let owner = cx.entity();
-        let view = cx.new_entity(|cx| TeamWindow::new(&owner, target, name, folders, window, cx));
+        let overall = self.shared_roster.read(cx).execution_limits().global;
+        let view =
+            cx.new_entity(|cx| TeamWindow::new(&owner, target, current, overall, window, cx));
         self.team_window = Some(view);
         self.changed(cx);
     }
@@ -616,5 +800,39 @@ impl Bots {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+impl TeamWindow {
+    pub(super) fn picking(&self) -> bool {
+        self.picker.is_some()
+    }
+    pub(super) fn set_defaults_for_test(
+        &mut self,
+        provider: &str,
+        model: &str,
+        limit: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker = None;
+        self.defaults = TeamDefaults {
+            session_limit: Some(limit),
+            provider: Some(provider.into()),
+            model: Some(model.into()),
+        };
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+impl Bots {
+    pub(crate) fn edit_team_for_test(
+        &mut self,
+        team: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_team_window(Target::Edit(Some(team.into())), window, cx);
     }
 }

@@ -76,11 +76,18 @@ fn a_new_team_keeps_the_first_one_exactly_as_it_was() {
         "another team takes no seats here"
     );
 
+    let rename = |team: Option<&str>, name: &str| {
+        let edit = TeamEdit {
+            name: name.into(),
+            ..TeamEdit::default()
+        };
+        db.edit_team(team, edit)
+    };
     // A name identifies one team, including the first team's default.
-    assert!(db.edit_team(None, "video", vec![], vec![]).is_err());
-    assert!(db.edit_team(Some(&team), "Team 1", vec![], vec![]).is_err());
-    assert!(db.edit_team(Some(&team), "  ", vec![], vec![]).is_err());
-    let roster = db.edit_team(None, "Software", vec![], vec![]).unwrap();
+    assert!(rename(None, "video").is_err());
+    assert!(rename(Some(&team), "Team 1").is_err());
+    assert!(rename(Some(&team), "  ").is_err());
+    let roster = rename(None, "Software").unwrap();
     assert_eq!(roster.team_label(None), "Software");
     assert_eq!(roster.team_label(Some(&team)), "Video");
 
@@ -282,4 +289,82 @@ fn removing_a_team_waits_for_its_work_and_its_lead_can_come_back() {
     let back = roster.get(&mika).unwrap();
     assert_eq!((back.team.as_ref(), back.session_id), (None, Some(chat)));
     assert!(roster.same_team(&mika, &chief));
+}
+
+#[test]
+fn a_busy_team_leaves_room_for_the_others() {
+    let (_dir, folder) = place();
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    setup(&db);
+    let (team, mika, _) = video(&db, &folder);
+    let mut roster = Roster::load(&db).unwrap();
+    let mut cut = roster.draft();
+    (cut.name, cut.team) = ("Cut".into(), Some(team.clone()));
+    let cut = roster.create(cut).unwrap().id.clone();
+    let chief = roster.bots[0].id.clone();
+    let mut queue = |bot: &str| {
+        let session = db
+            .create_configured("codex", "/repo", None, &Settings::default())
+            .unwrap()
+            .id;
+        let tasks = &mut roster.get_mut(bot).unwrap().tasks;
+        tasks.push(crate::bot::BotTask {
+            ticket: None,
+            session,
+            title: "Work".into(),
+            started_at: session as u64,
+            request_origin: None,
+            queued_prompt: Some("Go".into()),
+            message_id: None,
+            peer_request: None,
+            peer_hop: 0,
+            result: None,
+        });
+    };
+    // The film team asked first, and for more than its share.
+    for bot in [&mika, &mika, &cut, &cut, &chief] {
+        queue(bot);
+    }
+    roster.save(&db).unwrap();
+    let limit = |session_limit| {
+        let edit = TeamEdit {
+            name: "Video".into(),
+            defaults: TeamDefaults {
+                session_limit,
+                ..TeamDefaults::default()
+            },
+            ..TeamEdit::default()
+        };
+        db.edit_team(Some(&team), edit)
+    };
+    assert!(limit(Some(0)).is_err());
+    limit(Some(2)).unwrap();
+    let started = || {
+        let (_, ready) = db.take_waiting_sessions().unwrap();
+        ready.into_iter().map(|(bot, _, _)| bot).collect::<Vec<_>>()
+    };
+    assert_eq!(started(), [mika.clone(), mika, chief]);
+    assert!(started().is_empty(), "its running sessions still count");
+    limit(None).unwrap();
+    assert_eq!(started(), [cut.clone(), cut]);
+}
+
+#[test]
+fn only_the_user_can_put_an_epic_in_another_team() {
+    let (_dir, folder) = place();
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let (session, chief) = setup(&db);
+    let (team, ..) = video(&db, &folder);
+    let epic = json!({"title":"Launch film","team":team});
+    db.edit_work("epics.create", &epic).unwrap();
+    let board = db
+        .edit_work("epics.create", &json!({"title":"Release"}))
+        .unwrap();
+    let teams: Vec<_> = board.epics.iter().map(|epic| epic.team.clone()).collect();
+    assert!(teams.contains(&Some(team)) && teams.contains(&None));
+    assert!(db
+        .edit_work("epics.create", &json!({"title":"Lost","team":"gone"}))
+        .is_err());
+    let call = command(&db, session, "epic", "epics.create", epic);
+    assert!(db.run_work_command(&chief, &call).is_err());
 }
