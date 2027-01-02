@@ -627,6 +627,20 @@ fn both_sidebar_sizes_list_home_tasks_sessions_and_bots_in_that_order() {
     ordered(visual, [home, tasks, sessions, "sidebar-bot-button".into()]);
     // The logo shows status and does nothing else.
     let open = visual.debug_bounds("status-mark").unwrap();
+    let places = |visual: &mut VisualTestContext| {
+        [
+            "rail-home",
+            "rail-board",
+            "rail-tasks",
+            "rail-analytics",
+            "classic-rail-settings",
+        ]
+        .map(|id| {
+            let row = visual.debug_bounds(id).unwrap();
+            (row.left(), row.top(), row.size.height)
+        })
+    };
+    let before = places(visual);
     window
         .update(visual, |shell, w, cx| shell.show_board(None, w, cx))
         .unwrap();
@@ -645,11 +659,11 @@ fn both_sidebar_sizes_list_home_tasks_sessions_and_bots_in_that_order() {
         closed.size.width < open.size.width / 3.,
         "vorkspace_ closes to v_"
     );
-    let compact = [
-        "sidebar-navigation-Home",
-        "sidebar-navigation-Tasks",
-        "classic-compact-tasks",
-    ];
+    // Closing it only takes the words away. Nothing left behind moves.
+    assert_eq!(closed.origin, open.origin);
+    assert_eq!(closed.size.height, open.size.height);
+    assert_eq!(places(visual), before);
+    let compact = ["rail-home", "rail-board", "rail-tasks"];
     let [home, tasks, sessions] = compact.map(String::from);
     ordered(
         visual,

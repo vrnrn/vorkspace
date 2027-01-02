@@ -919,7 +919,7 @@ fn nav_row(
                 .path(path)
                 .size(px(16.))
                 .flex_shrink_0()
-                .text_color(content(if active { 0.85 } else { 0.5 })),
+                .text_color(content(if active { 1. } else { 0.75 })),
         )
         .child(
             div()

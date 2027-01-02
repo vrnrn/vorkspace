@@ -788,8 +788,8 @@ impl Shell {
     pub(super) fn resize_extent(&self, target: &ResizeTarget) -> Option<(f32, f32, f32, f32)> {
         Some(match target {
             ResizeTarget::ProjectRail => {
-                let min = self.open_rail_floor().clamp(180., 360.);
-                (self.workspace.project_rail_width.max(min), min, 360., 1.)
+                let (min, max) = (self.open_rail_floor(), crate::workspace::PROJECT_RAIL_MAX);
+                (self.workspace.project_rail_width.max(min), min, max, 1.)
             }
             ResizeTarget::Sidebar => {
                 let (min, max) = (

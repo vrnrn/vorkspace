@@ -74,13 +74,6 @@ pub fn icon_button(id: impl Into<ElementId>, label: impl Into<SharedString>, ena
         .tooltip(move |_, cx| cx.new_entity(|_| Tooltip(label.clone())).into())
 }
 
-pub fn rail_icon_button(id: &'static str, label: &'static str, icon: &'static str) -> Div {
-    vorkspace_ui::theme::icon_button(id, label, icon)
-        .debug_selector(move || id.into())
-        .size(px(32.))
-        .tooltip(move |_, cx| cx.new_entity(|_| Tooltip(label.into())).into())
-}
-
 /// A 36×20 settings switch. Disabled presentation belongs to its containing row.
 pub fn switch(
     id: impl Into<ElementId>,

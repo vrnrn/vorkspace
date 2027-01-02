@@ -1062,7 +1062,7 @@ fn compact_rail_opens_the_global_session_browser_without_creating_a_blank_chat()
     visual.run_until_parked();
     assert!(visual.debug_bounds("sidebar-navigation-Search").is_none());
     let search = visual.debug_bounds("titlebar-search").unwrap();
-    let sessions = visual.debug_bounds("classic-compact-tasks").unwrap();
+    let sessions = visual.debug_bounds("rail-tasks").unwrap();
     assert!(search.bottom() <= sessions.top());
     // Project tools live in the sidebar; the icon rail has no tab buttons.
     assert!(

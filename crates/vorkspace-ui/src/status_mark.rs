@@ -10,11 +10,10 @@ use vorkui::{
     size, svg,
 };
 
-/// The V's height in artwork units and in points. `v_` is as wide as the icons
-/// under it.
+/// The V's height in artwork units and in points. It is the same in both, so
+/// closing the sidebar only takes the other letters away.
 const V_HEIGHT: f32 = 174.564;
-const MARK_HEIGHT: f32 = 14.;
-const NAME_HEIGHT: f32 = 11.;
+const HEIGHT: f32 = 11.;
 /// The full name's artwork: its size, where the V starts, and how far its
 /// underscore has slid from the V.
 const NAME: (f32, f32) = (1723.739, 278.564);
@@ -132,12 +131,12 @@ impl Render for StatusMark {
         let ink = content(0.9);
         let bar = self.status.color.unwrap_or(ink);
         let full = self.full;
-        let (height, artwork, slide, top) = if full {
-            (NAME_HEIGHT, NAME, NAME_SLIDE, NAME_TOP)
+        let (width, slide) = if full {
+            (NAME.0, NAME_SLIDE)
         } else {
-            (MARK_HEIGHT, (REST, V_HEIGHT), 0., 0.)
+            (REST, 0.)
         };
-        let unit = height / V_HEIGHT;
+        let unit = HEIGHT / V_HEIGHT;
         div()
             .id("status-mark")
             .debug_selector(|| "status-mark".into())
@@ -145,8 +144,8 @@ impl Render for StatusMark {
             .aria_label(self.label)
             .relative()
             // Sized at rest. The bar stretches past its own box.
-            .w(px(artwork.0 * unit))
-            .h(px(artwork.1 * unit))
+            .w(px(width * unit))
+            .h(px(NAME.1 * unit))
             .flex_shrink_0()
             .when(full, |d| {
                 d.child(svg().path("wordmark").size_full().text_color(ink))
@@ -159,7 +158,7 @@ impl Render for StatusMark {
                             let mut path = PathBuilder::fill();
                             for (i, (x, y)) in points.iter().enumerate() {
                                 let p = bounds.origin
-                                    + point(px((x + slide) * unit), px((y + top) * unit));
+                                    + point(px((x + slide) * unit), px((y + NAME_TOP) * unit));
                                 if i == 0 {
                                     path.move_to(p);
                                 } else {
@@ -188,7 +187,8 @@ impl Render for StatusMark {
                         window.paint_pulsing_polygon(cell, bar, move |time| {
                             let end = motion.end(time);
                             let points = bar_shape(end).map(|(x, y)| {
-                                bounds.origin + point(px((x + slide) * unit), px((y + top) * unit))
+                                bounds.origin
+                                    + point(px((x + slide) * unit), px((y + NAME_TOP) * unit))
                             });
                             (points, working || end > REST)
                         });

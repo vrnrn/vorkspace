@@ -105,17 +105,21 @@ impl Shell {
     }
 
     /// The global session browser retains the activity marks from the rail.
-    pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let activity = self.sidebar_activity(cx);
-        let working = activity.working;
-        let active = self.on_work_page(crate::workspace::AppPane::Sessions)
+    /// The Sessions page is open, or a session is in front.
+    pub(super) fn sessions_selected(&self, cx: &App) -> bool {
+        self.on_work_page(crate::workspace::AppPane::Sessions)
             || self.pages.search.is_none()
                 && self.task_scope(cx).is_none()
                 && self
                     .workspace
                     .active
                     .and_then(|id| self.workspace.session_for_pane(id))
-                    .is_some();
+                    .is_some()
+    }
+    pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let activity = self.sidebar_activity(cx);
+        let working = activity.working;
+        let active = self.sessions_selected(cx);
         div()
             .px_2()
             .pb_3()
@@ -134,13 +138,19 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .group("rail-tasks")
                     .text_color(content(if active { 1. } else { 0.75 }))
                     .when(active, |d| d.bg(content(0.1)))
                     .hover(|s| {
                         s.bg(vorkspace_ui::fluid::hover(0.08))
                             .text_color(content(1.))
                     })
-                    .child(icon("message-multiple", 16.).flex_shrink_0())
+                    .child(super::classic_rail::rail_icon(
+                        "message-multiple",
+                        "rail-tasks",
+                        active,
+                    ))
                     .child(div().flex_1().min_w_0().truncate().child("Sessions"))
                     // A background run can outlive every open chat. A
                     // pulse here relayouts even an unrelated task or Home.

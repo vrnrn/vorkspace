@@ -111,3 +111,32 @@ fn the_icon_rail_divider_curves_into_the_title_rule() {
     let strip = visual.debug_bounds("title-tab-strip").unwrap();
     assert_eq!(strip.left(), pane.left() + px(1.));
 }
+
+#[test]
+fn the_open_rail_narrows_to_its_contents_and_no_further() {
+    let cx = &mut vorkui::TestAppContext::new();
+    vorkspace_ui::clock::use_test_clock(cx);
+    let (window, _, _) = window(cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1400.), px(900.)));
+    for scale in [60, 85, 100, 160] {
+        window
+            .update(visual, |shell, w, cx| {
+                shell.workspace.project_rail_open = true;
+                shell.workspace.preferences.ui_scale = scale;
+                cx.set_global(shell.workspace.preferences.clone());
+                w.set_ui_scale(scale as f32 / 100., cx);
+                shell.drag_resize(crate::shell::ResizeTarget::ProjectRail, 10., cx);
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        vorkspace_ui::clock::settle_animations(window, visual);
+        let rail = visual.debug_bounds("classic-project-rail").unwrap();
+        let buttons = visual.debug_bounds("toggle-explorer").unwrap();
+        let logo = visual.debug_bounds("status-mark").unwrap();
+        // The title bar's buttons set the limit, or the logo at high zoom.
+        let spare = rail.right() - buttons.right().max(logo.right() + px(12.));
+        assert!(spare >= px(0.) && spare <= px(8.), "{scale}%: {spare:?}");
+    }
+}

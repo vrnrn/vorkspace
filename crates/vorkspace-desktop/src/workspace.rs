@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf, spot};
 
+/// The open sidebar holds its logo, mid-stretch, and the longest row.
+pub(crate) const PROJECT_RAIL_MIN: f32 = 144.;
+pub(crate) const PROJECT_RAIL_MAX: f32 = 360.;
+
 #[cfg(test)]
 thread_local! {
     /// Folders a fixture may open files from without listing them in Settings.
@@ -241,7 +245,10 @@ impl Workspace {
             state.open(id);
         }
         state.project_rail_width = if state.project_rail_width.is_finite() {
-            state.project_rail_width.clamp(180., 360.).round()
+            state
+                .project_rail_width
+                .clamp(PROJECT_RAIL_MIN, PROJECT_RAIL_MAX)
+                .round()
         } else {
             200.
         };
