@@ -12,7 +12,7 @@ Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If i
 
 Press **⌘J** to jump to the next thing waiting for you. It goes through questions and requests first, including any you left open before quitting, then works through **To read**.
 
-If a session or Bot chat fails, **Continue** asks it to pick up where it stopped. If your message failed, **Edit prompt** puts it and its files back in the box. You decide whether to send it again. If you reopen the app, you can pick up an interrupted reply as long as you haven’t tried to send anything else. If the message might already have gone through, check the chat. An empty message box has a **Restore a copy** button. If the message is still in the box, **Keep draft** saves it for later without sending.
+If a session or Bot chat fails, **Continue** asks it to pick up where it stopped. If your message failed, **Edit prompt** puts it and its files back in the box. You decide whether to send it again. If you reopen the app, you can pick up an interrupted reply as long as you haven’t tried to send anything else. If the message might already have gone through, check the chat. An empty message box has a **Restore a copy** button. If the message is still in the box, **Keep draft** saves it for later without sending. If **Retry save** appears, your choice is still waiting to be saved. Clicking it keeps your edits and never sends your message.
 
 ## Keep a personal list
 

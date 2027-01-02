@@ -1,7 +1,15 @@
 use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Review {
+    Ready,
+    Saving,
+    Retry,
+}
+
 impl Conversation {
     pub(super) fn refresh_submission_recovery(&mut self, cx: &mut Context<Self>) {
-        if self.reviewing_submission {
+        if self.submission_review != Review::Ready {
             return;
         }
         self.submission_recovery_epoch = self.submission_recovery_epoch.wrapping_add(1);
@@ -51,16 +59,27 @@ impl Conversation {
                 .attempt_id
                 .starts_with(vorkspace_runtime::runtime::manual_compaction::ATTEMPT_PREFIX);
         let retained = self.unconfirmed_draft(cx);
-        let disabled = self.reviewing_submission
+        let disabled = self.submission_review == Review::Saving
             || self.turn_in_flight()
             || self.input.read(cx).is_composing();
-        let restore = snapshot.is_some() && self.composer_vacant(cx);
-        let hint = if compaction {
+        let retry = self.submission_review == Review::Retry;
+        let restore =
+            !retry && snapshot.is_some_and(|s| s["text"].is_string()) && self.composer_vacant(cx);
+        let hint = if retry {
+            "Your choice hasn’t been saved yet."
+        } else if compaction {
             "Check the context meter before compacting again."
         } else if retained || restore || snapshot.is_none() {
             "Check the chat before sending this again."
         } else {
             "An earlier message may already be in the chat. Clear this draft to restore a copy."
+        };
+        let (action, label) = if retry {
+            ("Retry save", "Retry save")
+        } else if retained {
+            ("Keep draft", "Keep draft")
+        } else {
+            ("Dismiss", "Dismiss notice")
         };
         Some(
             div()
@@ -92,29 +111,20 @@ impl Conversation {
                     )
                 })
                 .child(
-                    crate::controls::secondary_button(
-                        "submission-dismiss",
-                        if retained {
-                            "Keep draft"
-                        } else {
-                            "Dismiss notice"
-                        },
-                        false,
-                        disabled,
-                    )
-                    .child(if retained { "Keep draft" } else { "Dismiss" })
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.review_local_submission(false, cx)),
-                    ),
+                    crate::controls::secondary_button("submission-dismiss", label, false, disabled)
+                        .child(action)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.review_local_submission(false, cx)),
+                        ),
                 )
                 .into_any_element(),
         )
     }
     fn review_local_submission(&mut self, restore: bool, cx: &mut Context<Self>) {
-        if self.reviewing_submission
+        if self.submission_review == Review::Saving
             || self.turn_in_flight()
             || self.input.read(cx).is_composing()
-            || (restore && !self.composer_vacant(cx))
+            || (restore && (self.submission_review == Review::Retry || !self.composer_vacant(cx)))
         {
             return;
         }
@@ -128,7 +138,6 @@ impl Conversation {
                 return;
             };
             let Some(text) = snapshot["text"].as_str() else {
-                self.status = "Saved send text is unreadable; its receipt was preserved".into();
                 return;
             };
             self.attachments = snapshot["attachments"]
@@ -143,30 +152,42 @@ impl Conversation {
         } else if retained {
             self.keep_draft_copy(cx);
         }
-        let draft = (restore || retained).then(|| self.composer_draft.writer.clone());
+        // Retrying only flushes the current snapshot. It must never restore
+        // over text the user has typed since the original click.
+        let draft = self.composer_draft.writer.clone();
         let store = self.store.clone();
         let id = self.summary.id;
         self.submission_recovery_epoch = self.submission_recovery_epoch.wrapping_add(1);
         let epoch = self.submission_recovery_epoch;
-        self.reviewing_submission = true;
+        self.submission_review = Review::Saving;
+        let executor = cx.background_executor().clone();
         let work = cx.background_executor().spawn(async move {
-            if let Some(draft) = draft {
+            let save = || {
                 composer_draft::flush(&draft)?;
+                let store = locked(&store)?;
+                store.acknowledge_local_submission(id, &attempt)?;
+                store.latest_unconfirmed_submission(id)
+            };
+            // Both writes are idempotent. Give a transient failure one quiet
+            // retry, without replaying the prompt or holding a database lock.
+            match save() {
+                Ok(next) => Ok(next),
+                Err(_) => {
+                    executor.timer(std::time::Duration::from_millis(250)).await;
+                    save()
+                }
             }
-            let store = locked(&store)?;
-            store.acknowledge_local_submission(id, &attempt)?;
-            store.latest_unconfirmed_submission(id)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.reviewing_submission = false;
+                this.submission_review = Review::Ready;
                 if this.submission_recovery_epoch != epoch {
                     return;
                 }
                 match result {
                     Ok(receipt) => this.unconfirmed_submission = receipt,
-                    Err(error) => this.status = format!("Could not review local send: {error}"),
+                    Err(_) => this.submission_review = Review::Retry,
                 }
                 cx.notify();
             });

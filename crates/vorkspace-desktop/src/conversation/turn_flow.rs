@@ -175,7 +175,10 @@ impl Conversation {
     pub(super) fn send(&mut self, cx: &mut Context<Self>) {
         // A keyboard submit can arrive after a Bot has reserved this
         // session, even before the composer has rendered the change.
-        if self.assignment.is_some() || self.reviewing_submission || self.unconfirmed_draft(cx) {
+        if self.assignment.is_some()
+            || self.submission_review != Review::Ready
+            || self.unconfirmed_draft(cx)
+        {
             cx.notify();
             return;
         }

@@ -144,7 +144,7 @@ impl Conversation {
         let assignment = self.assignment.as_ref().map(Assignment::notice);
         let blocked = if assignment.is_some() {
             assignment
-        } else if self.reviewing_submission || self.unconfirmed_draft(cx) {
+        } else if self.submission_review != Review::Ready || self.unconfirmed_draft(cx) {
             Some("Check the chat before sending again.")
         } else if has_value && self.turn_in_flight() && !self.composer_draft.submitting() {
             self.live_input_available(Kind::from_id(&self.summary.provider), cx)

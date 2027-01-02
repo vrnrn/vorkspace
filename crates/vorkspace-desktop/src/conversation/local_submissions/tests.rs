@@ -66,14 +66,14 @@ fn a_retained_draft_has_one_recovery_notice_and_never_overwrites_another_draft()
             chat.attachments[0],
             std::path::Path::new("/private/other.png")
         );
-        assert!(!chat.reviewing_submission);
+        assert_eq!(chat.submission_review, Review::Ready);
         chat.attachments.clear();
         chat.input
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         chat.turn.state = TurnState::CheckingOutcome;
         chat.review_local_submission(true, cx);
         chat.review_local_submission(false, cx);
-        assert!(!chat.reviewing_submission);
+        assert_eq!(chat.submission_review, Review::Ready);
         assert!(chat.input.read(cx).content.is_empty());
     });
     cx.run_until_parked();
@@ -188,7 +188,7 @@ fn recovery_copy_is_explicit_durable_and_preserves_typing_after_the_click() {
             .update(cx, |input, cx| input.set_text("New user input".into(), cx));
         chat.review_local_submission(true, cx);
         assert_eq!(chat.input.read(cx).content, "New user input");
-        assert!(!chat.reviewing_submission);
+        assert_eq!(chat.submission_review, Review::Ready);
         chat.input
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         chat.review_local_submission(true, cx);
@@ -226,6 +226,71 @@ fn recovery_copy_is_explicit_durable_and_preserves_typing_after_the_click() {
         "Original request"
     );
 }
+#[test]
+fn a_blocked_recovery_save_retries_only_the_local_write_and_preserves_edits() {
+    for (restore, prolonged) in [(true, false), (true, true), (false, true)] {
+        let cx = &mut TestAppContext::new();
+        let (dir, db, chat, id) = fixture(cx);
+        let path = dir.path().join("sessions.db");
+        *locked(&db).unwrap() = Store::read_vorkspace(&path).unwrap();
+        let before = chat.update(cx, |chat, cx| {
+            chat.review_local_submission(restore, cx);
+            chat.submission_generation
+        });
+        cx.run_until_parked();
+        chat.update(cx, |chat, cx| {
+            assert_eq!(chat.submission_review, Review::Saving);
+            assert_eq!(
+                chat.input.read(cx).content,
+                if restore { "Original request" } else { "" }
+            );
+            chat.input.update(cx, |input, cx| {
+                input.set_text("My edited request".into(), cx)
+            });
+            chat.persist_composer(cx);
+        });
+        if !prolonged {
+            *locked(&db).unwrap() = Store::open_existing(&path).unwrap();
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        if prolonged {
+            chat.update(cx, |chat, cx| {
+                assert_eq!(chat.submission_review, Review::Retry);
+                assert!(chat.local_submission_banner(cx).is_some());
+                assert!(!chat.status.contains("read-only"));
+                chat.send(cx);
+                assert_eq!(chat.submission_generation, before);
+            });
+            assert!(
+                locked(&db)
+                    .unwrap()
+                    .latest_unconfirmed_submission(id)
+                    .unwrap()
+                    .is_some()
+            );
+            *locked(&db).unwrap() = Store::open_existing(&path).unwrap();
+            chat.update(cx, |chat, cx| chat.review_local_submission(false, cx));
+            cx.run_until_parked();
+        }
+        chat.update(cx, |chat, cx| {
+            assert_eq!(chat.submission_review, Review::Ready);
+            assert!(chat.local_submission_banner(cx).is_none());
+            assert_eq!(chat.submission_generation, before);
+            assert_eq!(chat.input.read(cx).content, "My edited request");
+        });
+        let store = locked(&db).unwrap();
+        assert_eq!(
+            store.composer_draft(id).unwrap().unwrap().payload["text"],
+            "My edited request"
+        );
+        let receipts = store.local_submissions(id).unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].outcome.as_deref(), Some("reviewed"));
+    }
+}
+
 #[test]
 fn delayed_refresh_cannot_republish_a_dismissed_notice() {
     let cx = &mut vorkui::TestAppContext::new();
@@ -272,7 +337,7 @@ fn recovery_cannot_replace_a_saved_draft_before_its_initial_restoration() {
         assert!(!chat.composer_draft.ready_for_replacement());
         assert!(chat.local_submission_banner(cx).is_some());
         chat.review_local_submission(true, cx);
-        assert!(!chat.reviewing_submission);
+        assert_eq!(chat.submission_review, Review::Ready);
         assert!(chat.input.read(cx).content.is_empty());
     });
     assert_eq!(
@@ -294,7 +359,7 @@ fn recovery_cannot_replace_a_saved_draft_before_its_initial_restoration() {
             [std::path::PathBuf::from("/private/saved.png")]
         );
         chat.review_local_submission(true, cx);
-        assert!(!chat.reviewing_submission);
+        assert_eq!(chat.submission_review, Review::Ready);
         assert_eq!(chat.input.read(cx).content, "Unseen saved draft");
     });
     let store = locked(&db).unwrap();
@@ -310,14 +375,14 @@ fn recovery_cannot_replace_an_in_flight_attachment_selection() {
         assert!(chat.composer_draft.ready_for_replacement());
         chat.attaching = true;
         chat.review_local_submission(true, cx);
-        assert!(!chat.reviewing_submission);
+        assert_eq!(chat.submission_review, Review::Ready);
         assert!(chat.input.read(cx).content.is_empty());
         assert!(chat.attachments.is_empty());
         chat.attaching = false;
         chat.pending_attachments
             .push("/private/selected.png".into());
         chat.review_local_submission(true, cx);
-        assert!(!chat.reviewing_submission);
+        assert_eq!(chat.submission_review, Review::Ready);
         assert!(chat.input.read(cx).content.is_empty());
         assert_eq!(
             chat.pending_attachments,

@@ -14,6 +14,7 @@ mod composer_view;
 mod context_panel;
 mod history;
 mod local_submissions;
+use local_submissions::Review;
 mod model_menu;
 mod notifications;
 #[cfg(test)]
@@ -251,7 +252,7 @@ pub(crate) struct Conversation {
     file_drag: bool,
     attachment_error: Option<String>,
     unconfirmed_submission: Option<vorkspace_core::store::SubmissionReceipt>,
-    reviewing_submission: bool,
+    submission_review: Review,
     submission_recovery_epoch: u64,
     status: String,
     sign_in: Option<Kind>,
@@ -516,7 +517,7 @@ impl Conversation {
             file_drag: false,
             attachment_error: None,
             unconfirmed_submission: None,
-            reviewing_submission: false,
+            submission_review: Review::Ready,
             submission_recovery_epoch: 0,
             status: "Loading conversation…".into(),
             sign_in: None,
