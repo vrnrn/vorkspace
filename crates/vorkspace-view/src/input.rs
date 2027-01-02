@@ -34,7 +34,9 @@ pub struct Input {
     focus: FocusHandle,
     label: SharedString,
     placeholder: SharedString,
+    prompt_suggestion: Option<SharedString>,
     hint_color: Hsla,
+    ink: Option<Hsla>,
     selection: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -73,7 +75,9 @@ impl Input {
             content: SharedString::default(),
             label: "Message".into(),
             placeholder: "Ask or build...".into(),
+            prompt_suggestion: None,
             hint_color: content(0.4),
+            ink: None,
             selection: 0..0,
             reversed: false,
             marked: None,
@@ -154,6 +158,21 @@ impl Input {
             cx.notify();
         }
     }
+    pub fn suggest_prompt(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.content.is_empty()
+            && !self.is_composing()
+            && !self.read_only
+            && !text.trim().is_empty()
+        {
+            self.prompt_suggestion = Some(text.into());
+            cx.notify();
+        }
+    }
+    pub fn dismiss_prompt_suggestion(&mut self, cx: &mut Context<Self>) {
+        if self.prompt_suggestion.take().is_some() {
+            cx.notify();
+        }
+    }
     pub fn search(cx: &mut Context<Self>) -> Self {
         Self::field("Search", "Search", content(0.4), cx)
     }
@@ -208,6 +227,10 @@ impl Input {
         self.max_height = self.line_height;
         self.height = self.line_height;
     }
+    /// The caret and hint on a surface where the theme's ink would not show.
+    pub fn set_ink(&mut self, ink: Hsla) {
+        self.ink = Some(ink);
+    }
     pub fn set_max_chars(&mut self, limit: usize) {
         self.max_chars = Some(limit);
     }
@@ -238,12 +261,16 @@ impl Input {
     }
     fn text_color(&self, hint: bool, ink: Hsla) -> Hsla {
         if hint {
-            content(self.hint_color.a)
+            self.ink.map_or_else(
+                || content(self.hint_color.a),
+                |ink| ink.opacity(self.hint_color.a),
+            )
         } else {
             ink
         }
     }
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.prompt_suggestion = None;
         let changed = self.content != text.as_str();
         self.history = Default::default();
         self.content = text.into();

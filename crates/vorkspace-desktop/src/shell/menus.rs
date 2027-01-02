@@ -112,11 +112,14 @@ impl Shell {
                     MenuAction::new("left", "Close Tabs to the Left")
                         .disabled(ix == 0)
                         .into(),
+                ];
+                if !self.finished_bot_tabs(&tabs, cx).is_empty() {
+                    items.push(MenuAction::new("finished-bots", "Close Finished Bot Tabs").into());
+                }
+                items.extend([
                     MenuAction::new("all", "Close All Tabs")
                         .shortcut("⌘⌥W")
                         .into(),
-                ];
-                items.extend([
                     MenuItem::Separator,
                     MenuAction::new("split-right", "Split Right")
                         .disabled(count < 2)

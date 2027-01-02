@@ -95,6 +95,9 @@ fn restoring_large_history_materializes_only_visible_chats() {
     let mut workspace = Workspace::default();
     workspace.open(oldest);
     workspace.open(first);
+    workspace
+        .unread_outcomes
+        .insert(oldest, Completion::Unconfirmed);
     let saved = serde_json::to_string(&workspace).unwrap();
     let database = Arc::new(Mutex::new(store));
     let window = cx.update(|cx| {
@@ -105,9 +108,19 @@ fn restoring_large_history_materializes_only_visible_chats() {
         })
         .unwrap()
     });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
     window
         .update(cx, |shell, window, cx| {
             assert_eq!(shell.directory.summaries().len(), 1200);
+            assert_eq!(
+                shell.workspace.unread_outcomes.get(&oldest),
+                Some(&Completion::Unconfirmed)
+            );
+            assert!(
+                window.debug_bounds("session-unconfirmed").is_some(),
+                "the restored tab should show Check result"
+            );
             assert_eq!(shell.sessions.len(), 1);
             assert_eq!(shell.session_marks.len(), 1);
             assert_eq!(shell.tab_marks.len(), 1);

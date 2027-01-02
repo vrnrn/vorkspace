@@ -176,6 +176,8 @@ impl TurnProjection {
             // A live steer can replace the starting message, including in a reconnect snapshot.
             if let Some((message, Ok(()))) = &update.input_result {
                 this.turn.accepted_bot_message = Some(message.clone());
+            } else if update.accepted_input.is_some() {
+                this.turn.accepted_bot_message = update.accepted_input.take();
             } else if this.turn.accepted_bot_message.is_none() {
                 this.turn.accepted_bot_message.clone_from(&self.message_id);
             }
@@ -480,18 +482,35 @@ impl TurnProjection {
         let outcome = settlement.outcome;
 
         this.summary.updated_at = vorkspace_core::time::now_ms();
+        // Inspecting a rejected follow-up says nothing about the enclosing turn.
+        this.turn.details_scroll = None;
         this.turn.state = TurnState::Settled(outcome);
 
-        this.sign_in = None;
+        this.clear_sign_in();
         if !stopping && this.summary.provider == self.source_provider {
+            if outcome == TurnOutcome::Completed
+                && let Some(text) = settlement.prompt_suggestion
+                && self.source_provider == "claude"
+                && this.summary.provider_id == self.source_provider_id
+                && !this.settings.plan
+                && this.assignment.is_none()
+                && !this.attaching
+                && this.attachments.is_empty()
+                && !this.composer_draft.submitting()
+            {
+                this.input
+                    .update(cx, |input, cx| input.suggest_prompt(text, cx));
+            }
             if outcome == TurnOutcome::Failed {
-                this.detect_sign_in(&self.source_provider);
+                this.detect_sign_in(cx);
             }
             if let Some(limit) = settlement.usage_limit {
                 this.settings.usage_limit = Some(limit);
             }
             this.detect_usage_limit(cx);
         }
+        // Judge a refusal by what the CLI accepted, not by what was shown.
+        this.return_offered(cx);
         let transcript = this.transcript.read(cx);
         if outcome != TurnOutcome::Completed
             && transcript.source_rows().is_empty()
@@ -500,7 +519,7 @@ impl TurnProjection {
             this.summary.has_messages = false;
         }
         // A refusal before the first provider acknowledgement has no row
-        // in the transcript to explain it. Keep the reason with the input.
+        // in the transcript. Keep a quiet hint with the input.
         // An automatic report has its own retry state and must never label
         // an unrelated human draft as refused.
         if outcome == TurnOutcome::Failed
@@ -510,7 +529,8 @@ impl TurnProjection {
             && this.status != "Ready"
             && !this.status.is_empty()
         {
-            this.composer_draft.refusal = Some(this.status.clone());
+            this.composer_draft.refusal = Some(composer_draft::KEPT);
+            this.composer_draft.reason = Some(this.status.clone());
         }
         this.close_input(cx);
         this.approvals.clear();
@@ -574,6 +594,28 @@ mod question_tests {
     }
 
     #[test]
+    fn inspecting_a_rejected_follow_up_does_not_reveal_the_turn_failure() {
+        let cx = &mut TestAppContext::new();
+        let (view, _rx) = conversation(cx);
+        view.update(cx, |view, cx| {
+            view.composer_draft.refusal = Some(composer_draft::KEPT);
+            view.composer_draft.reason = Some("Follow-up refused".into());
+            view.turn.details_scroll = Some(Default::default());
+            assert!(view.details_text(cx).is_some());
+            view.project_inbox_update(
+                Update {
+                    status: "Different failure".into(),
+                    transition: TurnTransition::settled(TurnOutcome::Failed),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(view.failure_reason(), Some("Different failure"));
+            assert!(view.details_text(cx).is_none());
+        });
+    }
+
+    #[test]
     fn accepted_bot_message_tracks_live_steers_through_settlement_only() {
         let cx = &mut TestAppContext::new();
         let (view, _rx) = conversation(cx);
@@ -590,6 +632,21 @@ mod question_tests {
                 cx,
             );
             assert_eq!(view.accepted_bot_message(), Some("initial"));
+            let queued = vorkspace_core::bot::RequestOrigin {
+                session: view.summary.id,
+                message_id: "initial".into(),
+            };
+            assert!(view.owns_work_request(Some(&queued), cx));
+            view.input
+                .update(cx, |input, cx| input.set_text("Use ten frames".into(), cx));
+            let pending = view.prepare_composer_submission(cx).unwrap();
+            assert!(!view.owns_work_request(Some(&queued), cx));
+            view.finish_composer_submission(&pending, cx);
+            assert!(view.owns_work_request(Some(&queued), cx));
+            let replacement = vorkspace_core::bot::RequestOrigin {
+                message_id: "steer".into(),
+                ..queued.clone()
+            };
             for result in [Ok(()), Err("Refused".to_owned())] {
                 let id = if result.is_ok() { "steer" } else { "refused" };
                 view.project_inbox_update(
@@ -600,6 +657,10 @@ mod question_tests {
                     cx,
                 );
                 assert_eq!(view.accepted_bot_message(), Some("steer"));
+                // A queued instruction from before the acknowledgement
+                // cannot dispatch, even though it belongs to the same turn.
+                assert!(!view.owns_work_request(Some(&queued), cx));
+                assert!(view.owns_work_request(Some(&replacement), cx));
             }
             view.project_inbox_update(
                 Update {
@@ -612,6 +673,20 @@ mod question_tests {
             assert_eq!(view.accepted_bot_message(), Some("steer"));
             view.begin_turn(cx);
             assert_eq!(view.accepted_bot_message(), None);
+            // A reopened app starts from the runner's snapshot, where a later
+            // refusal must not hide the message Chief is working on.
+            view.project_inbox_update(
+                Update {
+                    reconnected: true,
+                    transition: TurnTransition::MessageAccepted("initial".into()),
+                    input_result: Some(("refused".into(), Err("Refused".into()))),
+                    accepted_input: Some("steer".into()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(view.accepted_bot_message(), Some("steer"));
+            assert!(view.owns_work_request(Some(&replacement), cx));
         });
     }
 

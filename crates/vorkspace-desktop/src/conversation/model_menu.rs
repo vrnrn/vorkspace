@@ -139,8 +139,8 @@ impl Conversation {
                 }
                 match result {
                     Ok(()) => this.settings_write = None,
-                    Err(error) => {
-                        this.status = format!("Could not save settings: {error}");
+                    Err(_) => {
+                        this.composer_draft.refusal = Some("Choose your settings again.");
                         cx.notify();
                     }
                 }
@@ -157,8 +157,8 @@ impl Conversation {
                 && let Some(kind) = Kind::parse(&provider)
             {
                 let picked = ModelPicked(kind, model);
-                if let Err(error) = self.apply_model_pick(&picked, cx) {
-                    self.status = error;
+                if self.apply_model_pick(&picked, cx).is_err() {
+                    self.composer_draft.refusal = Some("Choose the model again in a moment.");
                     cx.notify();
                 }
             }
@@ -228,7 +228,7 @@ impl Conversation {
         picked: &ModelPicked,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if let Some(assignment) = self.assignment {
+        if let Some(assignment) = &self.assignment {
             return Err(assignment.notice().into());
         }
         // Until the runner accepts this handoff, the old thread is still restorable.
@@ -274,7 +274,9 @@ impl Conversation {
                         }
                     })
                     .and_then(|store| {
-                        store.select_local_provider(id, &self.summary.provider, picked.0, next)
+                        store
+                            .select_local_provider(id, &self.summary.provider, picked.0, next)
+                            .map_err(|_| "Reopen this chat before switching providers.".to_owned())
                     })
             };
             let (settings, binding) = saved?;
@@ -293,7 +295,9 @@ impl Conversation {
                 self.summary.title = format!("New {} session", picked.0.label());
             }
             self.summary.provider = provider.into();
-            self.sign_in = None;
+            self.input
+                .update(cx, input::Input::dismiss_prompt_suggestion);
+            self.clear_sign_in();
             self.completion
                 .update(cx, |completion, cx| completion.set_provider(provider, cx));
             self.catalog = Default::default();
@@ -431,7 +435,7 @@ impl Conversation {
                         .description("Attach files or images")
                         .into(),
                 );
-                if self.settings.bot.is_none() {
+                if self.settings.bot.is_none() && self.assignment.is_none() {
                     items.push(
                         MenuAction::new("plan", "Plan mode")
                             .icon("ai-idea")
@@ -520,13 +524,8 @@ impl Conversation {
                     .into(),
             );
         }
-        if !bot
-            && self.status != "Ready"
-            && !self.responding()
-            && !self.history_loading()
-            && self.settings.usage_limit.is_none()
-        {
-            items.push(MenuItem::Note(self.status.clone().into()));
+        if !bot && let Some(status) = self.provider_status(cx) {
+            items.push(MenuItem::Note(status.into()));
         }
         ("Chat settings", items, 280., MenuStyle::Settings)
     }

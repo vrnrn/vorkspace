@@ -171,9 +171,12 @@ impl Bots {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .opacity(if active { 1. } else { 0.75 })
+                    .text_color(content(if active { 1. } else { 0.75 }))
                     .when(active, |d| d.bg(content(0.1)))
-                    .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)).opacity(1.))
+                    .hover(|s| {
+                        s.bg(vorkspace_ui::fluid::hover(0.08))
+                            .text_color(content(1.))
+                    })
                     .child(avatar::bot_avatar(bot, state, 16.))
                     .child(
                         div()
@@ -205,7 +208,7 @@ impl Bots {
                                         })
                                         .size(px(6.))
                                         .rounded_full()
-                                        .bg(accent_color()),
+                                        .bg(success()),
                                 ),
                         )
                     })

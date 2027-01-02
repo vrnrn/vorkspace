@@ -63,6 +63,99 @@ fn record(s: &Setup, session: i64, cx: &mut TestAppContext) -> vorkspace_core::b
 }
 
 #[test]
+fn a_paused_queue_is_visible_to_the_bot_and_waiting_cards_are_idle() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let session = start(&s, "held", cx);
+    let list = asked(&s, "check", "sessions.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(list["queuePaused"], true);
+    assert_eq!(list["sessions"][0]["status"], "Queued");
+    roster.read_with(cx, |r, _| {
+        let look = r.task_look(session).unwrap();
+        assert_eq!(look.state, crate::transcript::bot_cards::TaskState::Queued);
+        assert!(look.steps.is_none());
+    });
+    assert!(record(&s, session, cx).queued_prompt.is_some());
+}
+
+#[test]
+fn a_queued_session_links_its_owner_without_sending_the_draft() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let session = start(&s, "held", cx);
+    let chat = s
+        .window
+        .update(cx, |shell, window, cx| {
+            let chat = shell.workspace.active.unwrap();
+            shell.open(session, window, cx);
+            chat
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut visual = vorkui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1260.), px(870.)));
+    let draft = s
+        .window
+        .update(cx, |shell, _, cx| {
+            let view = shell.bot_session_entity(session).unwrap();
+            let draft = view.read(cx).input.clone();
+            draft.update(cx, |input, cx| {
+                input.set_text("Check the archive".into(), cx)
+            });
+            draft
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let ticket = visual.debug_bounds("assignment-ticket").unwrap();
+    visual.simulate_click(ticket.center(), Default::default());
+    visual.run_until_parked();
+    s.window
+        .update(cx, |shell, window, cx| {
+            let active = shell.workspace.active.unwrap();
+            assert_eq!(
+                shell.workspace.app_panes[&active],
+                crate::workspace::AppPane::Board
+            );
+            assert_eq!(draft.read(cx).content, "Check the archive");
+            shell.open(session, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let link = visual.debug_bounds("ask-session-owner").unwrap();
+    visual.simulate_click(link.center(), Default::default());
+    visual.run_until_parked();
+    s.window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(shell.workspace.active, Some(chat));
+            assert!(shell.is_bot_pane(chat));
+            let view = shell.bot_session_entity(session).unwrap();
+            assert!(!view.read(cx).turn_in_flight());
+            assert_eq!(draft.read(cx).content, "Check the archive");
+            assert!(
+                s.manager.read(cx).chats[&s.id]
+                    .read(cx)
+                    .input
+                    .read(cx)
+                    .content
+                    .is_empty()
+            );
+        })
+        .unwrap();
+    assert!(record(&s, session, cx).queued_prompt.is_some());
+}
+
+#[test]
 fn a_bot_starts_a_task_in_its_project_with_no_more_access_than_its_own() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
@@ -322,4 +415,91 @@ fn resetting_a_chat_tells_the_bot_that_was_waiting() {
     let (stage, answer) = bot.asks[0].pending_answer().unwrap();
     assert_eq!(stage, bot::AskState::Finished);
     assert!(answer.contains("reset this Bot’s chat"), "{answer}");
+}
+
+#[test]
+fn a_session_never_starts_with_a_model_its_provider_does_not_have() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let roster = s.manager.read_with(cx, |m, _| m.shared_roster.clone());
+    let pause = roster.update(cx, |r, cx| r.set_work_queue_paused(true, cx));
+    cx.run_until_parked();
+    pause.try_recv().unwrap().unwrap();
+    let ticket = asked(
+        &s,
+        "ticket",
+        "tasks.create",
+        json!({"title":"Fix the heading"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, _| {
+            chat.offer_models_for_test(&["gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-luna"])
+        })
+    });
+    let mut launch = |request: &str, model: &str| {
+        let input =
+            json!({"ticket":ticket["id"],"title":"Fix","instructions":"Fix it","model":model});
+        asked(&s, request, "sessions.start", input, cx)
+            .try_recv()
+            .unwrap()
+    };
+    let refused = launch("unclear", "luna").unwrap_err();
+    assert!(refused.contains("gpt-6-luna, gpt-5.6-luna"), "{refused}");
+    assert!(
+        launch("unknown", "sol")
+            .unwrap_err()
+            .contains("gpt-6.1-terra")
+    );
+    let started = launch("short", "Terra").unwrap()["id"].as_i64().unwrap();
+    let settings = locked(&s.store)
+        .unwrap()
+        .agent_preferences(started)
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings.model.as_deref(), Some("gpt-6.1-terra"));
+}
+
+#[test]
+fn bot_settings_hides_a_web_page_open_beside_the_chat() {
+    let cx = &mut TestAppContext::new();
+    let s = setup(cx);
+    let path = Path::new(&s.project).join("index.html");
+    std::fs::write(&path, "<h1>Films</h1>").unwrap();
+    s.window
+        .update(cx, |shell, window, cx| {
+            shell.open_file_for_test(
+                crate::file_tools::file_pane::FileTab {
+                    cwd: s.project.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                },
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let covered = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        s.window
+            .update(cx, |shell, _, cx| shell.preview_covered_for_test(cx))
+            .unwrap()
+    };
+    // A new Bot starts with its settings open.
+    s.manager.update(cx, |m, cx| {
+        m.settings = None;
+        cx.notify();
+    });
+    assert!(!covered(cx));
+    s.manager
+        .update(cx, |m, cx| m.show_settings_section("general", cx));
+    assert!(covered(cx));
+    s.manager.update(cx, |m, cx| {
+        m.settings = None;
+        cx.notify();
+    });
+    assert!(!covered(cx));
 }

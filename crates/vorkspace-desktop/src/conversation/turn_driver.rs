@@ -40,11 +40,7 @@ pub(crate) fn install(runner: Result<Endpoint, String>, rejoining: Vec<ActiveRun
     };
     match runner {
         Ok(endpoint) => views.endpoint = Some(endpoint),
-        Err(error) => {
-            views.startup_error = Some(format!(
-                "Couldn’t check active work. Sending and scheduled habits resume when it answers. {error}"
-            ))
-        }
+        Err(error) => views.startup_error = Some(error),
     }
     cx.set_global(views);
 }
@@ -225,9 +221,15 @@ impl Conversation {
     }
 }
 
-pub(super) fn unavailable_reason(cx: &App) -> &str {
-    startup_error(cx)
-        .unwrap_or("This conversation is still settling an earlier turn. Your input was preserved.")
+pub(super) const RECONNECTING: &str = "Reconnecting…";
+pub(super) const SETTLING: &str = "Finishing the previous reply…";
+
+pub(super) fn unavailable_reason(cx: &App) -> &'static str {
+    if startup_error(cx).is_some() {
+        RECONNECTING
+    } else {
+        SETTLING
+    }
 }
 
 pub(super) fn available(store: &Database, session: i64, cx: &App) -> bool {

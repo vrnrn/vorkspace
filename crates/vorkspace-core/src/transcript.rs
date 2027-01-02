@@ -7,6 +7,9 @@ pub mod attachments;
 
 pub const ROW_BYTES: usize = 2048;
 pub const SESSION_BOUNDARY: &str = "session-boundary";
+/// Error rows are visible to readers, search and future conversation summaries.
+/// Keep provider diagnostics in the run result, out of the conversation.
+pub const INTERRUPTED_REPLY: &str = "Reply interrupted";
 const ROW_LINES: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

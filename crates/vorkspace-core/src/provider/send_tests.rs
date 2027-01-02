@@ -202,10 +202,101 @@ for line in sys.stdin:
 }
 
 #[test]
+fn claude_live_input_retires_a_background_suggestion_only_after_sending() {
+    let mut p = protocol(Kind::Claude);
+    let mut out = Vec::new();
+    p.claude_inputs.sent("original".into(), false);
+    p.claude_background.insert("working".into());
+    p.frame(
+        json!({"type":"result","subtype":"success","user_message_uuid":"original","result":"First"}),
+        &mut out,
+    )
+    .unwrap();
+    p.frame(
+        json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Check the footer"}),
+        &mut out,
+    )
+    .unwrap();
+    assert!(!p.done);
+    let message = LiveInput {
+        id: "later".into(),
+        text: "Now check the footer".into(),
+        ..Default::default()
+    };
+    let cancel = AtomicBool::new(false);
+    let rejected = p.send_input(message.clone(), &mut out, &cancel, |_| {
+        Err("Rejected".into())
+    });
+    assert!(rejected.is_err());
+    assert_eq!(p.claude_suggestion.as_deref(), Some("Check the footer"));
+
+    out.clear();
+    p.send_input(message, &mut out, &cancel, |_| Ok(()))
+        .unwrap();
+    let wire: Value = serde_json::from_slice(&out).unwrap();
+    p.claude_background.clear();
+    p.frame(
+        json!({"type":"result","subtype":"success","user_message_uuid":wire["uuid"],"result":"Checked"}),
+        &mut out,
+    )
+    .unwrap();
+    assert!(p.done);
+    assert_eq!(p.claude_suggestion, None);
+    p.observe_claude_suggestion(
+        &json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Run the tests"}),
+    );
+    assert_eq!(p.claude_suggestion.as_deref(), Some("Run the tests"));
+}
+
+#[test]
+fn claude_suggests_only_after_a_successfully_sent_human_input_in_this_chat() {
+    let mut p = protocol(Kind::Claude);
+    let mut out = Vec::new();
+    let cancel = AtomicBool::new(false);
+    p.claude_background.insert("background".into());
+    let hint =
+        json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Check the fix"});
+    for (id, internal) in [("human", false), ("peer", true), ("human-again", false)] {
+        let message = LiveInput {
+            id: id.into(),
+            text: "Check the build".into(),
+            internal,
+            ..Default::default()
+        };
+        out.clear();
+        p.send_input(message, &mut out, &cancel, |_| Ok(()))
+            .unwrap();
+        let wire: Value = serde_json::from_slice(&out).unwrap();
+        p.frame(
+            json!({"type":"result","subtype":"success","user_message_uuid":wire["uuid"],"result":"Ready"}),
+            &mut out,
+        ).unwrap();
+        let rejected = LiveInput {
+            id: "refused".into(),
+            text: "Not admitted".into(),
+            internal: !internal,
+            ..Default::default()
+        };
+        assert!(p
+            .send_input(rejected, &mut out, &cancel, |_| Err("Rejected".into()))
+            .is_err());
+        p.observe_claude_suggestion(&hint);
+        assert_eq!(
+            p.claude_suggestion.as_deref(),
+            (!internal).then_some("Check the fix")
+        );
+    }
+    p.request.provider_id = None;
+    p.claude_suggestion = None;
+    p.observe_claude_suggestion(&json!({"type":"prompt_suggestion","suggestion":"Unbound"}));
+    assert_eq!(p.claude_suggestion, None);
+}
+
+#[test]
 fn claude_waits_for_the_exact_live_message_across_intermediate_and_duplicate_results() {
     let mut p = protocol(Kind::Claude);
     let mut out = Vec::new();
-    p.claude_inputs.sent("original".to_string());
+    p.claude_inputs.sent("original".to_string(), false);
     let message = LiveInput {
         id: "later".into(),
         text: "Now check the footer".into(),
@@ -219,6 +310,12 @@ fn claude_waits_for_the_exact_live_message_across_intermediate_and_duplicate_res
     let first = json!({"type":"result","subtype":"success","user_message_uuid":"original","result":"First"});
     for _ in 0..2 {
         let events = p.frame(first.clone(), &mut out).unwrap();
+        p.frame(
+            json!({"type":"prompt_suggestion","session_id":"thread","suggestion":"Stale"}),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(p.claude_suggestion, None);
         assert!(!events
             .iter()
             .any(|e| matches!(e, Event::Done | Event::InputAccepted(_))));
@@ -234,7 +331,7 @@ fn a_silent_claude_follow_up_does_not_abort_or_pin_the_original_turn() {
     for answered_first in [true, false] {
         let mut p = protocol(Kind::Claude);
         let mut out = Vec::new();
-        p.claude_inputs.sent("first".into());
+        p.claude_inputs.sent("first".into(), false);
         p.send_input(
             LiveInput {
                 id: "later".into(),
@@ -285,6 +382,20 @@ fn stop_during_input_admission_prevents_the_write() {
 }
 
 #[test]
+fn codex_exit_keeps_the_reason_without_startup_trace_noise() {
+    let noise = r#"{"level":"WARN","fields":{"message":"MCP server startup failed","server_name":"unused"}}"#;
+    let failure = r#"{"level":"ERROR","fields":{"message":"Cannot read settings","error":"permission denied","file":"private-path"}}"#;
+    let plain = "Choose a different configuration.";
+    let summary = "Codex exited before completing the turn.";
+    assert_eq!(codex::exit_message(noise), summary);
+    assert_eq!(
+        codex::exit_message(&format!("{noise}\n{failure}\n{failure}\n{plain}\n{noise}")),
+        format!("{summary}\nCannot read settings — permission denied\n{plain}")
+    );
+    assert!(codex::exit_message(&"🦀".repeat(1000)).chars().count() < 850);
+}
+
+#[test]
 fn provider_exit_or_stop_is_bounded_even_with_inherited_pipes_or_a_partial_write() {
     use std::os::unix::fs::PermissionsExt;
     for case in ["interrupt", "stall-write", "exit"] {
@@ -311,6 +422,8 @@ for line in sys.stdin:
         pathlib.Path('pid').write_text(str(os.getpid()))
         send({"id":frame["id"],"result":{"turn":{"id":"turn"}}})
         if pathlib.Path('exit').exists():
+            print(json.dumps({"level":"WARN","fields":{"message":"optional service offline"}}), file=sys.stderr)
+            print("Failed to save the thread", file=sys.stderr, flush=True)
             independent_tool()
             break
         if pathlib.Path('stall-write').exists():
@@ -380,6 +493,8 @@ for line in sys.stdin:
         let error = worker.join().unwrap().unwrap_err();
         if case == "exit" {
             assert!(error.contains("exited before completing"), "{error}");
+            assert!(error.contains("Failed to save the thread"), "{error}");
+            assert!(!error.contains("optional service"), "{error}");
         }
         assert!(
             start.elapsed() < Duration::from_secs(3),

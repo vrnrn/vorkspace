@@ -95,7 +95,7 @@ jobs:
           test "$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")" = "$MACOSX_DEPLOYMENT_TARGET"
           cmp crates/vorkspace-desktop/assets/icon.icns "$APP/Contents/Resources/vorkspace.icns"
           test -s build/release-notes.md
-          test -s build/native-updates/appcast.xml
+          test -s build/native-updates/vorkspace-updates.xml
       - name: Create or resume this run's draft and upload verified artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -119,7 +119,7 @@ jobs:
           fi
           read_release
           node scripts/release/verify-release-draft.mjs "$RUNNER_TEMP/release-state.json"
-          gh release upload "$RELEASE_TAG" --clobber build/native-updates/appcast.xml \
+          gh release upload "$RELEASE_TAG" --clobber build/native-updates/vorkspace-updates.xml \
             "build/native-updates/vorkspace-native-${RELEASE_BUILD_NUMBER}.zip" \
             build/native-updates/vorkspace_aarch64.dmg LICENSE
           read_release

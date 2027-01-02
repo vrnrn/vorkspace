@@ -3,7 +3,7 @@ use vorkspace_core::{store::Store, transcript::Row};
 use vorkui::{TestAppContext, WindowHandle};
 
 use vorkspace_runtime::runtime::{
-    ProviderBinding, TranscriptPatch, TurnOutcome, TurnTransition, Update,
+    ProviderBinding, TranscriptPatch, TurnOutcome, TurnSettlement, TurnTransition, Update,
 };
 
 fn synthetic_row(index: usize) -> Row {
@@ -32,9 +32,13 @@ fn update(index: usize, finished: bool) -> Update {
 }
 
 pub(super) fn loaded_conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
+    loaded_for_provider(cx, "codex")
+}
+
+fn loaded_for_provider(cx: &mut TestAppContext, provider: &str) -> WindowHandle<Conversation> {
     let store = Store::test(Path::new(":memory:")).unwrap();
     let summary = store
-        .create("codex", "/missing/conversation-fixture")
+        .create(provider, "/missing/conversation-fixture")
         .unwrap();
     let window = cx.update(|cx| {
         input::bind(cx);
@@ -50,6 +54,63 @@ pub(super) fn loaded_conversation(cx: &mut TestAppContext) -> WindowHandle<Conve
     });
     cx.run_until_parked();
     window
+}
+
+#[test]
+fn only_the_current_completed_claude_reply_can_offer_an_empty_composer_a_draft() {
+    use TurnOutcome::{Cancelled, Completed};
+    let cx = &mut TestAppContext::new();
+    for (provider, outcome, thread, draft, expected) in [
+        ("claude", Completed, "current", "", "Run lint"),
+        ("claude", Completed, "current", "My draft", "My draft"),
+        ("claude", Completed, "other", "", ""),
+        ("claude", Cancelled, "current", "", ""),
+        ("codex", Completed, "current", "", ""),
+    ] {
+        let window = loaded_for_provider(cx, provider);
+        window
+            .update(cx, |view, w, cx| {
+                w.focus(&view.input.focus_handle(cx), cx);
+                view.begin_turn(cx);
+                view.summary.provider_id = Some(thread.into());
+                view.input
+                    .update(cx, |input, cx| input.set_text(draft.into(), cx));
+                let mut projection = turn_projection::TurnProjection::new(
+                    view.submission_generation,
+                    provider.into(),
+                    Some("current".into()),
+                    None,
+                );
+                projection.apply(
+                    view,
+                    Update {
+                        transition: TurnTransition::Settled(TurnSettlement {
+                            outcome,
+                            refresh_history: false,
+                            usage_limit: None,
+                            prompt_suggestion: Some("Run lint".into()),
+                        }),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                assert_eq!(view.input.read(cx).content, draft);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "right");
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(
+                    view.input.read(cx).content,
+                    expected,
+                    "{provider} {outcome:?} {thread}"
+                );
+                assert!(!view.turn_in_flight());
+            })
+            .unwrap();
+    }
 }
 
 #[test]
@@ -270,6 +331,81 @@ fn a_stale_resource_stop_cannot_cancel_the_next_turn() {
             assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
         })
         .unwrap();
+}
+
+#[test]
+fn provider_diagnostics_stay_out_of_notifications_tasks_and_the_composer() {
+    let cx = &mut TestAppContext::new();
+    let window = loaded_conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            for (raw, hint) in [
+                (
+                    "Traceback (most recent call last):\n/private/command",
+                    "Reply interrupted",
+                ),
+                (
+                    r#"["Please sign in before sending"]"#,
+                    "Sign in to continue.",
+                ),
+                (
+                    "Weekly limit reached",
+                    "Choose another model or wait for your limit to reset.",
+                ),
+            ] {
+                view.begin_turn(cx);
+                turn_projection::TurnProjection::new(
+                    view.submission_generation,
+                    "codex".into(),
+                    None,
+                    None,
+                )
+                .apply(
+                    view,
+                    Update {
+                        transition: TurnTransition::settled(TurnOutcome::Failed),
+                        status: raw.into(),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                assert_eq!(view.status, raw);
+                assert_eq!(view.failure_text(), hint);
+                assert_eq!(view.completion_notice(cx).unwrap().1, hint);
+                assert_eq!(view.external_outcome(cx).1.trim(), hint);
+                assert!(view.provider_status(cx).is_none());
+                assert!(view.failure_notice(cx).is_none());
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn successful_sign_in_clears_only_the_matching_provider_and_does_not_send() {
+    let cx = &mut TestAppContext::new();
+    cx.update(crate::accounts::install);
+    let window = loaded_conversation(cx);
+    let accounts = cx.update(|cx| crate::accounts::get(cx).unwrap());
+    window
+        .update(cx, |view, _, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_text("Keep this".into(), cx));
+            view.status = "Please log in".into();
+            view.detect_sign_in(cx);
+            assert_eq!(view.sign_in, Some(Kind::Codex));
+        })
+        .unwrap();
+    for kind in [Kind::Claude, Kind::Codex] {
+        accounts.update(cx, |_, cx| cx.emit(crate::accounts::SignedIn(kind)));
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.sign_in, (kind == Kind::Claude).then_some(Kind::Codex));
+                assert_eq!(view.input.read(cx).content, "Keep this");
+                assert!(!view.turn_in_flight());
+            })
+            .unwrap();
+    }
 }
 
 #[test]

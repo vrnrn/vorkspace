@@ -40,6 +40,15 @@ impl Kind {
     pub fn is_supported(self) -> bool {
         self != Self::Unsupported
     }
+    /// The provider's own page on installing its CLI.
+    pub fn install_guide(self) -> Option<&'static str> {
+        match self {
+            Self::Codex => Some("https://learn.chatgpt.com/docs/codex/cli"),
+            Self::Claude => Some("https://code.claude.com/docs/en/quickstart"),
+            Self::Omp => Some("https://omp.sh/docs"),
+            Self::Unsupported => None,
+        }
+    }
     pub fn login_hint(self) -> &'static str {
         match self {
             Self::Codex => "codex login",

@@ -79,7 +79,7 @@ for line in sys.stdin:
         thread = params.get("threadId") or f"thread-{os.getpid()}"
         held = os.path.join(os.environ["HOME"], "held-" + thread)
         if os.path.exists(os.path.join(os.environ["HOME"], "fail-start")):
-            send({"id": request["id"], "error": {"code": -32000, "message": "not signed in"}})
+            send({"id": request["id"], "error": {"code": -32000, "message": "not signed in\nTraceback: /private/peer-provider"}})
             break
         if method == "thread/resume" and os.path.exists(held) and not os.path.exists(os.path.join(os.environ["HOME"], "release-report")):
             send({"id": request["id"], "error": {"code": -32000, "message": f"thread {thread} already has an active writer"}})
@@ -166,6 +166,43 @@ for line in sys.stdin:
                 say("MORE-PENDING")
         elif "<bot_peer_message>" in text and '"answer":true' in text:
             say("HEARD " + text.split("</bot_peer_message>")[1].strip())
+        elif "delegate-sampling" in text:
+            team = call("sampling-team", "bots.list", {})["result"]["bots"]
+            river = next(person["id"] for person in team if person["name"] == "River")
+            for key in ("frames", "audio"):
+                created = call("ticket-" + key, "tasks.create", {"title": key, "owner": river})
+                assert created["ok"], created
+            reply = call("assign-sampling", "bots.send", {"to": river, "ticket": "T-1", "message": "start-sampling"})
+            assert reply["ok"], reply
+            say("ASSIGNED-SAMPLING")
+        elif "direct-sampling" in text:
+            reply = start("sample-job", "Frame picker", "export-duration-fixture")
+            assert reply["ok"], reply
+            say("SAMPLING-STARTED")
+        elif "start-sampling" in text:
+            reply = call("sample-job", "sessions.start", {"ticket": "T-1", "title": "Frame picker",
+                "instructions": "export-duration-fixture"})
+            assert reply["ok"], reply
+            say("SAMPLING-STARTED")
+        elif "export-duration-fixture" in text:
+            steer = json.loads(sys.stdin.readline())
+            assert steer["method"] == "turn/steer", steer
+            incoming = "\n".join(item.get("text", "") for item in steer["params"]["input"])
+            assert "Ten frames in total" in incoming and '"id":"T-1"' in incoming, incoming
+            send({"id": steer["id"], "result": {"turnId": "turn"}})
+            wait_for("sample-export")
+            say("answer-ten-frames")
+        elif "clarify-sampling-" in text:
+            ticket = text.split("clarify-sampling-")[-1].strip()
+            reply = call("clarify-" + ticket, "bots.send", {"to": "River", "ticket": ticket, "message": "pass-sampling-" + ticket})
+            assert reply["ok"], reply
+            say("SENT-" + ticket)
+        elif "pass-sampling-" in text:
+            ticket = text.split("pass-sampling-")[-1].split()[0]
+            board = call("read-" + ticket, "tasks.read", {"id": "T-1"})
+            session = board["result"]["sessions"][0]["id"]
+            reply = call("steer-" + ticket, "sessions.send", {"id": session, "message": "Ten frames in total"})
+            say("ACCEPTED-" + ticket if reply["ok"] else "REFUSED-" + ticket + " " + reply["error"])
         elif "chief-live-start" in text:
             worker = propose_and_wait_for_human("live-create", "Live", "Implementation")
             assigned = call("live-start", "bots.send", {"to": worker, "message": "live-followup-worker"})
@@ -256,6 +293,7 @@ for line in sys.stdin:
             reply = call("failing-peer", "bots.send", {"to": "Beta", "message": "instant-peer-report"})
             os.remove(flag)
             assert not reply["ok"] and "not signed in" in reply["error"], reply
+            assert "/private/peer-provider" not in reply["error"], reply
             say("PEER-REFUSED")
         elif "refuse-steer" in text:
             steer = json.loads(sys.stdin.readline())
@@ -708,6 +746,32 @@ impl Fixture<'_> {
         })
     }
 
+    fn wait_for_correctable_task(&mut self, owner: &str) -> bot::BotTask {
+        // A CLI can acknowledge its opener before the app has received that
+        // event. Wait for the same conversation that will take the correction.
+        let session = self.single_task(owner).session;
+        self.wait("worker ready to accept a correction", |m, cx| {
+            turn_driver::working_turn(&m.store, session, None, cx)
+                .and_then(|token| turn_driver::running_view(&m.store, session, &token, cx))
+                .is_some_and(|view| view.read(cx).work_steer_target(cx).is_ok())
+        });
+        self.single_task(owner)
+    }
+
+    fn single_task(&self, owner: &str) -> bot::BotTask {
+        self.manager.read_with(&self.cx, |m, cx| {
+            let bot = m
+                .shared_roster
+                .read(cx)
+                .committed()
+                .unwrap()
+                .get(owner)
+                .unwrap();
+            assert_eq!(bot.tasks.len(), 1);
+            bot.tasks[0].clone()
+        })
+    }
+
     fn check_answers(&mut self, beta: &str, requests: &[(&str, &str)]) {
         self.wait_for_answers();
         let rows = self.stored(beta);
@@ -1031,6 +1095,80 @@ fn a_confirmed_human_reply_refreshes_the_main_question_before_its_turn_ends() {
             assert!(db.bot_question(chief_session).unwrap().is_none());
             assert_eq!(db.local_submissions(chief_session).unwrap().len(), 5);
         });
+    });
+}
+
+#[test]
+fn a_direct_correction_reaches_the_worker_and_keeps_the_original_report_route() {
+    const TEST: &str = "a_direct_correction_reaches_the_worker_and_keeps_the_original_report_route";
+    run(TEST, |root| {
+        let (mut app, [chief]) = fixture(root, TEST, ["Chief"]);
+        app.select_chief(&chief);
+        app.send(&chief, "direct-sampling");
+        app.wait_for(&chief, "SAMPLING-STARTED");
+        let started = app.wait_for_correctable_task(&chief);
+        assert!(started.request_origin.is_some() && started.peer_request.is_none());
+        app.send(&chief, "pass-sampling-T-1");
+        app.wait("direct correction", |m, cx| {
+            let chat = m.chats[&chief].read(cx);
+            let text = prose(chat.bot_rows(cx));
+            chat.bot_settled() && (text.contains("ACCEPTED-T-1") || text.contains("REFUSED-T-1"))
+        });
+        let corrected = app.single_task(&chief);
+        app.release("sample-export");
+        let response = prose(&app.stored(&chief));
+        assert!(response.contains("ACCEPTED-T-1"), "{response}");
+        assert_eq!(corrected.session, started.session);
+        assert_eq!(corrected.request_origin, started.request_origin);
+        assert_ne!(corrected.message_id, started.message_id);
+        app.wait_for(&chief, "REPORT answer-ten-frames");
+        let rows = app.stored(&chief);
+        assert_eq!(prose(&rows).matches("REPORT answer-ten-frames").count(), 1);
+        let reports: Vec<_> = rows
+            .iter()
+            .filter(|row| row.role == "bot-system")
+            .filter_map(|row| bot::tasks::request_origin(&row.text))
+            .collect();
+        assert_eq!(reports, [started.request_origin.unwrap()]);
+    });
+}
+
+#[test]
+fn chief_can_clarify_the_same_ticket_without_taking_over_its_report() {
+    const TEST: &str = "chief_can_clarify_the_same_ticket_without_taking_over_its_report";
+    run(TEST, |root| {
+        let (mut app, [chief, river]) = fixture(root, TEST, ["Chief", "River"]);
+        app.select_chief(&chief);
+        app.send(&chief, "delegate-sampling");
+        app.wait_for(&chief, "ASSIGNED-SAMPLING");
+        app.wait_for(&river, "SAMPLING-STARTED");
+        let started = app.wait_for_correctable_task(&river);
+        assert!(started.peer_request.is_some() && started.request_origin.is_some());
+        app.send(&chief, "clarify-sampling-T-2");
+        app.wait_for(&chief, "HEARD REFUSED-T-2");
+        assert_eq!(app.single_task(&river), started);
+        app.send(&chief, "clarify-sampling-T-1");
+        app.wait("ticket correction", |m, cx| {
+            let chat = m.chats[&chief].read(cx);
+            let text = prose(chat.bot_rows(cx));
+            chat.bot_settled()
+                && (text.contains("HEARD ACCEPTED-T-1") || text.contains("HEARD REFUSED-T-1"))
+        });
+        let corrected = app.single_task(&river);
+        app.release("sample-export");
+        let response = prose(&app.stored(&chief));
+        assert!(response.contains("HEARD ACCEPTED-T-1"), "{response}");
+        assert_eq!(corrected.session, started.session);
+        assert_eq!(corrected.peer_request, started.peer_request);
+        assert_eq!(corrected.request_origin, started.request_origin);
+        assert_ne!(corrected.message_id, started.message_id);
+        app.wait_for_answers();
+        assert_eq!(
+            prose(&app.stored(&chief))
+                .matches("HEARD REPORT answer-ten-frames")
+                .count(),
+            1
+        );
     });
 }
 
@@ -1442,6 +1580,16 @@ fn a_teammate_that_cannot_start_releases_its_assignment() {
         app.send(&alpha, "ask failing peer");
         app.wait_for(&alpha, "HEARD (The assignment was not delivered.");
         app.wait_for_answers();
+        app.manager.read_with(&app.cx, |m, cx| {
+            let rows = m.chats[&alpha].read(cx).bot_rows(cx);
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| r.text.contains("/private/peer-provider")),
+                "a failed assignment forwarded the provider's diagnostics into the sender's chat"
+            );
+            assert!(prose(rows).contains("not signed in"));
+        });
         // The same teammate can take work again without a relaunch.
         app.send(&alpha, "ask instant peer");
         app.wait_for(&alpha, "HEARD IMMEDIATE-PEER-REPORT");

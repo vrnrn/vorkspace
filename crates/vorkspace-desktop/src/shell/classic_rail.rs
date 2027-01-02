@@ -4,20 +4,32 @@ use vorkspace_ui::radius;
 
 const COMPACT_WIDTH: f32 = 48.;
 
-fn compact_navigation_button(
+/// Every sidebar icon, open or collapsed, so toggling never changes one.
+pub(super) fn rail_icon(
+    glyph: &'static str,
+    group: impl Into<SharedString>,
+    selected: bool,
+) -> vorkui::Svg {
+    icon(glyph, 16.)
+        .text_color(content(if selected { 1. } else { 0.75 }))
+        .group_hover(group, |s| s.text_color(content(1.)))
+}
+
+fn compact_button(
+    id: &'static str,
     label: &'static str,
     glyph: &'static str,
     selected: bool,
 ) -> vorkui::Div {
-    icon_button(label, label, glyph)
-        .debug_selector(move || format!("sidebar-navigation-{label}"))
-        .aria_label(label)
+    crate::controls::icon_button(id, label, true)
+        .debug_selector(move || id.into())
         .aria_selected(selected)
-        .focusable()
-        .tab_stop(true)
+        .group(id)
         .size(px(32.))
         .relative()
         .when(selected, |d| d.bg(content(0.1)))
+        .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
+        .child(rail_icon(glyph, id, selected))
 }
 
 impl Shell {
@@ -43,7 +55,10 @@ impl Shell {
         );
         // Each button rounds to whole device pixels: at most half a pixel more
         // at 1x (`navigation_button_size`).
-        (lights + 3. * 24.5 + 6.).ceil()
+        (lights + 3. * 24.5 + 6.).ceil().clamp(
+            crate::workspace::PROJECT_RAIL_MIN,
+            crate::workspace::PROJECT_RAIL_MAX,
+        )
     }
 
     /// Navigation always overhangs the icon rail, under a rule across the pane
@@ -111,7 +126,7 @@ impl Shell {
                 .gap_1()
                 .when(waiting > 0, |d| {
                     d.child(
-                        Self::footer_button("settings-inbox", "Needs you", "home")
+                        Self::footer_button("settings-inbox", "Needs you", "home", false)
                             .aria_label(format!("Open Home, {waiting} waiting"))
                             .child(vorkspace_ui::fluid::badge(waiting.to_string(), warning()))
                             .on_click(
@@ -120,10 +135,22 @@ impl Shell {
                     )
                 })
                 .child(self.analytics_button(cx));
+            let short = window.viewport_size().height < px(520.);
             return rail
+                // A short window needs the room for its buttons.
+                .when(!short, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_4()
+                            .pt_3()
+                            .pb_2()
+                            .child(self.rail_logo(cx)),
+                    )
+                })
                 .child(crate::settings::nav(
                     section,
-                    window.viewport_size().height < px(520.),
+                    short,
                     move |section, _, cx| {
                         let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
                     },
@@ -144,6 +171,14 @@ impl Shell {
             .map(|bots| bots.update(cx, |bots, cx| div().child(bots.rail(cx)).into_any_element()));
         let tasks = self.rail_sessions_entry(cx);
         rail = rail
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pt_3()
+                    .pb_2()
+                    .child(self.rail_logo(cx)),
+            )
             .child(
                 div()
                     .id("classic-project-rail-scroll")
@@ -215,11 +250,7 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .text_size(px(14.))
-                .child(
-                    icon(glyph, 16.)
-                        .text_color(content(if selected { 0.85 } else { 0.45 }))
-                        .group_hover(id, |s| s.text_color(content(0.7))),
-                )
+                .child(rail_icon(glyph, id, selected))
                 .child(div().flex_1().min_w_0().child(label))
         };
         div()
@@ -250,8 +281,15 @@ impl Shell {
             .into_any()
     }
 
-    fn footer_button(id: &'static str, label: &'static str, glyph: &'static str) -> vorkui::Div {
+    fn footer_button(
+        id: &'static str,
+        label: &'static str,
+        glyph: &'static str,
+        selected: bool,
+    ) -> vorkui::Div {
         crate::controls::button(id, label, true)
+            .group(id)
+            .aria_selected(selected)
             .debug_selector(move || id.into())
             .w_full()
             .min_w_0()
@@ -263,21 +301,21 @@ impl Shell {
             .gap_2()
             .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(content(0.75))
+            .text_color(content(if selected { 1. } else { 0.75 }))
+            .when(selected, |d| d.bg(content(0.1)))
             .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
             .focus(|s| s.bg(content(0.1)).text_color(content(1.)))
-            .child(icon(glyph, 16.).opacity(0.75))
+            .child(rail_icon(glyph, id, selected))
             .child(div().flex_1().min_w_0().truncate().child(label))
     }
 
     fn analytics_button(&self, cx: &mut Context<Self>) -> vorkui::Div {
         let selected = self.showing_analytics();
-        Self::footer_button("rail-analytics", "Analytics", "chart-bar")
-            .aria_selected(selected)
-            .when(selected, |d| d.bg(content(0.1)).text_color(content(1.)))
-            .on_click(cx.listener(|this, _, window, cx| {
+        Self::footer_button("rail-analytics", "Analytics", "chart-bar", selected).on_click(
+            cx.listener(|this, _, window, cx| {
                 this.show_analytics(analytics::Page::Usage, window, cx)
-            }))
+            }),
+        )
     }
 
     fn classic_rail_footer(&self, cx: &mut Context<Self>) -> vorkui::Div {
@@ -290,11 +328,10 @@ impl Shell {
             .gap_1()
             .child(self.analytics_button(cx))
             .child(
-                Self::footer_button("classic-rail-settings", "Settings", "settings").on_click(
-                    cx.listener(|this, _, window, cx| {
+                Self::footer_button("classic-rail-settings", "Settings", "settings", false)
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(crate::settings::Section::General, window, cx)
-                    }),
-                ),
+                    })),
             )
     }
 
@@ -330,7 +367,7 @@ impl Shell {
                                 .justify_center()
                                 .when(selected, |d| d.bg(content(0.1)))
                                 .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.08)))
-                                .child(crate::avatar::bot_avatar(bot, state, 18.))
+                                .child(crate::avatar::bot_avatar(bot, state, 16.))
                                 .on_click(move |_, window, cx| {
                                     manager.update(cx, |manager, cx| manager.open(&id, window, cx));
                                 })
@@ -342,22 +379,30 @@ impl Shell {
         };
         // The Sessions button marks finished replies or work in progress
         // across all projects.
-        let (working, unread) = self.sidebar_activity(cx);
-        let (working, unread) = (working > 0, unread > 0);
+        let activity = self.sidebar_activity(cx);
+        // The logo and the first rows stay where the open sidebar has them.
         rail.child(
+            div()
+                .flex_shrink_0()
+                .pl_4()
+                .pt_3()
+                .pb_2()
+                .child(self.rail_logo(cx)),
+        )
+        .child(
             div()
                 .id("classic-compact-actions")
                 .flex_1()
                 .min_h(px(44.))
                 .overflow_y_scroll()
                 .px_2()
-                .py_1p5()
+                .pt_1()
+                .pb_1p5()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_1p5()
                 .child(
-                    compact_navigation_button("Home", "home", self.showing_home())
+                    compact_button("rail-home", "Home", "home", self.showing_home())
                         .when(self.pending_home_count() > 0, |d| {
                             d.aria_label(format!("Home, {} waiting", self.pending_home_count()))
                                 .child(
@@ -373,48 +418,44 @@ impl Shell {
                         .on_click(cx.listener(|this, _, window, cx| this.show_home(window, cx))),
                 )
                 .child(
-                    compact_navigation_button(
+                    compact_button(
+                        "rail-board",
                         "Tasks",
                         "list-todo",
                         self.on_work_page(crate::workspace::AppPane::Board),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.show_board(None, window, cx))),
                 )
-                // Then Bots and Sessions, in the expanded rail's order.
-                .when(!pinned_bots.is_empty(), |d| {
-                    d.child(div().h_px().w(px(24.)).bg(content(0.08)))
-                        .child(div().flex().flex_col().gap_1p5().children(pinned_bots))
-                })
-                .child(div().h_px().w(px(24.)).bg(content(0.08)))
+                // Sessions, then Bots, in the expanded rail's order.
                 .child(
-                    icon_button("classic-compact-tasks", "Sessions", "message-multiple")
-                        .debug_selector(|| "classic-compact-tasks".into())
-                        .aria_label(if unread {
-                            "Sessions, new replies"
-                        } else if working {
-                            "Sessions, working"
-                        } else {
-                            "Sessions"
-                        })
-                        .focusable()
-                        .tab_stop(true)
-                        .size(px(32.))
-                        .relative()
-                        .when(unread || working, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .right(px(3.))
-                                    .top(px(3.))
-                                    .size(px(5.))
-                                    .rounded_full()
-                                    .bg(accent_color()),
-                            )
-                        })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.show_sessions(window, cx)),
-                        ),
-                ),
+                    compact_button(
+                        "rail-tasks",
+                        "Sessions",
+                        "message-multiple",
+                        self.sessions_selected(cx),
+                    )
+                    .aria_label(activity.label())
+                    .when(activity.unread > 0 || activity.working > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(3.))
+                                .top(px(3.))
+                                .size(px(5.))
+                                .rounded_full()
+                                .bg(if activity.working > 0 {
+                                    self::working()
+                                } else {
+                                    activity.result.expect("unread session").color()
+                                }),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.show_sessions(window, cx))),
+                )
+                .when(!pinned_bots.is_empty(), |d| {
+                    d.child(div().h_px().w(px(24.)).my(px(6.)).bg(content(0.08)))
+                        .children(pinned_bots)
+                }),
         )
         .children(self.live_agents_preview(cx))
         .child(
@@ -426,22 +467,21 @@ impl Shell {
                 .gap_1()
                 .py_2()
                 .child(
-                    crate::controls::rail_icon_button("rail-analytics", "Analytics", "chart-bar")
-                        .aria_selected(self.showing_analytics())
-                        .when(self.showing_analytics(), |d| d.bg(content(0.1)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_analytics(analytics::Page::Usage, window, cx)
-                        })),
-                )
-                .child(
-                    crate::controls::rail_icon_button(
-                        "classic-rail-settings",
-                        "Settings",
-                        "settings",
+                    compact_button(
+                        "rail-analytics",
+                        "Analytics",
+                        "chart-bar",
+                        self.showing_analytics(),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(crate::settings::Section::General, window, cx)
+                        this.show_analytics(analytics::Page::Usage, window, cx)
                     })),
+                )
+                .child(
+                    compact_button("classic-rail-settings", "Settings", "settings", false)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(crate::settings::Section::General, window, cx)
+                        })),
                 ),
         )
         .into_any_element()

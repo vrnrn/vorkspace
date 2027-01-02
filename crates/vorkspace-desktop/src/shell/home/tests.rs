@@ -43,6 +43,41 @@ fn home_greeting_only_rotates_between_visits_and_keeps_the_name_optional() {
 }
 
 #[test]
+fn home_keeps_the_personalized_greeting_when_its_buttons_need_a_new_row() {
+    let cx = &mut TestAppContext::new();
+    let (win, _, _) = work_window(cx, 0);
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    win.update(v, |shell, _, cx| {
+        let roster = shell
+            .app_core
+            .read(cx)
+            .bot_roster
+            .read(cx)
+            .committed()
+            .unwrap();
+        shell.workspace.main_bot = Some(roster.bots[0].id.clone());
+        shell.workspace.preferences.profile_name = "Jamie".into();
+        shell.pages.home.greeting = Greeting(2);
+        shell.refresh_dashboard(cx);
+        cx.notify();
+    })
+    .unwrap();
+    v.simulate_resize(vorkui::size(px(1600.), px(820.)));
+    v.run_until_parked();
+    let wide = v.debug_bounds("home-greeting").unwrap();
+    assert!(v.debug_bounds("home-main-bot-open").unwrap().top() < wide.bottom());
+    v.simulate_resize(vorkui::size(px(820.), px(720.)));
+    v.run_until_parked();
+    let narrow = v.debug_bounds("home-greeting").unwrap();
+    let ask = v.debug_bounds("home-main-bot-open").unwrap();
+    assert!(
+        narrow.size.width >= wide.size.width,
+        "narrow {narrow:?}, natural {wide:?}"
+    );
+    assert!(ask.top() >= v.debug_bounds("home-date").unwrap().bottom());
+}
+
+#[test]
 fn profile_name_saves_from_settings_and_can_be_cleared() {
     let cx = &mut TestAppContext::new();
     cx.update(crate::input::bind);
@@ -514,6 +549,61 @@ fn stale_row_cannot_open_a_replacement_turn_even_when_request_ids_match() {
         .unwrap();
     cx.run_until_parked();
     assert!([old, new, other].iter().all(|rx| rx.try_recv().is_err()));
+}
+
+#[test]
+fn a_background_bot_failure_appears_on_home_and_opens_via_next_waiting() {
+    let cx = &mut TestAppContext::new();
+    cx.update(bind_keys);
+    let (win, source, _) = work_window(cx, 1);
+    let visual = &mut VisualTestContext::from_window(win.into(), cx);
+    visual.simulate_resize(vorkui::size(px(1280.), px(840.)));
+    win.update(visual, |shell, w, cx| shell.home_chat(source, w, cx))
+        .unwrap();
+    visual.run_until_parked();
+    let chat = win
+        .update(visual, |shell, w, cx| {
+            let chat = shell.notification_chat(source, cx).unwrap();
+            shell.show_home(w, cx);
+            chat
+        })
+        .unwrap();
+    chat.update(visual, |chat, cx| {
+        chat.fail_turn_for_test();
+        cx.emit(SessionChanged::Settled);
+    });
+    visual.run_until_parked();
+    win.update(visual, |shell, _, cx| {
+        assert_eq!(shell.unread_sessions(cx), [source]);
+        assert_eq!(shell.work_status(cx).1, "Vorkspace, session failed");
+        assert!(
+            !shell.has_session(source, cx),
+            "Bot chats stay out of the Sessions list"
+        );
+    })
+    .unwrap();
+    assert!(
+        visual
+            .debug_bounds(&format!("home-unread-{source}"))
+            .is_some()
+    );
+    visual.simulate_keystrokes("cmd-j");
+    visual.run_until_parked();
+    win.update(visual, |shell, _, cx| {
+        assert!(shell.notice_session_visible(source, cx));
+        assert!(shell.unread_sessions(cx).is_empty());
+        assert!(!shell.workspace.unread_outcomes.contains_key(&source));
+    })
+    .unwrap();
+    chat.update(visual, |chat, cx| {
+        chat.fail_turn_for_test();
+        cx.emit(SessionChanged::Settled);
+    });
+    visual.run_until_parked();
+    win.update(visual, |shell, _, cx| {
+        assert!(shell.unread_sessions(cx).is_empty())
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1036,4 +1126,46 @@ fn personal_list_scrolls_independently_and_editing_keeps_the_time_and_the_footer
     click(v, "edit-item-0");
     click(v, "item-delete");
     assert_eq!(locked(&store).unwrap().action_items().unwrap().len(), 13);
+}
+
+#[test]
+fn an_empty_action_list_is_one_line_beside_other_work_until_an_item_is_added() {
+    let cx = &mut TestAppContext::new();
+    cx.update(bind_keys);
+    let (win, a, b) = window_with_scale(cx, 80);
+    win.update(cx, |shell, w, cx| shell.show_home(w, cx))
+        .unwrap();
+    let v = &mut VisualTestContext::from_window(win.into(), cx);
+    v.simulate_resize(vorkui::size(px(1280.), px(840.)));
+    v.run_until_parked();
+    // A quiet Home keeps its two columns.
+    let quiet = v.debug_bounds("home-action-items").unwrap();
+    assert!(quiet.left() > v.debug_bounds("home-active-tasks").unwrap().left());
+    win.update(v, |shell, _, cx| {
+        shell.workspace.unread_outcomes = [(a, Completion::Done), (b, Completion::Failed)].into();
+        shell.invalidate_chrome(cx);
+        cx.notify();
+    })
+    .unwrap();
+    v.run_until_parked();
+    let empty = v.debug_bounds("home-action-items").unwrap();
+    let tasks = v.debug_bounds("home-active-tasks").unwrap();
+    assert!(empty.size.height < px(90.), "{empty:?}");
+    assert_eq!(empty.size.width, tasks.size.width);
+    assert!(v.debug_bounds("personal-list").is_none());
+
+    click(v, "item-add");
+    let editing = v.debug_bounds("home-action-items").unwrap();
+    assert!(editing.left() > tasks.left());
+    v.simulate_input("Release notes");
+    click(v, "item-save");
+    // Saving must not move the card the item was typed into.
+    let saved = v.debug_bounds("home-action-items").unwrap();
+    assert_eq!(saved.origin, editing.origin);
+    assert_eq!(saved.size.width, editing.size.width);
+    assert!(v.debug_bounds("action-item-0").is_some());
+
+    click(v, "edit-item-0");
+    click(v, "item-delete");
+    assert_eq!(v.debug_bounds("home-action-items"), Some(empty));
 }

@@ -342,26 +342,7 @@ impl Shell {
             );
         }
         if !ticket.artifacts.is_empty() {
-            body = body.child(section("Artifacts").children(
-                ticket.artifacts.iter().enumerate().map(|(i, artifact)| {
-                    let text = artifact.clone();
-                    row()
-                        .items_start()
-                        .child(icon("file", 15.))
-                        .child(body_text(text.clone()).flex_1().min_w_0())
-                        .child(
-                            crate::controls::icon_button(
-                                ("work-copy-artifact", i),
-                                "Copy artifact reference",
-                                true,
-                            )
-                            .child(icon("copy", 14.))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                            }),
-                        )
-                }),
-            ));
+            body = body.child(self.work_artifacts(&ticket.artifacts, cx));
         }
         let sessions = section(format!("Sessions · {}", ticket.sessions.len()))
             .when(ticket.sessions.is_empty(), |d| {
@@ -370,11 +351,22 @@ impl Shell {
             .children(ticket.sessions.iter().rev().map(|session| {
                 let id = session.id;
                 let queued = session.state == "Queued";
+                let state = if queued
+                    && self
+                        .app_core
+                        .read(cx)
+                        .bot_roster
+                        .read(cx)
+                        .work_queue_paused()
+                {
+                    "Queue paused"
+                } else {
+                    &session.state
+                };
                 let mut label = format!(
-                    "{} · {} · {}",
+                    "{} · {} · {state}",
                     self.work_actor(&session.bot, cx),
-                    Kind::from_id(&session.provider).label(),
-                    session.state
+                    Kind::from_id(&session.provider).label()
                 );
                 if queued && let Some(reason) = ticket.waiting_on(&data.tickets) {
                     label.push_str(&format!(" · {reason}"));
@@ -513,15 +505,20 @@ impl Shell {
                             "Failed" => danger(),
                             "Stopped" => warning(),
                             "Completed" => success(),
-                            "Running" => accent_color(),
+                            "Running" => working(),
                             _ => content(0.66),
                         };
                         d.child(quiet(event.state.to_owned()).text_color(color))
                     })
-                    .when_some(entry.session, |d, id| {
-                        let title = event.as_ref().map_or("Open session", |e| e.title);
+                    .when_some(entry.session.or(entry.report_from), |d, id| {
+                        let link = if entry.report_from.is_some() {
+                            "Open chat"
+                        } else {
+                            "Open session"
+                        };
+                        let title = event.as_ref().map_or(link, |e| e.title);
                         let action = event.as_ref().map_or_else(
-                            || format!("Open session {id}"),
+                            || format!("{link} {id}"),
                             |e| format!("Open session {id}, {} · {}", e.title, e.state),
                         );
                         d.child(
@@ -539,11 +536,63 @@ impl Shell {
                         )
                     })
                     .child(quiet(label));
-                let text = match event {
-                    Some(e) => e.preview,
-                    None => Some(entry.text.clone()),
-                };
-                column(5.).child(caption).children(text.map(body_text))
+                if let Some(event) = event {
+                    return column(5.)
+                        .child(caption)
+                        .children(event.preview.map(body_text));
+                }
+                let index = first + i;
+                let ticket_id = ticket.id.clone();
+                let copy =
+                    crate::controls::icon_button(("work-copy-note", index), "Copy note", true)
+                        .debug_selector(move || format!("work-copy-note-{index}"))
+                        .child(icon("copy", 13.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // A board update can move the loaded window between
+                            // paint and click. Resolve the original entry by index.
+                            if let Some(log) = &this.pages.board.log
+                                && log.ticket == ticket_id
+                                && let Some(i) = (index as u64).checked_sub(log.from)
+                                && let Some(entry) = log.log.get(i as usize)
+                            {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    entry.text.clone(),
+                                ));
+                            }
+                        }));
+                let note = loaded.and_then(|log| log.notes.get(&(index as u64)));
+                let mut caption = caption.child(copy);
+                if let Some(note) = note
+                    && let Some(preview) = &note.preview
+                {
+                    let id = ticket.id.clone();
+                    let label = if note.expanded {
+                        "Show less"
+                    } else {
+                        "Full report"
+                    };
+                    caption = caption.child(
+                        chip(format!("work-report-{index}"), label, false)
+                            .aria_expanded(note.expanded)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(log) = &mut this.pages.board.log
+                                    && log.ticket == id
+                                    && let Some(note) = log.notes.get_mut(&(index as u64))
+                                {
+                                    note.expanded = !note.expanded;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                    if !note.expanded {
+                        return column(5.).child(caption).child(body_text(preview.clone()));
+                    }
+                }
+                let body = note.and_then(|note| note.formatted.as_ref()).map_or_else(
+                    || body_text(entry.text.clone()),
+                    |note| note.render(&format!("work-note-{}-{index}", ticket.id)),
+                );
+                column(5.).child(caption).child(body)
             }))
             .when_some(error, |d, error| {
                 let id = ticket.id.clone();
@@ -616,6 +665,7 @@ mod tests {
         let entry = |at, session, text: &str| Entry {
             at,
             session,
+            report_from: None,
             actor: "river".into(),
             text: text.into(),
         };

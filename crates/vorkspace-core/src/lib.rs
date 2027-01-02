@@ -24,7 +24,7 @@ pub mod session;
 pub mod session_filters;
 pub mod session_groups;
 pub(crate) mod shell_env;
-pub use shell_env::home as user_home;
+pub use shell_env::{account_first_name, home as user_home};
 pub mod store;
 pub mod time;
 pub mod tool;

@@ -11,9 +11,9 @@ fn shade(level: usize) -> Hsla {
         return content(0.083);
     }
     let palette = if content(1.).l > 0.5 {
-        [0x514566, 0x766395, 0x9b82cc, 0xbf9cf9, 0xe2caff]
+        [0x35404f, 0x4d5d75, DUSTY_BLUE, 0x9fb1ca, 0xd6e0ee]
     } else {
-        [0xddd1f6, 0xc2afea, 0xa685dd, 0x8555c6, 0x6633a4]
+        [0xd6e0ee, 0x9fb1ca, DUSTY_BLUE, 0x4d5d75, 0x35404f]
     };
     vorkui::rgb(palette[level - 1]).into()
 }

@@ -4,6 +4,11 @@ use vorkui::{CursorStyle, Div, Hsla, Role, Svg, div, img, prelude::*, px, rgb, s
 // rather than opaque replacement greys.
 pub const TEXT: u32 = 0xebebeb;
 pub const ACCENT: u32 = 0x4da3f5;
+/// The brand's soft colours. See docs/branding/Guide.html.
+pub const DUSTY_BLUE: u32 = 0x6f84a3;
+pub const SAND: u32 = 0xe8b583;
+pub const PINK: u32 = 0xe37fa6;
+pub const SAGE: u32 = 0x82c298;
 pub const COLUMN: f32 = 832.;
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
 // AppKit points, independent of VorkUI UI zoom and display DPI. Keep the
@@ -98,14 +103,18 @@ pub enum StatusColor {
 
 pub fn status(role: StatusColor, alpha: f32) -> Hsla {
     let value = match role {
-        StatusColor::Danger => 0xf87171,
-        StatusColor::Warning => 0xfbbf24,
-        StatusColor::Success => 0x10b981,
+        StatusColor::Danger => PINK,
+        StatusColor::Warning => SAND,
+        StatusColor::Success => SAGE,
     };
     let color: Hsla = rgb(value).into();
     color.opacity(alpha)
 }
 
+/// Running work keeps to text ink. Blue belongs to things you can click.
+pub fn working() -> Hsla {
+    content(0.9)
+}
 pub fn danger() -> Hsla {
     status(StatusColor::Danger, 1.)
 }

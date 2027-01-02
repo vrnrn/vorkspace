@@ -105,7 +105,7 @@ impl Input {
     }
     pub(super) fn display_text(&self) -> (SharedString, Option<CommandLayout>) {
         let text = if self.content.is_empty() {
-            &self.placeholder
+            self.prompt_suggestion.as_ref().unwrap_or(&self.placeholder)
         } else {
             &self.content
         };

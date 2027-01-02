@@ -13,6 +13,50 @@ fn shown(view: &TranscriptView, start: usize) -> String {
 }
 
 #[test]
+fn ticket_numbers_become_links_only_in_bot_answers() {
+    let mut transcript = Transcript::default();
+    let user = transcript.begin("user");
+    transcript.append("T-1");
+    let thought = transcript.begin("reasoning");
+    transcript.append("T-2");
+    let answer = transcript.begin("assistant");
+    transcript.append("Reviewed T-3 and T-4.");
+    let cx = &mut vorkui::TestAppContext::new();
+    for bot in [false, true] {
+        let view = cx.new_entity(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            if bot {
+                view.bot_mode("squircle", 0xffffff, "Chief");
+            }
+            view.expand_work = true;
+            view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+            let links = |start| {
+                view.rows
+                    .iter()
+                    .filter(|r| r.key.0 == start)
+                    .flat_map(|r| match &r.body {
+                        Body::Markdown(MarkdownRow {
+                            part: Part::Text { runs, .. },
+                            ..
+                        }) => runs.as_slice(),
+                        _ => &[],
+                    })
+                    .filter_map(|run| run.style.link.as_deref().and_then(crate::task_link::target))
+                    .collect::<Vec<_>>()
+            };
+            assert!(links(user).is_empty());
+            assert!(links(thought).is_empty());
+            if bot {
+                assert_eq!(links(answer), ["T-3", "T-4"]);
+            } else {
+                assert!(links(answer).is_empty());
+            }
+            assert_eq!(view.source_rows(), &transcript.rows);
+        });
+    }
+}
+
+#[test]
 fn internal_assignments_show_the_saved_request_and_keep_exact_machine_evidence_after_reload() {
     let cx = &mut vorkui::TestAppContext::new();
     let human = "Review the CLI parser.\n\nDone when\nEvery concern has evidence.";
@@ -155,6 +199,65 @@ fn task_continuations_keep_their_own_assignment_boundaries_and_do_not_claim_huma
 }
 
 #[test]
+fn follow_ups_show_the_change_and_never_repeat_the_title_or_the_ticket_snapshot() {
+    use vorkspace_core::bot::tasks::working_instructions;
+
+    let cx = &mut vorkui::TestAppContext::new();
+    let db = Store::test(std::path::Path::new(":memory:")).unwrap();
+    db.initialize_main_bot(None).unwrap();
+    let title = "Bring in selected files";
+    let (_, id) = db
+        .edit_work_item(
+            "tasks.create",
+            &serde_json::json!({
+                "title": title, "description": "Unrelated ticket details"
+            }),
+        )
+        .unwrap();
+    let ticket = db.ticket(&id).unwrap();
+    let mut transcript = Transcript::default();
+    let first = transcript.begin("bot-system");
+    transcript.append(&assignment_prompt(
+        title,
+        &working_instructions(Some(&ticket), "Build a picker."),
+    ));
+    transcript.begin("assistant");
+    transcript.append("Checking the limit.");
+    let short = transcript.begin("bot-system");
+    let change = "Keep every existing photo.";
+    transcript.append(&assignment_prompt(
+        title,
+        &working_instructions(Some(&ticket), change),
+    ));
+    let update = transcript.begin("bot-system");
+    let lead = "Count free slots when I confirm.";
+    let rest = format!("{lead}\n\n{}", "Check one more edge case.\n".repeat(80));
+    let full = working_instructions(Some(&ticket), &rest);
+    transcript.append(&assignment_prompt(title, &full));
+    let view = cx.new_entity(|_| TranscriptView::new());
+    view.update(cx, |view, cx| {
+        view.install_prepared_history(PreparedHistory::new(transcript.rows.clone()), cx);
+        assert_eq!(shown(view, first), title);
+        assert_eq!(shown(view, short), change);
+        assert_eq!(shown(view, update), lead);
+        let message = view.messages.iter().find(|m| m.start == update).unwrap();
+        assert_eq!(
+            message.assignment.as_ref().unwrap().ticket.as_deref(),
+            Some(id.as_str())
+        );
+        view.toggle_prompt(update, cx);
+        assert_eq!(shown(view, update), rest);
+        assert_eq!(
+            view.assignment_instructions(update).as_deref(),
+            Some(full.as_str())
+        );
+        view.toggle_prompt(update, cx);
+        assert_eq!(shown(view, update), lead);
+        assert_eq!(view.source_rows(), transcript.rows);
+    });
+}
+
+#[test]
 fn an_open_live_assignment_follows_its_brief_when_an_earlier_reply_grows() {
     let cx = &mut vorkui::TestAppContext::new();
     let view = cx.new_entity(|_| TranscriptView::new());
@@ -189,6 +292,43 @@ fn an_open_live_assignment_follows_its_brief_when_an_earlier_reply_grows() {
         view.toggle_prompt(second + 1, cx);
         assert_eq!(shown(view, second + 1), "Check deletion");
     });
+}
+
+#[test]
+fn a_collapsed_report_wraps_its_preview_in_narrow_bot_chats() {
+    use vorkspace_core::bot::{Bot, peers};
+    let cx = &mut vorkui::TestAppContext::new();
+    let sender = Bot {
+        id: "tempo".into(),
+        name: "Tempo".into(),
+        ..Default::default()
+    };
+    let lead = "I checked the export against a reopened copy and verified that all the original annotations were removed from the three pages you selected.";
+    let report = format!("{lead}\n\n{}", "Extra detail.\n".repeat(24));
+    let (reply, _) = peers::reply_for(&sender, &report, 1, Some("request".into()), None).unwrap();
+    let mut transcript = Transcript::default();
+    let start = transcript.begin("bot-system");
+    transcript.append(&peers::mark_main_reply(reply));
+    let window = cx.add_window(|_, _| TranscriptView::new());
+    let mut visual = vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(380.), px(600.)));
+    window
+        .update(cx, |view, _, cx| {
+            view.visible(true, cx);
+            view.bot_mode("squircle", 0xffffff, "Chief");
+            view.install_prepared_history(PreparedHistory::new(transcript.rows), cx);
+            assert_eq!(shown(view, start), lead);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let card = visual.debug_bounds("main-bot-report").unwrap();
+    let action = visual.debug_bounds("main-report-disclosure").unwrap();
+    assert!(card.bottom() - action.bottom() > px(48.), "{card:?}");
+    visual.simulate_click(action.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(cx, |view, _, _| assert_eq!(shown(view, start), report))
+        .unwrap();
 }
 
 #[test]
@@ -243,6 +383,11 @@ fn long_reports_for_the_main_bot_use_a_disclosure_without_changing_regular_peers
         view.expanded_prompts.insert(literal);
         view.install_prepared_history(PreparedHistory::new(saved), cx);
         assert_eq!(shown(view, main_report), main_report_summary(&body));
+        assert_eq!(
+            view.report_text(main_report).as_deref(),
+            Some(body.as_str())
+        );
+        assert!(view.report_text(literal).is_none());
         assert!(!shown(view, main_report).contains("Exact final detail."));
         assert_eq!(shown(view, normal_peer), body);
         assert_eq!(shown(view, literal), marked);

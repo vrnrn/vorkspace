@@ -453,7 +453,7 @@ fn hover_cursor_links_and_text_in_sessions_and_bots() {
                         let fragment = state
                             .layouts
                             .values()
-                            .find(|f| f.text.as_str() == text)
+                            .find(|f| f.text.trim_end() == text)
                             .expect(text);
                         fragment.layout.bounds().center()
                     })

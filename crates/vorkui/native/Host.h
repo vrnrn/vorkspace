@@ -28,6 +28,7 @@ void vk_reopen(void);
 void vk_terminate(void);
 void vk_command(size_t index);
 void vk_frame(uint64_t id);
+void vk_frame_complete(uint64_t id, bool success);
 void vk_state(uint64_t id, double width, double height, double scale, bool active, bool visible);
 void vk_request_close(uint64_t id);
 bool vk_event(uint64_t id, const VKEvent *event);

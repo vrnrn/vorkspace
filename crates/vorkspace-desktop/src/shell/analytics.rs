@@ -49,6 +49,10 @@ pub(super) struct Analytics {
     error: Option<String>,
     prices: Option<PriceSource>,
     pricing_busy: bool,
+    queue_busy: bool,
+    /// The desired state of a failed change, until any window saves it.
+    pub(super) queue_retry: Option<bool>,
+    extra_waiting: usize,
     price_message: Option<String>,
     report: Option<Report>,
     period: Period,
@@ -84,6 +88,7 @@ impl Shell {
         }
         let a = &mut self.pages.analytics;
         a.open = true;
+        a.extra_waiting = 0;
         a.page = page;
         a.scroll.set_offset(Default::default());
         self.finish_navigation(window, cx);
@@ -295,7 +300,7 @@ fn marker(color: Hsla) -> Div {
         .flex_shrink_0()
 }
 fn tint(i: usize) -> Hsla {
-    vorkui::rgb([0xaa9aef, 0xe49e75, 0x55aeab][i]).into()
+    vorkui::rgb([0x8fa5c6, 0xe49e75, 0x8a8a8a][i]).into()
 }
 
 fn exact(n: u64) -> String {
@@ -354,7 +359,7 @@ fn change(report: &Report, total: &Total, filter: Filter) -> String {
 }
 
 impl Shell {
-    pub(super) fn analytics_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn analytics_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let width = self.pane_available_width();
         let compact = width < 720.;
         let a = &self.pages.analytics;
@@ -409,7 +414,7 @@ impl Shell {
         }
         body = match page {
             Page::Execution => body
-                .child(self.execution_stats(compact, window, cx))
+                .child(self.execution_stats(compact, cx))
                 .children(self.work_section(compact, cx)),
             Page::Prices => body.child(self.price_list(width, cx)),
             Page::Usage => body.child(self.usage_report(width, compact, cx)),
@@ -419,22 +424,64 @@ impl Shell {
             .into_any_element()
     }
 
-    fn execution_stats(&self, compact: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn queue_button(&self, paused: bool, cx: &Context<Self>) -> Div {
+        let retry = self.pages.analytics.queue_retry == Some(!paused);
+        let (id, normal, again, glyph) = if paused {
+            ("resume-work-queue", "Resume queue", "Retry resume", "play")
+        } else {
+            ("pause-work-queue", "Pause queue", "Retry pause", "pause")
+        };
+        let label = if retry { again } else { normal };
+        secondary_button(id, label, false, self.pages.analytics.queue_busy)
+            .debug_selector(move || if retry { format!("retry-{id}") } else { id.into() })
+            .aria_description(if paused {
+                "Start waiting sessions as space becomes available."
+            } else {
+                "Let running sessions finish and hold new working sessions. Direct chats stay available."
+            })
+            .child(icon(glyph, 12.).text_color(content(0.7)))
+            .child(label)
+            .on_click(cx.listener(move |this, event, _, cx| {
+                if this.pages.analytics.queue_busy || crate::controls::repeated(event) {
+                    return;
+                }
+                let shared = this.app_core.read(cx).bot_roster.clone();
+                if shared.read(cx).work_queue_paused() != paused {
+                    return;
+                }
+                let saved = shared.update(cx, |roster, cx| roster.set_work_queue_paused(!paused, cx));
+                this.pages.analytics.queue_busy = true;
+                this.pages.analytics.queue_retry = None;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    // Resuming the queue can start paid work. Keep the real state
+                    // visible and let the user choose when to retry.
+                    let confirmed = matches!(saved.recv().await, Ok(Ok(())));
+                    let _ = this.update(cx, |this, cx| {
+                        this.pages.analytics.queue_busy = false;
+                        if !confirmed && shared.read(cx).work_queue_paused() == paused {
+                            this.pages.analytics.queue_retry = Some(!paused);
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+            }))
+    }
+
+    fn execution_stats(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let shared = self.app_core.read(cx).bot_roster.read(cx);
         let limits = shared.execution_limits();
+        let paused = shared.work_queue_paused();
         let mut running = 0;
-        let mut queued = 0;
+        let mut waiting = Vec::new();
         if let Some(roster) = shared.committed() {
-            for task in roster
-                .bots
-                .iter()
-                .flat_map(|b| &b.tasks)
-                .filter(|s| s.result.is_none())
-            {
-                if task.queued_prompt.is_some() {
-                    queued += 1;
-                } else {
-                    running += 1;
+            for bot in &roster.bots {
+                for task in bot.tasks.iter().filter(|s| s.result.is_none()) {
+                    if task.queued_prompt.is_some() {
+                        waiting.push((&bot.name, task));
+                    } else {
+                        running += 1;
+                    }
                 }
             }
         }
@@ -447,8 +494,8 @@ impl Shell {
         };
         let stats = figure_grid(
             [
-                ("Working sessions", format!("{running} / {}", limits.global)),
-                ("Queued", queued.to_string()),
+                ("Bot work slots", format!("{running} / {}", limits.global)),
+                ("Queued", waiting.len().to_string()),
                 (
                     "System CPU",
                     usage.cpu_percent.map_or("—".into(), |p| format!("{p:.0}%")),
@@ -464,31 +511,90 @@ impl Shell {
                     row()
                         .justify_between()
                         .flex_wrap()
-                        .child(quiet(format!(
-                            "Up to {} working sessions per Bot",
-                            limits.per_bot
-                        )))
+                        .child(if paused {
+                            quiet("Queue paused. Running sessions and chats can continue.")
+                                .text_color(warning())
+                        } else {
+                            quiet(format!(
+                                "Up to {} per Bot. Direct chats don’t use slots.",
+                                limits.per_bot
+                            ))
+                        })
                         .child(
-                            secondary_button(
-                                "analytics-limits",
-                                "Edit execution limits",
-                                false,
-                                false,
-                            )
-                            .child("Edit limits")
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.open_settings(
-                                        crate::settings::Section::Execution,
-                                        window,
-                                        cx,
+                            row()
+                                .flex_wrap()
+                                .child(self.queue_button(paused, cx))
+                                .child(
+                                    secondary_button(
+                                        "analytics-limits",
+                                        "Edit execution limits",
+                                        false,
+                                        false,
                                     )
-                                },
-                            )),
+                                    .child("Edit limits")
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.open_settings(
+                                                crate::settings::Section::Execution,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                ),
                         ),
                 ),
             )
-            .child(card().p(px(5.)).child(self.execution_panel(window, cx)))
+            .when(!waiting.is_empty(), |d| {
+                // This is an age-ordered view. Only the scheduler can decide
+                // which session is eligible for the next available slot.
+                waiting.sort_unstable_by_key(|(_, s)| (s.started_at, s.session));
+                let shown = 6 + self.pages.analytics.extra_waiting;
+                let rows = waiting.iter().take(shown).filter_map(|(owner, s)| {
+                    let ticket = s.ticket.clone()?;
+                    let label = format!("{ticket} · {owner}");
+                    let id = format!("waiting-session-{}", s.session);
+                    Some(
+                        button(
+                            SharedString::from(id.clone()),
+                            format!("Open {label} · {}", s.title),
+                            true,
+                        )
+                        .debug_selector(move || id.clone())
+                        .map(super::home::list_row)
+                        .child(
+                            stack(1.)
+                                .flex_1()
+                                .child(div().truncate().child(s.title.clone()))
+                                .child(quiet(label).truncate()),
+                        )
+                        .child(icon("chevron-right", 12.).text_color(content(0.6)))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.show_work_ticket(ticket.clone(), window, cx)
+                            },
+                        )),
+                    )
+                });
+                d.child(
+                    card()
+                        .child(
+                            page::card_header()
+                                .child(title("Waiting sessions"))
+                                .child(quiet("Open a task to review or cancel")),
+                        )
+                        .children(rows)
+                        .when(waiting.len() > shown, |d| {
+                            d.child(link("more-waiting-sessions", "Show more").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.pages.analytics.extra_waiting += 12;
+                                    cx.notify();
+                                }),
+                            ))
+                        }),
+                )
+            })
+            .child(card().p(px(5.)).child(self.execution_panel(cx)))
     }
 
     fn usage_report(&self, width: f32, compact: bool, cx: &mut Context<Self>) -> Div {
@@ -690,6 +796,105 @@ mod tests {
     }
 
     #[test]
+    fn execution_pauses_new_work_and_home_resumes_the_same_queue() {
+        let cx = &mut TestAppContext::new();
+        let (win, _, _) = window_with_scale(cx, 80);
+        let v = &mut VisualTestContext::from_window(win.into(), cx);
+        v.simulate_resize(vorkui::size(px(1120.), px(758.)));
+        v.run_until_parked();
+        let paused = |cx: &mut VisualTestContext| {
+            win.update(cx, |shell, _, cx| {
+                let saved = locked(&shell.store).unwrap().work_queue_paused().unwrap();
+                assert_eq!(
+                    shell
+                        .app_core
+                        .read(cx)
+                        .bot_roster
+                        .read(cx)
+                        .work_queue_paused(),
+                    saved
+                );
+                saved
+            })
+            .unwrap()
+        };
+        click(v, "rail-analytics");
+        click(v, "analytics-execution");
+        assert!(!paused(v));
+        click(v, "pause-work-queue");
+        assert!(paused(v));
+        assert!(v.debug_bounds("resume-work-queue").is_some());
+        click(v, "rail-home");
+        click(v, "resume-work-queue");
+        assert!(!paused(v));
+        assert!(v.debug_bounds("resume-work-queue").is_none());
+        click(v, "rail-analytics");
+        click(v, "analytics-execution");
+        assert!(v.debug_bounds("pause-work-queue").is_some());
+    }
+
+    #[test]
+    fn failed_queue_writes_keep_the_saved_state_and_offer_the_same_action() {
+        let cx = &mut TestAppContext::new();
+        let (win, _, _) = window_with_scale(cx, 80);
+        let v = &mut VisualTestContext::from_window(win.into(), cx);
+        v.simulate_resize(vorkui::size(px(1120.), px(758.)));
+        let db = win.update(v, |shell, _, _| shell.store.clone()).unwrap();
+        v.run_until_parked();
+        click(v, "rail-analytics");
+        click(v, "analytics-execution");
+        for (paused, control, retry) in [
+            (false, "pause-work-queue", "retry-pause-work-queue"),
+            (true, "resume-work-queue", "retry-resume-work-queue"),
+        ] {
+            if paused {
+                click(v, "rail-home");
+            }
+            locked(&db).unwrap().fail_setting_for_test(Some((
+                "work-queue-paused",
+                "SQLite error /private/storage",
+            )));
+            click(v, control);
+            assert_eq!(locked(&db).unwrap().work_queue_paused().unwrap(), paused);
+            assert!(v.debug_bounds("app-error").is_none());
+            assert!(v.debug_bounds(retry).is_some());
+            locked(&db).unwrap().fail_setting_for_test(None);
+            click(v, retry);
+            assert_ne!(locked(&db).unwrap().work_queue_paused().unwrap(), paused);
+            assert!(v.debug_bounds(retry).is_none());
+        }
+    }
+
+    #[test]
+    fn execution_opens_the_selected_chat_after_expanding_another_session() {
+        let cx = &mut TestAppContext::new();
+        let (win, a, b) = window_with_scale(cx, 80);
+        let v = &mut VisualTestContext::from_window(win.into(), cx);
+        v.simulate_resize(vorkui::size(px(1280.), px(1024.)));
+        v.run_until_parked();
+        click(v, "rail-analytics");
+        click(v, "analytics-execution");
+        win.update(v, |shell, _, cx| {
+            shell.resources.update(cx, |monitor, cx| {
+                monitor.show_processes_for_test(&[b, a, b, b, b, b, b, b], cx);
+            });
+        })
+        .unwrap();
+        v.run_until_parked();
+        let destination = format!("open-running-session-{a}");
+        let before = v.debug_bounds(&destination).unwrap();
+        click(v, &format!("resource-processes-{b}"));
+        let after = v.debug_bounds(&destination).unwrap();
+        assert!(after.top() > before.top() + px(160.));
+        click(v, &destination);
+        win.update(v, |shell, _, cx| {
+            assert_eq!(shell.workspace.active, Some(a));
+            assert!(!shell.resources.read(cx).is_open());
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn execution_metrics_stay_in_pairs_at_high_zoom() {
         let cx = &mut TestAppContext::new();
         let (win, _, _) = window_with_scale(cx, 160);
@@ -698,13 +903,9 @@ mod tests {
         v.run_until_parked();
         click(v, "rail-analytics");
         click(v, "analytics-execution");
-        let [working, queued, cpu, memory] = [
-            "Working sessions",
-            "Queued",
-            "System CPU",
-            "Memory pressure",
-        ]
-        .map(|name| v.debug_bounds(&format!("figure-{name}")).unwrap());
+        let [working, queued, cpu, memory] =
+            ["Bot work slots", "Queued", "System CPU", "Memory pressure"]
+                .map(|name| v.debug_bounds(&format!("figure-{name}")).unwrap());
         assert_eq!(working.top(), queued.top());
         assert_eq!(cpu.top(), memory.top());
         assert_eq!(queued.left(), memory.left());

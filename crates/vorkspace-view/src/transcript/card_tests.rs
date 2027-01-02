@@ -38,6 +38,36 @@ fn fixture(cx: &mut TestAppContext, bot: bool) -> vorkui::Entity<TranscriptView>
 }
 
 #[test]
+fn transcript_collapses_diagnostics_but_preserves_user_provided_logs() {
+    let cx = &mut TestAppContext::new();
+    for bot in [true, false] {
+        let view = fixture(cx, bot);
+        view.update(cx, |view, cx| {
+            let mut tail = row("error", "private details");
+            tail.first = false;
+            view.patch(
+                0,
+                vec![
+                    row("user", "Traceback in my code"),
+                    row("error", "Traceback from provider"),
+                    tail,
+                ],
+                cx,
+            );
+            let plain: Vec<&str> = view
+                .rows
+                .iter()
+                .filter_map(|r| match &r.body {
+                    Body::Plain(text) => Some(text.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(plain, ["Traceback in my code", "Reply interrupted"]);
+        });
+    }
+}
+
+#[test]
 fn cards_peer_prompts_and_habits_are_not_weak_identity_matches() {
     let cx = &mut vorkui::TestAppContext::new();
     let view = fixture(cx, true);

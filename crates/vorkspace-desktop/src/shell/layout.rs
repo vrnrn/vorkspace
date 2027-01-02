@@ -200,7 +200,7 @@ impl Shell {
             ),
         )
     }
-    pub(super) fn execution_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn execution_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
         let sessions: HashMap<i64, SessionInfo> = self
             .resources
@@ -217,22 +217,35 @@ impl Shell {
                     .or(local_bot.as_ref())
                     .map(|view| &view.read(cx).summary)
                     .or_else(|| self.session_summary(id, cx));
-                let info = if let Some(summary) = summary {
-                    SessionInfo {
-                        title: summary.title.clone().into(),
-                        provider: Some(summary.provider.clone()),
-                    }
+                // The queue belongs to working sessions. Direct chats and
+                // habits can run at the same time without consuming a slot.
+                let (title, source) = if let Some(bot) = roster.and_then(|r| r.of_session(id)) {
+                    (format!("Chat with {}", bot.label()).into(), None)
                 } else {
-                    SessionInfo {
-                        title: roster?.of_session(id)?.name.clone().into(),
-                        provider: None,
-                    }
+                    let source = if let Some(work) = self.directory.assignment(id) {
+                        Some(match &work.ticket {
+                            Some(id) => format!("{} · {id}", work.owner).into(),
+                            None => work.owner.clone(),
+                        })
+                    } else {
+                        roster
+                            .and_then(|r| r.bots.iter().find(|b| b.habit_sessions.contains(&id)))
+                            .map(|bot| format!("{} · Habit", bot.label()).into())
+                    };
+                    (summary?.title.clone().into(), source)
                 };
-                Some((id, info))
+                Some((
+                    id,
+                    SessionInfo {
+                        title,
+                        source,
+                        provider: summary.map(|s| s.provider.clone()),
+                    },
+                ))
             })
             .collect();
         self.resources
-            .update(cx, |monitor, cx| monitor.panel(&sessions, window, cx))
+            .update(cx, |monitor, cx| monitor.panel(&sessions, cx))
     }
 
     pub(crate) fn show_running_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {

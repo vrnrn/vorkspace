@@ -20,6 +20,7 @@ pub struct TaskLook {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskState {
+    Queued,
     Working,
     NeedsYou,
     Done,
@@ -29,6 +30,7 @@ pub enum TaskState {
 impl TaskState {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Queued => "Queued",
             Self::Working => "Working",
             Self::NeedsYou => "Needs you",
             Self::Done => "Finished",
@@ -39,6 +41,7 @@ impl TaskState {
     /// The same 14px mark on cards, results and the Tasks panel.
     pub fn mark(self) -> AnyElement {
         let (glyph, color) = match self {
+            Self::Queued => ("clock", content(0.65)),
             Self::Working => {
                 return div()
                     .size(px(14.))

@@ -6,6 +6,7 @@ use vorkui::{AnyElement, Context, Focusable, FontWeight, Role, Window, div, prel
 const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("App", "Settings", "⌘,"),
     ("App", "Home · Needs you", "⌘⇧H"),
+    ("App", "Next Waiting Session", "⌘J"),
     ("App", "Search", "⌘K"),
     ("App", "Go to File", "⌘P"),
     ("App", "Command Palette", "⌘⇧P"),
@@ -14,8 +15,8 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("App", "Close Window", "⌘⇧W"),
     ("App", "New Codex Session", "⌘N"),
     ("App", "New Claude Session", "⌘⌥N"),
-    ("App", "Toggle Rail", "⌘B"),
-    ("App", "Toggle Sidebar", "⌘⇧B"),
+    ("App", "Toggle Sidebar", "⌘B"),
+    ("App", "Toggle Explorer", "⌘⇧B"),
     ("App", "Toggle Sessions Panel", "⌘⌥B"),
     ("App", "Switch Model", "⌘."),
     ("View", "Zoom In", "⌘+"),

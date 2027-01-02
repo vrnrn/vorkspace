@@ -346,11 +346,13 @@ impl Requests {
         });
         let mut detail = candidate.specialty.clone();
         if let Some(config) = &candidate.initial_configuration {
+            let effort = config.settings.effort.as_deref().unwrap_or("default");
             detail = format!(
-                "{} · {} · {} · {}",
+                "{} · {} · {} · {} effort · {}",
                 detail,
                 Kind::display_label(&config.provider),
                 config.settings.model.as_deref().unwrap_or("Default model"),
+                crate::conversation::effort_name(effort),
                 config.settings.access.label(),
             );
         }

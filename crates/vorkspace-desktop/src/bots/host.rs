@@ -353,13 +353,7 @@ impl Bots {
         }
         let result = match call.action.as_str() {
             "models.list" => Ok(json!(Kind::ALL.map(|kind| {
-                let models = self
-                    .chats
-                    .values()
-                    .map(|view| view.read(cx))
-                    .find(|chat| chat.summary.provider == kind.id())
-                    .map(|chat| chat.settings_models())
-                    .unwrap_or_default();
+                let models = self.known_models(kind, cx);
                 json!({"harness":kind.id(),"name":kind.label(),"models":models})
             }))),
             "folders.list" => Ok(json!(self.owner.groups(&project, cx).folders)),

@@ -49,6 +49,7 @@ use session_directory::SessionDirectory;
 use session_loading::SessionHistory;
 mod session_rail;
 mod settings;
+mod setup;
 mod shortcuts;
 mod title_tabs;
 #[cfg(test)]
@@ -79,7 +80,8 @@ use vorkspace_core::{provider::Kind, store::Session};
 use vorkspace_model::pane_layout::{Edge, LayoutLeaf, PaneNode, Rect, SplitDir};
 use vorkspace_ui::{
     pane_motion::{PaneSlide, ResizeSettle},
-    session_mark::{SessionMark, State as MarkState},
+    session_mark::{Completion, SessionMark, State as MarkState},
+    status_mark::StatusMark,
     theme::*,
 };
 use vorkui::{
@@ -96,6 +98,7 @@ actions!(
         NewClaude,
         OpenProject,
         ShowHome,
+        ShowNextWaiting,
         ShowBoard,
         ShowSessions,
         CloseTab,
@@ -141,6 +144,7 @@ enum ChromeKind {
     ProjectRail,
     TaskPanel,
     Tabs,
+    Home,
 }
 struct Chrome {
     owner: vorkui::WeakEntity<Shell>,
@@ -151,12 +155,20 @@ impl Render for Chrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         let kind = self.kind;
+        // Home shows state from all over the shell, so any change to the shell
+        // redraws it. The other frames are told when theirs changes.
+        if matches!(kind, ChromeKind::Home)
+            && let Some(shell) = self.owner.upgrade()
+        {
+            shell.read(cx);
+        }
         self.owner
             .update(cx, |shell, cx| match kind {
                 ChromeKind::Sidebar => shell.sidebar(cx),
                 ChromeKind::Tabs => shell.tabs(window, cx),
                 ChromeKind::TaskPanel => shell.task_panel(cx),
                 ChromeKind::ProjectRail => shell.classic_project_rail(window, cx),
+                ChromeKind::Home => shell.home_content(cx),
             })
             .unwrap_or_else(|_| div().into_any())
     }
@@ -212,9 +224,9 @@ const TAB_CLOSE_MIN_WIDTH: f32 = 72.;
 /// The new-tab button and its leading margin.
 const STRIP_NEW_TAB: f32 = TAB_PLATE_HEIGHT + 2.;
 // Title bar labels, with their shortcuts.
-const TOGGLE_SIDEBAR_LABEL: &str = "Toggle Rail (⌘B)";
+const TOGGLE_SIDEBAR_LABEL: &str = "Toggle sidebar (⌘B)";
 const TOGGLE_TASKS_LABEL: &str = "Toggle sessions panel (⌥⌘B)";
-const TOGGLE_EXPLORER_LABEL: &str = "Toggle Sidebar (⇧⌘B)";
+const TOGGLE_EXPLORER_LABEL: &str = "Toggle Explorer (⇧⌘B)";
 const MOD: &str = "⌘";
 const REVEAL_LABEL: &str = "Reveal in Finder";
 
@@ -338,6 +350,8 @@ pub(crate) struct Shell {
     resources: Entity<ResourceMonitor>,
     sidebar_frame: Entity<Chrome>,
     project_rail_frame: Entity<Chrome>,
+    home_frame: Entity<Chrome>,
+    status_mark: Entity<StatusMark>,
     task_panel_frame: Entity<Chrome>,
     task_panel: task_panel::TaskPanelState,
     sidebar_search: Entity<input::Input>,
@@ -351,7 +365,6 @@ pub(crate) struct Shell {
     tab_marks: HashMap<i64, Entity<SessionMark>>,
     busy_sessions: HashSet<i64>,
     notification_state: notifications::State,
-    unseen_finished: HashSet<i64>,
     sidebar: SidebarState,
     deleting: HashSet<i64>,
     session_removal_epoch: u64,
@@ -519,6 +532,11 @@ impl Shell {
             kind: ChromeKind::TaskPanel,
             renders: 0,
         });
+        let home_frame = cx.new_entity(|_| Chrome {
+            owner: owner.clone(),
+            kind: ChromeKind::Home,
+            renders: 0,
+        });
         let project_rail_frame = cx.new_entity(|_| Chrome {
             owner,
             kind: ChromeKind::ProjectRail,
@@ -537,6 +555,12 @@ impl Shell {
         let resource_stops = cx.subscribe(&resources, |this, _, request: &StopSession, cx| {
             this.stop_resource_turn(request, cx);
         });
+        let resource_opens = cx.subscribe(
+            &resources,
+            |this, _, target: &crate::notifications::delivery::Target, cx| {
+                this.open_notice_target(*target, cx);
+            },
+        );
         let internal = app_core
             .read(cx)
             .bot_roster
@@ -557,6 +581,8 @@ impl Shell {
             resources,
             sidebar_frame,
             project_rail_frame,
+            home_frame,
+            status_mark: cx.new_entity(|_| StatusMark::default()),
             task_panel_frame,
             task_panel: Default::default(),
             sidebar_search,
@@ -569,7 +595,6 @@ impl Shell {
             tab_marks: HashMap::new(),
             busy_sessions: HashSet::new(),
             notification_state,
-            unseen_finished: HashSet::new(),
             sidebar: Self::initial_sidebar(&workspace, sidebar_metadata),
             deleting: HashSet::new(),
             session_removal_epoch: 0,
@@ -586,6 +611,7 @@ impl Shell {
                 active: false,
                 visible: true,
                 blur: None,
+                light: false,
                 native_window: None,
                 viewport_width: 1200.,
                 viewport_height: 800.,
@@ -612,7 +638,7 @@ impl Shell {
                 scroll: ScrollHandle::new(),
                 switcher_anchor: AnchorSlot::default(),
             },
-            error: crate::conversation::turn_driver::startup_error(cx).map(str::to_owned),
+            error: None,
             explorer: None,
             files: FilePanes {
                 mounted: HashMap::new(),
@@ -634,7 +660,12 @@ impl Shell {
             },
             resize_settle: None,
             resize_pinned: false,
-            observations: vec![resource_observation, resource_stops, sidebar_search_events],
+            observations: vec![
+                resource_observation,
+                resource_stops,
+                resource_opens,
+                sidebar_search_events,
+            ],
         };
         this.bind_app_core(cx);
         let bots = this.initial_bot_views(cx);
@@ -655,9 +686,9 @@ impl Shell {
     /// Sending stays paused until the runner says which turns are live.
     fn watch_runner(&self, cx: &mut Context<Self>) {
         use crate::conversation::turn_driver;
-        let Some(shown) = turn_driver::startup_error(cx).map(str::to_owned) else {
+        if turn_driver::startup_error(cx).is_none() {
             return;
-        };
+        }
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             loop {
@@ -683,9 +714,6 @@ impl Shell {
                 };
                 let _ = this.update(cx, |shell, cx| {
                     turn_driver::recovered(endpoint, active, cx);
-                    if shell.error.as_ref() == Some(&shown) {
-                        shell.error = None;
-                    }
                     shell.restore_session_views(cx);
                     if let Some(bots) = shell.bots.clone() {
                         bots.update(cx, |bots, cx| bots.runner_recovered(cx));
@@ -763,6 +791,16 @@ impl Shell {
             }));
         this.observations.push(cx.subscribe(
             &roster,
+            |this, roster, _: &crate::bots::ExecutionChanged, cx| {
+                if this.pages.analytics.queue_retry == Some(roster.read(cx).work_queue_paused()) {
+                    this.pages.analytics.queue_retry = None;
+                }
+                this.sync_session_assignments(cx);
+                cx.notify()
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &roster,
             |this, _, _: &crate::bots::WorkChanged, cx| {
                 this.refresh_board(cx);
                 this.refresh_dashboard(cx);
@@ -826,13 +864,24 @@ impl Shell {
             }),
         );
         let mut bot_error = bots.read(cx).error.clone();
-        this.observations.push(cx.observe(bots, move |_, bots, cx| {
-            let error = &bots.read(cx).error;
-            if *error != bot_error {
-                bot_error = error.clone();
-                cx.notify();
-            }
-        }));
+        let mut bot_working = bots.read(cx).any_working(cx);
+        let mut bot_dialog = bots.read(cx).dialog_open();
+        this.observations
+            .push(cx.observe(bots, move |this, bots, cx| {
+                let working = bots.read(cx).any_working(cx);
+                if std::mem::replace(&mut bot_working, working) != working {
+                    this.redraw_sidebar(cx);
+                }
+                let dialog = bots.read(cx).dialog_open();
+                if std::mem::replace(&mut bot_dialog, dialog) != dialog {
+                    cx.notify();
+                }
+                let error = &bots.read(cx).error;
+                if *error != bot_error {
+                    bot_error = error.clone();
+                    cx.notify();
+                }
+            }));
     }
 
     fn restore_initial_navigation(&self, cx: &mut Context<Self>) {
@@ -909,6 +958,13 @@ impl Shell {
             manager.update(cx, |manager, cx| {
                 manager.set_workspace_context(context.as_deref(), cx);
             });
+            if let Some(bot) = context
+                .as_deref()
+                .and_then(|id| manager.read(cx).roster.get(id))
+                && let Some(session) = bot.session_id
+            {
+                self.clear_seen_bot_result(session, cx);
+            }
         }
         self.refresh_pane_visibility(cx);
     }
@@ -966,29 +1022,34 @@ impl Shell {
             return;
         };
         let session = view.read(cx);
-        let busy = session.responding();
+        let busy = session.responding()
+            || (session.checking_outcome() && !session.notification_was_cancelled());
+        let was_unseen = self.workspace.unread_outcomes.get(&id).copied();
         let focused = !self.bot_active()
             && self.pages.settings.is_none()
             && self.pages.search.is_none()
             && self.workspace.active == Some(id);
         if busy {
             self.busy_sessions.insert(id);
-            self.unseen_finished.remove(&id);
+            self.workspace.unread_outcomes.remove(&id);
         } else if session.is_stopping() || session.notification_was_cancelled() {
             // Explicit cancellation is already idle in the UI. The worker is
             // only finishing its save, so it must not announce a completed turn.
             self.busy_sessions.remove(&id);
-            self.unseen_finished.remove(&id);
-        } else if self.busy_sessions.remove(&id) && !focused {
-            self.unseen_finished.insert(id);
+            self.workspace.unread_outcomes.remove(&id);
+        } else if self.busy_sessions.remove(&id)
+            && !focused
+            && let Some(result) = session.background_completion()
+        {
+            self.workspace.unread_outcomes.insert(id, result);
         }
         if focused {
-            self.unseen_finished.remove(&id);
+            self.workspace.unread_outcomes.remove(&id);
         }
         let state = if busy {
             MarkState::Working
-        } else if self.unseen_finished.contains(&id) {
-            MarkState::Done
+        } else if let Some(result) = self.workspace.unread_outcomes.get(&id) {
+            MarkState::Finished(*result)
         } else {
             MarkState::Idle
         };
@@ -1000,6 +1061,7 @@ impl Shell {
             state
         };
         let provider = session.summary.provider.clone();
+        let unseen_changed = self.workspace.unread_outcomes.get(&id).copied() != was_unseen;
         let cwd = session.summary.cwd.clone();
         // A working session's grid takes its project's colour.
         let color = vorkspace_core::project_appearance::project_color(&cwd);
@@ -1011,6 +1073,9 @@ impl Shell {
             mark.set_color(color, cx);
             mark.set(&provider, tab_state, cx)
         });
+        if unseen_changed {
+            self.save_layout(cx);
+        }
     }
     fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
         use vorkspace_core::{
@@ -1210,7 +1275,11 @@ impl Shell {
             return;
         }
         if self.workspace.active.is_none() {
-            window.focus(&self.home_focus(cx), cx);
+            let focus = match self.visible_setup() {
+                Some(setup) => setup.focus_handle(cx),
+                None => self.home_focus(cx),
+            };
+            window.focus(&focus, cx);
             return;
         }
         if let Some(crate::workspace::AppPane::Bot(id)) = self
@@ -1756,7 +1825,11 @@ impl Render for Shell {
         let covers_html = self.menu.is_some()
             || self.quick_open.is_some()
             || self.notification_state.whats_new.is_some()
-            || self.image_lightbox.is_some();
+            || self.image_lightbox.is_some()
+            || self
+                .bots
+                .as_ref()
+                .is_some_and(|bots| bots.read(cx).dialog_open());
         for pane in self.files.mounted.values() {
             pane.update(cx, |pane, cx| pane.cover_html(covers_html, cx));
         }
@@ -1785,6 +1858,7 @@ impl Shell {
             self.invalidate_chrome(cx);
         }
         self.tick_resize_settle(window);
+        self.resume_setup(window, cx);
         if let Some(id) = self.pending_composer_focus.take()
             && self
                 .workspace
@@ -1813,6 +1887,10 @@ impl Shell {
         if self.window.blur != Some(blur) {
             self.window.blur = Some(blur);
             vorkspace_macos::window_appearance::apply_blur(window, blur);
+        }
+        let light = self.visible_setup().is_some();
+        if std::mem::replace(&mut self.window.light, light) != light {
+            window.set_light_titlebar(light);
         }
         self.sync_settings_context(cx);
     }
@@ -1991,8 +2069,18 @@ impl Shell {
         cx: &Context<Self>,
     ) -> vorkui::Div {
         workspace
+            .on_action(cx.listener(
+                |this, event: &crate::conversation::AskSessionOwner, window, cx| {
+                    // Resolve the session itself. A ticket may have moved to a different Bot.
+                    if let Some(owner) = this.task_owner(event.0, cx)
+                        && let Some(manager) = this.bots.clone()
+                    {
+                        manager.update(cx, |bots, cx| bots.open(&owner, window, cx));
+                    }
+                },
+            ))
             .on_action(
-                cx.listener(|this, event: &crate::transcript::OpenTicket, window, cx| {
+                cx.listener(|this, event: &crate::task_link::OpenTicket, window, cx| {
                     this.show_work_ticket(event.0.clone(), window, cx);
                 }),
             )
@@ -2045,6 +2133,9 @@ impl Shell {
                 cx.listener(|this, _: &ShowSessions, window, cx| this.show_sessions(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ShowHome, window, cx| this.show_home(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowNextWaiting, window, cx| {
+                this.show_next_waiting(window, cx)
+            }))
     }
 
     fn shell_tab_actions(&mut self, workspace: vorkui::Div, cx: &Context<Self>) -> vorkui::Div {
@@ -2140,6 +2231,12 @@ impl Shell {
                 }
                 if this.rail.search_open {
                     this.close_rail_search(window, cx);
+                    return;
+                }
+                if this.menu.is_none()
+                    && let Some(setup) = this.visible_setup().cloned()
+                {
+                    setup.update(cx, |setup, cx| setup.back(cx));
                     return;
                 }
                 if this.menu.is_none() && this.showing_home() && this.dismiss_home_controls(cx) {
@@ -2310,9 +2407,24 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> vorkui::Div {
+        let body = match self.visible_setup() {
+            Some(setup) => setup.clone().into_any_element(),
+            None => {
+                if let Some(setup) = &self.pages.setup {
+                    setup.update(cx, |setup, _| setup.rest());
+                }
+                self.layout_body(sidebar_width, window, cx)
+            }
+        };
+        let arrival = self.arrival_cover(window, cx);
         workspace
             .relative()
-            .child(self.layout_body(sidebar_width, window, cx))
+            .child(body)
+            .when(arrival.is_some(), |d| {
+                d.capture_key_down(cx.listener(|this, _, _, cx| this.cut_arrival(cx)))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.cut_arrival(cx)))
+            })
+            .children(arrival)
             .child(self.notices_overlay(cx))
             .children(self.menu.as_ref().map(|open| {
                 let point = matches!(open.anchor, Anchor::Point(_));

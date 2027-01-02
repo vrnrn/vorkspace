@@ -3,6 +3,88 @@ use std::sync::Mutex;
 use vorkspace_core::{store::Store, transcript::Row};
 
 #[test]
+fn cold_history_only_offers_recovery_for_the_latest_interrupted_send() {
+    let cx = &mut vorkui::TestAppContext::new();
+    for (next, expected) in [
+        ("interrupted", true),
+        ("delivered", true),
+        ("uncertain", false),
+        ("failed", false),
+        ("stopped", false),
+    ] {
+        let mut db = Store::test(Path::new(":memory:")).unwrap();
+        let mut session = db.create("claude", "/work").unwrap();
+        let id = session.id;
+        let input = |key: &str, text: &str| vorkspace_core::store::SubmissionInput {
+            attempt_id: key.into(),
+            user_turn_id: key.into(),
+            payload_json: serde_json::json!({"text":text}).to_string(),
+            user_turn: Some(serde_json::json!({"id":key,"role":"user","text":text})),
+        };
+        let row = |role: &str, text: &str| Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        };
+        let mut rows = vec![row("user", "Build the index")];
+        db.reserve_local_submission(id, input("first", "Build the index"))
+            .unwrap();
+        db.dispatch_local_submission("first").unwrap();
+        if next == "delivered" {
+            db.begin_live_input(
+                &db.test_source(id).unwrap(),
+                "first",
+                input("followup", "Include hidden files"),
+            )
+            .unwrap();
+            db.settle_local_submission("followup", "completed", None)
+                .unwrap();
+            rows.push(row("user", "Include hidden files"));
+        }
+        db.settle_local_submission(
+            "first",
+            "interrupted",
+            (next == "stopped").then(|| "Stopped".into()),
+        )
+        .unwrap();
+        rows.push(row("error", vorkspace_core::transcript::INTERRUPTED_REPLY));
+        db.write_rows(id, 0, &rows).unwrap();
+        session.has_messages = true;
+        if matches!(next, "failed" | "uncertain") {
+            db.reserve_local_submission(id, input("retry", "Make a summary"))
+                .unwrap();
+            db.dispatch_local_submission("retry").unwrap();
+            db.settle_local_submission("retry", next, None).unwrap();
+            if next == "uncertain" {
+                db.acknowledge_local_submission(id, "retry").unwrap();
+            }
+        }
+        let store = Arc::new(Mutex::new(db));
+        let chat = cx.new_entity(|cx| Conversation::new(session, store, cx));
+        chat.update(cx, |chat, cx| chat.load(cx));
+        cx.foreground_executor()
+            .clone()
+            .block_test(cx.condition(&chat, |chat, _| {
+                chat.composer_draft.ready_for_replacement() && chat.history_ready()
+            }));
+        chat.update(cx, |chat, cx| {
+            assert_eq!(
+                chat.turn_state(),
+                TurnState::Idle,
+                "loading cannot settle work again"
+            );
+            assert_eq!(
+                chat.failure_notice(cx).is_some(),
+                expected,
+                "next = {next:?}"
+            );
+            assert!(chat.input.read(cx).content.is_empty());
+        });
+    }
+}
+
+#[test]
 fn cold_history_restores_composer_text_and_selection() {
     let cx = &mut vorkui::TestAppContext::new();
     let project = tempfile::tempdir().unwrap();

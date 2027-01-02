@@ -74,13 +74,6 @@ pub fn icon_button(id: impl Into<ElementId>, label: impl Into<SharedString>, ena
         .tooltip(move |_, cx| cx.new_entity(|_| Tooltip(label.clone())).into())
 }
 
-pub fn rail_icon_button(id: &'static str, label: &'static str, icon: &'static str) -> Div {
-    vorkspace_ui::theme::icon_button(id, label, icon)
-        .debug_selector(move || id.into())
-        .size(px(32.))
-        .tooltip(move |_, cx| cx.new_entity(|_| Tooltip(label.into())).into())
-}
-
 /// A 36×20 settings switch. Disabled presentation belongs to its containing row.
 pub fn switch(
     id: impl Into<ElementId>,
@@ -138,8 +131,9 @@ pub fn switch(
 /// The existing visual-artifact tooltip, shared by compact icon actions.
 pub struct Tooltip(pub SharedString);
 impl Render for Tooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         vorkspace_ui::fluid::tip()
+            .max_w((window.viewport_size().width - px(8.)).clamp(px(1.), px(400.)))
             .debug_selector(|| "control-tooltip".into())
             .child(self.0.clone())
     }

@@ -37,6 +37,38 @@ fn fixture(root: &Path) -> (Database, Session, Settings, Bot) {
 }
 
 #[test]
+fn failed_compaction_keeps_provider_diagnostics_out_of_the_transcript() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, summary, settings, _) = fixture(directory.path());
+    let id = summary.id;
+    let reason = "Traceback: /private/cli";
+    let outcome = manual_compaction::run_using(
+        TurnInput {
+            summary,
+            settings,
+            compact: true,
+            prompt: String::new(),
+            message_id: "failed-compact".into(),
+        },
+        store.clone(),
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+        |_| Some("mock-provider".into()),
+        |_, _, emit| {
+            emit(provider::SessionStep::Claim)?;
+            emit(provider::SessionStep::Written)?;
+            Err(reason.into())
+        },
+    );
+    assert_eq!(outcome.result.unwrap_err(), reason);
+    let saved = locked(&store).unwrap().load(id).unwrap().rows;
+    let tool: ToolCall = serde_json::from_str(&saved.last().unwrap().text).unwrap();
+    assert!(tool.is_compaction());
+    assert_eq!(tool.state, ToolState::Failed);
+    assert!(!tool.output.contains("/private/cli"));
+}
+
+#[test]
 fn manual_compaction_does_not_publish_usage_after_its_binding_changes() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

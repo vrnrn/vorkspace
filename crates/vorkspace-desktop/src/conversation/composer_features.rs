@@ -85,6 +85,8 @@ impl Conversation {
         if self.attaching {
             return true;
         }
+        self.input
+            .update(cx, input::Input::dismiss_prompt_suggestion);
         self.attaching = true;
         let store = self.store.clone();
         let mut all = self.attachments.clone();
@@ -127,6 +129,8 @@ impl Conversation {
         if self.attaching || self.pending_attachments.is_empty() {
             return;
         }
+        self.input
+            .update(cx, input::Input::dismiss_prompt_suggestion);
         let incoming = std::mem::take(&mut self.pending_attachments);
         let mut all = self.attachments.clone();
         all.extend(incoming.iter().cloned());
@@ -249,9 +253,17 @@ impl Conversation {
                                 .right(px(-4.))
                                 .size(px(20.))
                                 .rounded_full()
-                                .bg(content(0.2))
-                                .text_color(content(0.7))
-                                .hover(|s| s.bg(content(0.3)).text_color(content(1.)))
+                                .border_1()
+                                .border_color(content(0.3))
+                                .bg(floating_fill())
+                                .text_color(content(1.))
+                                .hover(|s| s.bg(content(1.)).text_color(floating_fill()))
+                                .tooltip(|_, cx| {
+                                    cx.new_entity(|_| {
+                                        crate::controls::Tooltip("Remove image".into())
+                                    })
+                                    .into()
+                                })
                         })
                         .when(!image, |d| {
                             d.h(px(26.))
@@ -338,10 +350,10 @@ impl Conversation {
             .active_turn()
             .map(|start| vorkspace_core::response::prose(&view.source_rows()[start..]))
             .unwrap_or_default();
-        let status = if self.turn.state == TurnState::Settled(TurnOutcome::Cancelled) {
-            "Stopped"
-        } else {
-            self.status.as_str()
+        let status = match self.turn.state {
+            TurnState::Settled(TurnOutcome::Cancelled) => "Stopped",
+            TurnState::Settled(TurnOutcome::Failed) | TurnState::Unconfirmed => self.failure_text(),
+            _ => self.status.as_str(),
         };
         (
             self.turn.state == TurnState::Settled(TurnOutcome::Completed),

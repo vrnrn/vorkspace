@@ -3,6 +3,39 @@ use crate::agent::usage::Meter;
 
 pub(super) mod context;
 mod skills;
+
+/// App-server also writes structured startup logs to stderr. A warning about
+/// an optional integration isn't the reason the process exited. Keep actual
+/// errors and plain CLI output without copying the trace metadata into chat.
+pub(super) fn exit_message(stderr: &str) -> String {
+    let mut details = Vec::new();
+    for line in stderr.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let text = match serde_json::from_str::<Value>(line) {
+            Ok(log) if log["fields"].is_object() && log["level"].is_string() => {
+                if !matches!(log["level"].as_str(), Some("ERROR" | "FATAL")) {
+                    continue;
+                }
+                let fields = &log["fields"];
+                [fields["message"].as_str(), fields["error"].as_str()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" — ")
+            }
+            _ => line.to_owned(),
+        };
+        if !text.is_empty() && details.last() != Some(&text) {
+            details.push(text);
+        }
+    }
+    let mut message = String::from("Codex exited before completing the turn.");
+    if !details.is_empty() {
+        message.push('\n');
+        message.push_str(&crate::response::limit(&details.join("\n"), 800));
+    }
+    message
+}
+
 const PLAN_INSTRUCTIONS: &str = concat!(
     "This is a planning turn. Inspect and propose a plan without changing files. ",
     "If you need a decision, use the synchronous tool named request_user_input and wait for its reply. ",
@@ -333,15 +366,8 @@ impl Protocol {
                 }
             }
             "item/started" if p["item"]["type"] == "agentMessage" => {}
-            // A single item can contain several Markdown summaries. Preserve
-            // the paragraph boundary without adding space between text deltas.
-            "item/reasoning/summaryPartAdded"
-                if p["summaryIndex"].as_u64().is_some_and(|index| index > 0) =>
-            {
-                events.push(Event::Reasoning("\n\n".into()));
-            }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
-                events.push(Event::Reasoning(p["delta"].as_str().unwrap_or("").into()));
+                self.codex_summary_delta(p, &mut events);
                 events.push(Event::Status("Thinking…".into()));
             }
             "item/started" | "item/completed" => {
@@ -400,7 +426,32 @@ impl Protocol {
             }
             _ => {}
         }
+        if self.codex_summary.is_some()
+            && events
+                .iter()
+                .any(|event| matches!(event, Event::Text(_) | Event::Tool(_)))
+        {
+            self.codex_summary = None;
+        }
         Ok(events.into())
+    }
+
+    fn codex_summary_delta(&mut self, p: &Value, events: &mut Vec<Event>) {
+        let Some(delta) = p["delta"].as_str().filter(|text| !text.is_empty()) else {
+            return;
+        };
+        // Summary indexes restart for each item. Separate adjacent headings
+        // on their first text so empty parts add no blank rows.
+        if let (Some(item), Some(index)) = (p["itemId"].as_str(), p["summaryIndex"].as_u64()) {
+            let last = self.codex_summary.as_ref().map(|(id, i)| (id.as_str(), *i));
+            if last != Some((item, index)) {
+                if last.is_some() {
+                    events.push(Event::Reasoning("\n\n".into()));
+                }
+                self.codex_summary = Some((item.to_owned(), index));
+            }
+        }
+        events.push(Event::Reasoning(delta.into()));
     }
 
     fn codex_breakdown(last: &Value, meter: &Meter) -> Option<Box<crate::context::Breakdown>> {

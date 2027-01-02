@@ -1,22 +1,37 @@
 //! The part of a step below its caption: a diff, a new file, or a command.
-use super::TranscriptView;
-use crate::syntax::{HighlightedDocument, highlight};
-use std::{rc::Rc, sync::Arc};
+use super::{
+    TranscriptView,
+    line_column::{LineColumn, LineMeasurements},
+};
+use crate::syntax::LazyHighlight;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 use vorkspace_core::tool::{
     CommandRun, DiffLine, FileChange, LineKind, ToolCall, ToolDetail, ToolPresentation, ToolState,
 };
 use vorkspace_ui::theme::*;
 use vorkui::{AnyElement, Context, Div, Role, StyledText, div, prelude::*, px};
 
-/// Colouring runs while a row paints, so a very long file stays plain.
+/// Colouring runs while a row paints, and opening the end of a file parses
+/// everything above it, so a very long file stays plain.
 const COLORED_LINES: usize = 1_500;
+const PADDING: f32 = 12.;
+/// The column for a change's sign or a command's prompt.
+const SIGN: f32 = 16.;
 
 pub(super) struct ToolBody {
     pub(super) shown: ToolPresentation,
     detail: Option<ToolDetail>,
     running: bool,
     /// One per changed file, or the command itself.
-    colors: Vec<Option<HighlightedDocument>>,
+    colors: Vec<Option<RefCell<LazyHighlight>>>,
+    /// The same, for line heights. Output comes last.
+    lines: Vec<Rc<LineMeasurements>>,
+    /// Split when first opened.
+    output_lines: OnceCell<Rc<Vec<String>>>,
 }
 
 /// Keep bodies touched by the last paint. The original call is shared with
@@ -69,12 +84,16 @@ fn change_lines(change: &FileChange) -> &[DiffLine] {
     }
 }
 
-fn colored(text: &str, line: usize, colors: Option<&HighlightedDocument>) -> Div {
-    // An empty line still takes its height.
-    let shown = if text.is_empty() { " " } else { text };
+/// An empty line still takes its height.
+fn filled(text: &str) -> &str {
+    if text.is_empty() { " " } else { text }
+}
+
+fn colored(text: &str, line: usize, colors: Option<&RefCell<LazyHighlight>>) -> Div {
+    let shown = filled(text);
     let styles = colors
         .filter(|_| !text.is_empty())
-        .map(|colors| colors.styles(line))
+        .map(|colors| colors.borrow_mut().styles(line))
         .unwrap_or_default();
     div().min_w_0().flex_1().child(
         StyledText::new(shown.to_owned()).with_highlights(
@@ -106,19 +125,28 @@ impl ToolBody {
                     }
                     let filename = change.path.rsplit('/').next().unwrap_or_default();
                     let extension = filename.rsplit_once('.').map_or("text", |(_, ext)| ext);
-                    highlight(&text, extension)
+                    Some(RefCell::new(LazyHighlight::new(text, extension)))
                 })
                 .collect(),
             Some(ToolDetail::Command(run))
                 if open && run.command.split('\n').nth(COLORED_LINES).is_none() =>
             {
-                vec![highlight(&format!("{}\n", run.command), "sh")]
+                vec![Some(RefCell::new(LazyHighlight::new(
+                    format!("{}\n", run.command),
+                    "sh",
+                )))]
             }
             _ => Vec::new(),
+        };
+        let columns = match &detail {
+            Some(ToolDetail::Changes(changes)) => changes.len(),
+            _ => 2,
         };
         Self {
             shown,
             detail,
+            lines: (0..columns).map(|_| Rc::default()).collect(),
+            output_lines: OnceCell::new(),
             running: call.state == ToolState::Running,
             colors,
         }
@@ -187,7 +215,7 @@ impl ToolBody {
 
     /// What the step was asked to do in full, then its output behind its own toggle.
     pub(super) fn render(
-        &self,
+        self: &Rc<Self>,
         start: usize,
         output_open: bool,
         cx: &mut Context<TranscriptView>,
@@ -204,13 +232,12 @@ impl ToolBody {
             .text_color(content(0.75));
         let (body, output) = match &self.detail {
             Some(ToolDetail::Changes(changes)) => {
-                let body = body.children(changes.iter().enumerate().map(|(index, change)| {
-                    self.change(
-                        change,
-                        self.colors.get(index).and_then(Option::as_ref),
-                        changes.len() > 1,
-                    )
-                }));
+                let body = body.children(
+                    changes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, change)| self.change(change, index, changes.len() > 1)),
+                );
                 return body.into_any_element();
             }
             Some(ToolDetail::Command(run)) => (body.child(self.command(run)), &run.output),
@@ -284,24 +311,32 @@ impl ToolBody {
                     .px_3()
                     .min_w_0()
                     .text_color(content(0.65))
-                    .child(output.clone()),
+                    .child(self.output(output)),
             )
         })
         .into_any_element()
     }
 
-    fn change(
-        &self,
-        change: &FileChange,
-        colors: Option<&HighlightedDocument>,
-        named: bool,
-    ) -> AnyElement {
-        let lines = change_lines(change);
-        let digits = lines
+    fn change_at(&self, index: usize) -> Option<&FileChange> {
+        match &self.detail {
+            Some(ToolDetail::Changes(changes)) => changes.get(index),
+            _ => None,
+        }
+    }
+
+    fn change(self: &Rc<Self>, change: &FileChange, index: usize, named: bool) -> AnyElement {
+        let digits = change_lines(change)
             .iter()
             .filter_map(|line| line.number)
             .max()
             .map_or(0, |number| number.to_string().len());
+        let number = if digits > 0 {
+            8. * digits as f32 + 8.
+        } else {
+            0.
+        };
+        let sign = if change.created { 0. } else { SIGN };
+        let (text, body) = (self.clone(), self.clone());
         div()
             .w_full()
             .min_w_0()
@@ -325,78 +360,123 @@ impl ToolBody {
                         .children(counts(change.added, change.removed)),
                 )
             })
-            .children(lines.iter().enumerate().map(|(index, line)| {
-                let (sign, color) = match line.kind {
-                    _ if change.created => ("", None),
-                    LineKind::Added => ("+", Some(success())),
-                    LineKind::Removed => ("−", Some(danger())),
-                    LineKind::Same | LineKind::Gap => ("", None),
-                };
-                if line.kind == LineKind::Gap {
-                    return div()
-                        .px_3()
-                        .text_color(content(0.35))
-                        .child(if lines.len() == 1 {
-                            "Preview omitted"
-                        } else {
-                            "⋯"
-                        })
-                        .into_any_element();
-                }
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .px_3()
-                    .flex()
-                    .when_some(color, |d, color| d.bg(color.opacity(0.1)))
-                    .when(digits > 0, |d| {
-                        d.child(
-                            div()
-                                .w(px(8. * digits as f32 + 8.))
-                                .flex_shrink_0()
-                                .pr_2()
-                                .flex()
-                                .justify_end()
-                                .text_color(content(0.35))
-                                .child(line.number.map(|n| n.to_string()).unwrap_or_default()),
-                        )
-                    })
-                    .when(!change.created, |d| {
-                        d.child(
-                            div()
-                                .w(px(16.))
-                                .flex_shrink_0()
-                                .when_some(color, |d, color| d.text_color(color))
-                                .child(sign),
-                        )
-                    })
-                    .child(colored(&line.text, index, colors))
-                    .into_any_element()
-            }))
+            .child(LineColumn::new(
+                self.lines[index].clone(),
+                px(2. * PADDING + number + sign),
+                move || {
+                    let lines = text.change_at(index).map(change_lines).unwrap_or_default();
+                    lines.iter().map(|l| filled(&l.text).to_owned()).collect()
+                },
+                move |line| body.change_line(index, line, number),
+            ))
             .into_any_element()
     }
 
-    fn command(&self, run: &CommandRun) -> Div {
-        let colors = self.colors.first().and_then(Option::as_ref);
+    fn change_line(&self, index: usize, at: usize, number: f32) -> AnyElement {
+        let Some(change) = self.change_at(index) else {
+            return div().into_any_element();
+        };
+        let lines = change_lines(change);
+        let line = &lines[at];
+        let (sign, color) = match line.kind {
+            _ if change.created => ("", None),
+            LineKind::Added => ("+", Some(success())),
+            LineKind::Removed => ("−", Some(danger())),
+            LineKind::Same | LineKind::Gap => ("", None),
+        };
+        if line.kind == LineKind::Gap {
+            return div()
+                .px(px(PADDING))
+                .text_color(content(0.35))
+                .child(if lines.len() == 1 {
+                    "Preview omitted"
+                } else {
+                    "⋯"
+                })
+                .into_any_element();
+        }
         div()
-            .px_3()
+            .w_full()
+            .min_w_0()
+            .px(px(PADDING))
+            .flex()
+            .when_some(color, |d, color| d.bg(color.opacity(0.1)))
+            .when(number > 0., |d| {
+                d.child(
+                    div()
+                        .w(px(number))
+                        .flex_shrink_0()
+                        .pr_2()
+                        .flex()
+                        .justify_end()
+                        .text_color(content(0.35))
+                        .child(line.number.map(|n| n.to_string()).unwrap_or_default()),
+                )
+            })
+            .when(!change.created, |d| {
+                d.child(
+                    div()
+                        .w(px(SIGN))
+                        .flex_shrink_0()
+                        .when_some(color, |d, color| d.text_color(color))
+                        .child(sign),
+                )
+            })
+            .child(colored(
+                &line.text,
+                at,
+                self.colors.get(index).and_then(Option::as_ref),
+            ))
+            .into_any_element()
+    }
+
+    fn command(self: &Rc<Self>, run: &CommandRun) -> Div {
+        let lines: Rc<Vec<String>> = Rc::new(run.command.lines().map(str::to_owned).collect());
+        let (text, body) = (lines.clone(), self.clone());
+        div()
+            .px(px(PADDING))
             .min_w_0()
             .flex()
             .flex_col()
             .text_color(content(0.95))
-            .children(run.command.lines().enumerate().map(|(index, line)| {
-                div()
-                    .flex()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .flex_shrink_0()
-                            .text_color(content(0.4))
-                            .child(if index == 0 { "$" } else { "" }),
-                    )
-                    .child(colored(line, index, colors))
-            }))
+            .child(LineColumn::new(
+                self.lines[0].clone(),
+                px(SIGN),
+                move || text.iter().map(|line| filled(line).to_owned()).collect(),
+                move |at| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .w(px(SIGN))
+                                .flex_shrink_0()
+                                .text_color(content(0.4))
+                                .child(if at == 0 { "$" } else { "" }),
+                        )
+                        .child(colored(
+                            &lines[at],
+                            at,
+                            body.colors.first().and_then(Option::as_ref),
+                        ))
+                        .into_any_element()
+                },
+            ))
+    }
+
+    fn output(&self, output: &str) -> LineColumn {
+        let lines = self
+            .output_lines
+            .get_or_init(|| Rc::new(output.split('\n').map(str::to_owned).collect()))
+            .clone();
+        let text = lines.clone();
+        LineColumn::new(
+            self.lines[1].clone(),
+            px(0.),
+            move || text.iter().map(|line| filled(line).to_owned()).collect(),
+            move |at| colored(&lines[at], at, None).into_any_element(),
+        )
     }
 }
 

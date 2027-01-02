@@ -6,10 +6,19 @@ use vorkui::App;
 #[cfg(test)]
 #[path = "bot_tests.rs"]
 mod tests;
+/// The user picked a starter that needs a shared folder, and there is none.
+pub(crate) struct StartInFolder;
+impl EventEmitter<StartInFolder> for Conversation {}
+
+pub(crate) fn folder_starter(folder: &str) -> String {
+    format!("Look around {folder} and tell me how it works.")
+}
+
 #[derive(Default)]
 pub(super) struct ChatState {
     look: Option<BotLookConfig>,
     requests: Option<vorkui::AnyView>,
+    retry_folder: bool,
     pub(super) show_header: bool,
     pub(super) header_action: Option<crate::bot_header::Activate>,
     pub(super) peer_delivery: Option<PeerDelivery>,
@@ -59,7 +68,7 @@ impl Conversation {
     }
 
     pub(crate) fn configure_bot(&mut self, bot: &Bot, root: PathBuf, cx: &mut Context<Self>) {
-        let launch = bot.launch_context(root, std::env::current_exe().unwrap_or_default());
+        let mut launch = bot.launch_context(root, std::env::current_exe().unwrap_or_default());
         self.input
             .update(cx, |input, cx| input.bot_composer(&launch.name, cx));
         self.completion
@@ -69,6 +78,7 @@ impl Conversation {
             .try_global::<vorkspace_ui::preferences::Preferences>()
             .cloned()
             .unwrap_or_default();
+        launch.user_name = prefs.profile_name.trim().to_owned();
         self.transcript.update(cx, |t, cx| {
             t.apply_preferences(&prefs, cx);
             t.file_source = Some(crate::file_link::Source::bot(bot, self.summary.cwd.clone()));
@@ -78,12 +88,16 @@ impl Conversation {
         self.settings.bot = Some(launch);
         cx.notify();
     }
-    /// The transcript and the composer under it share one width.
+    /// The transcript and the composer under it share one width. A Bot hears
+    /// about a changed name on its next turn.
     pub(crate) fn apply_preferences(
         &mut self,
         prefs: &vorkspace_ui::preferences::Preferences,
         cx: &mut Context<Self>,
     ) {
+        if let Some(launch) = &mut self.settings.bot {
+            launch.user_name = prefs.profile_name.trim().to_owned();
+        }
         self.transcript
             .update(cx, |view, cx| view.apply_preferences(prefs, cx));
         cx.notify();
@@ -136,9 +150,12 @@ impl Conversation {
         };
         let result = match delivery.live_id.as_ref() {
             None if turn_ready => Some(Ok(())),
-            Some(expected) => input
-                .filter(|(id, _)| id == expected)
-                .map(|(_, result)| result.clone()),
+            Some(expected) => input.filter(|(id, _)| id == expected).map(|(_, result)| {
+                result
+                    .as_ref()
+                    .copied()
+                    .map_err(|error| Self::peer_failure(error).to_owned())
+            }),
             _ => None,
         };
         if let Some(result) = result
@@ -160,6 +177,44 @@ impl Conversation {
                     || (access != AccessMode::ReadOnly && running.permits(access))
             })
     }
+
+    /// The turn stays connected when the user sends a correction. After a
+    /// queued write, check that the caller still speaks for the same request.
+    pub(crate) fn owns_work_request(
+        &self,
+        origin: Option<&vorkspace_core::bot::RequestOrigin>,
+        cx: &App,
+    ) -> bool {
+        let Some(origin) = origin else { return false };
+        let direct = self.summary.id == origin.session;
+        if self
+            .composer_draft
+            .pending_origin()
+            .is_some_and(|id| !direct || id != &origin.message_id)
+        {
+            return false;
+        }
+        if direct && self.accepted_bot_message() == Some(origin.message_id.as_str()) {
+            return true;
+        }
+        // A teammate's assignment or a returned report has its own message
+        // ID. Only a trusted internal prompt can carry an earlier origin.
+        let Some(prompt) = self
+            .bot_rows(cx)
+            .iter()
+            .rev()
+            .find(|row| row.first && row.is_prompt())
+        else {
+            return false;
+        };
+        prompt.role == "bot-system"
+            && vorkspace_core::bot::peers::origin(&prompt.text)
+                .and_then(|peer| peer.request_origin)
+                .or_else(|| vorkspace_core::bot::tasks::request_origin(&prompt.text))
+                .as_ref()
+                == Some(origin)
+    }
+
     pub(crate) fn answering_peer(&self) -> bool {
         self.turn.peer.is_some() || self.turn.reporting
     }
@@ -180,7 +235,8 @@ impl Conversation {
             || self.input.read(cx).is_composing()
             || !self.input.read(cx).content.is_empty()
         {
-            self.status = "Finish your current message before choosing a reply.".into();
+            self.composer_draft.refusal =
+                Some("Finish your current message before choosing a reply.");
             cx.notify();
             return;
         }
@@ -349,8 +405,26 @@ impl Conversation {
     }
 
     fn can_fill_starter(&self, cx: &App) -> bool {
-        let input = self.input.read(cx);
-        input.content.is_empty() && !input.is_composing()
+        !self.summary.has_messages && self.composer_vacant(cx)
+    }
+
+    pub(crate) fn finish_folder_starter(&mut self, prompt: Option<String>, cx: &mut Context<Self>) {
+        self.bot_ui.retry_folder = prompt.is_none();
+        if let Some(text) = prompt {
+            self.fill_starter(text, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Put a first message in the box, never over something already typed.
+    pub(crate) fn fill_starter(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        if !self.can_fill_starter(cx) {
+            return false;
+        }
+        self.input.update(cx, |input, cx| input.set_text(text, cx));
+        cx.notify();
+        true
     }
 
     /// First messages for an empty conversation: a click fills the composer
@@ -361,7 +435,6 @@ impl Conversation {
         starters: Vec<String>,
         cx: &mut Context<Self>,
     ) -> vorkui::Div {
-        let can_fill = self.can_fill_starter(cx);
         div()
             .w_full()
             .min_w_0()
@@ -372,39 +445,74 @@ impl Conversation {
             .max_w(px(520.))
             .children(starters.into_iter().enumerate().map(|(ix, text)| {
                 let fill = text.clone();
-                vorkspace_ui::theme::keyboard_reachable(div().id((id, ix)), can_fill)
-                    .debug_selector(move || format!("{id}-{ix}"))
-                    .role(vorkui::Role::Button)
-                    .aria_label(text.clone())
-                    .max_w_full()
-                    .min_w_0()
-                    .text_center()
-                    .px_3()
-                    .py(px(6.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .text_size(px(12.))
-                    .text_color(content(0.75))
-                    .when(can_fill, |d| {
-                        d.cursor_pointer().hover(|s| {
-                            s.bg(vorkspace_ui::fluid::hover(0.06))
-                                .text_color(content(1.))
-                        })
-                    })
-                    .when(!can_fill, |d| d.opacity(0.45))
-                    .child(text)
+                self.starter(id, ix, text, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.can_fill_starter(cx) {
-                            return;
+                        if this.fill_starter(fill.clone(), cx) {
+                            window.focus(&this.input.focus_handle(cx), cx);
                         }
-                        this.input
-                            .update(cx, |input, cx| input.set_text(fill.clone(), cx));
-                        window.focus(&this.input.focus_handle(cx), cx);
-                        cx.notify();
                     }))
             }))
     }
+
+    fn starter(&self, id: &'static str, ix: usize, text: String, cx: &App) -> vorkui::Div {
+        let can_fill = self.can_fill_starter(cx);
+        vorkspace_ui::theme::keyboard_reachable(div().id((id, ix)), can_fill)
+            .debug_selector(move || format!("{id}-{ix}"))
+            .role(vorkui::Role::Button)
+            .aria_label(text.clone())
+            .max_w_full()
+            .min_w_0()
+            .text_center()
+            .px_3()
+            .py(px(6.))
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.12))
+            .text_size(px(12.))
+            .text_color(content(0.75))
+            .when(can_fill, |d| {
+                d.cursor_pointer().hover(|s| {
+                    s.bg(vorkspace_ui::fluid::hover(0.06))
+                        .text_color(content(1.))
+                })
+            })
+            .when(!can_fill, |d| d.opacity(0.45))
+            .child(text)
+    }
+
+    /// What people ask Chief first. The last one is about a folder, so without
+    /// one it asks for that before filling the box.
+    fn chief_starters(&self, project: &str, cx: &mut Context<Self>) -> vorkui::Div {
+        let mut starters = vec![
+            "Help me plan what to build next.".into(),
+            "Every morning, tell me what needs my attention.".into(),
+        ];
+        if !project.is_empty() {
+            starters.push(folder_starter(project));
+            return self.starters("bot-starter", starters, cx);
+        }
+        let retry = self.bot_ui.retry_folder;
+        let label = if retry {
+            "Choose a folder again".into()
+        } else {
+            folder_starter("a folder")
+        };
+        let folder = self
+            .starter("bot-starter", starters.len(), label, cx)
+            .when(retry, |d| {
+                d.debug_selector(|| "retry-starter-folder".into())
+            })
+            .on_click(cx.listener(|this, event: &vorkui::ClickEvent, window, cx| {
+                // A double click must not open the folder picker twice.
+                if this.can_fill_starter(cx) && !crate::controls::repeated(event) {
+                    // The folder save may finish after the user moves elsewhere.
+                    window.focus(&this.input.focus_handle(cx), cx);
+                    cx.emit(StartInFolder);
+                }
+            }));
+        self.starters("bot-starter", starters, cx).child(folder)
+    }
+
     pub(super) fn render_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let command = self.settings.plan.then_some(input::Command::Plan);
         self.input
@@ -477,9 +585,14 @@ impl Conversation {
                         .text_color(content(0.5))
                         .child(line),
                 )
-                .when(!bot.main_bot, |d| {
-                    d.child(self.starters("bot-starter", starters, cx).mt_5())
-                });
+                .child(
+                    if bot.main_bot {
+                        self.chief_starters(&project, cx)
+                    } else {
+                        self.starters("bot-starter", starters, cx)
+                    }
+                    .mt_5(),
+                );
             div()
                 .flex_1()
                 .min_h_0()
@@ -506,15 +619,20 @@ impl Conversation {
                 )
             })
             .child({
-                // Conversation owns the transcript/composer boundary. Keep the
-                // floating identity inside that viewport, including when a
-                // draft or attention control makes the composer grow.
+                use crate::bot_header::Identity;
+                let identity = if !self.bot_ui.show_header || self.finding() {
+                    Identity::Hidden
+                } else if self.summary.has_messages {
+                    Identity::Chat
+                } else {
+                    Identity::Welcome
+                };
                 crate::bot_header::chat_surface(
                     body,
                     &bot.name,
                     self.bot_ui.look.unwrap(),
                     self.bot_status(),
-                    self.bot_ui.show_header && !self.finding(),
+                    identity,
                     self.bot_ui.header_action.clone(),
                 )
             })
@@ -525,6 +643,7 @@ impl Conversation {
                         request_scroll,
                     )
                     .children(self.usage_notice(true, cx))
+                    .children(self.failure_notice(cx))
                     .children(self.auth_notice(cx))
                     .children(self.handoff_notice(cx))
                     .children(self.bot_ui.requests.clone())

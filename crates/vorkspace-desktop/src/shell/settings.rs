@@ -13,6 +13,12 @@ impl Shell {
                 .map(|roster| roster.filesystem_roots().to_vec())
                 .unwrap_or_default(),
             limits: state.execution_limits(),
+            main_bot: self
+                .workspace
+                .main_bot
+                .as_deref()
+                .and_then(|id| state.committed()?.get(id))
+                .map(vorkspace_core::bot::Bot::label),
             cwd: self.workspace.project.clone(),
         }
     }
@@ -47,9 +53,10 @@ impl Shell {
                     let result = shared.update(cx, |roster, cx| {
                         roster.set_execution_limit(*per_bot, *value, cx)
                     });
-                    this.finish_settings_change(result, true, cx);
+                    this.finish_settings_change(result, cx);
                 }
 
+                SettingsEvent::Setup => this.open_setup(window, cx),
                 SettingsEvent::WhatsNew => {
                     this.open_whats_new(env!("CARGO_PKG_VERSION").into(), cx)
                 }
@@ -85,13 +92,12 @@ impl Shell {
     ) {
         let shared = self.app_core.read(cx).bot_roster.clone();
         let result = shared.update(cx, |roster, cx| roster.update_filesystem(add, remove, cx));
-        self.finish_settings_change(result, false, cx);
+        self.finish_settings_change(result, cx);
     }
 
     fn finish_settings_change(
         &self,
         result: async_channel::Receiver<Result<(), String>>,
-        execution: bool,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
@@ -100,12 +106,6 @@ impl Shell {
                 .await
                 .unwrap_or_else(|_| Err("Saving settings was interrupted.".into()));
             let _ = this.update(cx, |this, cx| {
-                if result.is_ok()
-                    && execution
-                    && let Some(bots) = &this.bots
-                {
-                    bots.update(cx, |bots, cx| bots.drain_work_queue(cx));
-                }
                 this.sync_settings_context(cx);
                 if let Some(view) = &this.pages.settings {
                     view.update(cx, |view, cx| {
@@ -146,6 +146,11 @@ impl Shell {
     }
 
     fn sync_settings_preferences(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.pages.setup.clone() {
+            view.update(cx, |v, cx| {
+                v.set_preferences(&self.workspace.preferences, cx)
+            });
+        }
         if let Some(view) = self.pages.settings.clone() {
             view.update(cx, |v, cx| {
                 v.set_preferences(&self.workspace.preferences, cx)

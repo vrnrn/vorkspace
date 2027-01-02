@@ -277,7 +277,7 @@ impl Window {
         for (id, n) in &self.access.nodes {
             nodes.insert(id.0.to_string(),serde_json::json!({
                 "accesskit_id":id.0.to_string(),
-                "aria":{"role":format!("{:?}",n.role()),"value":n.value(),"label":n.label()},
+                "aria":{"role":format!("{:?}",n.role()),"value":n.value(),"label":n.label(),"description":n.description()},
                 "children":n.children().iter().map(|child|child.0.to_string()).collect::<Vec<_>>()
             }));
         }

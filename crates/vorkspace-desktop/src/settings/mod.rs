@@ -10,6 +10,7 @@ mod pages;
 pub(crate) mod widgets;
 
 pub(crate) use model::Section;
+pub(crate) use pages::prompt_for_folders;
 pub(crate) use vorkspace_ui::preferences::Preferences;
 
 use crate::{
@@ -31,6 +32,8 @@ pub(crate) struct SettingsContext {
     pub cwd: String,
     pub folders: Vec<String>,
     pub limits: vorkspace_core::work::ExecutionLimits,
+    /// The main Bot's name, if there is one to set up.
+    pub main_bot: Option<String>,
 }
 
 pub(crate) enum SettingsEvent {
@@ -43,6 +46,7 @@ pub(crate) enum SettingsEvent {
         value: usize,
     },
     WhatsNew,
+    Setup,
     CheckHarnessUpdates,
     NotificationPermission(crate::notifications::delivery::Permission),
     Changed {
@@ -915,7 +919,7 @@ fn nav_row(
                 .path(path)
                 .size(px(16.))
                 .flex_shrink_0()
-                .text_color(content(if active { 0.85 } else { 0.5 })),
+                .text_color(content(if active { 1. } else { 0.75 })),
         )
         .child(
             div()

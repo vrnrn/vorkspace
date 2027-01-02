@@ -58,10 +58,13 @@ pub(super) struct Inputs {
     waiting: HashSet<String>,
     pub(super) awaiting_start: HashSet<String>,
     retired: HashSet<String>,
+    // Automated peer messages can arrive in a turn started by the user.
+    latest_internal: bool,
 }
 
 impl Inputs {
-    pub(super) fn sent(&mut self, id: String) {
+    pub(super) fn sent(&mut self, id: String, internal: bool) {
+        self.latest_internal = internal;
         self.waiting.insert(id);
     }
 
@@ -102,6 +105,24 @@ impl Inputs {
 }
 
 impl Protocol {
+    pub(super) fn observe_claude_suggestion(&mut self, frame: &Value) {
+        if self.claude_result_seen
+            && frame["type"] == "prompt_suggestion"
+            && !self.claude_inputs.latest_internal
+            && !self.claude_inputs.pending()
+            && frame["parent_tool_use_id"].is_null()
+            && frame["session_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && self.request.provider_id.as_deref() == Some(id))
+        {
+            self.claude_suggestion = frame["suggestion"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 4096 && !s.contains(char::is_control))
+                .map(str::to_owned);
+        }
+    }
+
     pub(super) fn claude_message_start(&mut self, v: &Value) {
         let starts_message = v["parent_tool_use_id"].is_null()
             && (v["type"] == "assistant"
@@ -109,6 +130,7 @@ impl Protocol {
                 || (v["type"] == "system" && v["subtype"] == "init"));
         if starts_message && self.claude_result_seen {
             self.claude_result_seen = false;
+            self.claude_suggestion = None;
             self.claude_resume_at = None;
             self.text_key = None;
         }
@@ -139,6 +161,12 @@ impl Protocol {
         // Child output cannot settle or replace the main conversation. Native
         // requests still pass through the existing permissions protocol.
         if !v["parent_tool_use_id"].is_null() && v["type"] != "control_request" {
+            return Ok(events.into());
+        }
+        // Claude can still be finishing background work after a result.
+        // A suggestion belongs to an existing session and cannot rebind it.
+        if v["type"] == "prompt_suggestion" {
+            self.observe_claude_suggestion(&v);
             return Ok(events.into());
         }
         if let Some(id) = v["session_id"].as_str() {
@@ -404,11 +432,13 @@ impl Protocol {
             .max();
         events.extend(context::reading(last, window));
         if v["is_error"] == true {
-            let error = v["result"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| v["errors"].to_string());
-            return Err(self.claude_error(&error, v));
+            let error = [&v["result"], &v["errors"]]
+                .into_iter()
+                .chain(v["errors"].as_array().into_iter().flatten())
+                .filter_map(|value| value.as_str().or_else(|| value["message"].as_str()))
+                .find(|message| !message.trim().is_empty())
+                .unwrap_or("Claude Code stopped before replying.");
+            return Err(self.claude_error(error, v));
         }
         // Some versions omit partial/assistant frames in simple turns.
         if !self.begun {

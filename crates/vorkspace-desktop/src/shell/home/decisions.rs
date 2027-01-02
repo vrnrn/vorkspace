@@ -2,6 +2,7 @@
 //! decisions or change the deadline of a question.
 use super::*;
 use crate::conversation::TurnState;
+use std::collections::BTreeSet;
 use vorkspace_core::process::TurnToken;
 
 /// A provider can reuse request IDs across sessions, turns and reconnects.
@@ -32,10 +33,7 @@ impl Attention {
             .question
             .as_deref()
             .and_then(|text| text.split_once(" · "))
-            && let Some(number) = key.strip_prefix("T-")
-            && !number.is_empty()
-            && number.len() <= 20
-            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && vorkspace_core::work::is_ticket_id(key)
         {
             name.push_str(" · ");
             name.push_str(key);
@@ -145,6 +143,16 @@ impl Shell {
         }
     }
 
+    /// Saved Bot decisions can outlive their live provider and the chat view.
+    fn attention_sessions(&self, cx: &App) -> BTreeSet<i64> {
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        let mut sessions = self.notification_state.pending_input_sessions.clone();
+        sessions.extend(shared.questions().keys().copied());
+        sessions.extend(shared.report_retries().iter().map(|r| r.session));
+        sessions.extend(shared.team().proposals.iter().map(|p| p.source.session));
+        sessions
+    }
+
     pub(super) fn inbox(&mut self, cx: &mut Context<Self>) -> Div {
         let focus = self
             .pages
@@ -153,13 +161,9 @@ impl Shell {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let shared = self.app_core.read(cx).bot_roster.read(cx);
-        let mut sessions = self.notification_state.pending_input_sessions.clone();
-        sessions.extend(shared.questions().keys().copied());
-        sessions.extend(shared.report_retries().iter().map(|r| r.session));
-        sessions.extend(shared.team().proposals.iter().map(|p| p.source.session));
         let mut unavailable = shared.committed().is_none();
         let mut rows = Vec::new();
-        for session in sessions {
+        for session in self.attention_sessions(cx) {
             let view = self.notification_chat(session, cx);
             let chat = view.as_ref().map(|v| v.read(cx));
             let Some(row) = self.attention(session, cx) else {
@@ -285,6 +289,167 @@ impl Shell {
                 )
             })
             .children(rows)
+            .children(self.unread_replies(cx))
+    }
+
+    /// Sessions that ended out of sight, failures first. The logo shows their
+    /// colour everywhere, so Home has to say which ones it means.
+    fn unread_replies(&self, cx: &mut Context<Self>) -> Option<Div> {
+        const SHOWN: usize = 5;
+        let ids = self.unread_sessions(cx);
+        if ids.is_empty() {
+            return None;
+        }
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
+        let rows = ids.iter().take(SHOWN).map(|&id| {
+            let result = self.workspace.unread_outcomes[&id];
+            let source = if let Some(bot) = roster.and_then(|r| r.of_session(id)) {
+                bot.label()
+            } else {
+                let session = self.session_metadata(id, cx);
+                let title = session.display_title();
+                match session.summary.cwd.as_str() {
+                    "" => title,
+                    cwd => format!("{title} · {}", project_name(cwd)),
+                }
+            };
+            // A session closed since then keeps its result, not its text.
+            let chat = self.notification_chat(id, cx);
+            let live = chat.as_ref().map(|view| view.peek(cx));
+            let detail = match result {
+                Completion::Failed => live.filter(|chat| chat.turn_failed()).map_or_else(
+                    || vorkspace_core::transcript::INTERRUPTED_REPLY.into(),
+                    |chat| chat.failure_text().to_owned(),
+                ),
+                Completion::Unconfirmed => result.label().to_owned(),
+                Completion::Done => {
+                    let reply = live.map(|chat| chat.notification_reply_body(cx));
+                    let line = reply
+                        .iter()
+                        .flat_map(|reply| reply.lines())
+                        .find(|line| !line.trim().is_empty());
+                    line.map_or_else(|| "Finished".into(), |line| line.trim().to_owned())
+                }
+            };
+            let key = format!("home-unread-{id}");
+            button(
+                SharedString::from(key.clone()),
+                format!("Open {source}, {detail}"),
+                true,
+            )
+            .debug_selector(move || key.clone())
+            .map(list_row)
+            .border_t_1()
+            .border_color(content(0.055))
+            .child(icon(result.icon(), 16.).text_color(result.color()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(source),
+                    )
+                    .child(quiet(detail).flex_shrink_0().truncate()),
+            )
+            .child(icon("chevron-right", 12.).text_color(content(0.5)))
+            .on_click(cx.listener(move |this, _, window, cx| this.home_chat(id, window, cx)))
+        });
+        let rows: Vec<_> = rows.collect();
+        let more = ids.len().saturating_sub(SHOWN);
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .mt_3()
+                .debug_selector(|| "home-unread".into())
+                .child(section_header("To read", Some(ids.len())))
+                .children(rows)
+                .when(more > 0, |d| {
+                    d.child(
+                        page::link("home-unread-more", "View all sessions")
+                            .child(format!("{more} more"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.show_sessions(window, cx)),
+                            ),
+                    )
+                }),
+        )
+    }
+
+    /// Failures, unconfirmed results, then replies. Newest first within each group.
+    pub(in crate::shell) fn unread_sessions(&self, cx: &App) -> Vec<i64> {
+        let roster = self.app_core.read(cx).bot_roster.read(cx).committed();
+        let mut ids: Vec<_> = self
+            .workspace
+            .unread_outcomes
+            .keys()
+            .copied()
+            .filter(|id| {
+                !self.deleting.contains(id)
+                    && (self.has_session(*id, cx)
+                        || roster.and_then(|r| r.of_session(*id)).is_some())
+            })
+            .collect();
+        ids.sort_by_key(|id| {
+            let updated = self
+                .sessions
+                .get(id)
+                .map(|chat| chat.peek(cx).summary.updated_at)
+                .or_else(|| self.directory.get(*id).map(|s| s.summary.updated_at))
+                .or_else(|| {
+                    self.notification_chat(*id, cx)
+                        .map(|chat| chat.peek(cx).summary.updated_at)
+                })
+                .unwrap_or_default();
+            (
+                self.workspace.unread_outcomes[id],
+                std::cmp::Reverse(updated),
+                *id,
+            )
+        });
+        ids
+    }
+
+    /// Requests take priority, including on a session that also has an unread result.
+    pub(in crate::shell) fn show_next_waiting(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let requests = self.attention_sessions(cx);
+        let mut waiting: Vec<_> = requests
+            .iter()
+            .copied()
+            .chain(
+                self.unread_sessions(cx)
+                    .into_iter()
+                    .filter(|id| !requests.contains(id)),
+            )
+            .collect();
+        waiting.retain(|id| !self.notice_session_visible(*id, cx));
+        // An unanswered request stays in the list. Step past it, and start
+        // over once everything has had a turn.
+        let stepped = &mut self.notification_state.stepped;
+        let fresh = waiting.iter().find(|id| !stepped.contains(id)).copied();
+        if fresh.is_none() {
+            stepped.clear();
+        }
+        match fresh.or_else(|| waiting.first().copied()) {
+            Some(id) => {
+                self.notification_state.stepped.insert(id);
+                self.show_notice_target(Target(id), window, cx);
+            }
+            None => self.announce("Nothing is waiting".into()),
+        }
     }
 }
 

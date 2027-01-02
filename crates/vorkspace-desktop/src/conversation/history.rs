@@ -29,6 +29,19 @@ pub(super) struct InitialRead {
 }
 
 impl InitialRows {
+    pub(super) fn interrupted(&self) -> bool {
+        let rows = match self {
+            Self::Complete(rows, _) => rows,
+            Self::Window(page) => &page.rows,
+        };
+        rows.last().is_some_and(|row| row.role == "error")
+            && rows
+                .iter()
+                .rev()
+                .find(|row| row.first && row.ends_response())
+                .is_some_and(|row| row.role == "user")
+    }
+
     /// The recent turns, or everything when that is all there is.
     fn recent(store: &vorkspace_core::store::Store, id: i64) -> Result<(Self, i64), String> {
         let page = store.indexed_history_page(id, None, 10)?;
@@ -145,6 +158,9 @@ impl Conversation {
             && !self.history_unloaded
             && !self.history_loading()
             && !self.turn_in_flight()
+            // Loading a background follow-up emits Loaded before its next
+            // send attempt. Evicting it here would start that read all over.
+            && self.assignment.as_ref().is_none_or(|a| a.state != AssignmentState::Running)
             && self.status == "Ready"
             && self.settings.bot.is_none()
             && self.settings.usage_limit.is_none()

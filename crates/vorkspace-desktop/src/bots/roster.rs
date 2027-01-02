@@ -8,7 +8,7 @@ use std::{
 use vorkspace_core::store::{Database, locked};
 use vorkspace_core::{
     agent::{AccessMode, Settings},
-    bot::{Document, Roster, bridge::Call, home},
+    bot::{BotTask, Document, Roster, bridge::Call, home},
     provider::Kind,
     store::{HireDecision, Session, Store, Team, TeamSize},
     work::ExecutionLimits,
@@ -16,7 +16,19 @@ use vorkspace_core::{
 use vorkspace_ui::preferences::Preferences;
 use vorkui::{App, AppContext as _, Context, Entity, Task};
 
-pub(super) fn initial_access(prefs: &Preferences, provider: Kind) -> AccessMode {
+/// An admitted command needs a durable reply even when validation fails.
+fn reject_command<T>(db: &Store, call: &Call, error: String) -> Result<T, String> {
+    db.finish_app_command(
+        call.session,
+        &call.request_id,
+        &call.action,
+        &call.input,
+        &Err(error.clone()),
+    )?;
+    Err(error)
+}
+
+pub(crate) fn initial_access(prefs: &Preferences, provider: Kind) -> AccessMode {
     match prefs.default_access.as_deref().map(AccessMode::from_id) {
         Some(AccessMode::FullAccess) | None => AccessMode::Auto,
         Some(mode) => mode,
@@ -152,6 +164,7 @@ struct Publication {
 enum Change {
     Roster,
     Execution(ExecutionLimits),
+    QueuePaused(bool),
     Question {
         session: i64,
         question: Option<String>,
@@ -169,6 +182,7 @@ enum Change {
 #[derive(Default)]
 pub(super) struct Catalog {
     limits: ExecutionLimits,
+    queue_paused: bool,
     pub(super) documents: Documents,
     pub(super) pending_cards: HashSet<i64>,
     questions: HashMap<i64, String>,
@@ -191,6 +205,7 @@ impl Catalog {
         }
         Ok(Self {
             limits: store.execution_limits().unwrap_or_default(),
+            queue_paused: store.work_queue_paused()?,
             documents: store.bot_documents()?,
             pending_cards: pending,
             questions,
@@ -306,6 +321,11 @@ impl SharedRoster {
         self.writes.as_ref().is_some_and(|task| !task.is_finished())
     }
 
+    /// A writer that never gets to what is queued behind it.
+    #[cfg(test)]
+    pub(crate) fn stall_writes(&mut self, cx: &mut Context<Self>) {
+        self.writes = Some(cx.spawn(async |_, _| std::future::pending().await));
+    }
     pub(crate) fn write_barrier(
         &mut self,
         cx: &mut Context<Self>,
@@ -539,6 +559,28 @@ impl SharedRoster {
         self.catalog.limits
     }
 
+    pub(crate) fn work_queue_paused(&self) -> bool {
+        self.catalog.queue_paused
+    }
+
+    pub(crate) fn set_work_queue_paused(
+        &mut self,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            let roster = Roster::load(db)?;
+            db.set_work_queue_paused(paused)?;
+            Ok((
+                Some(Publication {
+                    roster,
+                    change: Change::QueuePaused(paused),
+                }),
+                (),
+            ))
+        })
+    }
+
     pub(crate) fn set_execution_limit(
         &mut self,
         per_bot: bool,
@@ -600,16 +642,7 @@ impl SharedRoster {
                 };
                 Ok((Some(Publication { roster, change }), result))
             }
-            Err(error) => {
-                db.finish_app_command(
-                    call.session,
-                    &call.request_id,
-                    &call.action,
-                    &call.input,
-                    &Err(error.clone()),
-                )?;
-                Err(error)
-            }
+            Err(error) => reject_command(db, &call, error),
         })
     }
 
@@ -663,16 +696,7 @@ impl SharedRoster {
                         result,
                     ))
                 }
-                Err(error) => {
-                    db.finish_app_command(
-                        call.session,
-                        &call.request_id,
-                        &call.action,
-                        &call.input,
-                        &Err(error.clone()),
-                    )?;
-                    Err(error)
-                }
+                Err(error) => reject_command(db, &call, error),
             }
         })
     }
@@ -691,16 +715,7 @@ impl SharedRoster {
             let (roster, summary, result) =
                 match db.start_work_session(&bot, &call, provider.id(), &settings) {
                     Ok(saved) => saved,
-                    Err(error) => {
-                        db.finish_app_command(
-                            call.session,
-                            &call.request_id,
-                            &call.action,
-                            &call.input,
-                            &Err(error.clone()),
-                        )?;
-                        return Err(error);
-                    }
+                    Err(error) => return reject_command(db, &call, error),
                 };
             install.track(summary.id);
             let prepared = super::host_api::PreparedSession {
@@ -748,26 +763,47 @@ impl SharedRoster {
         })
     }
 
+    pub(super) fn prepare_task_message(
+        &mut self,
+        expected: BotTask,
+        call: Call,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(Call, String), String>> {
+        self.write(cx, move |db| {
+            match db.prepare_work_steer(&expected, &call, &message) {
+                Ok((roster, prompt)) => Ok((Some(roster.into()), (call, prompt))),
+                Err(error) => reject_command(db, &call, error),
+            }
+        })
+    }
+
+    pub(super) fn restore_task_message(
+        &mut self,
+        previous: BotTask,
+        refused: String,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<Result<(), String>> {
+        self.write(cx, move |db| {
+            Ok((
+                db.restore_work_message(&previous, &refused)?
+                    .map(Into::into),
+                (),
+            ))
+        })
+    }
+
     pub(super) fn revise_task(
         &mut self,
         owner: String,
-        expected: vorkspace_core::bot::BotTask,
+        expected: BotTask,
         call: Call,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
         self.write(cx, move |db| {
             match db.revise_work_session(&owner, &expected, &call) {
                 Ok((roster, value)) => Ok((Some(roster.into()), value)),
-                Err(error) => {
-                    db.finish_app_command(
-                        call.session,
-                        &call.request_id,
-                        &call.action,
-                        &call.input,
-                        &Err(error.clone()),
-                    )?;
-                    Err(error)
-                }
+                Err(error) => reject_command(db, &call, error),
             }
         })
     }
@@ -780,16 +816,7 @@ impl SharedRoster {
     ) -> async_channel::Receiver<Result<serde_json::Value, String>> {
         self.write(cx, move |db| match db.run_work_command(&owner, &call) {
             Ok(value) => Ok((Self::after_edit(db, &call.input)?, value)),
-            Err(error) => {
-                db.finish_app_command(
-                    call.session,
-                    &call.request_id,
-                    &call.action,
-                    &call.input,
-                    &Err(error.clone()),
-                )?;
-                Err(error)
-            }
+            Err(error) => reject_command(db, &call, error),
         })
     }
 
@@ -912,6 +939,7 @@ impl SharedRoster {
     }
 
     fn apply_change(&mut self, change: Change, roster: &Roster, cx: &mut Context<Self>) {
+        let old_execution = (self.catalog.limits, self.catalog.queue_paused);
         self.catalog.retries.retain(|retry| retry.pending(roster));
         self.catalog
             .questions
@@ -936,6 +964,7 @@ impl SharedRoster {
             Change::Team(team) => self.catalog.team = team,
             Change::Reports(retries) => self.catalog.retries = retries,
             Change::Execution(limits) => self.catalog.limits = limits,
+            Change::QueuePaused(paused) => self.catalog.queue_paused = paused,
             Change::Question { session, question } => {
                 cx.emit(super::WorkChanged);
                 if let Some(question) = question.filter(|_| roster.of_session(session).is_some()) {
@@ -984,6 +1013,9 @@ impl SharedRoster {
                 }
                 self.catalog = *catalog;
             }
+        }
+        if old_execution != (self.catalog.limits, self.catalog.queue_paused) {
+            cx.emit(super::ExecutionChanged);
         }
     }
 

@@ -76,6 +76,56 @@ fn saving_history_with_an_open_file_cache_preserves_unsent_input() {
 }
 
 #[test]
+fn workspace_save_retries_the_latest_edit_and_only_asks_for_help_if_still_blocked() {
+    for (edited, prolonged) in [(false, false), (true, false), (false, true)] {
+        let cx = &mut vorkui::TestAppContext::new();
+        let (window, _, _) = crate::shell::tests::window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let store = window
+            .update(visual, |shell, _, _| shell.store.clone())
+            .unwrap();
+        locked(&store)
+            .unwrap()
+            .fail_setting_for_test(Some(("workspace", "SQLite error /private/storage")));
+        let edit = |name: &str, visual: &mut VisualTestContext| {
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.workspace.preferences.profile_name = name.into();
+                    shell.save_layout(cx);
+                })
+                .unwrap();
+            visual.run_until_parked();
+        };
+        edit("Sam", visual);
+        assert!(visual.debug_bounds("app-error").is_none());
+        assert!(visual.debug_bounds("retry-workspace-save").is_none());
+        if edited {
+            edit("Jamie", visual);
+        }
+        if !prolonged {
+            locked(&store).unwrap().fail_setting_for_test(None);
+        }
+        visual.executor().advance_clock(Duration::from_millis(300));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("app-error").is_none());
+        if prolonged {
+            let retry = visual.debug_bounds("retry-workspace-save").unwrap();
+            locked(&store).unwrap().fail_setting_for_test(None);
+            visual.simulate_click(retry.center(), Default::default());
+            visual.run_until_parked();
+        }
+        assert!(visual.debug_bounds("retry-workspace-save").is_none());
+        let saved = locked(&store).unwrap().ui_state().unwrap().unwrap();
+        let saved: Workspace = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            saved.preferences.profile_name,
+            if edited { "Jamie" } else { "Sam" }
+        );
+    }
+}
+
+#[test]
 fn error_cards_share_top_right_stack_and_dismiss_independently() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, _, _) = crate::shell::tests::window(cx);

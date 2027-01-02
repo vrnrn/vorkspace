@@ -105,16 +105,21 @@ impl Shell {
     }
 
     /// The global session browser retains the activity marks from the rail.
-    pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (working, unread) = self.sidebar_activity(cx);
-        let active = self.on_work_page(crate::workspace::AppPane::Sessions)
+    /// The Sessions page is open, or a session is in front.
+    pub(super) fn sessions_selected(&self, cx: &App) -> bool {
+        self.on_work_page(crate::workspace::AppPane::Sessions)
             || self.pages.search.is_none()
                 && self.task_scope(cx).is_none()
                 && self
                     .workspace
                     .active
                     .and_then(|id| self.workspace.session_for_pane(id))
-                    .is_some();
+                    .is_some()
+    }
+    pub(super) fn rail_sessions_entry(&self, cx: &mut Context<Self>) -> AnyElement {
+        let activity = self.sidebar_activity(cx);
+        let working = activity.working;
+        let active = self.sessions_selected(cx);
         div()
             .px_2()
             .pb_3()
@@ -123,11 +128,7 @@ impl Shell {
                     .id("rail-tasks")
                     .debug_selector(|| "rail-tasks".into())
                     .role(Role::Button)
-                    .aria_label(match (working, unread) {
-                        (0, 0) => "Sessions".into(),
-                        (0, unread) => format!("Sessions, {unread} finished"),
-                        (working, _) => format!("Sessions, {working} working"),
-                    })
+                    .aria_label(activity.label())
                     .aria_selected(active)
                     .map(vorkspace_ui::theme::tab_reachable)
                     .h(px(32.))
@@ -137,30 +138,33 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .text_size(px(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .group("rail-tasks")
                     .text_color(content(if active { 1. } else { 0.75 }))
                     .when(active, |d| d.bg(content(0.1)))
                     .hover(|s| {
                         s.bg(vorkspace_ui::fluid::hover(0.08))
                             .text_color(content(1.))
                     })
-                    .child(icon("message-multiple", 16.).flex_shrink_0())
+                    .child(super::classic_rail::rail_icon(
+                        "message-multiple",
+                        "rail-tasks",
+                        active,
+                    ))
                     .child(div().flex_1().min_w_0().truncate().child("Sessions"))
                     // A background run can outlive every open chat. A
                     // pulse here relayouts even an unrelated task or Home.
                     .when(working > 0, |d| {
                         d.child(
-                            vorkspace_ui::fluid::badge(working.to_string(), accent_color())
+                            vorkspace_ui::fluid::badge(working.to_string(), self::working())
                                 .debug_selector(move || format!("rail-sessions-working-{working}")),
                         )
                     })
-                    .when(working == 0 && unread > 0, |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(12.))
-                                .text_color(content(0.5))
-                                .child(unread.to_string()),
-                        )
+                    .when_some(activity.result.filter(|_| working == 0), |d, result| {
+                        d.child(vorkspace_ui::fluid::badge(
+                            activity.unread.to_string(),
+                            result.color(),
+                        ))
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.show_sessions(window, cx))),
             )

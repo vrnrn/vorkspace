@@ -5,8 +5,12 @@
 mod panes;
 pub(crate) use panes::AppPane;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use vorkspace_model::pane_layout::{Edge, PaneNode, SplitDir, leaf, spot};
+
+/// The open sidebar holds its logo, mid-stretch, and the longest row.
+pub(crate) const PROJECT_RAIL_MIN: f32 = 144.;
+pub(crate) const PROJECT_RAIL_MAX: f32 = 360.;
 
 #[cfg(test)]
 thread_local! {
@@ -31,6 +35,12 @@ pub(crate) struct Workspace {
     /// The main Bot coordinates ordinary requests and can lead optional team reviews.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub main_bot: Option<String>,
+    /// Set only while a new workspace's setup is unfinished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<vorkspace_core::store::SetupStep>,
+    /// Setup was skipped and never finished, so Home still offers it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub setup_skipped: bool,
     /// Last focused open session in each project, independent of tab order.
     pub project_focus: HashMap<String, i64>,
     pub recent_files: HashMap<String, Vec<String>>,
@@ -52,6 +62,9 @@ pub(crate) struct Workspace {
     pub focused: HashMap<i64, i64>,
     pub preferences: vorkspace_ui::preferences::Preferences,
     pub session_filters: vorkspace_core::session_filters::Filters,
+    /// Sessions that ended out of sight and their last observed outcome.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread_outcomes: BTreeMap<i64, vorkspace_ui::session_mark::Completion>,
 }
 
 impl Default for Workspace {
@@ -64,6 +77,8 @@ impl Default for Workspace {
             projects: Vec::new(),
             project: String::new(),
             main_bot: None,
+            setup: None,
+            setup_skipped: false,
             project_focus: HashMap::new(),
             recent_files: HashMap::new(),
             sidebar_visible: false,
@@ -77,6 +92,7 @@ impl Default for Workspace {
             focused: Default::default(),
             preferences: vorkspace_ui::preferences::Preferences::default(),
             session_filters: Default::default(),
+            unread_outcomes: Default::default(),
         }
     }
 }
@@ -124,6 +140,9 @@ impl Workspace {
                 }
             })
             .collect();
+        state
+            .unread_outcomes
+            .retain(|id, _| sessions.contains_key(id));
         state.file_owners.retain(|id, owner| {
             *id < 0
                 && sessions.contains_key(owner)
@@ -226,7 +245,10 @@ impl Workspace {
             state.open(id);
         }
         state.project_rail_width = if state.project_rail_width.is_finite() {
-            state.project_rail_width.clamp(180., 360.).round()
+            state
+                .project_rail_width
+                .clamp(PROJECT_RAIL_MIN, PROJECT_RAIL_MAX)
+                .round()
         } else {
             200.
         };

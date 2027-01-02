@@ -21,6 +21,7 @@ struct RunningTurn {
     pending_prompt: Option<Box<Settings>>,
     submissions: submissions::Submissions,
     provider_completed: bool,
+    prompt_suggestion: Option<String>,
     last_input: Option<(String, Result<(), String>)>,
     binding: ProviderBinding,
     unsaved_session: Option<String>,
@@ -84,6 +85,7 @@ impl RunningTurn {
             pending_prompt: None,
             submissions: submissions::Submissions::new(store.clone(), &input.summary, settings),
             provider_completed: false,
+            prompt_suggestion: None,
             last_input: None,
             binding: ProviderBinding::Unchanged,
             unsaved_session: None,
@@ -391,10 +393,11 @@ impl RunningTurn {
                 if tool.output.is_empty() {
                     tool.output = if cancelled {
                         "Cancelled".into()
+                    } else if result.is_err() {
+                        // The transport's diagnostic isn't output from this tool.
+                        "Interrupted".into()
                     } else {
-                        result.as_ref().err().cloned().unwrap_or_else(|| {
-                            "No completion result was received before the turn ended.".into()
-                        })
+                        "No completion result was received before the turn ended.".into()
                     };
                 }
                 row.text = serde_json::to_string(&tool).unwrap();
@@ -454,7 +457,8 @@ impl RunningTurn {
             && !cancelled
         {
             let start = final_start.min(self.transcript.begin("error"));
-            self.transcript.append(error);
+            self.transcript
+                .append(vorkspace_core::transcript::INTERRUPTED_REPLY);
             self.pending.changed(start);
             let error = match self.flush(Instant::now()) {
                 Ok(()) => error.clone(),
@@ -539,6 +543,9 @@ impl RunningTurn {
         }
         let settlement = TurnSettlement {
             outcome,
+            prompt_suggestion: self
+                .prompt_suggestion
+                .filter(|_| outcome == TurnOutcome::Completed),
             refresh_history: !self.pending.unsaved_rows()
                 && self
                     .pending
@@ -652,6 +659,10 @@ pub(super) fn run_turn_using(
                 }
                 provider::SessionStep::Prompt(settings, session) => {
                     turn.record_prompt(settings, session)
+                }
+                provider::SessionStep::PromptSuggestion(text) => {
+                    turn.prompt_suggestion = Some(text);
+                    Ok(())
                 }
                 provider::SessionStep::Input(input) => {
                     // An opening receipt must be attached to its own prompt before
@@ -799,6 +810,62 @@ fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_
     assert!(ordinary.prompt.contains("User supplied soul"));
     assert!(ordinary.prompt.contains("User supplied recap"));
     assert_eq!(ordinary.settings.handoff, Some(handoff));
+}
+
+#[test]
+fn interrupted_turn_keeps_diagnostics_in_the_result_and_out_of_history() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let summary = store.create("claude", "/demo").unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
+    let id = summary.id;
+    let db = Arc::new(Mutex::new(store));
+    let (tx, rx) = async_channel::unbounded();
+    let mut turn = RunningTurn::new(
+        TurnInput {
+            compact: false,
+            summary,
+            settings: Settings::default(),
+            prompt: "Run the checks".into(),
+            message_id: "work".into(),
+        },
+        db.clone(),
+        Arc::new(AtomicBool::new(false)),
+        tx,
+    );
+    turn.prepare_history().unwrap();
+    turn.submissions.claim().unwrap();
+    turn.record_prompt(&Settings::default(), None).unwrap();
+    for (name, output) in [("empty", ""), ("partial", "12 checks passed")] {
+        let mut tool = ToolCall::new(name, "run");
+        tool.output = output.into();
+        turn.transcript.begin("tool");
+        turn.transcript
+            .append(&serde_json::to_string(&tool).unwrap());
+    }
+    let reason = "Traceback (most recent call last):\n  File /private/provider";
+    turn.finish(Err(reason.into()));
+    let update = std::iter::from_fn(|| rx.try_recv().ok()).last().unwrap();
+    assert_eq!(update.status, reason);
+    assert!(
+        matches!(update.transition, TurnTransition::Settled(ref result) if result.outcome == TurnOutcome::Failed)
+    );
+    let saved = locked(&db).unwrap().load(id).unwrap().rows;
+    assert!(
+        saved
+            .iter()
+            .all(|row| !row.text.contains("/private/provider"))
+    );
+    let label = saved.last().unwrap();
+    assert_eq!(label.role, "error");
+    assert_eq!(label.text, "Reply interrupted");
+    let tools: Vec<ToolCall> = saved
+        .iter()
+        .filter(|row| row.role == "tool")
+        .map(|row| serde_json::from_str(&row.text).unwrap())
+        .collect();
+    assert_eq!(tools.len(), 2);
+    assert!(tools.iter().all(|tool| tool.state == ToolState::Failed));
+    assert_eq!(tools[1].output, "12 checks passed");
 }
 
 #[test]

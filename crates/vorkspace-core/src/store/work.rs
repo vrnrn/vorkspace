@@ -18,6 +18,7 @@ mod sessions;
 mod tests;
 
 const LIMITS: &str = "execution-limits";
+const QUEUE_PAUSED: &str = "work-queue-paused";
 const TICKET: &str = "work/ticket/";
 const EPIC: &str = "work/epic/";
 const LOG: &str = "work-log/";
@@ -80,6 +81,16 @@ impl Store {
 
     pub fn set_execution_limits(&self, limits: ExecutionLimits) -> Result<(), String> {
         self.save_setting(LIMITS, &encode(&limits.validate()?)?)
+    }
+
+    /// Pausing changes admission, independently of the user's concurrency limits.
+    pub fn work_queue_paused(&self) -> Result<bool, String> {
+        self.setting(QUEUE_PAUSED)?
+            .map_or(Ok(false), |value| decode(&value))
+    }
+
+    pub fn set_work_queue_paused(&self, paused: bool) -> Result<(), String> {
+        self.save_setting(QUEUE_PAUSED, &encode(&paused)?)
     }
 
     fn read_work<T: DeserializeOwned>(&self, prefix: &str, id: &str) -> Result<T, String> {
@@ -258,7 +269,7 @@ impl Store {
             }
         }
         changed
-            .then(|| self.write_session_roster(before, &next))
+            .then(|| self.write_session_roster(before, next))
             .transpose()
     }
 
@@ -332,7 +343,7 @@ impl Store {
         let manager = actor.is_none() || actor == chief.as_deref();
         if matches!(action, "epics.create" | "epics.update") {
             if !manager {
-                return Err("Only you or Chief can manage epics.".into());
+                return Err("Only you or your main Bot can manage epics.".into());
             }
             return self.change_epic(origin, action, input);
         }
@@ -370,13 +381,13 @@ impl Store {
             check_revision(input, ticket.revision)?;
         }
         if !manager && actor != Some(ticket.owner.as_str()) {
-            return Err("Only the owner or Chief can change this task.".into());
+            return Err("Only the owner or the main Bot can change this task.".into());
         }
         let mut changes = Vec::new();
         if let Some(owner) = input.get("owner") {
             let owner = owner.as_str().ok_or("Provide a Bot ID")?;
             if owner != ticket.owner && !manager {
-                return Err("Ask Chief to reassign this task.".into());
+                return Err("Ask the main Bot to reassign this task.".into());
             }
             if owner != ticket.owner && ticket.sessions.iter().any(|s| s.active()) {
                 return Err("Stop or cancel this task’s sessions before handing it off.".into());
@@ -485,7 +496,7 @@ impl Store {
             }
             if next == Status::NeedsInput && next != ticket.status {
                 return Err(
-                    "Only an open question marks a task as needing input. Chief asks it with user_ask. Use blocked instead."
+                    "Only an open question marks a task as needing input. The main Bot asks it with user_ask. Use blocked instead."
                         .into(),
                 );
             }

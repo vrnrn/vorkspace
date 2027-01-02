@@ -21,9 +21,9 @@ impl TranscriptView {
         let pattern = vorkspace_core::search::message_pattern(query);
         self.flush_live_rebuild();
         let end = self.messages.partition_point(|m| m.start <= row);
-        let (start, turn) = self.messages[..end]
+        let (start, turn, has_updates) = self.messages[..end]
             .last()
-            .map_or((row, 0), |m| (m.start, m.run));
+            .map_or((row, 0, false), |m| (m.start, m.run, m.earlier_updates > 0));
         self.list.pause_following_tail();
         self.remove_search_highlight();
         self.expanded.insert(start);
@@ -39,8 +39,12 @@ impl TranscriptView {
             self.rebuild(turn.min(start), cx);
             self.motions
                 .retain(|(at, _), motion| !motion.opening || !(turn..turn_end).contains(at));
-        } else if expanded && self.source.get(start).is_some_and(Row::is_prompt) {
+        } else if expanded && (has_updates || self.source.get(start).is_some_and(Row::is_prompt)) {
             self.rebuild(start, cx);
+            if has_updates {
+                self.motions
+                    .retain(|(at, _), motion| *at != start || !motion.opening);
+            }
         }
 
         let matching = pattern.as_ref().and_then(|pattern| {

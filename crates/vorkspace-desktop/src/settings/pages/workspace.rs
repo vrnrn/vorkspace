@@ -3,30 +3,41 @@ use crate::settings::{
     SettingsEvent, SettingsView,
     widgets::{note, secondary_button},
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use vorkspace_ui::theme::*;
-use vorkui::{AnyElement, Context, PathPromptOptions, div, prelude::*};
+use vorkui::{AnyElement, App, Context, PathPromptOptions, div, prelude::*};
+
+/// Ask for folders to share. Cancelling picks none.
+pub(crate) fn prompt_for_folders(
+    cx: &App,
+) -> impl Future<Output = Result<Vec<PathBuf>, String>> + use<> {
+    let picker = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: true,
+        prompt: Some("Add folders".into()),
+    });
+    async move {
+        match picker.await {
+            Ok(Ok(paths)) => Ok(paths.unwrap_or_default()),
+            _ => Err("Couldn’t open the folder picker.".into()),
+        }
+    }
+}
 
 impl SettingsView {
     fn choose_folders(&mut self, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: Some("Add folders".into()),
-        });
+        let picker = prompt_for_folders(cx);
         cx.spawn(async move |this, cx| {
             let selection = picker.await;
             let _ = this.update(cx, |this, cx| match selection {
-                Ok(Ok(Some(paths))) if !paths.is_empty() => {
-                    cx.emit(SettingsEvent::Filesystem {
-                        add: paths,
-                        remove: None,
-                    });
-                }
-                Ok(Ok(_)) => {}
-                _ => {
-                    this.save_error = Some("Couldn’t open the folder picker.".into());
+                Ok(paths) if paths.is_empty() => {}
+                Ok(paths) => cx.emit(SettingsEvent::Filesystem {
+                    add: paths,
+                    remove: None,
+                }),
+                Err(error) => {
+                    this.save_error = Some(error);
                     cx.notify();
                 }
             });
@@ -77,7 +88,7 @@ impl SettingsView {
         }
         if rows.is_empty() {
             rows.push(note(
-                "Add a folder to let your team work with its files. You can still chat with Chief.",
+                "Add a folder to let your team work with its files. You can still chat with your main Bot.",
             ));
         }
         if let Some(error) = &self.save_error {

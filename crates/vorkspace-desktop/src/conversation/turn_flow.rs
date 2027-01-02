@@ -9,6 +9,10 @@ use vorkspace_core::{agent::LiveInput, bot::peers, process::TurnToken};
 #[derive(Default)]
 pub(super) struct Turn {
     pub(super) state: TurnState,
+    // A restored failure may offer recovery without emitting another settlement.
+    pub(super) interrupted_revision: Option<i64>,
+    /// Kept only while the user is reading this failure.
+    pub(super) details_scroll: Option<vorkui::ScrollHandle>,
     pub(super) access: Option<AccessMode>,
     pub(super) notification_cancelled: bool,
     pub(super) peer: Option<peers::Origin>,
@@ -150,6 +154,8 @@ impl Conversation {
             self.transcript
                 .update(cx, |view, cx| view.stop_streaming(cx));
         }
+        // A late acceptance still clears the same unedited draft.
+        self.return_offered(cx);
         self.status = "Stopping…".into();
         cx.emit(SessionChanged::Turn);
         cx.notify();
@@ -173,18 +179,26 @@ impl Conversation {
     pub(super) fn send(&mut self, cx: &mut Context<Self>) {
         // A keyboard submit can arrive after a Bot has reserved this
         // session, even before the composer has rendered the change.
-        if self.assignment.is_some() {
+        if self.assignment.is_some()
+            || self.submission_review != Review::Ready
+            || self.unconfirmed_draft(cx)
+        {
             cx.notify();
             return;
         }
         if self.composer_draft.submitting() {
             self.persist_composer(cx);
+            if self.composer_draft.offered() && self.input.read(cx).has_message_text() {
+                self.composer_draft.tried_send = true;
+                cx.notify();
+            }
             return;
         }
         let kind = match self.execution_provider() {
             Ok(kind) => kind,
             Err(error) => {
                 self.status = error;
+                self.composer_draft.refusal = Some("Choose a provider to send a message.");
                 cx.notify();
                 return;
             }
@@ -445,22 +459,30 @@ impl Conversation {
             return false;
         };
         self.composer_draft.refusal = None;
+        self.composer_draft.reason = None;
         self.composer_draft.tried_send = false;
+        self.turn.details_scroll = None;
         let launched = if self.turn_in_flight() {
             self.send_live(prompt, origin.clone(), cx)
         } else {
-            self.launch_turn(
-                prompt,
+            let launched = self.launch_turn(
+                prompt.clone(),
                 PromptSource::Composer {
                     origin: origin.clone(),
                     plan,
                 },
                 cx,
-            )
+            );
+            if launched {
+                // A CLI can take seconds to start. The message is on its way.
+                self.offer_composer_submission(&prompt, cx);
+            }
+            launched
         };
         if !launched {
             self.finish_composer_submission(&origin, cx);
-            self.composer_draft.refusal = Some(self.status.clone());
+            self.composer_draft.refusal = Some(composer_draft::KEPT);
+            self.composer_draft.reason = Some(self.status.clone());
         }
         launched
     }
@@ -479,12 +501,11 @@ impl Conversation {
     /// the conversation is still opening and the caller should try again.
     pub(crate) fn send_task_prompt(
         &mut self,
-        prompt: String,
-        message: String,
+        prompt: &str,
+        message: &str,
         receipt: Option<async_channel::Sender<Result<(), String>>>,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
-        let prompt = vorkspace_core::bot::tasks::assignment_prompt(&self.summary.title, &prompt);
         let kind = self.execution_provider()?;
         if self.settings.usage_limit.is_some() {
             return Err("This session reached its usage limit".into());
@@ -492,16 +513,22 @@ impl Conversation {
         if self.composer_draft.submitting() {
             return Err("The user is sending a message in this session".into());
         }
-        if self.turn_in_flight() {
+        let live = self.turn_in_flight();
+        if !live && (!self.loaded || self.history_unloaded || self.history_loading()) {
+            self.load(cx);
+            return Ok(false);
+        }
+        let prompt = vorkspace_core::bot::tasks::assignment_prompt(&self.summary.title, prompt);
+        if live {
             self.live_delivery_available(kind, cx)?;
             return if self.offer_live_input(LiveInput {
-                id: message.clone(),
+                id: message.to_owned(),
                 text: prompt,
                 internal: true,
                 ..Default::default()
             }) {
                 self.bot_ui.peer_delivery = receipt.map(|receipt| super::bot::PeerDelivery {
-                    live_id: Some(message),
+                    live_id: Some(message.to_owned()),
                     origin: None,
                     receipt,
                 });
@@ -510,11 +537,7 @@ impl Conversation {
                 Err("The session ended before sending".into())
             };
         }
-        if !self.loaded || self.history_unloaded || self.history_loading() {
-            self.load(cx);
-            return Ok(false);
-        }
-        if self.launch_turn(prompt, PromptSource::Task(message), cx) {
+        if self.launch_turn(prompt, PromptSource::Task(message.to_owned()), cx) {
             Ok(true)
         } else {
             Err(self.status.clone())
@@ -769,7 +792,8 @@ impl Conversation {
             Ok(()) => self.accept_composer_submission(&origin, cx),
             Err(error) if self.composer_draft.pending_origin() == Some(&origin) => {
                 self.finish_composer_submission(&origin, cx);
-                self.composer_draft.refusal = Some(error);
+                self.composer_draft.refusal = Some(composer_draft::KEPT);
+                self.composer_draft.reason = Some(error);
                 self.refresh_submission_recovery(cx);
             }
             Err(_) => {}
@@ -784,7 +808,10 @@ impl Conversation {
             let error = if self.status == "Ready" || self.status == "Stopping…" {
                 "The turn ended before the recipient confirmed delivery".into()
             } else {
-                format!("The recipient did not confirm delivery. {}", self.status)
+                format!(
+                    "The recipient did not confirm delivery. {}",
+                    Self::peer_failure(&self.status)
+                )
             };
             let _ = delivery.receipt.try_send(Err(error));
         }
@@ -823,7 +850,9 @@ impl Conversation {
         cx.notify();
     }
     pub(super) fn begin_turn(&mut self, cx: &mut Context<Self>) {
-        self.sign_in = None;
+        self.input
+            .update(cx, input::Input::dismiss_prompt_suggestion);
+        self.clear_sign_in();
         self.submission_generation = self.submission_generation.wrapping_add(1);
         if !self.summary.has_messages {
             self.composer_motion.capture(self.composer_anchor.get());

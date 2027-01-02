@@ -394,10 +394,7 @@ fn collapsed_sidebar_stays_closed_when_hovering_the_rail() {
     vorkspace_ui::clock::settle_animations(window, visual);
     let rail = visual.debug_bounds("classic-project-rail").unwrap();
     let positions = [
-        visual
-            .debug_bounds("classic-compact-tasks")
-            .unwrap()
-            .center(),
+        visual.debug_bounds("rail-tasks").unwrap().center(),
         visual.debug_bounds("toggle-sidebar").unwrap().center(),
         vorkui::point(rail.right() + px(2.), px(300.)),
     ];

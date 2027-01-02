@@ -1,7 +1,10 @@
 //! Markdown rendering for agent messages.
 use vorkspace_ui::radius;
 mod accessibility;
+mod flow;
+mod note;
 mod report;
+pub use note::Note;
 pub use report::{report_preview, report_text};
 mod search;
 mod table;
@@ -61,8 +64,10 @@ fn activate_link(event: &ClickEvent, selection: Option<&Selection>) -> bool {
 use accessibility::{LinkedText, Links, append_link};
 use std::{
     borrow::Cow,
+    cell::RefCell,
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
+    rc::Rc,
     sync::Arc,
 };
 
@@ -261,6 +266,21 @@ pub struct MarkdownRow {
     pub marker: Option<String>,
     pub gap: f32,
     pub infer_file_links: bool,
+}
+
+impl MarkdownRow {
+    pub(crate) fn link_task_references(&mut self) {
+        use crate::task_link::link_runs;
+
+        if self.quote > 0 {
+            return;
+        }
+        match &mut self.part {
+            Part::Text { runs, .. } => link_runs(runs),
+            Part::Table { cells, .. } => cells.iter_mut().flatten().for_each(link_runs),
+            _ => {}
+        }
+    }
 }
 
 pub fn rows(block: &Block) -> Vec<MarkdownRow> {
@@ -569,7 +589,7 @@ fn inline_selected(
             id,
             text.clone(),
             links,
-            vec![(0, layout.clone())],
+            Rc::new(RefCell::new(vec![(0, layout.clone())])),
             child,
             origin.clone(),
         )
@@ -591,10 +611,6 @@ fn rich_inline(
     infer_file_links: bool,
     origin: &Origin,
 ) -> AnyElement {
-    let mut children: Vec<AnyElement> = Vec::new();
-    // A space belongs to what comes before it, so it can never start a line.
-    let space = px(font_size * 0.25);
-    let mut line_start = true;
     let has_links = runs.iter().any(|run| {
         if run.style.code {
             code_link(run, infer_file_links).is_some()
@@ -603,21 +619,118 @@ fn rich_inline(
         }
     });
     let mut links = Vec::new();
-    let mut fragments = Vec::new();
-    // Each word and code chip has its own layout, but selection and accessible
-    // links use byte offsets in the same row.
-    let mut fragment = |text: &str, offset, linked, highlight: Option<HighlightStyle>| {
-        let text = SharedString::from(text);
-        let mut styled = StyledText::new(text.clone());
-        if let Some(highlight) = highlight {
-            styled = styled.with_highlights([(0..text.len(), highlight)]);
+    let fragments = accessibility::Fragments::default();
+    let mut pieces = Vec::new();
+    let mut offset = 0;
+    // Prose joins across styles, so each stretch between chips is one shape.
+    let mut prose = Prose::default();
+    let look = PieceLook {
+        id: id.clone(),
+        size: px(font_size),
+        selection,
+        origin: origin.clone(),
+        fragments: has_links.then(|| fragments.clone()),
+    };
+    for (run_ix, run) in runs.iter().enumerate() {
+        let style = &run.style;
+        if style.code {
+            prose.finish(&look, &mut pieces);
+            let link = code_link(run, infer_file_links);
+            if let Some(url) = link {
+                append_link(&mut links, offset..offset + run.text.len(), url);
+            }
+            pieces.push(look.chip(run, run_ix, offset, link));
+        } else {
+            if let Some(url) = &style.link {
+                append_link(&mut links, offset..offset + run.text.len(), url);
+            }
+            // A link is its own piece, so only its words can be clicked.
+            if style.link != prose.link {
+                prose.finish(&look, &mut pieces);
+            }
+            let highlight = inline_highlight(style, tone);
+            let mut at = offset;
+            for (ix, line) in run.text.split('\n').enumerate() {
+                if ix > 0 {
+                    prose.finish(&look, &mut pieces);
+                    pieces.push(flow::Piece::Break);
+                    at += 1;
+                }
+                if !line.is_empty() {
+                    if prose.text.is_empty() {
+                        prose.offset = at;
+                        prose.link.clone_from(&style.link);
+                    }
+                    let start = prose.text.len();
+                    prose.text.push_str(line);
+                    prose.highlights.push((start..prose.text.len(), highlight));
+                }
+                at += line.len();
+            }
         }
+        offset += run.text.len();
+    }
+    prose.finish(&look, &mut pieces);
+    let text: SharedString = runs
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect::<String>()
+        .into();
+    let child = div()
+        .id(id.clone())
+        .when(!has_links, |d| d.role(Role::Label).aria_label(text.clone()))
+        .w_full()
+        .child(flow::Flow::new(pieces))
+        .into_any_element();
+    if has_links {
+        LinkedText::new(id, text, links.into(), fragments, child, origin.clone()).into_any_element()
+    } else {
+        child
+    }
+}
+
+/// Prose gathered since the last chip, link or line break.
+#[derive(Default)]
+struct Prose {
+    text: String,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    offset: usize,
+    link: Option<std::sync::Arc<str>>,
+}
+impl Prose {
+    fn finish(&mut self, look: &PieceLook, pieces: &mut Vec<flow::Piece>) {
+        let prose = std::mem::take(self);
+        if !prose.text.is_empty() {
+            pieces.push(look.prose(prose, pieces.len()));
+        }
+    }
+}
+
+/// What every piece of one paragraph shares.
+#[derive(Clone)]
+struct PieceLook {
+    id: SharedString,
+    size: Pixels,
+    selection: Option<Selection>,
+    origin: Origin,
+    fragments: Option<accessibility::Fragments>,
+}
+impl PieceLook {
+    /// Selection and accessible links use byte offsets in the whole row, though
+    /// each line and chip has its own layout.
+    fn fragment(
+        &self,
+        styled: StyledText,
+        text: SharedString,
+        offset: usize,
+        linked: bool,
+    ) -> (AnyElement, Option<Selection>) {
         let layout = styled.layout().clone();
-        if has_links {
-            fragments.push((offset, layout.clone()));
+        if let Some(fragments) = &self.fragments {
+            fragments.borrow_mut().push((offset, layout.clone()));
         }
         let child = styled.into_any_element();
-        let Some(selection) = &selection else {
+        let Some(selection) = &self.selection else {
             return (child, None);
         };
         let mut selected = selection.offset(offset);
@@ -626,38 +739,104 @@ fn rich_inline(
         }
         let child = selected.wrap(text, layout, child);
         (child, linked.then_some(selected))
-    };
-    let mut offset = 0;
-    for (run_ix, run) in runs.iter().enumerate() {
-        let style = &run.style;
-        if style.code {
-            let link = code_link(run, infer_file_links);
-            if let Some(url) = link {
-                append_link(&mut links, offset..offset + run.text.len(), url);
-            }
-            let (child, clicked_selection) = fragment(&run.text, offset, link.is_some(), None);
-            children.push(
+    }
+
+    fn prose(&self, prose: Prose, ix: usize) -> flow::Piece {
+        let look = self.clone();
+        let Prose {
+            text,
+            highlights,
+            offset,
+            link,
+        } = prose;
+        let text = SharedString::from(text);
+        let highlights = Rc::new(highlights);
+        flow::Piece::Text {
+            text: text.clone(),
+            size: self.size,
+            highlights: highlights.clone(),
+            build: Box::new(move |range| {
+                let line = SharedString::from(&text[range.clone()]);
+                let styled = StyledText::new(line.clone()).with_highlights(
+                    highlights.iter().filter_map(|(part, highlight)| {
+                        let start = part.start.max(range.start);
+                        let end = part.end.min(range.end);
+                        (start < end).then(|| (start - range.start..end - range.start, *highlight))
+                    }),
+                );
+                let (child, clicked_selection) =
+                    look.fragment(styled, line, offset + range.start, link.is_some());
                 div()
-                    .id(SharedString::from(format!("{id}-code-{run_ix}")))
+                    .id(SharedString::from(format!(
+                        "{}-{ix}-{}",
+                        look.id, range.start
+                    )))
+                    .text_size(look.size)
+                    .line_height(px(flow::LINE))
+                    .whitespace_nowrap()
+                    .child(child)
+                    .when_some(link.clone(), |d, url| {
+                        let menu_url = url.clone();
+                        let clicked_origin = look.origin.clone();
+                        d.cursor(vorkui::CursorStyle::PointingHand)
+                            .on_click(move |event, window, cx| {
+                                if activate_link(event, clicked_selection.as_ref()) {
+                                    open_link(&url, &clicked_origin, window, cx);
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                link_menu(&menu_url, event.position, window, cx);
+                                cx.stop_propagation();
+                            })
+                    })
+                    .into_any_element()
+            }),
+        }
+    }
+
+    fn chip(
+        &self,
+        run: &InlineRun,
+        run_ix: usize,
+        offset: usize,
+        link: Option<&str>,
+    ) -> flow::Piece {
+        let look = self.clone();
+        let text = SharedString::from(run.text.clone());
+        let search = run.style.search;
+        let link = link.map(SharedString::from);
+        // Slightly smaller, so code sits level with the prose around it.
+        let size = self.size * 0.8;
+        flow::Piece::Chip {
+            text: text.clone(),
+            size,
+            icon: link.is_some(),
+            build: Box::new(move |_| {
+                let (child, clicked_selection) = look.fragment(
+                    StyledText::new(text.clone()),
+                    text.clone(),
+                    offset,
+                    link.is_some(),
+                );
+                div()
+                    .id(SharedString::from(format!("{}-code-{run_ix}", look.id)))
                     .flex()
                     .items_center()
                     .gap_1()
-                    .min_h(px(24.))
+                    .min_h(px(flow::LINE))
                     .max_w_full()
                     .px(px(6.))
                     .rounded(px(radius::CONTROL))
-                    .bg(style
-                        .search
+                    .bg(search
                         .map(search::search_background)
                         .unwrap_or_else(|| content(0.08)))
                     .font_family(vorkspace_ui::fonts::MONO)
-                    .text_size(px(font_size * 0.8))
-                    .line_height(px(24.))
+                    .text_size(size)
+                    .line_height(px(flow::LINE))
                     .text_color(content(1.))
-                    .when_some(link, |d, url| {
-                        let path = SharedString::from(url);
+                    .when_some(link.clone(), |d, path| {
                         let menu_path = path.clone();
-                        let clicked_origin = origin.clone();
+                        let clicked_origin = look.origin.clone();
                         d.cursor(vorkui::CursorStyle::PointingHand)
                             .hover(|s| s.bg(vorkspace_ui::fluid::hover(0.13)))
                             .on_click(move |event, window, cx| {
@@ -669,85 +848,12 @@ fn rich_inline(
                                 link_menu(&menu_path, event.position, window, cx);
                                 cx.stop_propagation();
                             })
-                            .child(crate::activity::file_icon(&run.text, 14.))
+                            .child(crate::activity::file_icon(&text, 14.))
                     })
                     .child(child)
-                    .into_any_element(),
-            );
-            offset += run.text.len();
-            line_start = false;
-            continue;
+                    .into_any_element()
+            }),
         }
-        if let Some(url) = &style.link {
-            append_link(&mut links, offset..offset + run.text.len(), url);
-        }
-        let highlight = inline_highlight(style, tone);
-        for (part_ix, part) in run.text.split_inclusive(char::is_whitespace).enumerate() {
-            let text = part.trim_end_matches(char::is_whitespace);
-            let spaced = part.len() > text.len() && !part.ends_with('\n');
-            if !text.is_empty() {
-                let link = style.link.clone();
-                let (child, clicked_selection) =
-                    fragment(text, offset, link.is_some(), Some(highlight));
-                children.push(
-                    div()
-                        .id(SharedString::from(format!("{id}-{run_ix}-{part_ix}")))
-                        .text_size(px(font_size))
-                        .line_height(px(24.))
-                        .when(spaced, |d| d.mr(space))
-                        .child(child)
-                        .when_some(link, |d, url| {
-                            let menu_url = url.clone();
-                            let clicked_origin = origin.clone();
-                            d.cursor(vorkui::CursorStyle::PointingHand)
-                                .on_click(move |event, window, cx| {
-                                    if activate_link(event, clicked_selection.as_ref()) {
-                                        open_link(&url, &clicked_origin, window, cx);
-                                    }
-                                })
-                                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                                    link_menu(&menu_url, event.position, window, cx);
-                                    cx.stop_propagation();
-                                })
-                        })
-                        .into_any_element(),
-                );
-            }
-            offset += part.len();
-            if part.ends_with('\n') {
-                children.push(div().w_full().h(px(0.)).into_any_element());
-                line_start = true;
-            } else if !text.is_empty() {
-                line_start = false;
-            } else if !line_start && let Some(before) = children.pop() {
-                children.push(
-                    div()
-                        .max_w_full()
-                        .mr(space)
-                        .child(before)
-                        .into_any_element(),
-                );
-            }
-        }
-    }
-    let text: SharedString = runs
-        .iter()
-        .map(|run| run.text.as_str())
-        .collect::<String>()
-        .into();
-    let child = div()
-        .id(id.clone())
-        .when(!has_links, |d| d.role(Role::Label).aria_label(text.clone()))
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .children(children)
-        .into_any_element();
-    if has_links {
-        LinkedText::new(id, text, links.into(), fragments, child, origin.clone()).into_any_element()
-    } else {
-        child
     }
 }
 fn is_file_chip(text: &str) -> bool {
@@ -764,7 +870,12 @@ fn code_link(run: &InlineRun, infer_file_links: bool) -> Option<&str> {
         .or_else(|| (infer_file_links && is_file_chip(&run.text)).then_some(run.text.as_str()))
 }
 fn open_link(url: &str, origin: &Origin, window: &mut Window, cx: &mut App) {
-    if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+    if let Some(id) = crate::task_link::target(url) {
+        window.dispatch_action(Box::new(crate::task_link::OpenTicket(id.into())), cx);
+    } else if url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("mailto:")
+    {
         cx.open_url(url);
     } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
         window.dispatch_action(

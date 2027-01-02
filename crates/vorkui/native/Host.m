@@ -134,10 +134,19 @@ typedef struct {
     float barHeight, diameter, margin, spacing;
 } VKTrafficLights;
 
+// Parts of QuartzCore that AppKit's own materials are made of.
+@interface CALayer (VKBackdrop)
+@property BOOL windowServerAware;
+@end
+@interface NSObject (VKFilter)
++ (id)filterWithType:(NSString *)type;
+@end
+
 @interface VKHost : NSObject <NSWindowDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) VKSurface *surface;
 @property(nonatomic, strong) NSVisualEffectView *blur;
+@property(nonatomic, strong) NSView *backdrop;
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic) VKTrafficLights lights;
 @property(nonatomic) CGFloat uiScale;
@@ -292,6 +301,46 @@ void vk_background(void *host, uint8_t appearance) {
     state.window.opaque = appearance == 0;
     state.window.backgroundColor =
         state.window.opaque ? NSColor.windowBackgroundColor : NSColor.clearColor;
+}
+
+// A plain blur of the desktop, as strong as asked. It is a layer, so it keeps the
+// window's rounded corners. The window server's own blur fills them in square.
+bool vk_blur(void *host, uint32_t radius) {
+    VKHost *state = VK(host);
+    Class backdrop = NSClassFromString(@"CABackdropLayer");
+    Class filter = NSClassFromString(@"CAFilter");
+    if (![backdrop instancesRespondToSelector:@selector(setWindowServerAware:)] ||
+        ![filter respondsToSelector:@selector(filterWithType:)])
+        return false;
+    if (!state.backdrop) {
+        NSView *view = [[NSView alloc] initWithFrame:state.surface.frame];
+        CALayer *layer = [backdrop layer];
+        layer.windowServerAware = YES;
+        view.layer = layer;
+        view.wantsLayer = YES;
+        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [state.surface.superview addSubview:view positioned:NSWindowBelow relativeTo:state.surface];
+        state.backdrop = view;
+    }
+    state.backdrop.hidden = radius == 0;
+    id blur = [filter filterWithType:@"gaussianBlur"];
+    [blur setValue:@(radius) forKey:@"inputRadius"];
+    [blur setValue:@YES forKey:@"inputNormalizeEdges"];
+    state.backdrop.layer.filters = @[ blur ];
+    return true;
+}
+
+// The window buttons follow what is under them, not the rest of the app.
+void vk_light(void *host, bool light) {
+    VKHost *state = VK(host);
+    state.window.appearance =
+        light ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] : nil;
+    // AppKit lays its title bar out again for a new appearance, a turn later.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (state.closing) return;
+        [state.window layoutIfNeeded];
+        [state pin];
+    });
 }
 
 void *vk_new_window(uint64_t identity, VKRect frame, double minWidth, double minHeight,

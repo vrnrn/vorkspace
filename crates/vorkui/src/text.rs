@@ -181,6 +181,14 @@ impl WindowTextSystem {
             rows: vec![row],
         }
     }
+    /// Measure a substring as an independent line, retaining its original fonts.
+    /// Joining letters can change shape and width at the new line boundaries.
+    pub fn fragment_width(&self, line: &ShapedLine, bytes: Range<usize>) -> Pixels {
+        let spans = slice_runs(&line.spans, bytes.clone());
+        self.shape_line((&line.text[bytes]).into(), line.font_size, &spans, None)
+            .width()
+    }
+
     pub fn shape_text(
         &self,
         text: SharedString,
@@ -275,6 +283,12 @@ impl WrappedLine {
     }
     pub fn visual_rows(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.rows.iter().map(|row| row.bytes.clone())
+    }
+    /// How many rows this takes when it may be no wider than `width`.
+    pub fn rows_within(&self, width: Pixels) -> usize {
+        let mut line = self.clone();
+        line.reflow(width, usize::MAX);
+        line.rows.len()
     }
     pub fn wrap_boundaries(&self) -> &[WrapBoundary] {
         &self.wrap_boundaries
@@ -744,6 +758,16 @@ impl StyledText {
     }
     pub fn layout(&self) -> &TextLayout {
         &self.layout
+    }
+    /// The text on one line, as it would be drawn in `style`. Callers that
+    /// break lines themselves measure with this.
+    pub fn shape(&self, style: &TextStyle, w: &Window) -> ShapedLine {
+        w.text.shape_line(
+            self.source.clone(),
+            style.font_size.to_pixels(w.rem_size()),
+            &self.runs(style),
+            None,
+        )
     }
     fn runs(&self, style: &TextStyle) -> Vec<TextRun> {
         let len = self.source.len();

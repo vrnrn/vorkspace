@@ -23,7 +23,7 @@ mod peers;
 mod rail;
 mod reattach;
 mod roster;
-pub(crate) use roster::{PreparedRoster, ReportRetry, SharedRoster};
+pub(crate) use roster::{PreparedRoster, ReportRetry, SharedRoster, initial_access};
 mod scheduler;
 mod search;
 mod tasks;
@@ -106,6 +106,10 @@ pub(crate) enum DashboardChanged {
 impl EventEmitter<DashboardChanged> for SharedRoster {}
 pub(crate) struct WorkChanged;
 impl EventEmitter<WorkChanged> for SharedRoster {}
+
+/// A queue control changed. The board and usage history are still current.
+pub(crate) struct ExecutionChanged;
+impl EventEmitter<ExecutionChanged> for SharedRoster {}
 
 /// A roster commit changed persisted task or session data. This event
 /// updates the open views without asking the scheduler to admit more work.
@@ -283,6 +287,10 @@ impl Bots {
             this.deliver_cancelled(cx);
         })
         .detach();
+        cx.subscribe(&shared_roster, |this, _, _: &ExecutionChanged, cx| {
+            this.drain_work_queue(cx);
+        })
+        .detach();
         let task_subscription =
             cx.subscribe(&shared_roster, |this, _, event: &tasks::TaskMoved, cx| {
                 this.notify_task_cards(&event.0, cx);
@@ -415,6 +423,12 @@ impl Bots {
             .and_then(|id| self.chats.get(id))
             .cloned()
     }
+    /// The chat in front is still being prepared.
+    pub(crate) fn loading_chat(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|id| self.loading_chats.contains(id))
+    }
     /// Look up the conversation shown in a pane without opening a new chat.
     pub(crate) fn pane_chat(&self, bot: &str) -> Option<&Entity<Conversation>> {
         if self.active.as_deref() == Some(bot) && self.settings.is_some() {
@@ -464,8 +478,7 @@ impl Bots {
     }
     fn apply_chat_visibility(&self, id: &str, chat: &Entity<Conversation>, cx: &mut App) {
         let shown = self.chat_visible(id, chat);
-        let transcript = chat.read(cx).transcript.clone();
-        transcript.update(cx, |view, cx| view.visible(shown, cx));
+        chat.update(cx, |view, cx| view.set_visible(shown, cx));
     }
     fn sync_peer_looks(&self, cx: &mut Context<Self>) {
         let looks = crate::transcript::peer_looks(&self.roster.bots);
@@ -680,6 +693,8 @@ impl Bots {
                 .unwrap_or_else(|_| Err("Bot conversation preparation was interrupted".into()));
             let _ = this.update(cx, |this, cx| {
                 this.loading_chats.remove(&id);
+                // Every way out of here ends the wait, even without a chat.
+                this.changed(cx);
                 let (summary, settings, warning) = match result {
                     Ok(value) => value,
                     Err(e) => {
@@ -687,7 +702,6 @@ impl Bots {
                         if let Some(ready) = ready {
                             let _ = ready.try_send(Err(e));
                         }
-                        this.changed(cx);
                         return;
                     }
                 };
@@ -760,7 +774,6 @@ impl Bots {
                     });
                 }
                 // prepare_chat already committed the backing identity and its configuration.
-                this.changed(cx);
                 this.publish_reports(&id, cx);
                 if prepared_new_chat {
                     this.recheck_habits(cx);
@@ -815,17 +828,16 @@ impl Bots {
         let view = view.read(cx);
         let row_count = view.bot_row_count(cx);
         let finished = view.bot_settled() && matches!(event, SessionChanged::Settled);
-        let completion = (finished
-            && !view.notification_was_cancelled()
-            && matches!(
-                view.turn_state(),
-                crate::conversation::TurnState::Settled(_)
-            )
-            && !self.quiet_completion(id, view, cx))
-        .then(|| NotificationFinished {
-            summary: view.summary.clone(),
-            body: view.notification_reply_body(cx),
-        });
+        let completion = if finished && !self.quiet_completion(id, view, cx) {
+            view.completion_notice(cx)
+                .map(|(result, body)| NotificationFinished {
+                    summary: view.summary.clone(),
+                    body,
+                    result,
+                })
+        } else {
+            None
+        };
         let session = view.summary.id;
         if event.affects_attention() {
             cx.emit(NotificationChanged(session));
@@ -1055,6 +1067,19 @@ impl Bots {
             });
         })
         .detach();
+    }
+    /// Web previews are native views above everything the app draws, so the
+    /// window hides them while this is open.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.creation.is_some()
+            || (self.active.is_some() && (self.settings.is_some() || self.menu.is_some()))
+    }
+    pub(crate) fn any_working(&self, cx: &App) -> bool {
+        !self.scheduler.running.is_empty()
+            || self
+                .chats
+                .values()
+                .any(|view| view.read(cx).bot_status() == "working")
     }
     pub(crate) fn activity(&self, id: &str, cx: &App) -> &'static str {
         if self.needs_decision(id, cx) {

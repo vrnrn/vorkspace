@@ -48,7 +48,12 @@ struct VKBatch {
     count: u32,
 }
 unsafe extern "C" {
-    fn vk_renderer(library: *const u8, length: usize, layer: *mut c_void) -> *mut c_void;
+    fn vk_renderer(
+        library: *const u8,
+        length: usize,
+        layer: *mut c_void,
+        window: u64,
+    ) -> *mut c_void;
     fn vk_release_object(ptr: *mut c_void);
     fn vk_texture(renderer: *mut c_void, w: u32, h: u32, color: bool) -> *mut c_void;
     fn vk_upload(tex: *mut c_void, x: u32, y: u32, w: u32, h: u32, data: *const u8, stride: usize);
@@ -152,15 +157,14 @@ pub struct Renderer {
     groups: Vec<VKBatch>,
 }
 impl Renderer {
-    pub(crate) fn new(layer: Option<NonNull<c_void>>, fonts: Arc<MacText>) -> Result<Self> {
+    pub(crate) fn new(
+        layer: Option<(NonNull<c_void>, WindowId)>,
+        fonts: Arc<MacText>,
+    ) -> Result<Self> {
         static LIBRARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/VorkUI.metallib"));
-        let resource = Resource::new(unsafe {
-            vk_renderer(
-                LIBRARY.as_ptr(),
-                LIBRARY.len(),
-                layer.map_or(ptr::null_mut(), NonNull::as_ptr),
-            )
-        })?;
+        let (layer, window) = layer.map_or((ptr::null_mut(), 0), |(l, id)| (l.as_ptr(), id.0));
+        let resource =
+            Resource::new(unsafe { vk_renderer(LIBRARY.as_ptr(), LIBRARY.len(), layer, window) })?;
         let atlas = Atlas::new(resource.0);
         Ok(Self {
             resource,

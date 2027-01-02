@@ -2094,10 +2094,19 @@ fn bot_context_menu_opens_appearance_settings() {
     visual.simulate_click(shape.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.debug_bounds("bot-custom-color").is_none());
+    // Off-white closes the row: Chief's color is always one click away.
+    let off_white = visual.debug_bounds("bot-color-9").unwrap();
     assert_eq!(
         visual.debug_bounds("bot-color-0").unwrap().top(),
-        visual.debug_bounds("bot-color-8").unwrap().top()
+        off_white.top()
     );
+    let picker = visual.debug_bounds("bot-settings-look-picker").unwrap();
+    assert!(off_white.right() <= picker.right());
+    visual.simulate_click(off_white.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(m.roster.get(&s.id).unwrap().color, bot::COLOR_CHIEF)
+    });
     let pink = visual.debug_bounds("bot-color-4").unwrap().center();
     visual.simulate_click(pink, Default::default());
     visual.run_until_parked();
@@ -2429,6 +2438,34 @@ fn new_bot_footer_remains_visible_at_narrow_window_sizes() {
 }
 
 #[test]
+fn a_chat_load_that_ends_without_a_chat_is_still_announced() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let s = setup(cx);
+    let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = heard.clone();
+    let _listening = cx.update(|cx| {
+        cx.subscribe(&s.manager, move |bots, event: &Changed, cx| {
+            if matches!(event, Changed::Display) && !bots.read(cx).loading_chat() {
+                count.set(count.get() + 1);
+            }
+        })
+    });
+    s.manager.update(cx, |bots, cx| {
+        bots.load_bot_chat(&s.id, None, cx);
+        // The Bot leaves this list meanwhile, in an edit that is not saved yet,
+        // so nothing but the load itself has news.
+        bots.pending_roster_writes += 1;
+        bots.roster.bots.clear();
+        assert!(bots.loading_chat());
+    });
+    assert_eq!(heard.get(), 0);
+    cx.run_until_parked();
+    s.manager
+        .read_with(cx, |bots, _| assert!(!bots.loading_chat()));
+    assert_eq!(heard.get(), 1);
+}
+
+#[test]
 fn an_empty_bot_chat_offers_starters_that_fill_the_composer() {
     let cx = &mut vorkui::TestAppContext::new();
     let s = setup(cx);
@@ -2668,12 +2705,15 @@ fn direct_peers_wait_for_live_delivery_and_reuse_the_command_receipt() {
     assert!(controls.try_recv().is_err());
 
     destination.update(cx, |chat, cx| {
-        chat.test_peer_result(input.id, Err("The recipient CLI is closing".into()));
+        chat.test_peer_result(
+            input.id,
+            Err("The recipient CLI is closing\n/private/provider-trace".into()),
+        );
         assert_eq!(chat.input.read(cx).content, "Keep my unsent draft");
     });
     cx.run_until_parked();
     let error = result.try_recv().unwrap().unwrap_err();
-    assert_eq!(error, "The recipient CLI is closing");
+    assert_eq!(error, "Check the recipient’s chat before trying again.");
     assert_eq!(
         request(cx, "live-peer", None, 0)
             .try_recv()

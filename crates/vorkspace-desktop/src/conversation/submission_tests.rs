@@ -16,7 +16,7 @@ fn delegated_task_live_inputs_keep_app_authorship_and_leave_human_lookalikes_exa
             view.turn.set_ready(true);
             let machine = "Work only in /private/project. Check the final handover.";
             assert!(
-                view.send_task_prompt(machine.into(), "task-follow-up".into(), None, cx)
+                view.send_task_prompt(machine, "task-follow-up", None, cx)
                     .unwrap()
             );
             let Decision::Send(task) = received.try_recv().unwrap().decision else {
@@ -145,10 +145,9 @@ fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
             assert!(rx.try_recv().is_err());
             view.apply_receipts(Some((message.id, Err("Turn is closing".into()))), cx);
             view.status = "Streaming…".into();
-            assert_eq!(
-                view.composer_draft.refusal.as_deref(),
-                Some("Turn is closing")
-            );
+            assert_eq!(view.composer_draft.refusal, Some("Draft kept"));
+            assert_eq!(view.failure_reason(), Some("Turn is closing"));
+            view.turn.details_scroll = Some(Default::default());
             assert_eq!(view.input.read(cx).content, "More context");
             assert!(!view.composer_draft.submitting());
             assert!(rx.try_recv().is_err());
@@ -156,6 +155,8 @@ fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
                 .update(cx, |field, cx| field.set_text("Revised".into(), cx));
             view.persist_composer(cx);
             assert!(view.composer_draft.refusal.is_none());
+            assert!(view.failure_reason().is_none());
+            assert!(view.turn.details_scroll.is_none());
         })
         .unwrap();
 }
@@ -501,9 +502,22 @@ fn failed_launch_keeps_the_draft_and_attachments_out_of_sent_history() {
                     .update(cx, |input, cx| input.set_text(text.clone(), cx));
                 view.send(cx);
                 assert!(view.responding());
-                assert_eq!(view.input.read(cx).content.as_str(), text.as_str());
-                assert_eq!(view.attachments, std::slice::from_ref(&attachment));
-                assert!(view.transcript.read(cx).source_rows().is_empty());
+                // The message shows as sent while the CLI starts.
+                assert!(view.input.read(cx).content.is_empty());
+                assert!(view.attachments.is_empty());
+                let rows = view.transcript.read(cx).source_rows();
+                assert!(rows[0].first && rows[0].role == "user");
+                assert_eq!(
+                    rows.iter()
+                        .filter(|row| row.role == "user")
+                        .map(|row| row.text.as_str())
+                        .collect::<String>(),
+                    text
+                );
+                assert_eq!(
+                    vorkspace_core::transcript::attachments::paths(rows.last().unwrap()).unwrap(),
+                    std::slice::from_ref(&attachment)
+                );
                 // Sending does not synchronously save or wait for a draft.
                 assert!(view.composer_draft.submitting());
             })
@@ -519,6 +533,10 @@ fn failed_launch_keeps_the_draft_and_attachments_out_of_sent_history() {
                 assert!(view.summary.has_default_title());
                 assert!(!view.summary.has_messages);
                 assert_eq!(view.turn_state(), TurnState::Settled(TurnOutcome::Failed));
+                // The notice stays short. Asking says what to fix.
+                assert_eq!(view.composer_draft.refusal, Some("Draft kept"));
+                assert_eq!(view.failure_reason().unwrap(), view.status);
+                assert!(view.turn.details_scroll.is_none());
                 view.composer_draft.flush().unwrap();
                 let db = locked(&view.store).unwrap();
                 let draft = db.composer_draft(view.summary.id).unwrap().unwrap();
@@ -551,14 +569,15 @@ fn edits_during_setup_do_not_auto_send_when_the_first_prompt_fails() {
             assert_eq!(view.status, "Connecting…");
             assert!(
                 view.settings.plan,
-                "the offered draft keeps its intent until edited or accepted"
+                "the offered message keeps its intent until accepted"
             );
-            assert!(view.transcript.read(cx).source_rows().is_empty());
+            assert_eq!(view.transcript.read(cx).source_rows().len(), 1);
             view.send(cx);
             view.input
                 .update(cx, |input, cx| input.set_text("Follow up".into(), cx));
             view.send(cx);
-            assert!(!view.settings.plan);
+            assert_eq!(view.input.read(cx).content, "Follow up");
+            assert!(view.composer_draft.tried_send);
             view.input
                 .update(cx, |input, cx| input.set_text("Unsent draft".into(), cx));
         })
@@ -567,7 +586,11 @@ fn edits_during_setup_do_not_auto_send_when_the_first_prompt_fails() {
     window
         .update(cx, |view, _, cx| {
             assert!(!view.responding());
-            assert_eq!(view.input.read(cx).content, "Unsent draft");
+            // Neither message is lost, and the refused one comes first.
+            let both = "Start the review\n\nUnsent draft";
+            assert_eq!(view.input.read(cx).content, both);
+            assert_eq!(view.composer_draft.refusal, Some("Draft kept"));
+            assert!(view.settings.plan);
             // The provider can fail before the autosave debounce fires.
             view.composer_draft.flush().unwrap();
             let current = locked(&view.store)
@@ -575,7 +598,7 @@ fn edits_during_setup_do_not_auto_send_when_the_first_prompt_fails() {
                 .composer_draft(view.summary.id)
                 .unwrap()
                 .unwrap();
-            assert_eq!(current.payload["text"], "Unsent draft");
+            assert_eq!(current.payload["text"], both);
             assert!(view.transcript.read(cx).source_rows().is_empty());
             let db = locked(&view.store).unwrap();
             let receipts = db.local_submissions(view.summary.id).unwrap();
@@ -619,4 +642,113 @@ fn stop_before_dispatch_preserves_the_draft_without_admitting_a_turn() {
             assert_eq!(saved.payload["text"], "Keep this message");
         })
         .unwrap();
+}
+
+/// The CLI's own copy takes the place of the one shown on Enter.
+#[test]
+fn an_accepted_message_replaces_the_one_already_shown_without_moving_it() {
+    use vorkspace_core::transcript::Row;
+    use vorkspace_runtime::runtime::{TranscriptPatch, TurnTransition, Update};
+    for typed in ["", "Next idea"] {
+        let cx = &mut TestAppContext::new();
+        let window = loaded_conversation(cx);
+        let row = |role: &str, text: &str| Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        };
+        let (id, mut projection) = window
+            .update(cx, |view, _, cx| {
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.patch(
+                        0,
+                        vec![row("user", "Before"), row("assistant", "Reply")],
+                        cx,
+                    )
+                });
+                view.input
+                    .update(cx, |input, cx| input.set_text("Ten films".into(), cx));
+                view.persist_composer(cx);
+                view.composer_draft.flush().unwrap();
+                let id = view.prepare_composer_submission(cx).unwrap();
+                view.begin_turn(cx);
+                let (controls, _rx) = std::sync::mpsc::channel();
+                view.turn.connect_for_test(controls);
+                view.offer_composer_submission("Ten films", cx);
+                let projection = turn_projection::TurnProjection::new(
+                    view.submission_generation,
+                    view.summary.provider.clone(),
+                    view.summary.provider_id.clone(),
+                    None,
+                );
+                (id, projection)
+            })
+            .unwrap();
+        let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(vorkui::size(px(880.), px(640.)));
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, cx| {
+                assert!(view.input.read(cx).content.is_empty());
+                let saved = locked(&view.store)
+                    .unwrap()
+                    .composer_draft(view.summary.id)
+                    .unwrap();
+                assert_eq!(saved.unwrap().payload["text"], "Ten films");
+                view.input
+                    .update(cx, |input, cx| input.set_text(typed.into(), cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let bubbles = |cx: &mut vorkui::VisualTestContext| {
+            window
+                .update(cx, |_, w, _| {
+                    w.painted_quads()
+                        .into_iter()
+                        .filter(|q| {
+                            q.bounds.size.width > q.bounds.size.height
+                                && q.corner_radii.top_left.0 * 2. == q.bounds.size.height.0
+                        })
+                        .map(|q| q.bounds)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        let before = bubbles(visual);
+        assert!(!before.is_empty());
+        window
+            .update(visual, |view, _, cx| {
+                projection.apply(
+                    view,
+                    Update {
+                        transition: TurnTransition::MessageAccepted(id.clone()),
+                        transcript: TranscriptPatch::Tail {
+                            start: 2,
+                            rows: vec![row("user", "Ten films")],
+                        },
+                        status: "Connecting…".into(),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                assert_eq!(view.transcript.read(cx).source_rows().len(), 3);
+                assert!(!view.composer_draft.submitting() && !view.composer_draft.offered());
+                assert_eq!(view.input.read(cx).content, typed);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(bubbles(visual), before);
+        window
+            .update(visual, |view, _, _| {
+                view.composer_draft.flush().unwrap();
+                let saved = locked(&view.store)
+                    .unwrap()
+                    .composer_draft(view.summary.id)
+                    .unwrap();
+                let saved = saved.map(|draft| draft.payload["text"].as_str().unwrap().to_owned());
+                assert_eq!(saved.unwrap_or_default(), typed);
+            })
+            .unwrap();
+    }
 }

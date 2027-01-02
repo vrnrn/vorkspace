@@ -2,7 +2,17 @@
 use super::*;
 
 impl Conversation {
-    fn recall_prompt(&mut self, turn: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn last_prompt(&self, cx: &vorkui::App) -> Option<usize> {
+        let rows = self.transcript.read(cx).source_rows();
+        rows.iter().rposition(|row| row.first && row.role == "user")
+    }
+
+    pub(super) fn recall_prompt(
+        &mut self,
+        turn: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.loaded || self.history_unloaded || self.history_loading() || self.turn_in_flight()
         {
             return;
@@ -13,14 +23,14 @@ impl Conversation {
             || !input.content.is_empty()
             || !self.attachments.is_empty()
         {
-            self.status = "Clear the composer to reuse a prompt.".into();
+            self.composer_draft.refusal = Some("Clear the composer to reuse a prompt.");
             cx.notify();
             return;
         }
-        let rows = self.transcript.read(cx).source_rows();
-        if rows.iter().rposition(|row| row.first && row.role == "user") != Some(turn) {
+        if self.last_prompt(cx) != Some(turn) {
             return;
         }
+        let rows = self.transcript.read(cx).source_rows();
         let mut end = turn + 1;
         let mut text = rows[turn].text.clone();
         while let Some(row) = rows.get(end).filter(|row| !row.first && row.role == "user") {
@@ -33,8 +43,8 @@ impl Conversation {
             .transpose();
         match files {
             Ok(paths) => self.attachments = paths.unwrap_or_default(),
-            Err(error) => {
-                self.status = error;
+            Err(_) => {
+                self.composer_draft.refusal = Some("Reattach the files to reuse this prompt.");
                 cx.notify();
                 return;
             }

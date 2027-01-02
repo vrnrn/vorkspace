@@ -103,7 +103,9 @@ fn working_marks_animate_independently_and_completed_replies_clear_when_seen() {
     window
         .update(cx, |shell, _, cx| {
             shell.sessions[&a].update(cx, |session, cx| {
-                session.set_running_for_test(false);
+                session.set_turn_state_for_test(crate::conversation::TurnState::Settled(
+                    vorkspace_runtime::runtime::TurnOutcome::Completed,
+                ));
                 cx.emit(SessionChanged::Loaded);
             });
         })
@@ -112,12 +114,12 @@ fn working_marks_animate_independently_and_completed_replies_clear_when_seen() {
     window
         .update(cx, |shell, window, cx| {
             assert!(
-                shell.unseen_finished.contains(&a),
+                shell.workspace.unread_outcomes.contains_key(&a),
                 "a reply completed in the background"
             );
             shell.open(a, window, cx);
             assert!(
-                !shell.unseen_finished.contains(&a),
+                !shell.workspace.unread_outcomes.contains_key(&a),
                 "opening it restores the provider mark"
             );
         })
@@ -672,6 +674,25 @@ fn explorer_shortcut_survives_hiding_a_focused_tree() {
     }
 }
 #[test]
+fn a_session_title_is_readable_on_hover_even_when_its_tab_fits_a_close_button() {
+    let cx = &mut vorkui::TestAppContext::new();
+    let (win, _, id) = window(cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(win.into(), cx);
+    let bounds = visual.debug_bounds(&format!("title-tab-{id}")).unwrap();
+    assert!(bounds.size.width >= px(TAB_CLOSE_MIN_WIDTH));
+    let center = visual.update(|w, _| w.logical_to_platform_bounds(bounds).center());
+    visual.simulate_mouse_move(center, None, Default::default());
+    visual.run_until_parked();
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let tip = visual.debug_bounds("control-tooltip").unwrap();
+    assert!(tip.size.width <= px(400.));
+}
+
+#[test]
 fn title_tabs_draw_their_own_session_marks() {
     let cx = &mut vorkui::TestAppContext::new();
     let (window, a, _) = window(cx);
@@ -1041,7 +1062,7 @@ fn compact_rail_opens_the_global_session_browser_without_creating_a_blank_chat()
     visual.run_until_parked();
     assert!(visual.debug_bounds("sidebar-navigation-Search").is_none());
     let search = visual.debug_bounds("titlebar-search").unwrap();
-    let sessions = visual.debug_bounds("classic-compact-tasks").unwrap();
+    let sessions = visual.debug_bounds("rail-tasks").unwrap();
     assert!(search.bottom() <= sessions.top());
     // Project tools live in the sidebar; the icon rail has no tab buttons.
     assert!(

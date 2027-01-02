@@ -17,7 +17,7 @@ pub(crate) enum HarnessUpdatesEvent {
 enum RowState {
     Updating,
     Updated(String),
-    Failed(String),
+    Failed,
 }
 pub(crate) struct HarnessUpdates {
     updates: Vec<Update>,
@@ -163,8 +163,8 @@ impl HarnessUpdates {
                             Err(_) if auto => {
                                 this.rows.remove(&kind);
                             }
-                            Err(error) => {
-                                this.rows.insert(kind, RowState::Failed(error));
+                            Err(_) => {
+                                this.rows.insert(kind, RowState::Failed);
                             }
                         }
                         cx.emit(HarnessUpdatesEvent::Changed);
@@ -336,28 +336,28 @@ impl Render for HarnessUpdates {
                             })
                             .child(if updating {
                                 "Updating"
-                            } else if matches!(state, Some(RowState::Failed(_))) {
+                            } else if matches!(state, Some(RowState::Failed)) {
                                 "Retry"
                             } else {
                                 "Update"
                             }),
                     );
             }
-            let mut row = div()
+            let row = div()
                 .px(px(12.))
                 .py(px(10.))
                 .border_b_1()
                 .border_color(content(0.1))
-                .child(line);
-            if let Some(RowState::Failed(error)) = state {
-                row = row.child(
-                    div()
-                        .mt(px(6.))
-                        .text_size(px(11.))
-                        .text_color(vorkspace_ui::theme::danger())
-                        .child(error.clone()),
-                );
-            }
+                .child(line)
+                .when(matches!(state, Some(RowState::Failed)), |d| {
+                    d.child(
+                        div()
+                            .mt(px(6.))
+                            .text_size(px(11.))
+                            .text_color(content(0.65))
+                            .child("Couldn’t update. Try again, or update it from Terminal."),
+                    )
+                });
             panel = panel.child(row);
         }
         super::surface::glass_frame()

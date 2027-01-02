@@ -29,7 +29,7 @@ class PackageTests(unittest.TestCase):
         self.info = dict(CFBundleVersion="1.0.0", CFBundleShortVersionString="1.0.0",
                          CFBundleIdentifier="com.vorkspace.package-test",
                          CFBundleExecutable="vorkspace", CFBundlePackageType="APPL",
-                         VorkspaceDataMode="vorkspace-data", SUFeedURL="https://example.test/appcast.xml",
+                         VorkspaceDataMode="vorkspace-data", SUFeedURL="https://example.test/vorkspace-updates.xml",
                          SUPublicEDKey=base64.b64encode(bytes(32)).decode())
         self.write_info()
         self.key = self.root / "private.key"
@@ -51,7 +51,7 @@ class PackageTests(unittest.TestCase):
             output = self.root / "updates"
             archive = output / "vorkspace-native-1.0.0.zip"
             archive.write_bytes(b"test update")
-            (output / "appcast.xml").write_text('''<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
+            (output / "vorkspace-updates.xml").write_text('''<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
 <enclosure url="https://example.test/downloads/vorkspace-native-1.0.0.zip" length="11" sparkle:edSignature="test signature"/>
 </item></channel></rss>''')
 
@@ -118,7 +118,7 @@ print(key.publicKey.rawRepresentation.base64EncodedString())
         self.run_tool("--sparkle", str(sparkle))
         output = self.root / "updates"
         archive = output / "vorkspace-native-1.0.0.zip"
-        enclosure = ET.parse(output / "appcast.xml").find("./channel/item/enclosure")
+        enclosure = ET.parse(output / "vorkspace-updates.xml").find("./channel/item/enclosure")
         self.assertIsNotNone(enclosure)
         signature = enclosure.attrib["{http://www.andymatuschak.org/xml-namespaces/sparkle}edSignature"]
         self.assertEqual(int(enclosure.attrib["length"]), archive.stat().st_size)

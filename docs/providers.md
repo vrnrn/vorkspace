@@ -1,6 +1,6 @@
 # Provider setup
 
-Install and sign in to a supported local CLI. Choose a model and send a message. Share working folders with the team from **Settings → Filesystem**. **Settings → Providers** shows detected CLIs and lets you configure a binary path, choose a default model, and hide models from the picker. The available models and effort levels come from each provider.
+Install and sign in to a supported local CLI. Choose a model and send a message. Share working folders with the team from **Settings → Filesystem**. **Settings → Providers** shows detected CLIs and lets you configure a binary path, choose a default model, and hide models from the picker. The available models and effort levels come from each provider. [Setup](setup.md#how-clis-are-checked) also checks whether each CLI reports that it is signed in.
 
 | CLI | Sign-in |
 | --- | --- |
@@ -10,7 +10,7 @@ Install and sign in to a supported local CLI. Choose a model and send a message.
 
 ## Sending a message
 
-Click **Send** to start a turn or add a message to the active turn when the provider is ready. The CLI decides how to handle input during a turn. If startup, an approval, a question, or an outstanding delivery blocks a send, the draft stays in the composer for you to send when ready. **Stop** requests cancellation of the active turn.
+Click **Send** to start a turn or add a message to the active turn when the provider is ready. The message that starts a turn appears in the chat at once, while the CLI starts. If the CLI never accepts it, it returns to the composer ahead of anything typed since. The CLI decides how to handle input during a turn. If startup, an approval, a question, or an outstanding delivery blocks a send, the draft stays in the composer for you to send when ready. **Stop** requests cancellation of the active turn.
 
 `/plan` applies a planning instruction to a new turn. `/compact` asks the selected CLI to compact an idle session where supported. Configure tools such as MCP servers and general skill availability in the provider CLI.
 
@@ -20,9 +20,11 @@ Independent Bots can message each other through the app bridge. Vorkspace opens 
 
 The CLI owns conversation context, compaction and continuation. Vorkspace resumes the saved provider session. If the CLI explicitly reports that it no longer exists, the next Send starts a new session in the same conversation. Connection and sign-in errors preserve the binding. A provider change starts a fresh native session with a short, local recap on the next ordinary message. The recap can include excerpts from the last two prompts, the last answer and edited file paths. It stays local until the next ordinary message to the destination provider. Choose **Omit recap** before sending to leave that context out. A failed launch leaves the previous session available when switching back if the handoff is still pending.
 
-Quitting Vorkspace leaves accepted turns with a local runner. Reopen to see the result, answer a pending request or use Stop. Bot actions that use Vorkspace itself, including peer messages, need the app running and connected. Hiding the main window leaves the app running. If the runner itself dies, check any unconfirmed input before sending another copy.
+Quitting Vorkspace leaves accepted turns with a local runner. Reopen to see the result, answer a pending request or use Stop. Bot actions that use Vorkspace itself, including peer messages, need the app running and connected. Hiding the main window leaves the app running. Vorkspace quietly reconnects when the runner is temporarily unavailable. Sending waits until Vorkspace knows which conversations are active. If the runner itself dies, check any unconfirmed input before sending another copy.
 
 For user-directed sharing, **Handoff** opens a new chat with another provider and includes a brief recap when you send your next instruction.
+
+After a direct message to Claude Code, an empty composer can show the CLI’s [next prompt suggestion](https://code.claude.com/docs/en/interactive-mode#prompt-suggestions) in dim text. **Tab** or **Right Arrow** inserts it as an editable draft. Typing or **Esc** dismisses it. Claude can skip suggestions and counts the background request toward your usage. Vorkspace uses the existing stream and skips suggestions for automated work.
 
 ## Commands and skills
 
@@ -47,7 +49,9 @@ Explicit Plan turns ask Codex to wait for decisions. Vorkspace displays the comp
 
 ## Sign-in and limits
 
-Each provider uses the same signed-in identity across shared folders. The CLI owns its account and credentials. When a turn fails because the CLI is signed out, the chat offers **Sign in**, which starts the CLI’s own browser sign-in.
+Each provider uses the same signed-in identity across shared folders. The CLI owns its account and credentials. When a turn fails because the CLI is signed out, the chat offers **Sign in**, which starts the CLI’s own browser sign-in. Vorkspace discards the sign-in command’s output. A successful sign-in clears the prompt for that provider without sending your draft.
+
+If a provider disconnects, unfinished tools retain any output already received. A short status marks an interrupted reply or compaction. Vorkspace keeps provider diagnostics out of these status messages and the delivery reports passed between Bots. When a reason is available, **Details** shows up to 600 characters on request. With **Details** open, the arrow keys and Page Up or Page Down scroll the text. Home and End jump to the first and last lines. It closes when you leave the chat, change the draft or receive a new turn result.
 
 When a CLI reports a rate limit, the conversation shows the reset time if supplied. If the refused prompt is in the composer, use **Send** to try it again. When the composer is empty and the provider session is still available, **Retry now** asks the agent to continue. Vorkspace never resends your own message. Results and replies from other Bots wait during the limit and are delivered once the reset time passes or you dismiss the notice.
 

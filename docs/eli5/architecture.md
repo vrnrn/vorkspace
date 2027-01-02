@@ -8,7 +8,7 @@ Closing the window hides it. Click the Dock icon to bring it back.
 
 ## Sending and saving
 
-The message box saves text and attachments as you type. Send offers that draft to the provider. If the provider is already working and can accept another message, it decides how to handle it. If it cannot, the message stays in the box. An earlier send cannot clear newer typing. Use Stop to request cancellation.
+The message box saves text and attachments as you type. Send shows your message in the chat and offers it to the provider. If the provider refuses it, the message comes back to the box. If the provider is already working and can accept another message, it decides how to handle it. If it cannot, the message stays in the box. An earlier send cannot clear newer typing. Use Stop to request cancellation.
 
 You can switch tabs while work continues. A separate local process can keep an accepted turn running after you quit. Reopen Vorkspace to return to it or read the saved result. If delivery is uncertain, the app asks you to check before sending the message again.
 

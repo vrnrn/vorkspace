@@ -61,19 +61,32 @@ impl Shell {
 }
 
 impl AppCore {
-    pub(in crate::shell) fn flush_pending(&self, cx: &App) -> vorkui::Task<Result<bool, String>> {
-        let writes = self.writes.clone();
-        let store = self.store.clone();
-        cx.background_executor()
-            .spawn(async move { writes.flush(&store) })
+    pub(in crate::shell) fn retry_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_need_retry && self.settings_flush.is_none() {
+            self.settings_need_retry = false;
+            self.flush_settings(cx);
+        }
     }
 
-    pub(super) fn flush_settings(&mut self, cx: &mut Context<Self>) {
+    fn flush_settings(&mut self, cx: &mut Context<Self>) {
         if self.settings_flush.is_some() {
             self.settings_flush_again = true;
             return;
         }
-        let work = self.flush_pending(cx);
+        let writes = self.writes.clone();
+        let store = self.store.clone();
+        let executor = cx.background_executor().clone();
+        let work = cx.background_executor().spawn(async move {
+            match writes.flush(&store) {
+                Ok(expired) => Ok(expired),
+                Err(_) => {
+                    // No lock is held during the wait. Flush the newest layout,
+                    // including edits made since the first write.
+                    executor.timer(std::time::Duration::from_millis(250)).await;
+                    writes.flush(&store)
+                }
+            }
+        });
         self.settings_flush = Some(cx.spawn(async move |core, cx| {
             let result = work.await;
             let _ = core.update(cx, |core, cx| {
@@ -82,18 +95,15 @@ impl AppCore {
                     core.bot_roster
                         .update(cx, |shared, cx| shared.refresh_team(cx));
                 }
-                if let Err(error) = result {
-                    core.last_layout = None;
-                    if let Some(window) = core.shell() {
-                        window.update(cx, |shell, cx| {
-                            shell.error =
-                                Some(format!("Could not save workspace settings: {error}"));
-                            cx.notify();
-                        });
-                    }
-                }
                 if std::mem::take(&mut core.settings_flush_again) && core.writes.has_pending() {
                     core.flush_settings(cx);
+                    return;
+                }
+                let retry = result.is_err() && core.writes.has_pending();
+                if std::mem::replace(&mut core.settings_need_retry, retry) != retry
+                    && let Some(window) = core.shell()
+                {
+                    window.update(cx, |_, cx| cx.notify());
                 }
             });
         }));

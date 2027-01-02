@@ -1,10 +1,18 @@
 # Home and decisions
 
-Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab. On your first visit, choose **Set up providers**, then **Add folder**. Chief is already on your team. You can ask Chief for help without creating another Bot.
+Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also land here when you close the last tab. The first time, Chief walks you through a [short setup](setup.md). If you skip it, choose **Finish setup** here later, or use **Set up providers** and **Add folder**. Chief is already on your team. You can ask Chief for help without creating another Bot.
 
-Put your name in **Settings → Profile** if you’d like Home to greet you by name. Clear it to go back to a greeting without your name.
+Put your name in **Settings → Profile** if you’d like Home to greet you by name. Your Bots will know it too. Clear it to go back to a greeting without your name.
+
+Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If it’s stretching, something is working. Sand means someone needs you or a result needs checking, pink means a session failed, and sage means there’s finished work you haven’t read. Open that session and the color goes away. The logo isn’t a button. It’s just there to tell you how things are going.
 
 **Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. If a notice is in the way, close it. The question stays on Home. **Active tasks** shows work already under way. Click a ticket to read it.
+
+**To read** is your catch-up list for sessions and Bot chats. Click a Bot’s name to open its chat. Failures come first, in pink. **Check result** means the app couldn’t tell whether the work finished. Check the chat before you try again. Replies you haven’t seen come last, in green. Open one and it leaves the list. The list is still there after you close and reopen the window.
+
+Press **⌘J** to jump to the next thing waiting for you. It goes through questions and requests first, including any you left open before quitting, then works through **To read**.
+
+If a session or Bot chat fails, **Continue** asks it to pick up where it stopped. If your message failed, **Edit prompt** puts it and its files back in the box. You decide whether to send it again. If you reopen the app, you can pick up an interrupted reply as long as you haven’t tried to send anything else. If the message might already have gone through, check the chat. An empty message box has a **Restore a copy** button. If the message is still in the box, **Keep draft** saves it for later without sending. If **Retry save** appears, your choice is still waiting to be saved. Clicking it keeps your edits and never sends your message.
 
 ## Keep a personal list
 
@@ -35,6 +43,12 @@ A **Task** is the job. It says who owns it and what counts as finished. An **Epi
 A **session** is a conversation with Codex or Claude. One session could make the change while another checks for mistakes. Both belong to the same Task. You can keep talking to Chief while they run.
 
 Choose **Tasks** to see progress or **Sessions** to read the conversations. By default the team can run six working sessions at once, with up to three per Bot. Extra sessions wait their turn. You can change both numbers in **Settings → Execution**.
+
+Watching a session and want to ask a question? Select **Ask Chief** or the name of the Bot doing that work. You can also click the task number to see the whole ticket. Anything you typed stays in the session. You can add files to what you’re writing with **+**.
+
+Need a break before the next batch? Choose **Analytics → Execution → Pause queue**. Work already running can finish. You can keep talking to Chief. Open a task under **Waiting sessions** if you want to cancel it. Even after a restart, new sessions wait until you choose **Resume queue** on Home or in Execution. If the button says **Retry pause**, the queue is still running. If it says **Retry resume**, the queue is still paused. Click again when you’re ready.
+
+**Analytics → Execution** shows what’s running. Select a title to jump to that chat. Use the arrow beside its process count to see which tools use the most CPU and memory. Chats with you can run even when all the team’s work slots are full.
 
 ## Who adds people to my team?
 

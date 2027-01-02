@@ -14,7 +14,7 @@ A new workspace starts with Chief. If you change your main Bot or remove all you
 
 ## Messages and scheduled work
 
-The message box tries to remember your latest draft. You can still send if autosave fails. If a provider refuses a message, you can edit it and try again. If you start another draft while a message is sending, the earlier send cannot clear your new work. When Vorkspace cannot tell whether the provider got a message, check the conversation before sending it again. Vorkspace never repeats it automatically.
+The message box tries to remember your latest draft. You can still send if autosave fails. If a provider refuses a message, it returns to the box so you can edit it and try again. If you start another draft while a message is sending, the earlier send cannot clear your new work. When Vorkspace cannot tell whether the provider got a message, check the conversation before sending it again. Vorkspace never repeats it automatically.
 
 Work the provider has already accepted can continue after you quit. Reopen Vorkspace to see the result or return to a turn that is still running. If the Mac or the background runner crashes, the last part of an unfinished answer may be missing. The app starts scheduled Habits while it is open and keeps each Bot’s schedule and recent run results with its Bot files. Reports appear in the Bot’s chat. The report list loads titles and summaries. Opening a report loads its contents. When a Bot finishes, its cards appear in chat. If you quit between saving a report and seeing its card, the app can finish posting the card when you reopen it. When you bring the window back, a renamed report shows its new title in chat without changing the old messages. Sending a message does not attach the Bot’s saved reports.
 
@@ -22,7 +22,7 @@ For a Habit that checks a file, Vorkspace remembers a fingerprint and status rat
 
 ## Home and Analytics
 
-Vorkspace saves your name and personal checklist locally. Chief can add an item when you ask, but can’t browse your list. It adds up token counts from your saved chats. Deleting a chat can change your totals. Only the public price file comes from GitHub. Your conversations and usage stay out of that request.
+Vorkspace saves your name and personal checklist locally. Bots are told your name when they work, so their provider sees it. It also remembers where you left [setup](setup.md) until you finish or skip it. Chief can add an item when you ask, but can’t browse your list. It adds up token counts from your saved chats. Deleting a chat can change your totals. Only the public price file comes from GitHub. Your conversations and usage stay out of that request.
 
 ## Request history
 

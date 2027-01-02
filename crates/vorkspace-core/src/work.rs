@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 /// Bot ID, committed session and the prompt taken from its queue.
 pub type ReadySession = (String, crate::bot_model::BotTask, String);
 
+/// Canonical task numbers have no sign, padding or path suffix.
+pub fn is_ticket_id(id: &str) -> bool {
+    id.strip_prefix("T-")
+        .is_some_and(|number| !number.starts_with(['0', '+']) && number.parse::<u64>().is_ok())
+}
+
 /// The Start button sends only the generated ID. The Bot reads the saved
 /// requirements from the ticket, so edits do not leave a stale prompt.
 pub fn start_request(id: &str) -> String {
@@ -145,6 +151,20 @@ pub struct Entry {
     pub actor: String,
     pub text: String,
     pub session: Option<i64>,
+    /// The owner's chat can report on several sessions at once. Keep its
+    /// prose separate from the state changes of an individual session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_from: Option<i64>,
+}
+
+impl Entry {
+    pub(crate) const REPORT_PREVIEW_CHARS: usize = 2048;
+
+    pub fn long_report(&self) -> bool {
+        self.report_from.is_some()
+            && self.text.len() > Self::REPORT_PREVIEW_CHARS
+            && self.text.chars().nth(Self::REPORT_PREVIEW_CHARS).is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,12 +220,27 @@ impl Ticket {
     }
 
     pub(crate) fn append(&mut self, actor: &str, text: String, session: Option<i64>) {
+        self.record(actor, text, session, None);
+    }
+
+    pub(crate) fn append_report(&mut self, actor: &str, text: String, chat: Option<i64>) {
+        self.record(actor, text, None, chat);
+    }
+
+    fn record(
+        &mut self,
+        actor: &str,
+        text: String,
+        session: Option<i64>,
+        report_from: Option<i64>,
+    ) {
         self.updated_at = crate::time::now_ms().max(self.updated_at.saturating_add(1));
         self.log.push(Entry {
             at: self.updated_at,
             actor: actor.to_owned(),
             text,
             session,
+            report_from,
         });
         self.entries += 1;
         self.unsaved += 1;

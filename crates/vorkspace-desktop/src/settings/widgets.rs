@@ -56,6 +56,96 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// The frame around a group of setting rows.
+pub(crate) fn setting_card() -> Div {
+    div()
+        .relative()
+        .overflow_hidden()
+        .rounded(px(radius::SURFACE))
+        .border_1()
+        .border_color(content(0.1))
+        .bg(content(0.03))
+        .flex()
+        .flex_col()
+}
+
+/// A setting's label and description beside its controls, or above them when stacked.
+pub(crate) fn setting_row(
+    first: bool,
+    label: impl IntoElement,
+    description: Option<SharedString>,
+    controls: Vec<AnyElement>,
+    stacked: bool,
+) -> Div {
+    let compact = description.is_none() && !stacked;
+    div()
+        .flex()
+        .map(|d| {
+            if compact {
+                d.items_center()
+            } else {
+                d.items_start()
+            }
+        })
+        .map(|d| {
+            if stacked {
+                d.flex_col().gap_3()
+            } else {
+                d.gap_6()
+            }
+        })
+        .px_4()
+        .py(px(14.))
+        .when(!first, |d| d.border_t_1().border_color(content(0.05)))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(content(1.))
+                        .child(label),
+                )
+                .when_some(description, |d, text| {
+                    d.child(
+                        div()
+                            .mt_1()
+                            .text_size(px(12.))
+                            .line_height(px(RELAXED_12))
+                            .text_color(content(0.62))
+                            .child(text),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .map(|d| {
+                    if stacked {
+                        d.max_w_full()
+                    } else {
+                        d.max_w(relative(0.6))
+                    }
+                })
+                .flex_shrink_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .map(|d| {
+                    if stacked {
+                        d.justify_start()
+                    } else {
+                        d.justify_end()
+                    }
+                })
+                .gap_2()
+                .children(controls),
+        )
+}
+
 struct SelectTrigger<'a> {
     id: &'static str,
     label: &'static str,
@@ -77,20 +167,9 @@ impl SettingsView {
 
     /// A settings card without a redundant section heading on single-group pages.
     pub(super) fn card(&self, id: Option<&'static str>, children: Vec<AnyElement>) -> Div {
-        div()
-            .relative()
+        setting_card()
             .when_some(id, |d, id| d.child(self.reveal_probe(id)))
-            .overflow_hidden()
-            .rounded(px(radius::SURFACE))
-            .border_1()
-            .border_color(if self.flashing(id) {
-                accent(0.6)
-            } else {
-                content(0.1)
-            })
-            .bg(content(0.03))
-            .flex()
-            .flex_col()
+            .when(self.flashing(id), |d| d.border_color(accent(0.6)))
             .children(children)
     }
 
@@ -187,77 +266,11 @@ impl SettingsView {
         stacked: bool,
     ) -> AnyElement {
         let flash = self.flashing(id);
-        let compact = description.is_none() && !stacked;
-        div()
+        setting_row(first, label, description, controls, stacked)
             .debug_selector(|| format!("settings-row-{}", id.unwrap_or("anonymous")))
             .relative()
-            .flex()
-            .map(|d| {
-                if compact {
-                    d.items_center()
-                } else {
-                    d.items_start()
-                }
-            })
-            .map(|d| {
-                if stacked {
-                    d.flex_col().gap_3()
-                } else {
-                    d.gap_6()
-                }
-            })
-            .px_4()
-            .py(px(14.))
-            .when(!first, |d| d.border_t_1().border_color(content(0.05)))
             .when(flash, |d| d.bg(accent(0.1)))
             .when_some(id, |d, id| d.child(self.reveal_probe(id)))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(1.))
-                            .child(label),
-                    )
-                    .when_some(description, |d, text| {
-                        d.child(
-                            div()
-                                .mt_1()
-                                .text_size(px(12.))
-                                .line_height(px(RELAXED_12))
-                                .text_color(content(0.62))
-                                .child(text),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .map(|d| {
-                        if stacked {
-                            d.max_w_full()
-                        } else {
-                            d.max_w(relative(0.6))
-                        }
-                    })
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .map(|d| {
-                        if stacked {
-                            d.justify_start()
-                        } else {
-                            d.justify_end()
-                        }
-                    })
-                    .gap_2()
-                    .children(controls),
-            )
             .into_any_element()
     }
 

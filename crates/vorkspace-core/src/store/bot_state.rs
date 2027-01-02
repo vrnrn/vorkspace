@@ -1,6 +1,6 @@
 //! Where Bot state meets the store. The Bot types stay below it, so these live here.
 use super::Store;
-use crate::bot::{merge_roster_value, new_id, Roster};
+use crate::bot::{merge_roster_value, new_id, Roster, COLOR_CHIEF};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -9,6 +9,16 @@ use std::{
 
 #[path = "filesystem.rs"]
 pub(crate) mod filesystem;
+
+/// Where a new workspace's setup was left. Finishing or skipping removes it
+/// from the workspace settings, and that removal is the last thing setup saves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SetupStep {
+    #[default]
+    Name,
+    Chief,
+}
 
 impl Store {
     fn has_bot_roster(&self) -> Result<bool, String> {
@@ -31,8 +41,11 @@ impl Store {
         if self.has_bot_roster()? {
             return Ok(());
         }
-        let mut workspace = self
-            .ui_state()?
+        let saved = self.ui_state()?;
+        // Only a workspace nobody has used yet starts with the setup steps.
+        // Every other one, including one without this field, is past them.
+        let new = saved.is_none() && self.sessions()?.is_empty();
+        let mut workspace = saved
             .map(|raw| serde_json::from_str::<serde_json::Value>(&raw))
             .transpose()
             .map_err(|error| format!("Cannot open the workspace settings: {error}"))?
@@ -49,7 +62,12 @@ impl Store {
         };
         let mut chief = roster.draft();
         chief.name = "Chief".into();
+        chief.shape = "hex".into();
+        chief.color = COLOR_CHIEF;
         fields.insert("main_bot".into(), roster.create(chief)?.id.clone().into());
+        if new {
+            fields.insert("setup".into(), serde_json::json!(SetupStep::default()));
+        }
         // A new identity has no session, work, or derived home to publish.
         self.save_setting(
             "bot-roster",
@@ -253,4 +271,55 @@ pub fn root(store: &Store) -> PathBuf {
         .map(Path::to_path_buf)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("vorkspace-test-{}", new_id())))
         .join("bots")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup(db: &Store) -> Option<serde_json::Value> {
+        let raw = db.ui_state().unwrap().unwrap();
+        let workspace: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        workspace.get("setup").cloned()
+    }
+
+    #[test]
+    fn only_an_unused_workspace_starts_with_setup() {
+        let store = || Store::test(Path::new(":memory:")).unwrap();
+        let new = store();
+        new.initialize_main_bot(None).unwrap();
+        assert_eq!(setup(&new), Some("name".into()));
+        let mut roster = Roster::load(&new).unwrap();
+        let chief = &roster.bots[0];
+        assert_eq!((chief.shape.as_str(), chief.color), ("hex", 0xe9e6df));
+        // Teammates keep choosing from their own colors.
+        let teammate = roster.draft();
+        assert_eq!(teammate.shape, "circle");
+        assert_eq!(teammate.color, crate::bot::COLORS_BOT[0]);
+        // A later launch neither repeats nor advances setup, nor restyles Chief.
+        roster.bots[0].shape = "tv".into();
+        roster.bots[0].color = 0x459cf7;
+        roster.save(&new).unwrap();
+        new.initialize_main_bot(None).unwrap();
+        assert_eq!(setup(&new), Some("name".into()));
+        let chief = &Roster::load(&new).unwrap().bots[0];
+        assert_eq!((chief.shape.as_str(), chief.color), ("tv", 0x459cf7));
+
+        let with_settings = store();
+        with_settings
+            .save_ui_state(r#"{"preferences":{"sounds":false}}"#)
+            .unwrap();
+        with_settings.initialize_main_bot(None).unwrap();
+        assert_eq!(setup(&with_settings), None);
+
+        let with_session = store();
+        with_session.create("codex", "/repo").unwrap();
+        with_session.initialize_main_bot(None).unwrap();
+        assert_eq!(setup(&with_session), None);
+
+        let with_bots = store();
+        Roster::default().save(&with_bots).unwrap();
+        with_bots.initialize_main_bot(None).unwrap();
+        assert!(with_bots.ui_state().unwrap().is_none());
+    }
 }

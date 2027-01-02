@@ -32,6 +32,9 @@ impl Update {
         }
         self.turn_ready |= next.turn_ready;
         self.handoff_retired |= next.handoff_retired;
+        if let Some((id, Ok(()))) = &next.input_result {
+            self.accepted_input = Some(id.clone());
+        }
         macro_rules! remember{
             ($($field:ident),*)=>{$(if next.$field.is_some(){self.$field.clone_from(&next.$field);})*}
         }

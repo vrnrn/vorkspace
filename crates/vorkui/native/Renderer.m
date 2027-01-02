@@ -1,5 +1,6 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include "Host.h"
 #include "Paint.h"
 
 typedef struct VKBatch {
@@ -17,11 +18,13 @@ _Static_assert(sizeof(VKItem) == 192, "Unexpected shader record stride");
 @property(nonatomic, strong) id<MTLComputePipelineState> frost;
 @property(nonatomic, strong) id<MTLTexture> fallback;
 @property(nonatomic, strong) CAMetalLayer *layer;
-- (void)didSubmit;
+@property(nonatomic) uint64_t window;
+- (void)trackFrame:(id<MTLCommandBuffer>)commands;
 @end
 
 @implementation VKRenderer {
     CFTimeInterval _idleAt;
+    BOOL _rendering;
 }
 
 // Core Animation can keep the front image on screen without the spare
@@ -32,6 +35,12 @@ _Static_assert(sizeof(VKItem) == 192, "Unexpected shader record stride");
     dispatch_after(when, dispatch_get_main_queue(), ^{
         VKRenderer *renderer = owner;
         if (!renderer) return;
+        // Completion will start the idle timer again. Never detach a layer
+        // while the GPU is still writing its next image.
+        if (renderer->_rendering) {
+            renderer->_idleAt = 0;
+            return;
+        }
         CFTimeInterval remaining = renderer->_idleAt - CACurrentMediaTime();
         if (remaining > 0) {
             [renderer trimAfter:remaining];
@@ -42,12 +51,28 @@ _Static_assert(sizeof(VKItem) == 192, "Unexpected shader record stride");
     });
 }
 
-- (void)didSubmit {
+- (void)didFinish {
     // Staggered minute labels can be several seconds apart. A long grace
     // period would keep the window's spare drawables alive indefinitely.
     const CFTimeInterval idle = 1;
     if (!_idleAt) [self trimAfter:idle];
     _idleAt = CACurrentMediaTime() + idle;
+}
+
+- (void)trackFrame:(id<MTLCommandBuffer>)commands {
+    _rendering = YES;
+    __weak VKRenderer *owner = self;
+    [commands addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        bool success = completed.status == MTLCommandBufferStatusCompleted;
+        if (!success) NSLog(@"VorkUI Metal error: %@", completed.error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            VKRenderer *renderer = owner;
+            if (!renderer) return;
+            renderer->_rendering = NO;
+            [renderer didFinish];
+            vk_frame_complete(renderer.window, success);
+        });
+    }];
 }
 
 @end
@@ -67,7 +92,7 @@ static id<MTLTexture> VKTexture(VKRenderer *r, NSUInteger width, NSUInteger heig
     return [r.device newTextureWithDescriptor:d];
 }
 
-void *vk_renderer(const void *library, size_t length, void *layer) {
+void *vk_renderer(const void *library, size_t length, void *layer, uint64_t window) {
     @autoreleasepool {
         VKRenderer *r = VKRenderer.new;
         r.device = MTLCreateSystemDefaultDevice();
@@ -103,6 +128,7 @@ void *vk_renderer(const void *library, size_t length, void *layer) {
         r.fallback =
             VKTexture(r, 1, 1, MTLPixelFormatR8Unorm, MTLTextureUsageShaderRead, MTLStorageModeShared);
         r.layer = (__bridge CAMetalLayer *)layer;
+        r.window = window;
         return (__bridge_retained void *)r;
     }
 }
@@ -257,9 +283,11 @@ bool vk_render(void *renderer, uint32_t width, uint32_t height, const VKItem *it
                        baseInstance:b.first];
         }
         [encoder endEncoding];
-        if (frame) [commands presentDrawable:frame];
+        if (frame) {
+            [r trackFrame:commands];
+            [commands presentDrawable:frame];
+        }
         [commands commit];
-        if (frame) [r didSubmit];
         if (output) {
             [commands waitUntilCompleted];
             if (commands.status != MTLCommandBufferStatusCompleted) {

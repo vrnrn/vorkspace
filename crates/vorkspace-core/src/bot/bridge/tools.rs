@@ -114,7 +114,7 @@ pub(crate) fn definitions() -> Vec<Value> {
     let details = json!({"type":"string","description":"Use the exact Bot ID returned by bots_list. Omit for yourself."});
     let tools = [
         ("bots_list", "Find teammates, their specialties, availability, headcount and hiring budget.", json!({}), json!([])),
-        ("bots_create", "Propose a permanent teammate for human approval. Chief only. Give performance evidence when requesting another seat. Keep working while it is pending.", json!({
+        ("bots_create", "Propose a permanent teammate for human approval. Main Bot only. Give performance evidence when requesting another seat. Keep working while it is pending.", json!({
             "name":{"type":"string","maxLength":40},
             "specialty":{"type":"string","maxLength":super::super::chief::SPECIALTY_CHARS,"description":"Short role label, e.g. Python packaging and releases."},
             "reason":{"type":"string","maxLength":1200,"description":"Speak directly to the person deciding. Explain the recurring need and the gap on this team in two short sentences."},
@@ -122,10 +122,10 @@ pub(crate) fn definitions() -> Vec<Value> {
         }), json!(["name","specialty","reason"])),
         ("bots_send", "Send the owner a conversational request. Include the assigned ticket for work. The reply returns automatically.", json!({
             "to":text, "message":text,
-            "details":{"type":"string","description":"Chief only. Put implementation details and checks here."},
+            "details":{"type":"string","description":"Main Bot only. Put implementation details and checks here."},
             "ticket":id
         }), json!(["to","message"])),
-        ("user_ask", "Chief only. Ask one blocking question here, then wait for a normal reply in chat.", json!({
+        ("user_ask", "Main Bot only. Ask one blocking question here, then wait for a normal reply in chat.", json!({
             "question":{"type":"string","maxLength":2048},"ticket":id
         }),json!(["question"])),
         ("epics_create","Group related tasks under a larger outcome.",json!({"title":title,"description":text}),json!(["title"])),
@@ -139,7 +139,8 @@ pub(crate) fn definitions() -> Vec<Value> {
         ("tasks_log","Log an outcome, verification or blocker, optionally linking an artifact.",json!({"id":id,"note":text,"artifact":text}),json!(["id","note"])),
         ("tasks_read","Read a ticket, its sessions and recent work log. Skip logOffset newest entries and return up to logLimit entries (default 50, maximum 100) in chronological order.",json!({"id":id,"logOffset":{"type":"integer","minimum":0},"logLimit":number}),json!(["id"])),
         ("sessions_start","Required for hands-on work on your ticket, including implementation and tests. Use a shared folder as cwd. The worker receives the ticket requirements, has no app controls and reports back automatically.",
-            json!({"ticket":id,"title":title,"instructions":text,"cwd":text,"harness":text,"model":text}),json!(["ticket","title","instructions"])),
+            json!({"ticket":id,"title":title,"instructions":text,"cwd":text,"harness":text,
+                "model":{"type":"string","description":"An ID from models.list. Omit it to use your own model."}}),json!(["ticket","title","instructions"])),
         ("sessions_list","List your working sessions.",json!({}),json!([])),
         ("sessions_read","Read your session's answer.",json!({"id":number}),json!(["id"])),
         ("sessions_send","Continue a working session with a follow-up.",json!({"id":number,"message":text}),json!(["id","message"])),

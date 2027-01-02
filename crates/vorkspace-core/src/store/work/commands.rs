@@ -27,8 +27,17 @@ impl Store {
                 let offset = input["logOffset"].as_u64().unwrap_or(0);
                 let total = ticket.entries;
                 let end = total.saturating_sub(offset);
+                let mut log = self.ticket_log(&ticket.id, end.saturating_sub(limit), end)?;
+                // Keep the usual Bot reading budget. The task page and
+                // clipboard have the owner's full report, including its tail.
+                for entry in &mut log {
+                    if entry.long_report() {
+                        entry.text =
+                            crate::response::limit(&entry.text, Entry::REPORT_PREVIEW_CHARS);
+                    }
+                }
                 let mut page = json!(ticket);
-                page["log"] = json!(self.ticket_log(&ticket.id, end.saturating_sub(limit), end)?);
+                page["log"] = json!(log);
                 page["logTotal"] = total.into();
                 page["logOffset"] = offset.into();
                 page

@@ -58,6 +58,9 @@ impl Input {
         div()
             .key_context("Input")
             .track_focus(&self.focus)
+            .when(self.prompt_suggestion.is_some(), |d| {
+                d.capture_key_down(cx.listener(Self::prompt_suggestion_key))
+            })
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
             .when(self.code.is_none(), |d| {
@@ -87,6 +90,28 @@ impl Input {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release))
             .on_scroll_wheel(cx.listener(Self::scroll))
     }
+    fn prompt_suggestion_key(
+        &mut self,
+        event: &vorkui::KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !event.keystroke.modifiers.none() || self.is_composing() || !self.content.is_empty() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        if matches!(key, "tab" | "right" | "escape")
+            && let Some(text) = self.prompt_suggestion.take()
+        {
+            if key == "escape" {
+                cx.notify();
+            } else {
+                self.replace_completion(0..0, &text, w, cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+
     fn press(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus, cx);
         if self.code_scrollbar_down(event, cx) || self.code_fold_down(event, cx) {

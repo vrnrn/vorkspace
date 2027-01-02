@@ -95,11 +95,20 @@ impl Shell {
         self.finish_navigation(window, cx);
     }
 
-    pub(super) fn home_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let width = self.pane_available_width();
-        let inner = page::inner_width(width);
-        let waiting = self.pending_home_count() > 0;
-        let first_run = !waiting
+    /// Cached, because the sidebar's logo redraws the window while work runs and
+    /// rebuilding these cards costs far more than everything around them.
+    pub(super) fn home_page(&self) -> AnyElement {
+        self.home_frame
+            .clone()
+            .cached(StyleRefinement::default().size_full())
+            .into_any_element()
+    }
+
+    /// Get started is for a workspace whose setup was skipped, or one with no
+    /// main Bot to set up. Afterwards Home is Home, even while it is empty.
+    fn home_first_run(&self, cx: &App) -> bool {
+        (self.workspace.setup_skipped || self.workspace.main_bot.is_none())
+            && self.pending_home_count() == 0
             && self.workspace.projects.is_empty()
             && self.workspace.project.is_empty()
             && self.directory.ordered().is_empty()
@@ -113,7 +122,13 @@ impl Shell {
                     roster.bots.is_empty()
                         || matches!(roster.bots.as_slice(), [bot]
                     if Some(&bot.id) == self.workspace.main_bot.as_ref() && bot.projects.is_empty())
-                });
+                })
+    }
+
+    pub(super) fn home_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let width = self.pane_available_width();
+        let inner = page::inner_width(width);
+        let first_run = self.home_first_run(cx);
         // Only one route to a waiting Bot. The conversation owns the decision.
         let main_bot = self.main_bot_controls(cx);
         let greeting = self
@@ -126,9 +141,12 @@ impl Shell {
             .flex_wrap()
             .gap_3()
             .child(
+                // Let the greeting claim its natural width before the actions
+                // wrap. Only truncate when the whole row can't hold the name.
                 div()
-                    .flex_1()
-                    .min_w(px(inner.min(if waiting { 200. } else { 272. })))
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .max_w_full()
                     .flex()
                     .when(inner >= 800., |d| d.items_end().gap_3())
                     .when(inner < 800., |d| d.flex_col().gap_0p5())
@@ -144,6 +162,20 @@ impl Shell {
                             .flex_shrink_0()
                             .truncate(),
                     ),
+            )
+            .when(
+                self.app_core
+                    .read(cx)
+                    .bot_roster
+                    .read(cx)
+                    .work_queue_paused(),
+                |d| {
+                    d.child(
+                        page::row()
+                            .child(quiet("Queue paused").text_color(warning()))
+                            .child(self.queue_button(true, cx)),
+                    )
+                },
             )
             .children(main_bot);
         let body = page::page_frame(width)
@@ -192,6 +224,17 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_settings(crate::settings::Section::Filesystem, window, cx)
                     })),
+                )
+            })
+            .when(self.workspace.main_bot.is_some(), |d| {
+                d.child(
+                    entry(
+                        "home-setup",
+                        "sliders",
+                        "Finish setup",
+                        "Your name and how your main Bot works.",
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_setup(window, cx))),
                 )
             })
             .child(

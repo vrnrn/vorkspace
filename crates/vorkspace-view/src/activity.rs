@@ -49,14 +49,12 @@ impl Element for GlyphShimmer {
         if !bounds.intersects(&window.content_mask().bounds) {
             return;
         }
+        let fixed = cx.reduce_motion().then_some(0.);
         #[cfg(test)]
-        let elapsed = self
+        let fixed = self
             .fixed_time
             .or_else(|| shimmer_clock_tests::reference_elapsed(cx))
-            .unwrap_or_else(|| (window.pulse(cx) % 1800) as f32 / 1000.);
-        #[cfg(not(test))]
-        let elapsed = (window.pulse(cx) % 1800) as f32 / 1000.;
-        let center = elapsed - 0.4;
+            .or(fixed);
         let layout = self.text.layout();
         let line_height = layout.line_height();
         // Callers use a single truncated line; StyledText's layout keeps
@@ -72,19 +70,30 @@ impl Element for GlyphShimmer {
                         // Sample at the glyph's middle so a letter lights
                         // as the band's centre crosses it.
                         let x = f32::from(glyph.position.x + line.font_size * 0.25) / width;
-                        let lit = vorkspace_ui::fluid::shimmer_sweep(x, center);
+                        let ink = move |elapsed: f32| {
+                            let lit = vorkspace_ui::fluid::shimmer_sweep(x, elapsed - 0.4);
+                            vorkspace_ui::theme::content(0.4 + 0.6 * lit)
+                        };
                         let origin =
                             bounds.origin + point(glyph.position.x, baseline + glyph.position.y);
                         if glyph.is_emoji {
                             let _ =
                                 window.paint_emoji(origin, run.font_id, glyph.id, line.font_size);
-                        } else {
+                        } else if let Some(elapsed) = fixed {
                             let _ = window.paint_glyph(
                                 origin,
                                 run.font_id,
                                 glyph.id,
                                 line.font_size,
-                                vorkspace_ui::theme::content(0.4 + 0.6 * lit),
+                                ink(elapsed),
+                            );
+                        } else {
+                            window.paint_pulsing_glyph(
+                                origin,
+                                run.font_id,
+                                glyph.id,
+                                line.font_size,
+                                move |ms| ink((ms % 1800) as f32 / 1000.),
                             );
                         }
                     }
@@ -269,14 +278,35 @@ mod shimmer_clock_tests {
             }
             renders(visual) - before
         };
-        let moved = step(visual);
-        assert!(moved > 0, "the label redraws as the band moves");
-        assert!(moved <= 4, "no more often than the shimmer's frame rate");
+        let colors =
+            |visual: &mut VisualTestContext| visual.update(|w, _| w.painted_glyph_colors());
+        let initial = colors(visual);
+        assert!(visual.update(|w, _| w.pulse_pending()));
+        for _ in 0..3 {
+            assert_eq!(
+                step(visual),
+                0,
+                "moving the band must not render the view again"
+            );
+        }
+        assert_ne!(
+            initial,
+            colors(visual),
+            "the band still moves across the glyphs"
+        );
+        visual.simulate_window_visibility(false);
+        assert_eq!(step(visual), 0);
+        assert!(!visual.update(|w, _| w.pulse_pending()));
+        visual.simulate_window_visibility(true);
+        assert!(visual.update(|w, _| w.pulse_pending()));
 
         visual.update(|_, cx| cx.set_reduce_motion(true));
         window.update(visual, |_, _, cx| cx.notify()).unwrap();
         visual.run_until_parked();
+        let still = colors(visual);
         assert_eq!(step(visual), 0, "Reduce Motion stops pulse invalidations");
+        assert_eq!(still, colors(visual));
+        assert!(!visual.update(|w, _| w.pulse_pending()));
 
         visual.update(|_, cx| cx.set_reduce_motion(false));
         window
@@ -436,7 +466,10 @@ mod shimmer_clock_tests {
                         usize::from(active > 0)
                     };
                     assert_eq!(sample.clock_polls, clocks * FRAMES);
-                    assert_eq!(sample.layouts, if active == 0 { 0 } else { FRAMES });
+                    assert_eq!(
+                        sample.layouts,
+                        if reference && active > 0 { FRAMES } else { 0 }
+                    );
                 }
             }
         }

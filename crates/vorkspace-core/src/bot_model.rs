@@ -6,6 +6,9 @@ pub const COLORS_BOT: [u32; 9] = [
     COLORS[1], COLORS[2], COLORS[3], COLORS[4], COLORS[5], COLORS[6], COLORS[7], COLORS[8],
     0x8b63e9,
 ];
+/// The off-white Chief wears in a new workspace, as on the website. It stays
+/// out of `COLORS_BOT` so no teammate is given it automatically.
+pub const COLOR_CHIEF: u32 = 0xe9e6df;
 pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
 pub use crate::session::new_id;

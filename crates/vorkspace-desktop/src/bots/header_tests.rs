@@ -76,20 +76,24 @@ fn bot_header_updates_from_chat_status_and_preserves_composer_and_layout() {
         let header = visual.debug_bounds("bot-chat-header").unwrap();
         let face = visual.debug_bounds("bot-chat-header-idle").unwrap();
         let name = visual.debug_bounds("bot-chat-header-name").unwrap();
-        let scrim = visual.debug_bounds("bot-chat-mask-end").unwrap();
+        let content = visual.debug_bounds("transcript-viewport").unwrap();
         let transcript = visual.debug_bounds("bot-chat-transcript").unwrap();
         let composer = visual.debug_bounds("composer-box").unwrap();
-        assert_eq!(header.size.height, px(header::HEIGHT));
-        assert_eq!(face.center().x, header.center().x);
-        assert_eq!(name.center().x, header.center().x);
-
-        assert_eq!(face.top(), transcript.top() + px(header::TOP));
-        assert_eq!(face.size, size(px(64.), px(64.)));
-        assert!(face.bottom() <= name.top() && name.bottom() <= header.bottom());
+        assert_eq!(header.size.height, px(header::CHAT_HEIGHT));
+        assert_eq!(face.center().y, header.center().y);
+        assert_eq!(name.center().y, header.center().y);
+        assert_eq!(
+            face.size,
+            size(px(header::CHAT_FACE), px(header::CHAT_FACE))
+        );
+        assert!(face.right() <= name.left() && name.bottom() <= header.bottom());
         assert_eq!(header.top(), transcript.top());
         assert_eq!(header.size.width, transcript.size.width);
-        assert!(scrim.size.width <= px(256.) && scrim.size.width < transcript.size.width);
-        assert_eq!(scrim.center().x, face.center().x);
+        assert!(visual.debug_bounds("bot-chat-mask-end").is_none());
+        assert!(
+            content.top() >= header.bottom(),
+            "messages must never pass behind the face"
+        );
         assert!(transcript.bottom() <= composer.top());
 
         // Selection and draft focus belong to the retained Conversation; a
@@ -154,9 +158,8 @@ fn bot_header_updates_from_chat_status_and_preserves_composer_and_layout() {
         "date {date:?} hidden by {header:?}"
     );
 
-    // In short panes existing attention notices may reflow/shrink the composer.
-    // The identity's contract is to remain clipped to the transcript in every
-    // state, rather than impose a new composer geometry on those controls.
+    // In short panes attention controls can make the transcript very short.
+    // Keep room for the transcript and never push controls off screen.
     visual.simulate_resize(size(px(560.), px(240.)));
     for (busy, attention) in [(false, false), (true, false), (true, true)] {
         chat.update(visual, |chat, cx| {
@@ -170,12 +173,13 @@ fn bot_header_updates_from_chat_status_and_preserves_composer_and_layout() {
         let composer = visual.debug_bounds("composer-box").unwrap();
         let header = visual.debug_bounds("bot-chat-header").unwrap();
         assert_eq!(header.top(), transcript.top());
+        assert!(header.size.height <= transcript.size.height * 0.4 + px(1.));
         assert!(transcript.bottom() <= composer.top());
     }
 }
 
 #[test]
-fn bot_header_passes_selection_clicks_and_scroll_to_overlapped_chat() {
+fn welcome_decoration_passes_selection_clicks_and_scroll_to_underlying_controls() {
     let cx = &mut vorkui::TestAppContext::new();
     struct Surface {
         input: Entity<Input>,
@@ -222,7 +226,11 @@ fn bot_header_passes_selection_clicks_and_scroll_to_overlapped_chat() {
                     "Bot",
                     crate::avatar::BotLookConfig::from_bot(&Bot::default()),
                     "idle",
-                    self.decoration,
+                    if self.decoration {
+                        header::Identity::Welcome
+                    } else {
+                        header::Identity::Hidden
+                    },
                     None,
                 ))
         }
@@ -258,6 +266,13 @@ fn bot_header_passes_selection_clicks_and_scroll_to_overlapped_chat() {
     let face = visual.debug_bounds("bot-chat-header-idle").unwrap();
     let name = visual.debug_bounds("bot-chat-header-name").unwrap();
     let viewport = visual.debug_bounds("bot-chat-transcript").unwrap();
+    let scrim = visual.debug_bounds("bot-chat-mask-end").unwrap();
+    assert_eq!(face.center().x, viewport.center().x);
+    assert_eq!(face.size, size(px(64.), px(64.)));
+    assert_eq!(face.top(), viewport.top() + px(header::TOP));
+    assert!(face.bottom() <= name.top());
+    assert!(scrim.size.width <= px(256.) && scrim.size.width < viewport.size.width);
+    assert_eq!(scrim.center().x, face.center().x);
     let field = visual.debug_bounds("header-underlay-input").unwrap();
     // Compare the actual shared layout with and without decoration: neither
     // the viewport nor the interactive content may acquire a reserved band.
@@ -377,7 +392,7 @@ fn native_bot_header_three_state_capture() {
                     &self.bot.label(),
                     crate::avatar::BotLookConfig::from_bot(&self.bot),
                     self.status,
-                    true,
+                    header::Identity::Chat,
                     None,
                 ))
                 .child(
@@ -422,7 +437,7 @@ fn native_bot_header_three_state_capture() {
                                 },
                                 vorkspace_core::transcript::Row {
                                     role: "assistant".into(),
-                                    text: "The face stays fixed while messages scroll behind it. Selection, links and message actions stay usable.\n\n".repeat(12),
+                                    text: "The face stays above the messages while scrolling. Selection, links and message actions stay usable.\n\n".repeat(12),
                                     first: true,
                                     sent_at: Some(2_000),
                                 },

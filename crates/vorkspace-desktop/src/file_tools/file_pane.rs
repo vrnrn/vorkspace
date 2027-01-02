@@ -395,6 +395,11 @@ impl FilePane {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn html_covered(&self) -> bool {
+        self.native_covered
+    }
+
     pub(crate) fn cover_html(&mut self, covered: bool, cx: &mut Context<Self>) {
         if self.native_covered != covered {
             self.native_covered = covered;

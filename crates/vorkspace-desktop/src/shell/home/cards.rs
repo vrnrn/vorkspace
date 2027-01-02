@@ -211,14 +211,32 @@ impl Shell {
         first_run: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Everything else on Home is empty on a first launch. Show the way in.
+        if first_run {
+            return stack(GAP).w_full().child(card().child(self.home_start(cx)));
+        }
         let split = inner >= page::SPLIT_WIDTH;
         let inbox = card().child(self.inbox(cx));
         let left = stack(GAP)
             .child(inbox)
-            .when(first_run, |d| d.child(card().child(self.home_start(cx))))
             .child(self.active_tasks(cx).when(split, |d| d.flex_grow(1.)));
-        let items = self.action_card(cx);
-        let cards = if split {
+        // Beside a long column of work, an empty list would be a tall blank card.
+        // Count the rows beyond the single line each quiet card shows anyway.
+        let requests = self.notification_state.pending_input_sessions.len();
+        let tasks = self.pages.home.cards.tasks.as_ref();
+        let tasks = tasks.map_or(0, |tasks| tasks.recent.len());
+        let unread = match self.unread_sessions(cx).len() {
+            0 => 0,
+            rows => rows + 1, // Its heading.
+        };
+        let busy = requests.saturating_sub(1) + tasks.saturating_sub(1) + unread > 1;
+        let one_line = busy && self.action_list_empty();
+        let items = if one_line {
+            self.empty_action_card(split, cx)
+        } else {
+            self.action_card(cx)
+        };
+        let cards = if split && !one_line {
             div()
                 .w_full()
                 .flex()
@@ -292,9 +310,10 @@ impl Shell {
         let id = t.id.clone();
         let key = format!("home-active-{id}");
         let color = match t.status {
-            Status::NeedsInput | Status::Blocked => warning(),
+            Status::NeedsInput => warning(),
+            Status::Blocked => danger(),
             Status::Done => success(),
-            Status::InProgress => accent_color(),
+            Status::InProgress => working(),
             _ => content(0.6),
         };
         let status = if t.status == Status::Todo && t.sessions.iter().any(|s| s.state == "Queued") {

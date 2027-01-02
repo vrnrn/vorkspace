@@ -25,9 +25,13 @@ enum Target {
         base: Option<String>,
     },
     Web(String),
+    Task(String),
 }
 impl Target {
     fn resolve(url: &str, source: &Origin) -> Option<Self> {
+        if let Some(id) = crate::task_link::target(url) {
+            return Some(Self::Task(id.into()));
+        }
         let lower = url.to_ascii_lowercase();
         if lower.starts_with("https://")
             || lower.starts_with("http://")
@@ -62,6 +66,10 @@ impl Target {
     }
     fn items(&self) -> Vec<MenuItem> {
         match self {
+            Self::Task(id) => vec![
+                MenuAction::new("open-task", format!("Open {id}")).into(),
+                MenuAction::new("copy-task", "Copy Task ID").into(),
+            ],
             Self::Web(_) => vec![
                 MenuAction::new("open-web", "Open Link").into(),
                 MenuAction::new("copy-link", "Copy Link Address").into(),
@@ -136,6 +144,12 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) {
         match (action, target) {
+            ("open-task", Target::Task(id)) => {
+                window.dispatch_action(Box::new(OpenTicket(id.clone())), cx);
+            }
+            ("copy-task", Target::Task(id)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(id.clone()))
+            }
             ("open-web", Target::Web(url)) => cx.open_url(url),
             ("copy-link", Target::Web(url)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))

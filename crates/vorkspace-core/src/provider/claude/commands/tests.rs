@@ -184,6 +184,7 @@ printf '%s\n' '{"type":"control_response","response":{"request_id":"native-init"
     }
     for excluded in [
         "--session-id",
+        "--prompt-suggestions",
         "--resume",
         "--append-system-prompt",
         "private",

@@ -59,8 +59,20 @@ pub(crate) fn exited(child: &std::process::Child) -> bool {
 }
 
 pub(crate) fn wait_for_exit(child: &std::process::Child, timeout: Duration) -> bool {
+    wait_unless_cancelled(child, timeout, &AtomicBool::new(false))
+}
+
+/// Also returns false as soon as `cancel` is set.
+pub(crate) fn wait_unless_cancelled(
+    child: &std::process::Child,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         if exited(child) {
             return true;
         }
@@ -95,7 +107,10 @@ pub(crate) fn terminate(
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{atomic::AtomicBool, Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 
 /// Identifies the admitted turn independently of its provider PID.
 #[derive(Clone, Debug)]

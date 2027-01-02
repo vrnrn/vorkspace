@@ -223,7 +223,7 @@ impl Shell {
         });
         view.update(cx, |view, cx| {
             view.draft_hint = draft;
-            view.assignment = self.directory.assignment(id);
+            view.assignment = self.directory.assignment(id).cloned();
             view.transcript.update(cx, |transcript, cx| {
                 // Use the Bot that delegated this exact session. The task
                 // itself may already have a different owner.
@@ -330,10 +330,7 @@ impl SessionHistory {
             if let Some(view) = sessions.get(id)
                 && !bot_chats.contains(&view.entity_id())
             {
-                view.read(cx)
-                    .transcript
-                    .clone()
-                    .update(cx, |t, cx| t.visible(false, cx));
+                view.update(cx, |chat, cx| chat.set_visible(false, cx));
             }
         }
         // A minimized window keeps the selected panes and history budget.
@@ -341,10 +338,7 @@ impl SessionHistory {
         for &id in &selected {
             let view = &sessions[&id];
             if !bot_chats.contains(&view.entity_id()) {
-                view.read(cx)
-                    .transcript
-                    .clone()
-                    .update(cx, |t, cx| t.visible(window_visible, cx));
+                view.update(cx, |chat, cx| chat.set_visible(window_visible, cx));
             }
             if !self.selected.contains(&id) {
                 self.record_visible(id);

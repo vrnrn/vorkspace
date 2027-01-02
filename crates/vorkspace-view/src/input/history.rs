@@ -103,6 +103,7 @@ impl Input {
             .then(|| Command::leading(&self.content))
             .flatten();
         target.push(current);
+        self.prompt_suggestion = None;
         self.content = saved.text;
         self.selection = saved.selection;
         self.reversed = saved.reversed;

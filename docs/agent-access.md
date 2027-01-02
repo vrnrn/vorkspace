@@ -28,7 +28,7 @@ When the tools are unavailable, run the executable supplied in the Bot context w
 
 | Purpose | Actions and constraints |
 | --- | --- |
-| Find models | `models.list` returns available providers and models. |
+| Find models | `models.list` returns available providers and models. Starting a session also accepts a short name when it can mean only one model, or the Bot’s own. Otherwise the error lists the IDs to choose from. |
 | Coordinate teammates | `bots.list` reports specialties, availability and headcount. `bots.send` takes `to` and a conversational `message`. Include the assigned `ticket` when handing off work. Put technical context in `details`. |
 | Ask for a decision | Only the main Bot can use `bots.create` to propose a hire or `user.ask` to ask a question in the main Bot’s chat. |
 | Add a personal action item | The main Bot can use `home.add_item` on direct request. Existing items stay under the user’s control. |
@@ -41,6 +41,8 @@ When the tools are unavailable, run the executable supplied in the Bot context w
 
 ## Tasks
 
+Task notes can include Markdown headings, lists, code and tables. **Copy note** copies the original text, including formatting. The board prepares formatting in the background as you open the work log or load an older page. Long or unusually complex notes stay readable as plain text.
+
 Each task has one owner, a status, a priority and a dated work log. It can include acceptance criteria, dependencies, linked artifacts and an epic. The owner or Chief can log progress and update the task. You and Chief can reassign work and manage epics. A handoff waits for its sessions to finish, stop or be cancelled. Closing a task cancels its queued sessions, while running ones must finish or stop first. An assignment still waiting for its owner’s report cannot change hands. Answer a linked question in its original chat before changing the status, changing owners or archiving that teammate. A dependency must be complete before dependent work can proceed, and circular dependencies are rejected. If a dependency is cancelled, remove it to let the work continue. Only an open question from the main Bot marks a task **Needs input**. A teammate that is stuck uses **Blocked**.
 
 **Start** on a task sends a direct request to the saved owner’s primary conversation. Vorkspace checks the current owner, revision, dependencies and session activity before sending. A pending question must be answered separately. The request identifies the ticket by ID. The owner reads the requirements and coordinates work through the same controls available in chat. The person’s draft and attachments stay in the composer.
@@ -52,6 +54,18 @@ Bots are instructed to keep the primary conversation available for discussion an
 **Settings → Execution** controls concurrent working sessions. The defaults are six overall and three per Bot. Each limit accepts 1 through 64. Higher priority work goes first, then older requests. Direct chats bypass this queue and idle history consumes no slots. Lowering a limit allows existing turns to finish. One message from you can start up to 100 sessions and assignments in total. After that the Bot has to ask whether to continue.
 
 The app records the claim before sending a working session’s first message. Results return to its Bot automatically, grouped by the originating request. The app can wait four seconds to collect related results. A continuation of a completed session goes through the queue again. Its new run keeps the session ID and the earlier result remains in the original request history. A stop or a queued continuation commits together with its ticket entry and command receipt. A late stop cannot cancel a newer run of that session. A live follow-up needs a provider that accepts new input during the current turn. Saved delivery receipts let the app check whether the provider accepted a message before retrying a report. After **Stop**, pending results wait for that Bot’s next finished turn. A result that arrives while the app is closed can be recovered on reopening. A session the Bot stops itself sends no result. If the runner cannot be reached at launch, sending, queued work and recovery wait until it answers, so live work is never recorded as failed. If a follow-up to a running session is refused, the session keeps its original result.
+
+When you stop a working session or cancel one in the queue, Vorkspace records the task and the message that started it. Reports and follow-ups from that same message can no longer queue a new session or restart one on the task. Other sessions already running or queued keep their places. A fresh message can resume the task. A Bot can still replace a session it stopped itself.
+
+### Corrections while work is running
+
+Use the original Bot chat to clarify an instruction. For work you gave a Bot directly, Vorkspace checks the latest accepted message in that chat before forwarding the correction to the running session. For delegated work, Chief sends the correction to the same teammate with the same task ID. Vorkspace checks both assignments and their originating chat before delivery. A different task or sender cannot use that route.
+
+A queued correction expires if a newer message takes over the request before delivery. The provider must confirm the preceding message before a Bot can send another correction. If it refuses a correction, the session keeps the last message it accepted. The session keeps its ID and sends its final report back to the original assignment. The same rule for live corrections gives no additional authority to stop a session or resume finished work.
+
+In the working session, the first assignment shows the title and a link to the task. A follow-up shows the owner’s new instructions. **Show more** reveals a longer message. **Copy instructions** includes the ticket snapshot that went to the provider with that message.
+
+Ticket history keeps the owner’s report as received, up to the 12,000-character handoff limit. **Full report** expands longer replies. **Copy note** always copies the saved text. **Open chat** leads to the owner’s conversation. To limit repeat context, `tasks.read` returns up to 2,048 characters of each linked report. Manual notes follow their usual limit.
 
 ## To-do lists
 
@@ -67,7 +81,7 @@ The app rechecks the main Bot, the current confirmed user request and write acce
 
 The [main Bot](home.md#start-with-chief) decides whether to own a ticket or assign it to a teammate. `canDelegate` reports availability when the roster was read. The app checks access again at delivery. A clarification can join an active turn for the same request if the provider accepts live input. The app protects a different request, draft, user intervention, approval or pending question from takeover.
 
-The initial budget allows five teammates in addition to Chief. `bots.create` proposes a permanent teammate with a `name`, `specialty` and `reason`. A proposal beyond the budget also needs `evidence` for expanding the team. The main Bot’s chat shows each proposal for approval. Home links to that chat. A candidate cannot receive work. The user can decline or approve the hire, including the extra seat when needed. An approved Bot gets the shared folders, starts with the main Bot’s provider and model preferences, and has its own conversation and memory. Full access is reduced to Auto for the new teammate. The user can archive a teammate after outstanding work has settled.
+The initial budget allows five teammates in addition to Chief. `bots.create` proposes a permanent teammate with a `name`, `specialty` and `reason`. A proposal beyond the budget also needs `evidence` for expanding the team. The main Bot’s chat shows each proposal for approval. Home links to that chat. A candidate cannot receive work. The user can decline or approve the hire, including the extra seat when needed. Each proposal shows the provider, model, effort and access the teammate will start with. These are captured when the main Bot proposes the hire. An approved Bot gets the shared folders and has its own conversation and memory. Full access is reduced to Auto for the new teammate. The user can archive a teammate after outstanding work has settled.
 
 When a user decision is needed, `user.ask` puts one question in **Needs you**. The app holds returning results and blocks new assignments from that chat until a human reply is accepted. Provider approvals remain separate.
 

@@ -3,6 +3,25 @@ use super::*;
 use crate::controls::tab_drag;
 use vorkspace_ui::radius;
 
+// Resolve on hover only. A completed assignment releases its reservation so
+// the user can type again, but the original Bot still owns the work record.
+fn session_tab_hint(
+    roster: &vorkspace_core::bot::Roster,
+    id: i64,
+    title: &SharedString,
+) -> Option<SharedString> {
+    let owner = roster.of_task(id)?;
+    let ticket = owner
+        .tasks
+        .iter()
+        .find(|task| task.session == id)
+        .and_then(|task| task.ticket.as_deref());
+    Some(match ticket {
+        Some(ticket) => format!("{ticket} · {} · {title}", owner.label()).into(),
+        None => format!("{} · {title}", owner.label()).into(),
+    })
+}
+
 struct TabSizing {
     selected: Option<TabId>,
     width: f32,
@@ -144,7 +163,7 @@ impl Shell {
                 let session = self.session_metadata(id, cx);
                 let lit = session.responding()
                     || session.needs_approval()
-                    || self.unseen_finished.contains(&id);
+                    || self.workspace.unread_outcomes.contains_key(&id);
                 let title = title(&id);
                 panes.push(TabPane {
                     key: (id, false),
@@ -203,15 +222,21 @@ impl Shell {
         };
         let mark = match mark {
             PaneMark::Bot(look) => crate::avatar::avatar_with_look(*look, "idle", side),
-            PaneMark::Session(provider, lit) => match lit.and_then(|id| self.tab_marks.get(&id)) {
-                Some(mark) => mark
-                    .clone()
-                    .cached(StyleRefinement::default().size(px(14.)))
-                    .into_any_element(),
-                None => provider_icon(provider, 14.)
-                    .opacity(if active { 1. } else { 0.55 })
-                    .into_any_element(),
-            },
+            PaneMark::Session(provider, lit) => {
+                if let Some(mark) = lit.and_then(|id| self.tab_marks.get(&id)) {
+                    mark.clone()
+                        .cached(StyleRefinement::default().size(px(14.)))
+                        .into_any_element()
+                } else if let Some(result) =
+                    lit.and_then(|id| self.workspace.unread_outcomes.get(&id))
+                {
+                    result.mark()
+                } else {
+                    provider_icon(provider, 14.)
+                        .opacity(if active { 1. } else { 0.55 })
+                        .into_any_element()
+                }
+            }
             PaneMark::File(name) => {
                 vorkspace_ui::file_icons::file_type_icon(name, false, false, 14.)
             }
@@ -645,19 +670,38 @@ impl Shell {
                     .drag
                     .as_ref()
                     .is_some_and(|d| d.id == id && d.active);
+                let title = SharedString::from(copy.headline.as_str());
                 let tab =
                     vorkspace_ui::theme::keyboard_reachable(div().id(("tab", id as usize)), true)
                         .debug_selector(move || format!("title-tab-{id}"))
                         .group("title-tab")
                         .role(Role::Tab)
-                        .aria_label(copy.headline.clone())
-                        .when(geometry.tab_width(&id) < TAB_CLOSE_MIN_WIDTH, |d| {
-                            let title: SharedString = copy.headline.clone().into();
-                            d.tooltip(move |_, cx| {
-                                cx.new_entity(|_| crate::controls::Tooltip(title.clone()))
-                                    .into()
-                            })
-                        })
+                        .aria_label(title.clone())
+                        // A session title can fade out long before the close
+                        // button has to move. Share the full accessible name.
+                        .when(
+                            geometry.tab_width(&id) < TAB_CLOSE_MIN_WIDTH
+                                || matches!(pane.mark, PaneMark::Session(..) | PaneMark::File(_)),
+                            |d| {
+                                let session =
+                                    matches!(pane.mark, PaneMark::Session(..)).then(|| {
+                                        (self.app_core.read(cx).bot_roster.clone(), pane.key.0)
+                                    });
+                                d.tooltip(move |_, cx| {
+                                    let text = session
+                                        .as_ref()
+                                        .and_then(|(roster, id)| {
+                                            session_tab_hint(
+                                                roster.read(cx).committed()?,
+                                                *id,
+                                                &title,
+                                            )
+                                        })
+                                        .unwrap_or_else(|| title.clone());
+                                    cx.new_entity(|_| crate::controls::Tooltip(text)).into()
+                                })
+                            },
+                        )
                         .aria_selected(active)
                         .cursor(CursorStyle::Arrow)
                         .w(px(geometry.tab_width(&id)))
@@ -785,5 +829,35 @@ impl Shell {
                 )
             })
             .into_any()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vorkspace_core::bot::{Bot, PastTask, Roster, TaskOutcome};
+
+    #[test]
+    fn tab_hint_retains_attribution_when_the_bot_releases_a_session() {
+        let title: SharedString = "Build menu search".into();
+        let mut roster = Roster::default();
+        let bot = Bot {
+            name: "Rowan".into(),
+            tasks: vec![serde_json::from_value(serde_json::json!({
+                "session": 42, "title": "Search", "startedAt": 10, "ticket": "T-9",
+                "result": {"outcome":"done", "summary":"Ready", "finishedAt":31, "delivered":true}
+            })).unwrap()],
+            past_tasks: vec![PastTask {
+                session: 8,
+                title: "Search".into(),
+                outcome: TaskOutcome::Done,
+            }],
+            ..Default::default()
+        };
+        roster.bots.push(bot);
+        let hint = |id| session_tab_hint(&roster, id, &title);
+        assert_eq!(hint(42).as_deref(), Some("T-9 · Rowan · Build menu search"));
+        assert_eq!(hint(8).as_deref(), Some("Rowan · Build menu search"));
+        assert_eq!(hint(7), None);
     }
 }

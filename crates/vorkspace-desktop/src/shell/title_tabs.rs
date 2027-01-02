@@ -54,7 +54,13 @@ impl Shell {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let changed = !missing.is_empty();
+        let before = self.workspace.unread_outcomes.len();
+        self.workspace.unread_outcomes.retain(|id, _| {
+            self.directory.get(*id).is_some()
+                || self.sessions.contains_key(id)
+                || bots.roster.of_session(*id).is_some()
+        });
+        let changed = !missing.is_empty() || self.workspace.unread_outcomes.len() != before;
         for pane in missing {
             // Remove only this leaf; unrelated sessions and drafts in the same
             // tab retain their layout and ownership.
@@ -186,6 +192,65 @@ impl Shell {
         false
     }
 
+    /// A tab is safe to clear only while it still represents the exact
+    /// assignment the Bot reported. Later manual turns are user sessions.
+    pub(super) fn finished_bot_tabs(&self, tabs: &[TabId], cx: &App) -> Vec<TabId> {
+        use vorkspace_core::bot::TaskOutcome;
+
+        let Some(roster) = self.app_core.read(cx).bot_roster.read(cx).committed() else {
+            return Vec::new();
+        };
+        // Only recent results carry a delivery receipt and completion time.
+        // Older summaries cannot distinguish follow-ups, so keep those open.
+        let finished = roster
+            .bots
+            .iter()
+            .flat_map(|bot| &bot.tasks)
+            .filter_map(|task| {
+                let result = task.result.as_ref()?;
+                (result.delivered && result.outcome == TaskOutcome::Done)
+                    .then_some((task.session, result.finished_at))
+            })
+            .collect::<HashMap<_, _>>();
+        let active = self.workspace.active_tab();
+        tabs.iter()
+            .copied()
+            .filter(|id| {
+                let Some(&when) = finished.get(id) else {
+                    return false;
+                };
+                if Some(*id) == active
+                    || self.workspace.layouts.contains_key(id)
+                    || self
+                        .workspace
+                        .file_panes
+                        .get(id)
+                        .is_some_and(|f| !f.tabs.is_empty())
+                    || self.workspace.unread_outcomes.contains_key(id)
+                    || self.directory.assignment(*id).is_some()
+                    || self.deleting.contains(id)
+                {
+                    return false;
+                }
+                let Some(row) = self.directory.get(*id) else {
+                    return false;
+                };
+                let metadata = self.session_metadata(*id, cx);
+                let summary = metadata.summary;
+                summary.has_messages
+                    && !summary.pinned
+                    && summary.updated_at <= when
+                    && !row.draft
+                    && !metadata.has_saved_draft()
+                    && !metadata.needs_approval()
+                    && !self
+                        .sessions
+                        .get(id)
+                        .is_some_and(|chat| chat.peek(cx).turn_in_flight())
+            })
+            .collect()
+    }
+
     pub(super) fn run_title_tab_menu(
         &mut self,
         tab: TabId,
@@ -199,6 +264,11 @@ impl Shell {
         };
         match action {
             "close" => return self.close(tab, window, cx),
+            "finished-bots" => {
+                // A new draft, message or turn can arrive while the menu is open.
+                let finished = self.finished_bot_tabs(&tabs, cx);
+                return self.close_title_tabs(&finished, None, window, cx);
+            }
             "split-right" => return self.split_with_tab(tab, Edge::Right, window, cx),
             "split-down" => return self.split_with_tab(tab, Edge::Bottom, window, cx),
             _ => {}

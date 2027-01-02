@@ -48,4 +48,6 @@ See the [documentation index](docs/README.md) for guides and plain-English compa
 
 ## License
 
-Vorkspace and VorkUI use the MIT license. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for attribution and embedded dependency notices.
+Vorkspace and VorkUI are free to use, change and share, including at work. You may not sell them. The terms are the MIT License with the Commons Clause, so the source is public but this is not an OSI-approved open source license. See [LICENSE](LICENSE).
+
+Code from other authors keeps its own license. See [NOTICE](NOTICE) for attribution and embedded dependency notices.

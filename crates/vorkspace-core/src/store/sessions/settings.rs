@@ -40,8 +40,8 @@ impl Store {
             .conn
             .execute("DELETE FROM settings WHERE key='bot-context:'||?1", [id]))?;
         sql(self.conn.execute(
-            "DELETE FROM settings WHERE key GLOB ?1",
-            [format!("claude-usage/{id}/*")],
+            "DELETE FROM settings WHERE key GLOB ?1 OR key GLOB ?2",
+            [format!("claude-usage/{id}/*"), format!("work-stop/{id}/*")],
         ))?;
         Ok(linked)
     }

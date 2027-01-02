@@ -129,27 +129,34 @@ impl Wire {
 
     // Let the CLI flush its session on stdin EOF. Drain RPC output while
     // it closes. Drop still enforces teardown if it gets stuck.
-    pub(super) fn close_input(&mut self, timeout: Duration) -> bool {
+    pub(super) fn close_input(
+        &mut self,
+        timeout: Duration,
+        mut on_frame: impl FnMut(&[u8]),
+    ) -> bool {
         self.stdin.pipe.take();
         let until = Instant::now() + timeout;
-        while !process::exited(&self.child) {
+        // A fast exit can leave complete frames in the reader's queue.
+        loop {
             let left = until.saturating_duration_since(Instant::now());
             if self.stdin.cancelled() || left.is_zero() {
-                return false;
+                return process::exited(&self.child);
             }
             let wait = left.min(Duration::from_millis(50));
-            if matches!(
-                self.rx.recv_timeout(wait),
-                Err(mpsc::RecvTimeoutError::Disconnected)
-            ) {
-                process::wait_for_exit(&self.child, wait);
+            match self.rx.recv_timeout(wait) {
+                Ok(Ok(line)) => on_frame(&line),
+                Ok(Err(_)) => {}
+                Err(_) if process::exited(&self.child) => return true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    process::wait_for_exit(&self.child, wait);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
-        true
     }
 
     pub(super) fn finish_omp(&mut self) -> Result<(), String> {
-        if !self.close_input(Duration::from_secs(2)) {
+        if !self.close_input(Duration::from_secs(2), |_| {}) {
             if self.stdin.cancelled() {
                 return Err("Stopped".into());
             }

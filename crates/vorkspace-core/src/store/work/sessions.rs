@@ -11,11 +11,20 @@ impl Store {
     pub(super) fn write_session_roster(
         &self,
         before: &Roster,
-        next: &Roster,
+        next: Roster,
     ) -> Result<Roster, String> {
-        self.sync_work_sessions(before, next)?;
-        self.index_bot_work(before, next)?;
-        let mut next = next.clone();
+        self.sync_work_sessions(before, &next)?;
+        self.index_and_save_roster(before, next)
+    }
+
+    /// State transitions go through write_session_roster first. A live
+    /// correction changes only the message being answered and the hop count.
+    pub(super) fn index_and_save_roster(
+        &self,
+        before: &Roster,
+        mut next: Roster,
+    ) -> Result<Roster, String> {
+        self.index_bot_work(before, &next)?;
         next.retire_finished();
         self.save_setting("bot-roster", &encode(&next)?)?;
         Roster::load(self)
@@ -64,18 +73,14 @@ impl Store {
                         })
                     {
                         if let Some(note) = ask.acknowledgement.take() {
-                            ticket.append(
-                                owner,
-                                crate::response::limit(&note, 2048),
-                                worker.session_id,
-                            );
+                            ticket.append_report(owner, note, worker.session_id);
                             self.put_ticket(&ticket)?;
                         }
                     }
                 }
             }
         }
-        let roster = self.write_session_roster(&before, &next)?;
+        let roster = self.write_session_roster(&before, next)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(roster)
     }
@@ -121,6 +126,14 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn work_queue_note(&self) -> Result<&'static str, String> {
+        Ok(if self.work_queue_paused()? {
+            "The user paused the queue. Vorkspace will start this session automatically after they resume. Leave the pause out of the brief. End your turn without polling."
+        } else {
+            "The session will start when a slot is available. Its report returns automatically. End your turn without polling."
+        })
+    }
+
     /// Create the session itself, the queue entry, work log, card and command
     /// receipt together. A stale request cannot leave an empty conversation.
     pub fn start_work_session(
@@ -160,8 +173,7 @@ impl Store {
         self.validate_session_owner(&ticket, owner)?;
         let session = self.create_configured(provider, &cwd, Some(&title), settings)?;
         let result = json!({"id":session.id,"ticket":id,"title":title,
-            "status":"queued",
-            "note":"The session will start when a slot is available. Its report returns automatically. End your turn without polling."});
+            "status":"queued","note":self.work_queue_note()?});
         let card = json!({"id":crate::bot::new_id(),"type":"task","session":session.id,"ticket":id,"title":title});
         let mut next = before.clone();
         next.get_mut(owner)
@@ -179,7 +191,7 @@ impl Store {
                 peer_hop: call.peer_hop,
                 result: None,
             });
-        let saved = self.write_session_roster(&before, &next)?;
+        let saved = self.write_session_roster(&before, next)?;
         self.finish_app_command_with_card(
             call.session,
             &call.request_id,
@@ -213,8 +225,17 @@ impl Store {
                     && s.message_id.as_deref() == Some(message)
             })
             .ok_or("The working session changed before launch.")?;
+        self.checked_work_prompt(bot, task, brief)
+    }
+
+    pub(super) fn checked_work_prompt(
+        &self,
+        bot: &Bot,
+        task: &BotTask,
+        brief: &str,
+    ) -> Result<String, String> {
         let (binding, settings) = self
-            .agent_configuration(session)?
+            .agent_configuration(task.session)?
             .ok_or("The working session was removed.")?;
         self.check_worker_access(bot, &settings)?;
         self.working_directory(Some(&binding.project))?;
@@ -224,7 +245,7 @@ impl Store {
             .map(|id| self.ticket_header(id))
             .transpose()?;
         if let Some(t) = &ticket {
-            self.validate_session_owner(t, owner)?;
+            self.validate_session_owner(t, &bot.id)?;
         }
         Ok(crate::bot::tasks::working_instructions(
             ticket.as_ref(),
@@ -257,6 +278,12 @@ impl Store {
     ) -> Result<(Roster, Vec<crate::work::ReadySession>), String> {
         let tx = self.write_transaction()?;
         let before = Roster::load(self)?;
+        // Recheck under the writer even if a window scheduled this drain
+        // before the pause. Already claimed prompts still belong to the runner.
+        if self.work_queue_paused()? {
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok((before, Vec::new()));
+        }
         let limits = self.execution_limits()?;
         let mut slots = limits.global;
         let mut available = Vec::with_capacity(before.bots.len());
@@ -339,7 +366,7 @@ impl Store {
             slots -= 1;
             available[i] -= 1;
         }
-        let saved = self.write_session_roster(&before, &next)?;
+        let saved = self.write_session_roster(&before, next)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok((saved, launched))
     }
@@ -370,6 +397,19 @@ impl Store {
             }
             if saved.state == state {
                 return Ok(());
+            }
+        }
+        // A Bot's own stop is born delivered. A stop reported to the Bot
+        // must survive delivery, roster trimming and a replacement session.
+        // Check only new queue entries so work already accepted can drain.
+        if let Some(origin) = task.request_origin.as_ref().filter(|o| o.valid()) {
+            let stop = || format!("work-stop/{}/{}/{id}", origin.session, origin.message_id);
+            if state == "Stopped" && task.result.as_ref().is_some_and(|r| !r.delivered) {
+                self.save_setting(&stop(), "1")?;
+            } else if state == "Queued" && self.setting(&stop())?.is_some() {
+                return Err(format!(
+                    "Work on {id} was stopped. Wait for a new request from the user before resuming it."
+                ));
             }
         }
         if matches!(state, "Queued" | "Running") {
@@ -490,7 +530,9 @@ impl Store {
                     );
                 }
                 if let Some(answer) = &ask.answer {
-                    ticket.append(&bot.id, crate::response::limit(answer, 2048), None);
+                    // answer_ask already bounds the whole handoff, including
+                    // replies assembled from several sessions. Keep it intact.
+                    ticket.append_report(&bot.id, answer.clone(), bot.session_id);
                 }
                 self.put_ticket(&ticket)?;
             }

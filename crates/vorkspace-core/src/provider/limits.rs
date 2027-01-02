@@ -73,6 +73,22 @@ mod tests {
     }
 
     #[test]
+    fn claude_result_extracts_a_diagnostic_instead_of_serializing_the_envelope() {
+        for (errors, expected) in [
+            (json!(["", "Please log in"]), "Please log in"),
+            (json!([{"message": "Authentication required"}]), "Authentication required"),
+            (json!({"other": "opaque"}), "Claude Code stopped before replying."),
+            (json!(["other", "Weekly limit reached"]), "Claude Code reached its usage limit. Choose another available model or retry when the limit resets."),
+        ] {
+            let error = protocol().frame(
+                json!({"type":"result", "result":"", "is_error":true, "errors":errors}),
+                &mut Vec::new(),
+            ).unwrap_err();
+            assert_eq!(error, expected);
+        }
+    }
+
+    #[test]
     fn claude_limit_assistant_keeps_the_rejected_windows_reset_time() {
         let mut p = protocol();
         let mut out = Vec::new();

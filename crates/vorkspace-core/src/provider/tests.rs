@@ -371,8 +371,14 @@ fn codex_handshake_stream_snapshot_and_resume() {
 fn codex_summary_sections_keep_their_headings_and_streamed_words_intact() {
     let mut p = protocol(Kind::Codex);
     let mut text = String::new();
-    for (index, parts) in [(0, ["**Read", " files**"]), (1, ["**Run", " tests**"])] {
-        let mut params = json!({"itemId":"progress","summaryIndex":index});
+    for (item, index, parts) in [
+        ("first", 0, ["**Read", " files**"]),
+        ("first", 1, ["**Run", " tests**"]),
+        ("second", 0, ["**Fix", " build**"]),
+        ("empty", 0, ["", ""]),
+        ("third", 0, ["**Check", " output**"]),
+    ] {
+        let mut params = json!({"itemId":item,"summaryIndex":index});
         let mut frame = |method, params| {
             let events = p
                 .frame(json!({"method":method,"params":params}), &mut Vec::new())
@@ -389,7 +395,21 @@ fn codex_summary_sections_keep_their_headings_and_streamed_words_intact() {
             frame("item/reasoning/summaryTextDelta", params.clone());
         }
     }
-    assert_eq!(text, "**Read files**\n\n**Run tests**");
+    assert_eq!(
+        text,
+        "**Read files**\n\n**Run tests**\n\n**Fix build**\n\n**Check output**"
+    );
+    p.frame(
+        json!({"method":"item/agentMessage/delta","params":{"itemId":"answer","delta":"Ready."}}),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let next = json!({
+        "method":"item/reasoning/summaryTextDelta",
+        "params":{"itemId":"later","summaryIndex":0,"delta":"New paragraph"}
+    });
+    let events = p.frame(next, &mut Vec::new()).unwrap();
+    assert!(matches!(events.first(), Some(Event::Reasoning(s)) if s == "New paragraph"));
 }
 
 #[test]

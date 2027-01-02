@@ -2,6 +2,7 @@ use vorkspace_ui::radius;
 mod approvals;
 mod attachment_drop;
 mod bot;
+pub(crate) use bot::{StartInFolder, folder_starter};
 pub(crate) mod bot_settings;
 mod commands;
 mod composer_draft;
@@ -13,6 +14,7 @@ mod composer_view;
 mod context_panel;
 mod history;
 mod local_submissions;
+use local_submissions::Review;
 mod model_menu;
 mod notifications;
 #[cfg(test)]
@@ -166,30 +168,69 @@ pub(crate) enum DirectRequest {
 
 /// A reserved session can have an empty history and no running turn yet.
 /// It belongs to its Bot until the roster records a result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Assignment {
+    pub owner: SharedString,
+    pub ticket: Option<SharedString>,
+    pub state: AssignmentState,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Assignment {
+pub(crate) enum AssignmentState {
+    Paused,
     Queued,
     Running,
 }
 
 impl Assignment {
-    pub(crate) fn from_task(task: &vorkspace_core::bot::BotTask) -> Option<Self> {
+    pub(crate) fn from_task(
+        task: &vorkspace_core::bot::BotTask,
+        owner: &vorkspace_core::bot::Bot,
+        paused: bool,
+    ) -> Option<Self> {
         if task.result.is_some() {
-            None
-        } else if task.queued_prompt.is_some() {
-            Some(Self::Queued)
+            return None;
+        }
+        let state = if task.queued_prompt.is_none() {
+            AssignmentState::Running
+        } else if paused {
+            AssignmentState::Paused
         } else {
-            Some(Self::Running)
+            AssignmentState::Queued
+        };
+        Some(Self {
+            owner: owner.label().into(),
+            ticket: task.ticket.clone().map(Into::into),
+            state,
+        })
+    }
+
+    pub(crate) fn label(&self) -> &'static str {
+        match self.state {
+            AssignmentState::Paused => "Queue paused",
+            AssignmentState::Queued => "Queued",
+            AssignmentState::Running => "Running",
         }
     }
 
-    fn notice(self) -> &'static str {
-        match self {
-            Self::Queued => "This session is queued. You can send a message when the Bot finishes.",
-            Self::Running => "A Bot is working here. You can send a message when it finishes.",
+    fn notice(&self) -> &'static str {
+        match self.state {
+            AssignmentState::Paused => {
+                "The queue is paused. Resume it in Analytics under Execution."
+            }
+            AssignmentState::Queued => {
+                "This session is queued. You can send a message when the Bot finishes."
+            }
+            AssignmentState::Running => {
+                "A Bot is working here. You can send a message when it finishes."
+            }
         }
     }
 }
+
+vorkui::action_type!(conversation, AskSessionOwner);
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AskSessionOwner(pub i64);
 
 pub(crate) struct Conversation {
     pub(crate) summary: Session,
@@ -211,10 +252,11 @@ pub(crate) struct Conversation {
     file_drag: bool,
     attachment_error: Option<String>,
     unconfirmed_submission: Option<vorkspace_core::store::SubmissionReceipt>,
-    reviewing_submission: bool,
+    submission_review: Review,
     submission_recovery_epoch: u64,
     status: String,
     sign_in: Option<Kind>,
+    sign_in_event: Option<Subscription>,
     loaded: bool,
     history_unloaded: bool,
     history_partial: bool,
@@ -271,6 +313,34 @@ pub(crate) struct Conversation {
     find: Option<find::Find>,
 }
 impl Conversation {
+    pub(crate) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        // Hidden chats can stay in memory. A previous request for technical
+        // details must not expose them when the user returns.
+        if !visible && self.turn.details_scroll.take().is_some() {
+            cx.notify();
+        }
+        self.transcript
+            .update(cx, |view, cx| view.visible(visible, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn offer_models_for_test(&mut self, models: &[&str]) {
+        self.catalog = models
+            .iter()
+            .map(|id| Model {
+                id: (*id).into(),
+                name: (*id).into(),
+                alias_target: None,
+                efforts: vec![],
+                default_effort: None,
+                fast: false,
+                thinking: false,
+                default: false,
+                tiers: vec![],
+                long_context: false,
+            })
+            .collect();
+    }
     pub(crate) fn settings_models(&self) -> Vec<(String, String)> {
         self.catalog
             .iter()
@@ -326,18 +396,47 @@ impl Conversation {
     pub(crate) fn turn_state(&self) -> TurnState {
         self.turn.state
     }
+    pub(crate) fn turn_failed(&self) -> bool {
+        self.turn.state == TurnState::Settled(TurnOutcome::Failed)
+    }
     #[cfg(test)]
     pub(crate) fn set_running_for_test(&mut self, running: bool) {
-        self.turn.access = running.then_some(if self.settings.plan {
+        self.set_turn_state_for_test(if running {
+            TurnState::Running
+        } else {
+            TurnState::Idle
+        });
+    }
+    #[cfg(test)]
+    pub(crate) fn set_turn_state_for_test(&mut self, state: TurnState) {
+        self.turn.state = state;
+        self.turn.access = self.responding().then_some(if self.settings.plan {
             AccessMode::ReadOnly
         } else {
             self.settings.access
         });
-        self.turn.state = if running {
-            TurnState::Running
+    }
+    /// Home, notifications and task reports must never repeat CLI diagnostics.
+    pub(crate) fn failure_text(&self) -> &'static str {
+        if self.sign_in.is_some() {
+            "Sign in to continue."
+        } else if self.settings.usage_limit.is_some() {
+            "Choose another model or wait for your limit to reset."
+        } else if self.turn.state == TurnState::Unconfirmed || self.unconfirmed_submission.is_some()
+        {
+            "Check the chat before sending again."
         } else {
-            TurnState::Idle
-        };
+            vorkspace_core::transcript::INTERRUPTED_REPLY
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn set_status_for_test(&mut self, status: &str) {
+        self.status = status.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn fail_turn_for_test(&mut self) {
+        self.set_running_for_test(false);
+        self.turn.state = TurnState::Settled(TurnOutcome::Failed);
     }
     pub(crate) fn shared_folders_changed(&self, cx: &mut Context<Self>) {
         self.completion
@@ -450,10 +549,11 @@ impl Conversation {
             file_drag: false,
             attachment_error: None,
             unconfirmed_submission: None,
-            reviewing_submission: false,
+            submission_review: Review::Ready,
             submission_recovery_epoch: 0,
             status: "Loading conversation…".into(),
             sign_in: None,
+            sign_in_event: None,
             loaded: false,
             history_unloaded: false,
             history_partial: false,

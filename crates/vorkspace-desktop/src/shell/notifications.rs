@@ -21,9 +21,11 @@ pub(super) struct State {
     html_notice_visible: bool,
     announcements: approvals::InputAnnouncements,
     #[cfg(test)]
-    spoken: Vec<String>,
+    pub(super) spoken: Vec<String>,
     responding: HashSet<i64>,
     pub(super) pending_input_sessions: BTreeSet<i64>,
+    /// Waiting sessions already stepped through with Next Waiting Session.
+    pub(super) stepped: BTreeSet<i64>,
     sequence: u64,
     badge: usize,
     pub(super) waiting: usize,
@@ -46,6 +48,7 @@ impl State {
             spoken: Vec::new(),
             responding: HashSet::new(),
             pending_input_sessions: BTreeSet::new(),
+            stepped: BTreeSet::new(),
             sequence: 0,
             badge: 0,
             waiting: 0,
@@ -68,12 +71,11 @@ impl Shell {
             return;
         };
         let chat = view.read(cx);
-        if chat.responding() {
+        if chat.responding() || chat.checking_outcome() {
             self.notification_state.responding.insert(id);
             return;
         }
         if !self.notification_state.responding.remove(&id)
-            || chat.notification_was_cancelled()
             || self
                 .bots
                 .as_ref()
@@ -82,15 +84,32 @@ impl Shell {
             return;
         }
         let summary = chat.summary.clone();
-        let body = chat.notification_reply_body(cx);
-        self.announce(format!("{} finished", summary.title));
-        self.deliver_session_notice(
-            &summary,
-            "agentFinished",
-            &body,
-            Some(crate::sound::Cue::Finished),
-            cx,
-        );
+        let Some((result, body)) = chat.completion_notice(cx) else {
+            return;
+        };
+        let verb = match result {
+            Completion::Done => "finished",
+            Completion::Failed => "failed",
+            Completion::Unconfirmed => "has an unconfirmed result",
+        };
+        self.announce(format!("{} {verb}", summary.title));
+        self.deliver_turn_notice(&summary, result, &body, cx);
+    }
+
+    fn deliver_turn_notice(
+        &mut self,
+        summary: &Session,
+        result: Completion,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::sound::Cue;
+        let (category, cue) = match result {
+            Completion::Done => ("agentFinished", Cue::Finished),
+            Completion::Failed => ("agentFailed", Cue::Input),
+            Completion::Unconfirmed => ("agentUnconfirmed", Cue::Input),
+        };
+        self.deliver_session_notice(summary, category, body, Some(cue), cx);
     }
 
     pub(super) fn release_session_notice(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -200,19 +219,26 @@ impl Shell {
                 &bots,
                 |this, _, event: &crate::bots::NotificationChanged, cx| {
                     this.notification_input_changed(event.0, cx);
+                    this.clear_seen_bot_result(event.0, cx);
                     cx.notify()
                 },
             ));
             self.observations.push(cx.subscribe(
                 &bots,
-                |this, _, event: &crate::bots::NotificationFinished, cx| {
-                    this.deliver_session_notice(
-                        &event.summary,
-                        "agentFinished",
-                        &event.body,
-                        Some(crate::sound::Cue::Finished),
-                        cx,
-                    );
+                |this, bots, event: &crate::bots::NotificationFinished, cx| {
+                    // Primary Bot chats live outside the Sessions directory. Use
+                    // the same completion that passed the Bot's quiet-report rules.
+                    let id = event.summary.id;
+                    if bots.read(cx).roster.of_session(id).is_some()
+                        && !this.notice_session_visible(id, cx)
+                        && this.workspace.unread_outcomes.insert(id, event.result)
+                            != Some(event.result)
+                    {
+                        this.save_layout(cx);
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    }
+                    this.deliver_turn_notice(&event.summary, event.result, &event.body, cx);
                 },
             ));
         }
@@ -267,7 +293,7 @@ impl Shell {
             .or_else(|| self.bots.as_ref()?.read(cx).notification_entity(id, cx))
     }
 
-    fn announce(&mut self, message: String) {
+    pub(super) fn announce(&mut self, message: String) {
         #[cfg(test)]
         self.notification_state.spoken.push(message.clone());
         vorkspace_macos::accessibility::announce(&message);
@@ -376,8 +402,21 @@ impl Shell {
         }
     }
 
-    fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
-        if self.pages.settings.is_some() {
+    pub(super) fn clear_seen_bot_result(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.workspace.unread_outcomes.contains_key(&id)
+            && (self.notice_session_visible(id, cx)
+                || self
+                    .notification_chat(id, cx)
+                    .is_some_and(|chat| chat.peek(cx).turn_in_flight()))
+        {
+            self.workspace.unread_outcomes.remove(&id);
+            self.save_layout(cx);
+            self.invalidate_chrome(cx);
+        }
+    }
+
+    pub(super) fn notice_session_visible(&self, id: i64, cx: &App) -> bool {
+        if self.pages.settings.is_some() || self.pages.search.is_some() {
             return false;
         }
         self.workspace.active_tab().is_some_and(|tab| {
@@ -612,8 +651,13 @@ impl Shell {
         let file_error = state.file_error.read(cx).is_visible();
         let cli_update = state.harness.read(cx).is_visible();
         let approvals = !state.approvals.read(cx).is_empty() && !floating;
-        let visible =
-            self.error.is_some() || bot_error.is_some() || file_error || cli_update || approvals;
+        let retry_save = self.app_core.read(cx).settings_need_retry;
+        let visible = retry_save
+            || self.error.is_some()
+            || bot_error.is_some()
+            || file_error
+            || cli_update
+            || approvals;
         // An unanswered request can stay here while the user searches a different chat.
         let inset = if visible && self.visible_find_bar(cx) {
             Conversation::FIND_BAR_BOTTOM
@@ -652,6 +696,39 @@ impl Shell {
                     )
                     .absolute()
                     .inset_0(),
+                )
+            })
+            .when(retry_save, |stack| {
+                stack.child(
+                    crate::notifications::surface::toast_frame()
+                        .role(vorkui::Role::Status)
+                        .p_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(13.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child("Workspace changes aren’t saved yet."),
+                        )
+                        .child(
+                            crate::controls::secondary_button(
+                                "retry-workspace-save",
+                                "Retry saving workspace",
+                                false,
+                                false,
+                            )
+                            .debug_selector(|| "retry-workspace-save".into())
+                            .child("Retry save")
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| {
+                                    shell.app_core.update(cx, AppCore::retry_settings);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
                 )
             })
             .when_some(self.error.clone(), |stack, message| {

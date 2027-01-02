@@ -2,6 +2,77 @@ use super::*;
 use std::sync::Mutex;
 use vorkspace_core::store::Store;
 use vorkui::{TestAppContext, WindowHandle, point};
+
+#[test]
+fn the_assignment_footer_uses_the_session_model_and_only_explicit_effort() {
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, _| {
+            view.summary.provider = "codex".into();
+            view.settings.model = None;
+            view.resolved_model = None;
+            view.settings.effort = Some("max".into());
+            assert_eq!(view.assignment_model_label(), "Codex · Max");
+            view.resolved_model = Some("gpt-6.1-sol".into());
+            assert_eq!(view.assignment_model_label(), "GPT-6.1-Sol · Max");
+            view.settings.effort = None;
+            view.settings.model = Some("gpt-6.1".into());
+            assert_eq!(view.assignment_model_label(), "GPT-6.1");
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_running_assignment_keeps_the_toolbar_where_an_ordinary_chat_has_it() {
+    let cx = &mut TestAppContext::new();
+    let window = conversation(cx);
+    let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(vorkui::size(px(900.), px(640.)));
+    window
+        .update(visual, |view, _, cx| {
+            view.loaded = true;
+            view.summary.has_messages = true;
+            view.context = Some(vorkspace_core::context::Usage {
+                used: 20,
+                window: Some(100),
+            });
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let add = visual.debug_bounds("composer-add").unwrap();
+    window
+        .update(visual, |view, _, cx| {
+            view.assignment = Some(Assignment {
+                owner: "Chief".into(),
+                ticket: None,
+                state: crate::conversation::AssignmentState::Running,
+            });
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert_eq!(visual.debug_bounds("composer-add").unwrap(), add);
+    let bar = visual.debug_bounds("composer-toolbar").unwrap();
+    let model = visual.debug_bounds("assignment-model").unwrap();
+    assert_eq!(model.right(), bar.right() - px(6.));
+    assert!(model.left() > bar.center().x);
+    window
+        .update(visual, |view, window, cx| {
+            let (_, items, ..) = view.menu_items(ComposerMenu::Add, &mut Vec::new(), window, cx);
+            let actions: Vec<_> = items
+                .iter()
+                .filter_map(|item| match item {
+                    MenuItem::Action(action) => Some(action.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(actions, ["upload"]);
+        })
+        .unwrap();
+}
+
 #[test]
 fn the_model_picker_includes_effort() {
     let cx = &mut vorkui::TestAppContext::new();
@@ -154,7 +225,7 @@ fn response_target_picker_preserves_model_and_effort() {
 }
 
 #[test]
-fn session_load_shows_errors_without_a_transient_loading_banner() {
+fn session_load_offers_recovery_without_showing_the_underlying_error() {
     let cx = &mut vorkui::TestAppContext::new();
     let store = Store::test(Path::new(":memory:")).unwrap();
     let summary = store.create("codex", "/work/remembered").unwrap();
@@ -173,12 +244,14 @@ fn session_load_shows_errors_without_a_transient_loading_banner() {
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.refresh().unwrap();
     assert!(visual.debug_bounds("provider-status").is_none());
-    // Once loaded, a real status (an error here) still shows.
+    // Once the read fails, only the recovery action is safe to display.
     window
         .update(visual, |c, _, cx| {
-            c.history_read = history::ReadState::Idle;
-            c.status = "Couldn't load".into();
-            cx.notify();
+            c.history_load_failed("Cannot read /private/db: SQLite error".into(), cx);
+            assert_eq!(
+                c.provider_status(cx),
+                Some("Reopen this chat to load its history.")
+            );
         })
         .unwrap();
     visual.refresh().unwrap();

@@ -418,10 +418,15 @@ fn fluid_capture() {
         if *name == "notice" {
             window
                 .update(&mut cx, |shell, _, cx| {
-                    shell.error = Some("Codex exited with status 1: rate limited.".into());
-                    cx.notify();
+                    locked(&shell.store)
+                        .unwrap()
+                        .fail_setting_for_test(Some(("workspace", "simulated write failure")));
+                    shell.workspace.preferences.profile_name = "Sam".into();
+                    shell.save_layout(cx);
                 })
                 .unwrap();
+            cx.run_until_parked();
+            cx.advance_clock(std::time::Duration::from_millis(300));
             cx.run_until_parked();
         }
         if open.is_none() && !name.starts_with("first-run") {

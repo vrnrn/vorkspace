@@ -548,6 +548,32 @@ impl Store {
             )
             .map_err(|e| e.to_string())
     }
+
+    /// A working session can replace only a message the provider accepted
+    /// in its current turn. Live inputs finish their own receipt immediately.
+    pub(super) fn accepted_in_running_turn(
+        &self,
+        session: i64,
+        message: &str,
+    ) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(
+                SELECT 1 FROM local_submissions m
+                WHERE m.session_id=?1 AND m.user_turn_id=?2 AND (
+                    m.phase='accepted' OR (m.outcome='completed' AND EXISTS(
+                        SELECT 1 FROM local_submissions opener
+                        WHERE opener.session_id=m.session_id AND opener.phase='accepted'
+                          AND opener.attempt_id=json_extract(m.user_turn_json,'$.openingAttempt')
+                    ))
+                )
+            )",
+                params![session, message],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+    }
+
     pub fn dispatch_submission(
         &self,
         source: &super::ProviderSource,
@@ -744,6 +770,30 @@ impl Store {
             .map_err(|e| e.to_string());
         rows
     }
+    /// A newer refused or unconfirmed send leaves no transcript row. Check
+    /// the latest attempt before offering recovery for an old interruption.
+    pub fn last_send_interrupted(&self, session: i64) -> Result<bool, String> {
+        // Filter *after* choosing the last reservation. Its delivery must be
+        // certain before looking at the outcome of the turn it joined.
+        let message: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT user_turn_id FROM local_submissions
+             WHERE rowid=(SELECT MAX(rowid) FROM local_submissions WHERE session_id=?1)
+               AND phase='settled' AND outcome IN ('completed','interrupted')",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some(message) = message else {
+            return Ok(false);
+        };
+        Ok(self.run_receipt(session, &message)?.is_some_and(|run| {
+            run.outcome.as_deref() == Some("interrupted") && run.error.as_deref() != Some("Stopped")
+        }))
+    }
+
     /// Only human sends and compactions belong to composer recovery.
     pub fn latest_unconfirmed_submission(
         &self,

@@ -44,7 +44,7 @@ impl Conversation {
                 None
             };
             if let Some(reason) = reason {
-                self.composer_draft.refusal = Some(reason.into());
+                self.composer_draft.refusal = Some(reason);
                 cx.notify();
                 return true;
             }
@@ -68,7 +68,7 @@ impl Conversation {
             return;
         }
         if self.turn_in_flight() {
-            self.status = "Wait for the current turn to finish before compacting context.".into();
+            self.composer_draft.refusal = Some("Wait for the reply before compacting.");
             cx.notify();
             return;
         }
@@ -79,21 +79,18 @@ impl Conversation {
             .trim()
             .eq_ignore_ascii_case("/compact");
         if typed && !self.attachments.is_empty() {
-            self.status = "Remove the attachments before compacting context.".into();
+            self.composer_draft.refusal = Some("Remove the attachments before compacting.");
             cx.notify();
             return;
         }
         let kind = Kind::from_id(&self.summary.provider);
         if !provider::supports_compact(kind) {
-            self.status = format!(
-                "Context compaction is not supported by the native {} transport.",
-                kind.label()
-            );
+            self.composer_draft.refusal = Some("Choose a provider that supports compaction.");
             cx.notify();
             return;
         }
         if self.summary.provider_id.is_none() {
-            self.status = "Send a message before compacting this chat.".into();
+            self.composer_draft.refusal = Some("Send a message before compacting this chat.");
             cx.notify();
             return;
         }

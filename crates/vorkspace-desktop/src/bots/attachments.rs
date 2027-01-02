@@ -1,4 +1,5 @@
 use super::*;
+use crate::conversation::{StartInFolder, folder_starter};
 
 struct AttachedChat {
     view: Entity<Conversation>,
@@ -88,12 +89,60 @@ impl Bots {
         self.update_habit_labels(&id, cx);
     }
 
+    fn pick_starter_folder(&self, chat: WeakEntity<Conversation>, cx: &mut Context<Self>) {
+        let picker = crate::settings::prompt_for_folders(cx);
+        cx.spawn(async move |this, cx| {
+            let picked = picker.await;
+            let _ = this.update(cx, |this, cx| match picked {
+                Ok(paths) => this.start_in_folder(chat, paths, cx),
+                Err(_) => this.finish_folder_starter(chat, None, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Share the folders, then offer the first one to Chief in the message box.
+    pub(crate) fn start_in_folder(
+        &self,
+        chat: WeakEntity<Conversation>,
+        folders: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = folders.first() else {
+            return;
+        };
+        let text = folder_starter(&crate::workspace::project_name(&first.to_string_lossy()));
+        let saved = self
+            .shared_roster
+            .update(cx, |roster, cx| roster.update_filesystem(folders, None, cx));
+        cx.spawn(async move |this, cx| {
+            let prompt = matches!(saved.recv().await, Ok(Ok(()))).then_some(text);
+            let _ = this.update(cx, |this, cx| this.finish_folder_starter(chat, prompt, cx));
+        })
+        .detach();
+    }
+
+    fn finish_folder_starter(
+        &self,
+        chat: WeakEntity<Conversation>,
+        prompt: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        // A split pane can retain a chat that has since been reset.
+        if let Some(view) = self.chats.values().find(|view| view.downgrade() == chat) {
+            view.update(cx, |chat, cx| chat.finish_folder_starter(prompt, cx));
+        }
+    }
+
     fn observe_chat(
         id: &str,
         view: &Entity<Conversation>,
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe(view, |this, view, _: &StartInFolder, cx| {
+            this.pick_starter_folder(view.downgrade(), cx)
+        }));
         let source = id.to_owned();
         subscriptions.push(
             cx.subscribe(view, move |this, _, event: &SessionChanged, cx| {

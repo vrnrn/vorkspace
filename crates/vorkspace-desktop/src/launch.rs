@@ -430,6 +430,8 @@ mod tests {
             };
             let startup = prepare_startup(db, &database, options).unwrap();
             assert!(startup.sessions.is_empty());
+            let setup = vorkspace_core::store::SetupStep::Name;
+            assert_eq!(startup.workspace.setup, Some(setup));
             assert!(startup.db.lock().unwrap().sessions().unwrap().is_empty());
             assert!(startup.workspace.tabs.is_empty());
             assert_eq!(startup.workspace.active, None);
@@ -495,6 +497,7 @@ mod tests {
         .unwrap();
         assert_eq!(startup.workspace.main_bot.as_deref(), Some(id.as_str()));
         assert_eq!(startup.workspace.active, Some(session.id));
+        assert!(startup.workspace.setup.is_none());
         assert!(startup.workspace.project.is_empty());
         assert!(startup.workspace.projects.is_empty());
         let db = startup.db.lock().unwrap();
