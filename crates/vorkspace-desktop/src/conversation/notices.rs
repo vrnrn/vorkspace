@@ -8,16 +8,24 @@ impl Conversation {
         cx.notify();
     }
 
-    pub(super) fn detect_sign_in(&mut self, provider: &str) {
-        let kind = Kind::from_id(provider);
+    pub(super) fn clear_sign_in(&mut self) {
+        self.sign_in = None;
+        self.sign_in_event = None;
+    }
+
+    pub(super) fn detect_sign_in(&mut self, cx: &mut Context<Self>) {
+        let kind = Kind::from_id(&self.summary.provider);
         if vorkspace_core::accounts::login_arguments(kind).is_none() {
             return;
         }
         let status = self.status.to_ascii_lowercase();
         if [
             "not signed in",
+            "not logged in",
             "not authenticated",
             "authentication required",
+            "login required",
+            "please sign in",
             "please log in",
             "please login",
             "no longer signed in",
@@ -26,6 +34,53 @@ impl Conversation {
         .any(|s| status.contains(s))
         {
             self.sign_in = Some(kind);
+            self.sign_in_event = crate::accounts::get(cx).map(|accounts| {
+                cx.subscribe(
+                    &accounts,
+                    |this, _, signed_in: &crate::accounts::SignedIn, cx| {
+                        if this.sign_in == Some(signed_in.0) {
+                            this.clear_sign_in();
+                            this.refresh_catalog(cx);
+                            cx.notify();
+                        }
+                    },
+                )
+            });
+        }
+    }
+
+    /// Only one place should ask the user for the next step. `status` can
+    /// contain arbitrary CLI output, including paths and entire tracebacks.
+    pub(super) fn has_recovery_notice(&self) -> bool {
+        self.unconfirmed_submission.is_some()
+            || self.settings.usage_limit.is_some()
+            || self.sign_in.is_some()
+    }
+
+    pub(super) fn provider_status(&self, cx: &vorkui::App) -> Option<&'static str> {
+        if self.history_loading()
+            || self.has_recovery_notice()
+            || self.composer_draft.refusal.is_some()
+        {
+            return None;
+        }
+        if self.history_read == history::ReadState::Failed {
+            return Some("Reopen this chat to load its history.");
+        }
+        if self.turn.state == TurnState::Unconfirmed {
+            return Some(self.failure_text());
+        }
+        if self.turn_in_flight() {
+            return None;
+        }
+        match self.status.as_str() {
+            turn_driver::RECONNECTING if turn_driver::startup_error(cx).is_some() => {
+                Some(turn_driver::RECONNECTING)
+            }
+            turn_driver::SETTLING if !turn_driver::available(&self.store, self.summary.id, cx) => {
+                Some(turn_driver::SETTLING)
+            }
+            _ => None,
         }
     }
 
@@ -118,7 +173,11 @@ impl Conversation {
     // A refused Send is still editable. Only offer to continue when there
     // is a native thread and no unsent prompt to confuse with a retry.
     fn can_continue(&self, cx: &vorkui::App) -> bool {
-        self.summary.provider_id.is_some() && self.composer_vacant(cx)
+        self.summary.provider_id.is_some()
+            && self.unconfirmed_submission.is_none()
+            && self.turn.state != TurnState::Unconfirmed
+            && (!self.turn_failed() || self.transcript.read(cx).active_turn().is_some())
+            && self.composer_vacant(cx)
     }
 
     /// Nothing is running and there is no unsent prompt to overwrite.
@@ -127,6 +186,7 @@ impl Conversation {
         self.assignment.is_none()
             && !self.turn_in_flight()
             && !self.attaching
+            && self.pending_attachments.is_empty()
             && self.composer_draft.ready_for_replacement()
             && input.content.is_empty()
             && !input.is_composing()
@@ -142,18 +202,22 @@ impl Conversation {
 
     /// Don't offer an earlier user message if a background report failed.
     fn failed_prompt(&self, cx: &vorkui::App) -> Option<usize> {
-        let rows = self.transcript.read(cx).source_rows();
+        let view = self.transcript.read(cx);
+        // A transport failure can leave the last *successful* prompt at
+        // the end of history. Never recall it as part of this failed send.
+        view.active_turn()?;
+        let rows = view.source_rows();
         let turn = rows
             .iter()
             .rposition(|row| row.first && row.ends_response())?;
         (rows[turn].role == "user").then_some(turn)
     }
 
-    /// The transcript says what went wrong. This offers the way on.
+    /// A refused send keeps its draft. Only offer recovery for accepted work.
     pub(super) fn failure_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.turn_failed()
-            || self.settings.usage_limit.is_some()
-            || self.sign_in.is_some()
+            || self.has_recovery_notice()
+            || self.composer_draft.refusal.is_some()
             || !self.composer_vacant(cx)
         {
             return None;
@@ -168,7 +232,7 @@ impl Conversation {
                 .id("failed-turn-notice")
                 .debug_selector(|| "failed-turn-notice".into())
                 .role(Role::Status)
-                .aria_label("The last turn failed")
+                .aria_label("Pick up where you left off")
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -176,14 +240,13 @@ impl Conversation {
                 .pb(px(4.))
                 .text_size(px(12.))
                 .line_height(px(16.))
-                .child(icon("circle-x", 14.).text_color(status(StatusColor::Danger, 1.)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(content(0.85))
-                        .child("The last turn failed"),
+                        .child("Pick up where you left off"),
                 )
                 // Part of the turn may already have run, so the prompt goes back
                 // to the composer to be checked instead of being sent again.

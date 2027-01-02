@@ -720,7 +720,7 @@ impl TranscriptView {
         // User prompts render directly from their chunks. Never join a large
         // paste just to display its first lines.
         let text = match role.as_str() {
-            "user" | vorkspace_core::transcript::attachments::ROLE => Default::default(),
+            "user" | "error" | vorkspace_core::transcript::attachments::ROLE => Default::default(),
             _ => vorkspace_core::transcript::message_text(rows),
         };
         let peer = (role == "bot-system")
@@ -780,6 +780,11 @@ impl TranscriptView {
                 ticket: ticket.map(|id| id.to_owned().into()),
             });
             (body, Arc::default())
+        } else if role == "error" {
+            (
+                Some(vorkspace_core::transcript::INTERRUPTED_REPLY.to_owned()),
+                Arc::default(),
+            )
         } else if role == "user" {
             (None, attachments::message(&self.source, end))
         } else {

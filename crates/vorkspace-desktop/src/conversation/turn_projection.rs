@@ -482,7 +482,7 @@ impl TurnProjection {
         this.summary.updated_at = vorkspace_core::time::now_ms();
         this.turn.state = TurnState::Settled(outcome);
 
-        this.sign_in = None;
+        this.clear_sign_in();
         if !stopping && this.summary.provider == self.source_provider {
             if outcome == TurnOutcome::Completed
                 && let Some(text) = settlement.prompt_suggestion
@@ -498,7 +498,7 @@ impl TurnProjection {
                     .update(cx, |input, cx| input.suggest_prompt(text, cx));
             }
             if outcome == TurnOutcome::Failed {
-                this.detect_sign_in(&self.source_provider);
+                this.detect_sign_in(cx);
             }
             if let Some(limit) = settlement.usage_limit {
                 this.settings.usage_limit = Some(limit);
@@ -513,7 +513,7 @@ impl TurnProjection {
             this.summary.has_messages = false;
         }
         // A refusal before the first provider acknowledgement has no row
-        // in the transcript to explain it. Keep the reason with the input.
+        // in the transcript. Keep a quiet hint with the input.
         // An automatic report has its own retry state and must never label
         // an unrelated human draft as refused.
         if outcome == TurnOutcome::Failed
@@ -523,7 +523,7 @@ impl TurnProjection {
             && this.status != "Ready"
             && !this.status.is_empty()
         {
-            this.composer_draft.refusal = Some(this.status.clone());
+            this.composer_draft.refusal = Some(composer_draft::KEPT);
         }
         this.close_input(cx);
         this.approvals.clear();

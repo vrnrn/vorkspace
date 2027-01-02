@@ -35,104 +35,95 @@ impl Conversation {
         }
         cx.notify();
     }
+    // The receipt owns the original draft, even if /plan or a skill
+    // changed the text on its way to the provider.
+    pub(super) fn unconfirmed_draft(&self, cx: &vorkui::App) -> bool {
+        self.unconfirmed_submission
+            .as_ref()
+            .is_some_and(|receipt| self.is_current_draft(&receipt.user_turn_id, cx))
+    }
+
     pub(super) fn local_submission_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let receipt = self.unconfirmed_submission.as_ref()?;
         let snapshot = receipt.user_turn.as_ref();
-        let preview: String = snapshot
-            .and_then(|s| s["text"].as_str())
-            .unwrap_or("Saved send")
-            .chars()
-            .take(160)
-            .collect();
-        let files = snapshot
-            .and_then(|s| s["attachments"].as_array())
-            .map_or(0, Vec::len);
-        let files_pending = self.attaching || !self.pending_attachments.is_empty();
-        let occupied =
-            self.input.read(cx).has_message_text() || !self.attachments.is_empty() || files_pending;
-        let disabled = self.reviewing_submission || self.responding();
-        let draft_ready = self.composer_draft.ready_for_replacement();
         let compaction = snapshot.is_none()
             && receipt
                 .attempt_id
                 .starts_with(vorkspace_runtime::runtime::manual_compaction::ATTEMPT_PREFIX);
+        let retained = self.unconfirmed_draft(cx);
+        let disabled = self.reviewing_submission
+            || self.turn_in_flight()
+            || self.input.read(cx).is_composing();
+        let restore = snapshot.is_some() && self.composer_vacant(cx);
+        let hint = if compaction {
+            "Check the context meter before compacting again."
+        } else if retained || restore || snapshot.is_none() {
+            "Check the chat before sending this again."
+        } else {
+            "An earlier message may already be in the chat. Clear this draft to restore a copy."
+        };
         Some(
             div()
+                .id("submission-review")
+                .debug_selector(|| "submission-review".into())
+                .role(Role::Status)
+                .aria_label(hint)
                 .px_3()
-                .pt_3()
+                .pt_2()
                 .flex()
-                .flex_col()
+                .flex_wrap()
+                .items_center()
                 .gap_2()
                 .text_size(px(12.))
-                .text_color(content(0.8))
-                .child(if compaction {
-                    "Context compaction ended without confirmation."
-                } else {
-                    "Delivery unconfirmed. The provider may have received this message."
-                })
-                .when(!compaction, |d| {
-                    d.child(format!("{preview} ({files} attachments)"))
-                })
-                .when(!compaction && occupied, |d| {
-                    d.child(if files_pending {
-                        "Wait for selected files to finish attaching."
-                    } else {
-                        "Clear the composer to restore a copy."
-                    })
+                .text_color(content(0.75))
+                .child(div().flex_1().min_w(px(140.)).child(hint))
+                .when(restore, |d| {
+                    d.child(
+                        crate::controls::secondary_button(
+                            "submission-restore",
+                            "Restore a copy",
+                            true,
+                            disabled,
+                        )
+                        .child("Restore a copy")
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.review_local_submission(true, cx)),
+                        ),
+                    )
                 })
                 .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .when(!compaction, |d| {
-                            d.child(
-                                crate::controls::secondary_button(
-                                    "submission-restore",
-                                    "Restore a copy",
-                                    true,
-                                    disabled || !draft_ready || occupied || snapshot.is_none(),
-                                )
-                                .child("Restore a copy")
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.review_local_submission(true, cx),
-                                )),
-                            )
-                        })
-                        .child(
-                            crate::controls::secondary_button(
-                                "submission-dismiss",
-                                "Dismiss notice",
-                                false,
-                                disabled,
-                            )
-                            .child("Dismiss notice")
-                            .on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.review_local_submission(false, cx)
-                                }),
-                            ),
-                        ),
+                    crate::controls::secondary_button(
+                        "submission-dismiss",
+                        if retained {
+                            "Keep draft"
+                        } else {
+                            "Dismiss notice"
+                        },
+                        false,
+                        disabled,
+                    )
+                    .child(if retained { "Keep draft" } else { "Dismiss" })
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.review_local_submission(false, cx)),
+                    ),
                 )
                 .into_any_element(),
         )
     }
     fn review_local_submission(&mut self, restore: bool, cx: &mut Context<Self>) {
-        if self.reviewing_submission || self.responding() {
+        if self.reviewing_submission
+            || self.turn_in_flight()
+            || self.input.read(cx).is_composing()
+            || (restore && !self.composer_vacant(cx))
+        {
             return;
         }
         let Some(receipt) = self.unconfirmed_submission.as_ref() else {
             return;
         };
         let attempt = receipt.attempt_id.clone();
+        let retained = self.unconfirmed_draft(cx);
         if restore {
-            if !self.composer_draft.ready_for_replacement()
-                || self.input.read(cx).has_message_text()
-                || !self.attachments.is_empty()
-                || self.attaching
-                || !self.pending_attachments.is_empty()
-            {
-                return;
-            }
             let Some(snapshot) = receipt.user_turn.as_ref() else {
                 return;
             };
@@ -149,13 +140,19 @@ impl Conversation {
             self.input
                 .update(cx, |input, cx| input.set_text(text.into(), cx));
             self.persist_composer(cx);
+        } else if retained {
+            self.keep_draft_copy(cx);
         }
+        let draft = (restore || retained).then(|| self.composer_draft.writer.clone());
         let store = self.store.clone();
         let id = self.summary.id;
         self.submission_recovery_epoch = self.submission_recovery_epoch.wrapping_add(1);
         let epoch = self.submission_recovery_epoch;
         self.reviewing_submission = true;
         let work = cx.background_executor().spawn(async move {
+            if let Some(draft) = draft {
+                composer_draft::flush(&draft)?;
+            }
             let store = locked(&store)?;
             store.acknowledge_local_submission(id, &attempt)?;
             store.latest_unconfirmed_submission(id)

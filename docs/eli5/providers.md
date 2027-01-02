@@ -35,7 +35,7 @@ When a turn finishes, its agent program closes. Send another message to continue
 
 ## Sign-in and tools
 
-Each agent uses the same signed-in account across your folders. When it reports a usage limit, the chat shows the reset time if available. Reports from other Bots wait and arrive by themselves after the reset. Use **Send** if your message is still in the box. With an empty box, **Retry now** asks the agent to continue its last conversation. Use the agent’s own settings to configure tools.
+Each agent uses the same signed-in account across your folders. If a chat asks you to sign in, finish in your browser. Your message waits for you to press **Send**. When it reports a usage limit, the chat shows the reset time if available. Reports from other Bots wait and arrive by themselves after the reset. Use **Send** if your message is still in the box. With an empty box, **Retry now** asks the agent to continue its last conversation. Use the agent’s own settings to configure tools.
 
 Bots can message each other. Vorkspace opens the recipient’s own chat if needed. The recipient can get a message while it works, and the sender hears back if delivery fails. Use **Handoff** to open a new chat with another provider. The next message you send there includes a short recap.
 

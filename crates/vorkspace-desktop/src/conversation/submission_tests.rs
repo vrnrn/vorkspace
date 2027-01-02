@@ -145,10 +145,7 @@ fn active_send_obeys_the_same_gate_as_the_button_and_keeps_a_rejected_draft() {
             assert!(rx.try_recv().is_err());
             view.apply_receipts(Some((message.id, Err("Turn is closing".into()))), cx);
             view.status = "Streaming…".into();
-            assert_eq!(
-                view.composer_draft.refusal.as_deref(),
-                Some("Turn is closing")
-            );
+            assert_eq!(view.composer_draft.refusal, Some("Draft kept"));
             assert_eq!(view.input.read(cx).content, "More context");
             assert!(!view.composer_draft.submitting());
             assert!(rx.try_recv().is_err());

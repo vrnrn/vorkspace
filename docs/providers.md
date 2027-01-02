@@ -20,7 +20,7 @@ Independent Bots can message each other through the app bridge. Vorkspace opens 
 
 The CLI owns conversation context, compaction and continuation. Vorkspace resumes the saved provider session. If the CLI explicitly reports that it no longer exists, the next Send starts a new session in the same conversation. Connection and sign-in errors preserve the binding. A provider change starts a fresh native session with a short, local recap on the next ordinary message. The recap can include excerpts from the last two prompts, the last answer and edited file paths. It stays local until the next ordinary message to the destination provider. Choose **Omit recap** before sending to leave that context out. A failed launch leaves the previous session available when switching back if the handoff is still pending.
 
-Quitting Vorkspace leaves accepted turns with a local runner. Reopen to see the result, answer a pending request or use Stop. Bot actions that use Vorkspace itself, including peer messages, need the app running and connected. Hiding the main window leaves the app running. If the runner itself dies, check any unconfirmed input before sending another copy.
+Quitting Vorkspace leaves accepted turns with a local runner. Reopen to see the result, answer a pending request or use Stop. Bot actions that use Vorkspace itself, including peer messages, need the app running and connected. Hiding the main window leaves the app running. Vorkspace quietly reconnects when the runner is temporarily unavailable. Sending waits until Vorkspace knows which conversations are active. If the runner itself dies, check any unconfirmed input before sending another copy.
 
 For user-directed sharing, **Handoff** opens a new chat with another provider and includes a brief recap when you send your next instruction.
 
@@ -49,7 +49,7 @@ Explicit Plan turns ask Codex to wait for decisions. Vorkspace displays the comp
 
 ## Sign-in and limits
 
-Each provider uses the same signed-in identity across shared folders. The CLI owns its account and credentials. When a turn fails because the CLI is signed out, the chat offers **Sign in**, which starts the CLI’s own browser sign-in.
+Each provider uses the same signed-in identity across shared folders. The CLI owns its account and credentials. When a turn fails because the CLI is signed out, the chat offers **Sign in**, which starts the CLI’s own browser sign-in. Vorkspace discards the sign-in command’s output. A successful sign-in clears the prompt for that provider without sending your draft.
 
 When a CLI reports a rate limit, the conversation shows the reset time if supplied. If the refused prompt is in the composer, use **Send** to try it again. When the composer is empty and the provider session is still available, **Retry now** asks the agent to continue. Vorkspace never resends your own message. Results and replies from other Bots wait during the limit and are delivered once the reset time passes or you dismiss the notice.
 

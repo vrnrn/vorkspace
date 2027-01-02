@@ -311,10 +311,9 @@ impl Shell {
             // A session closed since then keeps its result, not its text.
             let live = self.sessions.get(&id).map(|view| view.peek(cx));
             let detail = match result {
-                Completion::Failed => live.filter(|chat| chat.turn_failed()).map_or_else(
-                    || "Failed".into(),
-                    |chat| format!("Failed · {}", chat.failure_text()),
-                ),
+                Completion::Failed => live
+                    .filter(|chat| chat.turn_failed())
+                    .map_or_else(|| "Failed".into(), |chat| chat.failure_text().to_owned()),
                 Completion::Unconfirmed => result.label().to_owned(),
                 Completion::Done => {
                     let reply = live.map(|chat| chat.notification_reply_body(cx));

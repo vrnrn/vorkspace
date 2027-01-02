@@ -432,11 +432,13 @@ impl Protocol {
             .max();
         events.extend(context::reading(last, window));
         if v["is_error"] == true {
-            let error = v["result"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| v["errors"].to_string());
-            return Err(self.claude_error(&error, v));
+            let error = [&v["result"], &v["errors"]]
+                .into_iter()
+                .chain(v["errors"].as_array().into_iter().flatten())
+                .filter_map(|value| value.as_str().or_else(|| value["message"].as_str()))
+                .find(|message| !message.trim().is_empty())
+                .unwrap_or("Claude Code stopped before replying.");
+            return Err(self.claude_error(error, v));
         }
         // Some versions omit partial/assistant frames in simple turns.
         if !self.begun {

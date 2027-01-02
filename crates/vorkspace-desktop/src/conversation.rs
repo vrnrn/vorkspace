@@ -255,6 +255,7 @@ pub(crate) struct Conversation {
     submission_recovery_epoch: u64,
     status: String,
     sign_in: Option<Kind>,
+    sign_in_event: Option<Subscription>,
     loaded: bool,
     history_unloaded: bool,
     history_partial: bool,
@@ -386,13 +387,17 @@ impl Conversation {
             self.settings.access
         });
     }
-    /// One line saying why the last turn failed.
-    pub(crate) fn failure_text(&self) -> String {
-        let reason = self.status.lines().next().unwrap_or_default().trim();
-        if reason.is_empty() {
-            "The session stopped before it finished.".into()
+    /// Home, notifications and task reports must never repeat CLI diagnostics.
+    pub(crate) fn failure_text(&self) -> &'static str {
+        if self.sign_in.is_some() {
+            "Sign in to continue."
+        } else if self.settings.usage_limit.is_some() {
+            "Choose another model or wait for your limit to reset."
+        } else if self.turn.state == TurnState::Unconfirmed || self.unconfirmed_submission.is_some()
+        {
+            "Check the chat before sending again."
         } else {
-            reason.to_owned()
+            vorkspace_core::transcript::INTERRUPTED_REPLY
         }
     }
     #[cfg(test)]
@@ -515,6 +520,7 @@ impl Conversation {
             submission_recovery_epoch: 0,
             status: "Loading conversation…".into(),
             sign_in: None,
+            sign_in_event: None,
             loaded: false,
             history_unloaded: false,
             history_partial: false,

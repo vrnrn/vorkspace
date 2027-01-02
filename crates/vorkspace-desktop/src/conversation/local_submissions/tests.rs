@@ -2,23 +2,182 @@ use super::*;
 use std::sync::Mutex;
 use vorkspace_core::store::{Store, SubmissionInput};
 use vorkui::TestAppContext;
-fn fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Database, Entity<Conversation>, i64) {
+fn blank(cx: &mut TestAppContext) -> (tempfile::TempDir, Database, Entity<Conversation>, i64) {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open_vorkspace(&directory.path().join("sessions.db")).unwrap();
     let session = store.create("codex", "/project").unwrap();
     let id = session.id;
-    store.reserve_local_submission(id,SubmissionInput{attempt_id:"unconfirmed".into(),user_turn_id:"saved-message".into(),payload_json:"{}".into(),user_turn:Some(serde_json::json!({"id":"saved-message","role":"user","text":"Original request","attachments":[{"id":"image","name":"private.png","kind":"image","mimeType":"image/png","size":7,"path":"/private/cached.png"}]}))}).unwrap();
+    let db = Arc::new(Mutex::new(store));
+    let chat = cx.new_entity(|cx| Conversation::new(session, db.clone(), cx));
+    cx.run_until_parked();
+    (directory, db, chat, id)
+}
+
+fn record_uncertain(store: &Store, id: i64, message: &str) {
+    store
+        .reserve_local_submission(
+            id,
+            SubmissionInput {
+                attempt_id: "unconfirmed".into(),
+                user_turn_id: message.to_owned(),
+                payload_json: "{}".into(),
+                user_turn: Some(serde_json::json!({
+                    "id": message, "role":"user", "text":"Original request",
+                    "attachments":[{"id":"image","name":"private.png","kind":"image",
+                        "mimeType":"image/png","size":7,"path":"/private/cached.png"}]
+                })),
+            },
+        )
+        .unwrap();
     store.dispatch_local_submission("unconfirmed").unwrap();
     store
         .settle_local_submission("unconfirmed", "uncertain", Some("Disconnected".into()))
         .unwrap();
-    let db = Arc::new(Mutex::new(store));
-    let chat = cx.new_entity(|cx| Conversation::new(session, db.clone(), cx));
-    cx.run_until_parked();
+}
+
+fn fixture(cx: &mut TestAppContext) -> (tempfile::TempDir, Database, Entity<Conversation>, i64) {
+    let (directory, db, chat, id) = blank(cx);
+    record_uncertain(&locked(&db).unwrap(), id, "saved-message");
     chat.update(cx, |chat, cx| chat.refresh_submission_recovery(cx));
     cx.run_until_parked();
     (directory, db, chat, id)
 }
+#[test]
+fn a_retained_draft_has_one_recovery_notice_and_never_overwrites_another_draft() {
+    let cx = &mut TestAppContext::new();
+    let (_directory, db, chat, id) = fixture(cx);
+    chat.update(cx, |chat, cx| {
+        chat.fail_turn_for_test();
+        chat.summary.provider_id = Some("thread".into());
+        assert!(chat.failure_notice(cx).is_none());
+        assert!(chat.composer_vacant(cx));
+        chat.input.update(cx, |input, cx| {
+            input.set_text("Original request".into(), cx)
+        });
+        chat.attachments.push("/private/cached.png".into());
+        chat.persist_composer(cx);
+        assert!(
+            !chat.unconfirmed_draft(cx),
+            "identical text and files can belong to a new draft"
+        );
+        chat.attachments[0] = "/private/other.png".into();
+        chat.review_local_submission(true, cx);
+        assert_eq!(
+            chat.attachments[0],
+            std::path::Path::new("/private/other.png")
+        );
+        assert!(!chat.reviewing_submission);
+        chat.attachments.clear();
+        chat.input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        chat.turn.state = TurnState::CheckingOutcome;
+        chat.review_local_submission(true, cx);
+        chat.review_local_submission(false, cx);
+        assert!(!chat.reviewing_submission);
+        assert!(chat.input.read(cx).content.is_empty());
+    });
+    cx.run_until_parked();
+    assert!(
+        locked(&db)
+            .unwrap()
+            .latest_unconfirmed_submission(id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn reviewing_an_uncertain_send_keeps_a_sendable_copy_and_never_rewinds_a_prior_turn() {
+    use vorkspace_runtime::runtime::{TurnOutcome, TurnTransition, Update};
+    let cx = &mut TestAppContext::new();
+    let (_directory, db, chat, id) = blank(cx);
+    let previous = chat.update(cx, |chat, cx| {
+        chat.loaded = true;
+        chat.summary.provider_id = Some("thread".into());
+        chat.transcript.update(cx, |view, cx| {
+            view.patch(
+                0,
+                vec![vorkspace_core::transcript::Row {
+                    role: "user".into(),
+                    first: true,
+                    sent_at: None,
+                    text: "Earlier successful request".into(),
+                }],
+                cx,
+            );
+        });
+        chat.attachments.push("/private/cached.png".into());
+        chat.input.update(cx, |field, cx| {
+            field.set_text("Original request".into(), cx)
+        });
+        let original = chat.prepare_composer_submission(cx).unwrap();
+        chat.begin_turn(cx);
+        let mut projection = turn_projection::TurnProjection::new(
+            chat.submission_generation,
+            "codex".into(),
+            Some("thread".into()),
+            None,
+        );
+        record_uncertain(&locked(&db).unwrap(), id, &original);
+        projection.message_id = Some(original.clone());
+        projection.apply(
+            chat,
+            Update {
+                transition: TurnTransition::settled(TurnOutcome::Failed),
+                status: "Traceback (most recent call last)".into(),
+                ..Default::default()
+            },
+            cx,
+        );
+        original
+    });
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        assert!(chat.unconfirmed_draft(cx));
+        chat.composer_draft.flush().unwrap();
+        assert!(locked(&db).unwrap().composer_draft(id).unwrap().is_none());
+        let before = chat.submission_generation;
+        chat.send(cx);
+        assert_eq!(
+            chat.submission_generation, before,
+            "cannot send the uncertain original"
+        );
+        chat.review_local_submission(false, cx);
+    });
+    cx.run_until_parked();
+    chat.update(cx, |chat, cx| {
+        assert!(chat.unconfirmed_submission.is_none());
+        assert!(chat.composer_draft.refusal.is_none());
+        assert_eq!(chat.input.read(cx).content, "Original request");
+        let draft = locked(&db).unwrap().composer_draft(id).unwrap().unwrap();
+        assert_ne!(draft.id, previous);
+        assert_eq!(draft.payload["text"], "Original request");
+        assert_eq!(
+            draft.payload["attachments"][0]["path"],
+            "/private/cached.png"
+        );
+        assert!(!chat.turn_in_flight());
+        assert_eq!(chat.prepare_composer_submission(cx), Some(draft.id.clone()));
+        chat.finish_composer_submission(&draft.id, cx);
+        let receipts = locked(&db).unwrap().local_submissions(id).unwrap();
+        assert_eq!(
+            receipts.len(),
+            1,
+            "keeping a copy does not submit another turn"
+        );
+        assert_eq!(receipts[0].outcome.as_deref(), Some("reviewed"));
+        assert_eq!(receipts[0].phase, "uncertain");
+        chat.attachments.clear();
+        chat.input
+            .update(cx, |field, cx| field.set_text(String::new(), cx));
+        chat.persist_composer(cx);
+        assert!(
+            chat.failure_notice(cx).is_none(),
+            "an unaccepted attempt has no old message to edit or continue"
+        );
+    });
+}
+
 #[test]
 fn recovery_copy_is_explicit_durable_and_preserves_typing_after_the_click() {
     let cx = &mut vorkui::TestAppContext::new();

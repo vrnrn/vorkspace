@@ -25,8 +25,7 @@ impl Conversation {
         let result = self.background_completion()?;
         let body = match result {
             Completion::Done => self.notification_reply_body(cx),
-            Completion::Failed => format!("Failed. {}", self.failure_text()),
-            Completion::Unconfirmed => "The session ended without a confirmed result.".into(),
+            Completion::Failed | Completion::Unconfirmed => self.failure_text().to_owned(),
         };
         Some((result, body))
     }

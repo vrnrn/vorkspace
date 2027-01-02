@@ -234,7 +234,9 @@ impl Conversation {
         self.load_composer(cx);
         self.turn.state = TurnState::Settled(outcome);
         self.status = receipt.error.unwrap_or_else(|| "Ready".into());
+        self.clear_sign_in();
         if outcome == TurnOutcome::Failed && self.settings.pending_provider_switch.is_none() {
+            self.detect_sign_in(cx);
             self.detect_usage_limit(cx);
         }
         self.recover_history_in_place(cx);

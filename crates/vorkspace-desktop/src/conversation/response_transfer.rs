@@ -23,7 +23,7 @@ impl Conversation {
             || !input.content.is_empty()
             || !self.attachments.is_empty()
         {
-            self.status = "Clear the composer to reuse a prompt.".into();
+            self.composer_draft.refusal = Some("Clear the composer to reuse a prompt.");
             cx.notify();
             return;
         }
@@ -43,8 +43,8 @@ impl Conversation {
             .transpose();
         match files {
             Ok(paths) => self.attachments = paths.unwrap_or_default(),
-            Err(error) => {
-                self.status = error;
+            Err(_) => {
+                self.composer_draft.refusal = Some("Reattach the files to reuse this prompt.");
                 cx.notify();
                 return;
             }

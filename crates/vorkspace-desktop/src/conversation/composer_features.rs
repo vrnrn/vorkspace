@@ -350,10 +350,10 @@ impl Conversation {
             .active_turn()
             .map(|start| vorkspace_core::response::prose(&view.source_rows()[start..]))
             .unwrap_or_default();
-        let status = if self.turn.state == TurnState::Settled(TurnOutcome::Cancelled) {
-            "Stopped"
-        } else {
-            self.status.as_str()
+        let status = match self.turn.state {
+            TurnState::Settled(TurnOutcome::Cancelled) => "Stopped",
+            TurnState::Settled(TurnOutcome::Failed) | TurnState::Unconfirmed => self.failure_text(),
+            _ => self.status.as_str(),
         };
         (
             self.turn.state == TurnState::Settled(TurnOutcome::Completed),

@@ -144,21 +144,23 @@ impl Conversation {
         let assignment = self.assignment.as_ref().map(Assignment::notice);
         let blocked = if assignment.is_some() {
             assignment
+        } else if self.reviewing_submission || self.unconfirmed_draft(cx) {
+            Some("Check the chat before sending again.")
         } else if has_value && self.turn_in_flight() && !self.composer_draft.submitting() {
             self.live_input_available(Kind::from_id(&self.summary.provider), cx)
                 .err()
         } else {
             None
         };
-        let failure = self.composer_draft.refusal.as_deref();
-        let failed = failure.is_some();
-        let message = failure
+        let message = self
+            .composer_draft
+            .refusal
             .or(blocked.filter(|_| {
                 assignment.is_none()
                     && (self.composer_draft.tried_send
                         || self.completion.read(cx).has_selected_skills())
             }))
-            .map(|text| vorkspace_core::response::limit(text, 240));
+            .filter(|_| !self.has_recovery_notice());
         let field = self.completion.clone();
         div()
             .id("composer-box")
@@ -217,15 +219,11 @@ impl Conversation {
                         .id("send-notice")
                         .debug_selector(|| "send-notice".into())
                         .role(Role::Status)
-                        .aria_label(text.clone())
+                        .aria_label(text)
                         .px_3()
                         .pt_2()
                         .text_size(px(12.))
-                        .text_color(if failed {
-                            status(StatusColor::Warning, 0.95)
-                        } else {
-                            content(0.65)
-                        })
+                        .text_color(content(0.65))
                         .child(text),
                 )
             })
@@ -426,31 +424,20 @@ impl Conversation {
                     .gap_1()
                     .child(model)
                     .when(!bot, |d| d.child(access))
-                    .when(
-                        self.status != "Ready"
-                            && self.composer_draft.refusal.is_none()
-                            && !self.responding()
-                            && !self.history_loading()
-                            && self.settings.usage_limit.is_none(),
-                        |d| {
-                            d.child(
-                                div()
-                                    .id("provider-status")
-                                    .debug_selector(|| "provider-status".into())
-                                    .role(Role::Status)
-                                    .aria_label(self.status.clone())
-                                    .max_w(px(220.))
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(if self.turn_failed() {
-                                        status(StatusColor::Danger, 0.9)
-                                    } else {
-                                        content(0.45)
-                                    })
-                                    .child(self.status.clone()),
-                            )
-                        },
-                    )
+                    .when_some(self.provider_status(cx), |d, message| {
+                        d.child(
+                            div()
+                                .id("provider-status")
+                                .debug_selector(|| "provider-status".into())
+                                .role(Role::Status)
+                                .aria_label(message)
+                                .max_w(px(220.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(content(0.6))
+                                .child(message),
+                        )
+                    })
                     .children(self.context_meter(false, cx)),
             )
             .into_any_element()

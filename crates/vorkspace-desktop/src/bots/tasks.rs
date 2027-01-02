@@ -1316,17 +1316,26 @@ impl Bots {
                                     Some(page.global_start + page.rows.len()),
                                     Some(page.revision),
                                 ),
-                                Err(error) => (TaskOutcome::Failed, error, None, None),
+                                Err(_) => (
+                                    TaskOutcome::Failed,
+                                    "Open the session to check its reply.".into(),
+                                    None,
+                                    None,
+                                ),
                             }
                         }
                         Some(receipt) if receipt.error.as_deref() == Some("Stopped") => {
                             (TaskOutcome::Stopped, "Stopped".into(), None, None)
                         }
-                        other => (
+                        Some(_) => (
                             TaskOutcome::Failed,
-                            other.and_then(|s| s.error).unwrap_or_else(|| {
-                                "The app closed before the session could report".into()
-                            }),
+                            vorkspace_core::transcript::INTERRUPTED_REPLY.into(),
+                            None,
+                            None,
+                        ),
+                        None => (
+                            TaskOutcome::Failed,
+                            "The app closed before the session could report".into(),
                             None,
                             None,
                         ),

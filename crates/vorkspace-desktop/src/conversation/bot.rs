@@ -193,7 +193,8 @@ impl Conversation {
             || self.input.read(cx).is_composing()
             || !self.input.read(cx).content.is_empty()
         {
-            self.status = "Finish your current message before choosing a reply.".into();
+            self.composer_draft.refusal =
+                Some("Finish your current message before choosing a reply.");
             cx.notify();
             return;
         }

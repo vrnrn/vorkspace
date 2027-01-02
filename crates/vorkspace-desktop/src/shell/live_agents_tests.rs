@@ -845,9 +845,24 @@ fn a_failed_chat_offers_a_way_on_until_there_is_a_draft() {
         visual.debug_bounds("continue-failed-turn").is_some()
     };
     assert!(!show(visual, &|_, _| {}));
-    assert!(show(visual, &|view, _| {
+    assert!(!show(visual, &|view, _| {
         view.summary.provider_id = Some("thread".into());
         view.fail_turn_for_test();
+    }));
+    // Only a prompt in this turn gives Continue something to resume.
+    assert!(show(visual, &|view, cx| {
+        view.transcript.update(cx, |transcript, cx| {
+            transcript.patch(
+                0,
+                vec![vorkspace_core::transcript::Row {
+                    role: "user".into(),
+                    text: "Check the migrations".into(),
+                    first: true,
+                    sent_at: None,
+                }],
+                cx,
+            );
+        });
     }));
     assert!(!show(visual, &|view, cx| {
         view.input

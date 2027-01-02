@@ -9,16 +9,15 @@ impl Render for Accounts {
             return div().into_any_element();
         };
         let kind = signin.kind;
-        let complete = signin.complete;
-        let failed = signin.error.is_some();
+        let complete = signin.succeeded == Some(true);
+        let failed = signin.succeeded == Some(false);
         let title = if complete {
             format!("Signed in to {}", kind.label())
         } else if failed {
-            "Authentication required".into()
+            format!("Sign in to {}", kind.label())
         } else {
             "Waiting for browser…".into()
         };
-        let error = signin.error.clone();
         if !self.dialog_presented {
             self.dialog_presented = true;
             self.previous_focus = window.focused(cx);
@@ -37,7 +36,7 @@ impl Render for Accounts {
                 div()
                     .id("provider-signin-panel")
                     .role(Role::Dialog)
-                    .aria_label("Authentication required")
+                    .aria_label(title.clone())
                     .track_focus(&self.dialog_focus)
                     .on_action(cx.listener(
                         |this, _: &vorkspace_ui::actions::DismissMenu, window, cx| {
@@ -83,16 +82,18 @@ impl Render for Accounts {
                             .text_size(px(11.))
                             .text_color(content(0.45))
                             .child(if complete {
-                                "You can retry your last message now."
+                                "You can return to your conversation."
+                            } else if failed {
+                                "Try again or sign in from Terminal."
                             } else {
-                                "The provider CLI opens its browser to complete sign-in."
+                                "Finish signing in with your browser."
                             }),
                     )
                     .child(
                         secondary_button(
                             "provider-auth-action",
                             if complete {
-                                "Continue"
+                                "Done"
                             } else if failed {
                                 "Retry sign-in"
                             } else {
@@ -103,7 +104,7 @@ impl Render for Accounts {
                         )
                         .mt_4()
                         .child(if complete {
-                            "Continue"
+                            "Done"
                         } else if failed {
                             "Retry sign-in"
                         } else {
@@ -118,16 +119,7 @@ impl Render for Accounts {
                                 }
                             },
                         )),
-                    )
-                    .children(error.map(|error| {
-                        div()
-                            .id("provider-signin-error")
-                            .role(Role::Alert)
-                            .mt_2()
-                            .text_size(px(10.))
-                            .text_color(vorkspace_ui::theme::danger())
-                            .child(error)
-                    })),
+                    ),
             )
             .into_any_element()
     }

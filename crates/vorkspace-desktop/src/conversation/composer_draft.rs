@@ -19,9 +19,11 @@ pub(super) struct State {
     loading: Option<vorkui::Task<()>>,
     restoring: bool,
     submission: Option<(String, u64)>,
-    pub(super) refusal: Option<String>,
+    pub(super) refusal: Option<&'static str>,
     pub(super) tried_send: bool,
 }
+
+pub(super) const KEPT: &str = "Draft kept";
 
 pub(super) struct Writer {
     store: Database,
@@ -108,6 +110,21 @@ pub(super) fn flush(writer: &Writer) -> Result<(), String> {
 }
 
 impl Conversation {
+    pub(super) fn is_current_draft(&self, id: &str, cx: &vorkui::App) -> bool {
+        self.composer_draft.current.as_ref().is_some_and(|draft| {
+            draft.id == id
+                && draft.text == self.input.read(cx).content
+                && draft.files == self.attachments
+        })
+    }
+
+    /// The original message ID stays blocked against replay, even after
+    /// review. Only an explicit Keep draft can make a new, editable copy.
+    pub(super) fn keep_draft_copy(&mut self, cx: &mut Context<Self>) {
+        self.composer_draft.current = None;
+        self.persist_composer(cx);
+    }
+
     pub(super) fn prepare_composer_submission(&mut self, cx: &mut Context<Self>) -> Option<String> {
         if self.composer_draft.submitting() {
             return None;

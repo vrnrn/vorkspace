@@ -175,7 +175,7 @@ fn response_target_picker_preserves_model_and_effort() {
 }
 
 #[test]
-fn session_load_shows_errors_without_a_transient_loading_banner() {
+fn session_load_offers_recovery_without_showing_the_underlying_error() {
     let cx = &mut vorkui::TestAppContext::new();
     let store = Store::test(Path::new(":memory:")).unwrap();
     let summary = store.create("codex", "/work/remembered").unwrap();
@@ -194,12 +194,14 @@ fn session_load_shows_errors_without_a_transient_loading_banner() {
     let visual = &mut vorkui::VisualTestContext::from_window(window.into(), cx);
     visual.refresh().unwrap();
     assert!(visual.debug_bounds("provider-status").is_none());
-    // Once loaded, a real status (an error here) still shows.
+    // Once the read fails, only the recovery action is safe to display.
     window
         .update(visual, |c, _, cx| {
-            c.history_read = history::ReadState::Idle;
-            c.status = "Couldn't load".into();
-            cx.notify();
+            c.history_load_failed("Cannot read /private/db: SQLite error".into(), cx);
+            assert_eq!(
+                c.provider_status(cx),
+                Some("Reopen this chat to load its history.")
+            );
         })
         .unwrap();
     visual.refresh().unwrap();

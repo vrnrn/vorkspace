@@ -173,7 +173,7 @@ impl Conversation {
     pub(super) fn send(&mut self, cx: &mut Context<Self>) {
         // A keyboard submit can arrive after a Bot has reserved this
         // session, even before the composer has rendered the change.
-        if self.assignment.is_some() {
+        if self.assignment.is_some() || self.reviewing_submission || self.unconfirmed_draft(cx) {
             cx.notify();
             return;
         }
@@ -185,6 +185,7 @@ impl Conversation {
             Ok(kind) => kind,
             Err(error) => {
                 self.status = error;
+                self.composer_draft.refusal = Some("Choose a provider to send a message.");
                 cx.notify();
                 return;
             }
@@ -460,7 +461,7 @@ impl Conversation {
         };
         if !launched {
             self.finish_composer_submission(&origin, cx);
-            self.composer_draft.refusal = Some(self.status.clone());
+            self.composer_draft.refusal = Some(composer_draft::KEPT);
         }
         launched
     }
@@ -768,9 +769,9 @@ impl Conversation {
         };
         match result {
             Ok(()) => self.accept_composer_submission(&origin, cx),
-            Err(error) if self.composer_draft.pending_origin() == Some(&origin) => {
+            Err(_) if self.composer_draft.pending_origin() == Some(&origin) => {
                 self.finish_composer_submission(&origin, cx);
-                self.composer_draft.refusal = Some(error);
+                self.composer_draft.refusal = Some(composer_draft::KEPT);
                 self.refresh_submission_recovery(cx);
             }
             Err(_) => {}
@@ -826,7 +827,7 @@ impl Conversation {
     pub(super) fn begin_turn(&mut self, cx: &mut Context<Self>) {
         self.input
             .update(cx, input::Input::dismiss_prompt_suggestion);
-        self.sign_in = None;
+        self.clear_sign_in();
         self.submission_generation = self.submission_generation.wrapping_add(1);
         if !self.summary.has_messages {
             self.composer_motion.capture(self.composer_anchor.get());

@@ -638,7 +638,7 @@ impl Shell {
                 scroll: ScrollHandle::new(),
                 switcher_anchor: AnchorSlot::default(),
             },
-            error: crate::conversation::turn_driver::startup_error(cx).map(str::to_owned),
+            error: None,
             explorer: None,
             files: FilePanes {
                 mounted: HashMap::new(),
@@ -686,9 +686,9 @@ impl Shell {
     /// Sending stays paused until the runner says which turns are live.
     fn watch_runner(&self, cx: &mut Context<Self>) {
         use crate::conversation::turn_driver;
-        let Some(shown) = turn_driver::startup_error(cx).map(str::to_owned) else {
+        if turn_driver::startup_error(cx).is_none() {
             return;
-        };
+        }
         let store = self.store.clone();
         cx.spawn(async move |this, cx| {
             loop {
@@ -714,9 +714,6 @@ impl Shell {
                 };
                 let _ = this.update(cx, |shell, cx| {
                     turn_driver::recovered(endpoint, active, cx);
-                    if shell.error.as_ref() == Some(&shown) {
-                        shell.error = None;
-                    }
                     shell.restore_session_views(cx);
                     if let Some(bots) = shell.bots.clone() {
                         bots.update(cx, |bots, cx| bots.runner_recovered(cx));

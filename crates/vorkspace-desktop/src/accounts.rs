@@ -29,9 +29,11 @@ pub(crate) fn install(cx: &mut App) {
 struct SignIn {
     kind: Kind,
     cancel: Arc<AtomicBool>,
-    complete: bool,
-    error: Option<String>,
+    succeeded: Option<bool>,
 }
+
+pub(crate) struct SignedIn(pub(crate) Kind);
+impl vorkui::EventEmitter<SignedIn> for Accounts {}
 
 pub(crate) struct Accounts {
     signin: Option<SignIn>,
@@ -45,7 +47,7 @@ impl Accounts {
         if self
             .signin
             .as_ref()
-            .is_some_and(|signin| signin.error.is_none())
+            .is_some_and(|signin| signin.succeeded != Some(false))
         {
             return;
         }
@@ -53,8 +55,7 @@ impl Accounts {
         self.signin = Some(SignIn {
             kind,
             cancel: cancel.clone(),
-            complete: false,
-            error: None,
+            succeeded: None,
         });
         let request = cancel.clone();
         let work = cx.background_executor().spawn(async move {
@@ -68,8 +69,10 @@ impl Accounts {
                 if let Some(signin) = &mut this.signin
                     && Arc::ptr_eq(&signin.cancel, &request)
                 {
-                    signin.complete = result.is_ok();
-                    signin.error = result.err();
+                    signin.succeeded = Some(result.is_ok());
+                    if result.is_ok() {
+                        cx.emit(SignedIn(kind));
+                    }
                     cx.notify();
                 }
             });

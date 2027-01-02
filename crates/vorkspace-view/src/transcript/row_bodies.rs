@@ -709,11 +709,7 @@ impl TranscriptView {
             .relative()
             .flex()
             .flex_col()
-            .text_color(if error {
-                vorkspace_ui::theme::danger()
-            } else {
-                content(1.)
-            })
+            .text_color(if error { content(0.6) } else { content(1.) })
             .when(user, |d| {
                 // 14px text on a 20px line, 12px / 8px padding.
                 d.line_height(px(20.))

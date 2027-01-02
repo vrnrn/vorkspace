@@ -456,7 +456,8 @@ impl RunningTurn {
             && !cancelled
         {
             let start = final_start.min(self.transcript.begin("error"));
-            self.transcript.append(error);
+            self.transcript
+                .append(vorkspace_core::transcript::INTERRUPTED_REPLY);
             self.pending.changed(start);
             let error = match self.flush(Instant::now()) {
                 Ok(()) => error.clone(),
@@ -808,6 +809,47 @@ fn a_claude_bot_command_defers_normal_context_and_keeps_user_data_out_of_system_
     assert!(ordinary.prompt.contains("User supplied soul"));
     assert!(ordinary.prompt.contains("User supplied recap"));
     assert_eq!(ordinary.settings.handoff, Some(handoff));
+}
+
+#[test]
+fn interrupted_turn_keeps_diagnostics_in_the_result_and_out_of_history() {
+    let store = Store::test(std::path::Path::new(":memory:")).unwrap();
+    let summary = store.create("claude", "/demo").unwrap();
+    store.share_for_test(&[&summary.cwd]).unwrap();
+    let id = summary.id;
+    let db = Arc::new(Mutex::new(store));
+    let (tx, rx) = async_channel::unbounded();
+    let mut turn = RunningTurn::new(
+        TurnInput {
+            compact: false,
+            summary,
+            settings: Settings::default(),
+            prompt: "Run the checks".into(),
+            message_id: "work".into(),
+        },
+        db.clone(),
+        Arc::new(AtomicBool::new(false)),
+        tx,
+    );
+    turn.prepare_history().unwrap();
+    turn.submissions.claim().unwrap();
+    turn.record_prompt(&Settings::default(), None).unwrap();
+    let reason = "Traceback (most recent call last):\n  File /private/provider";
+    turn.finish(Err(reason.into()));
+    let update = std::iter::from_fn(|| rx.try_recv().ok()).last().unwrap();
+    assert_eq!(update.status, reason);
+    assert!(
+        matches!(update.transition, TurnTransition::Settled(ref result) if result.outcome == TurnOutcome::Failed)
+    );
+    let saved = locked(&db).unwrap().load(id).unwrap().rows;
+    assert!(
+        saved
+            .iter()
+            .all(|row| !row.text.contains("/private/provider"))
+    );
+    let label = saved.last().unwrap();
+    assert_eq!(label.role, "error");
+    assert_eq!(label.text, "Reply interrupted");
 }
 
 #[test]
