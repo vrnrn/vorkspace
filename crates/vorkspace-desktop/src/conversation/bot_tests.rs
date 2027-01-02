@@ -33,6 +33,66 @@ fn chat(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
 }
 
 #[test]
+fn failed_bot_chat_restores_only_the_failed_human_prompt_and_its_files() {
+    use vorkspace_core::transcript::attachments;
+
+    let cx = &mut TestAppContext::new();
+    let window = chat(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(size(px(1000.), px(800.)));
+    let files = [PathBuf::from("/private/tmp/failure-report.txt")];
+    window
+        .update(visual, |view, _, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+            view.summary.provider_id = Some("thread".into());
+            view.bot_post_reports(
+                &[
+                    ("user", "Previous request"),
+                    ("bot-system", "Background report"),
+                ],
+                cx,
+            )
+            .unwrap();
+            view.fail_turn_for_test();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("continue-failed-turn").is_some());
+    assert!(visual.debug_bounds("edit-failed-prompt").is_none());
+    window
+        .update(visual, |view, _, cx| {
+            view.bot_post_reports(
+                &[
+                    ("user", "Check the report"),
+                    (
+                        attachments::ROLE,
+                        &attachments::from_paths(&files).to_string(),
+                    ),
+                ],
+                cx,
+            )
+            .unwrap();
+            view.fail_turn_for_test();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let edit = visual.debug_bounds("edit-failed-prompt").unwrap();
+    visual.simulate_click(edit.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("failed-turn-notice").is_none());
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.input.read(cx).content, "Check the report");
+            assert_eq!(view.attachments, files);
+            assert!(view.turn_failed(), "editing must never send the prompt");
+        })
+        .unwrap();
+}
+
+#[test]
 fn island_status_distinguishes_finished_work_from_attention_and_active_turns() {
     let cx = &mut vorkui::TestAppContext::new();
     let window = chat(cx);

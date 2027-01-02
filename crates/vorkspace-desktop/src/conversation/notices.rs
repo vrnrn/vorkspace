@@ -122,12 +122,14 @@ impl Conversation {
     }
 
     /// Nothing is running and there is no unsent prompt to overwrite.
-    fn composer_vacant(&self, cx: &vorkui::App) -> bool {
+    pub(super) fn composer_vacant(&self, cx: &vorkui::App) -> bool {
+        let input = self.input.read(cx);
         self.assignment.is_none()
             && !self.turn_in_flight()
             && !self.attaching
             && self.composer_draft.ready_for_replacement()
-            && self.input.read(cx).content.is_empty()
+            && input.content.is_empty()
+            && !input.is_composing()
             && self.attachments.is_empty()
     }
 
@@ -136,6 +138,15 @@ impl Conversation {
             return;
         }
         self.launch_prompt("Continue from where you left off.".into(), cx);
+    }
+
+    /// Don't offer an earlier user message if a background report failed.
+    fn failed_prompt(&self, cx: &vorkui::App) -> Option<usize> {
+        let rows = self.transcript.read(cx).source_rows();
+        let turn = rows
+            .iter()
+            .rposition(|row| row.first && row.ends_response())?;
+        (rows[turn].role == "user").then_some(turn)
     }
 
     /// The transcript says what went wrong. This offers the way on.
@@ -147,7 +158,7 @@ impl Conversation {
         {
             return None;
         }
-        let prompt = self.last_prompt(cx).is_some();
+        let prompt = self.failed_prompt(cx).is_some();
         let resume = self.can_continue(cx);
         if !prompt && !resume {
             return None;
@@ -184,7 +195,7 @@ impl Conversation {
                         )
                         .child("Edit prompt")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(turn) = this.last_prompt(cx) {
+                            if let Some(turn) = this.failed_prompt(cx) {
                                 this.recall_prompt(turn, window, cx);
                             }
                         })),

@@ -696,14 +696,21 @@ fn chief_offers_starters_that_fill_the_box_and_never_send() {
     );
     let share = |visual: &mut VisualTestContext| {
         window
-            .update(visual, |shell, _, cx| {
+            .update(visual, |shell, window, cx| {
                 shell.bot_manager().update(cx, |bots, cx| {
                     let folders = vec![folder.path().to_owned()];
                     bots.start_in_folder(chat.downgrade(), folders, cx)
-                })
+                });
+                // The user moves focus while the folder save is still pending.
+                window.focus(&shell.focus, cx);
             })
             .unwrap();
         visual.run_until_parked();
+        window
+            .update(visual, |shell, window, _| {
+                assert!(shell.focus.is_focused(window), "the save took focus back");
+            })
+            .unwrap();
     };
     // Something was typed while the folder picker was open.
     share(visual);
@@ -728,6 +735,11 @@ fn chief_offers_starters_that_fill_the_box_and_never_send() {
     // With a folder shared, the same starter needs no picker.
     click(visual, "bot-starter-2");
     assert_eq!(text(visual), about);
+    window
+        .update(visual, |_, window, cx| {
+            assert!(chat.read(cx).input.focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
     chat.update(visual, |chat, cx| {
         chat.summary.has_messages = true;
         cx.notify();

@@ -362,23 +362,17 @@ impl Conversation {
     }
 
     fn can_fill_starter(&self, cx: &App) -> bool {
-        let input = self.input.read(cx);
-        input.content.is_empty() && !input.is_composing()
+        !self.summary.has_messages && self.composer_vacant(cx)
     }
 
     /// Put a first message in the box, never over something already typed.
-    pub(crate) fn fill_starter(
-        &mut self,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.summary.has_messages || !self.can_fill_starter(cx) {
-            return;
+    pub(crate) fn fill_starter(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        if !self.can_fill_starter(cx) {
+            return false;
         }
         self.input.update(cx, |input, cx| input.set_text(text, cx));
-        window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
+        true
     }
 
     /// First messages for an empty conversation: a click fills the composer
@@ -401,7 +395,9 @@ impl Conversation {
                 let fill = text.clone();
                 self.starter(id, ix, text, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.fill_starter(fill.clone(), window, cx)
+                        if this.fill_starter(fill.clone(), cx) {
+                            window.focus(&this.input.focus_handle(cx), cx);
+                        }
                     }))
             }))
     }
@@ -450,9 +446,11 @@ impl Conversation {
                 folder_starter("a folder"),
                 cx,
             )
-            .on_click(cx.listener(|this, event: &vorkui::ClickEvent, _, cx| {
+            .on_click(cx.listener(|this, event: &vorkui::ClickEvent, window, cx| {
                 // A double click must not open the folder picker twice.
                 if this.can_fill_starter(cx) && !crate::controls::repeated(event) {
+                    // The folder save may finish after the user moves elsewhere.
+                    window.focus(&this.input.focus_handle(cx), cx);
                     cx.emit(StartInFolder);
                 }
             }));
@@ -589,6 +587,7 @@ impl Conversation {
                         request_scroll,
                     )
                     .children(self.usage_notice(true, cx))
+                    .children(self.failure_notice(cx))
                     .children(self.auth_notice(cx))
                     .children(self.handoff_notice(cx))
                     .children(self.bot_ui.requests.clone())

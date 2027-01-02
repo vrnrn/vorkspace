@@ -123,9 +123,12 @@ impl Bots {
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err("Saving the folder was interrupted.".into()));
-            let _ = this.update_in(cx, |this, window, cx| match saved {
+            let _ = this.update(cx, |this, cx| match saved {
                 Ok(()) => {
-                    let _ = chat.update(cx, |chat, cx| chat.fill_starter(text, window, cx));
+                    // A split pane can retain a chat that has since been reset.
+                    if let Some(view) = this.chats.values().find(|view| view.downgrade() == chat) {
+                        view.update(cx, |chat, cx| chat.fill_starter(text, cx));
+                    }
                 }
                 Err(error) => {
                     this.error = Some(error);
