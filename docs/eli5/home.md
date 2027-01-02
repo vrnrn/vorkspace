@@ -4,15 +4,15 @@ Click **Home** on the left or press **⇧⌘H**. Your tabs stay open. You also l
 
 Put your name in **Settings → Profile** if you’d like Home to greet you by name. Your Bots will know it too. Clear it to go back to a greeting without your name.
 
-Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If it’s stretching, something is working. Sand means someone needs you, pink means a session failed, and sage means there’s finished work you haven’t read. Open that session and the color goes away. The logo isn’t a button. It’s just there to tell you how things are going.
+Watch the line at the end of the Vorkspace logo, at the top of the sidebar. If it’s stretching, something is working. Sand means someone needs you or a result needs checking, pink means a session failed, and sage means there’s finished work you haven’t read. Open that session and the color goes away. The logo isn’t a button. It’s just there to tell you how things are going.
 
 **Needs you** shows who’s waiting. Click a name to go straight to the chat that asked. If Chief has two requests, you’ll see one row for Chief. You can also answer directly in a chat that’s already open. If a notice is in the way, close it. The question stays on Home. **Active tasks** shows work already under way. Click a ticket to read it.
 
-**To read** is your catch-up list. Anything that broke is at the top in pink, with the reason. Replies you haven't seen come next in green. Open one and it leaves the list. The list is still there after you close and reopen the window.
+**To read** is your catch-up list. Failures come first, in pink. **Check result** means the app couldn’t tell whether the work finished. Check the chat before you try again. Replies you haven’t seen come last, in green. Open one and it leaves the list. The list is still there after you close and reopen the window.
 
-Press **⌘J** to jump to the next thing waiting for you. Keep pressing it to work through them all.
+Press **⌘J** to jump to the next thing waiting for you. It goes through questions and requests first, including any you left open before quitting, then works through **To read**.
 
-If a session breaks, open it and press **Continue** to have it pick up where it stopped. Or choose **Edit prompt** to get your last message back, fix it and send it again.
+If a session or Bot chat fails, **Continue** asks it to pick up where it stopped. If your message failed, **Edit prompt** puts it and its files back in the box. You decide whether to send it again.
 
 ## Keep a personal list
 

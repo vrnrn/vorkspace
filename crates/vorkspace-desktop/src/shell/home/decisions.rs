@@ -2,6 +2,7 @@
 //! decisions or change the deadline of a question.
 use super::*;
 use crate::conversation::TurnState;
+use std::collections::BTreeSet;
 use vorkspace_core::process::TurnToken;
 
 /// A provider can reuse request IDs across sessions, turns and reconnects.
@@ -142,6 +143,16 @@ impl Shell {
         }
     }
 
+    /// Saved Bot decisions can outlive their live provider and the chat view.
+    fn attention_sessions(&self, cx: &App) -> BTreeSet<i64> {
+        let shared = self.app_core.read(cx).bot_roster.read(cx);
+        let mut sessions = self.notification_state.pending_input_sessions.clone();
+        sessions.extend(shared.questions().keys().copied());
+        sessions.extend(shared.report_retries().iter().map(|r| r.session));
+        sessions.extend(shared.team().proposals.iter().map(|p| p.source.session));
+        sessions
+    }
+
     pub(super) fn inbox(&mut self, cx: &mut Context<Self>) -> Div {
         let focus = self
             .pages
@@ -150,13 +161,9 @@ impl Shell {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
         let shared = self.app_core.read(cx).bot_roster.read(cx);
-        let mut sessions = self.notification_state.pending_input_sessions.clone();
-        sessions.extend(shared.questions().keys().copied());
-        sessions.extend(shared.report_retries().iter().map(|r| r.session));
-        sessions.extend(shared.team().proposals.iter().map(|p| p.source.session));
         let mut unavailable = shared.committed().is_none();
         let mut rows = Vec::new();
-        for session in sessions {
+        for session in self.attention_sessions(cx) {
             let view = self.notification_chat(session, cx);
             let chat = view.as_ref().map(|v| v.read(cx));
             let Some(row) = self.attention(session, cx) else {
@@ -392,20 +399,22 @@ impl Shell {
         ids
     }
 
-    /// Step through everything waiting: requests, then failures, then replies.
+    /// Requests take priority, including on a session that also has an unread result.
     pub(in crate::shell) fn show_next_waiting(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut waiting: Vec<_> = self
-            .notification_state
-            .pending_input_sessions
+        let requests = self.attention_sessions(cx);
+        let mut waiting: Vec<_> = requests
             .iter()
             .copied()
+            .chain(
+                self.unread_sessions(cx)
+                    .into_iter()
+                    .filter(|id| !requests.contains(id)),
+            )
             .collect();
-        waiting.sort_unstable();
-        waiting.extend(self.unread_sessions(cx));
         waiting.retain(|id| !self.notice_session_visible(*id, cx));
         // An unanswered request stays in the list. Step past it, and start
         // over once everything has had a turn.

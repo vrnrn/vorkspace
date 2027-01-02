@@ -231,6 +231,19 @@ fn background_receipts_distinguish_failure_uncertainty_and_cancellation() {
     );
     transition(TurnState::Running, None, cx);
     transition(TurnState::Unconfirmed, Some(Completion::Unconfirmed), cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let title = &shell.sessions[&a].read(cx).summary.title;
+            assert_eq!(
+                shell.notification_state.spoken,
+                [
+                    format!("{title} failed"),
+                    format!("{title} has an unconfirmed result"),
+                ]
+            );
+            assert_eq!(shell.work_status(cx).1, "Vorkspace, check session result");
+        })
+        .unwrap();
     transition(TurnState::Running, None, cx);
     transition(TurnState::Settled(TurnOutcome::Cancelled), None, cx);
 }
@@ -756,9 +769,24 @@ fn the_failed_filter_and_done_filter_do_not_overlap() {
             }
             shell.change_session_filter("failed", cx);
             assert_eq!(shell.sidebar_session_ids(cx), [b]);
+            assert_eq!(shell.sidebar_activity(cx).result, Some(Completion::Failed));
             shell.change_session_filter("failed", cx);
             shell.change_session_filter("done", cx);
             assert_eq!(shell.sidebar_session_ids(cx), [a]);
+            assert_eq!(shell.sidebar_activity(cx).result, Some(Completion::Done));
+            shell
+                .workspace
+                .unseen_finished
+                .insert(a, Completion::Unconfirmed);
+            assert!(shell.sidebar_session_ids(cx).is_empty());
+            assert_eq!(shell.sidebar_activity(cx).unread, 0);
+            shell.change_session_filter("done", cx);
+            shell.change_session_filter("unconfirmed", cx);
+            assert_eq!(shell.sidebar_session_ids(cx), [a]);
+            assert_eq!(
+                shell.sidebar_activity(cx).result,
+                Some(Completion::Unconfirmed)
+            );
         })
         .unwrap();
 }

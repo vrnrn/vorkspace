@@ -95,6 +95,22 @@ impl Completion {
             Self::Unconfirmed => warning(),
         }
     }
+
+    /// A saved result can be shown without loading a conversation or its live mark.
+    pub fn mark(self) -> AnyElement {
+        let id = match self {
+            Self::Done => "session-done",
+            Self::Failed => "session-failed",
+            Self::Unconfirmed => "session-unconfirmed",
+        };
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Image)
+            .aria_label(self.label())
+            .child(icon(self.icon(), 14.).text_color(self.color()))
+            .into_any_element()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,19 +177,7 @@ impl Render for SessionMark {
                 .role(Role::Image)
                 .aria_label("Working")
                 .into_any_element(),
-            State::Finished(result) => {
-                let id = match result {
-                    Completion::Done => "session-done",
-                    Completion::Failed => "session-failed",
-                    Completion::Unconfirmed => "session-unconfirmed",
-                };
-                div()
-                    .id(id)
-                    .role(Role::Image)
-                    .aria_label(result.label())
-                    .child(icon(result.icon(), 14.).text_color(result.color()))
-                    .into_any_element()
-            }
+            State::Finished(result) => result.mark(),
             State::Attention => div()
                 .id("session-attention")
                 .role(Role::Image)

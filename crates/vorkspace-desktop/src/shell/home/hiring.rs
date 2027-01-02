@@ -156,6 +156,7 @@ mod tests {
     #[test]
     fn switching_main_bot_clears_the_card_and_badge_and_keeps_the_expiry() {
         let cx = &mut TestAppContext::new();
+        cx.update(bind_keys);
         let (win, _, _) = work_window(cx, 0);
         let visual = &mut VisualTestContext::from_window(win.into(), cx);
         let (lead, other) = win
@@ -214,6 +215,16 @@ mod tests {
         .unwrap();
         assert!(visual.debug_bounds("home-main-bot-open").is_none());
         assert!(visual.debug_bounds("home-team-history").is_none());
+        // No live provider question exists. Next Waiting Session must still
+        // reach this saved proposal in its original, as yet unopened chat.
+        visual.simulate_keystrokes("cmd-j");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("bot-hire-request").is_some());
+        click(visual, "rail-home");
+        assert!(
+            visual.debug_bounds(&row).is_some(),
+            "the request stays open"
+        );
         click(visual, "home-main-bot-choose");
         click(visual, &format!("home-main-bot-select-{other}"));
         assert!(visual.debug_bounds(&row).is_none());

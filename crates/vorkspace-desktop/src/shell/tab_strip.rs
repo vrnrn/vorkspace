@@ -222,15 +222,21 @@ impl Shell {
         };
         let mark = match mark {
             PaneMark::Bot(look) => crate::avatar::avatar_with_look(*look, "idle", side),
-            PaneMark::Session(provider, lit) => match lit.and_then(|id| self.tab_marks.get(&id)) {
-                Some(mark) => mark
-                    .clone()
-                    .cached(StyleRefinement::default().size(px(14.)))
-                    .into_any_element(),
-                None => provider_icon(provider, 14.)
-                    .opacity(if active { 1. } else { 0.55 })
-                    .into_any_element(),
-            },
+            PaneMark::Session(provider, lit) => {
+                if let Some(mark) = lit.and_then(|id| self.tab_marks.get(&id)) {
+                    mark.clone()
+                        .cached(StyleRefinement::default().size(px(14.)))
+                        .into_any_element()
+                } else if let Some(result) =
+                    lit.and_then(|id| self.workspace.unseen_finished.get(&id))
+                {
+                    result.mark()
+                } else {
+                    provider_icon(provider, 14.)
+                        .opacity(if active { 1. } else { 0.55 })
+                        .into_any_element()
+                }
+            }
             PaneMark::File(name) => {
                 vorkspace_ui::file_icons::file_type_icon(name, false, false, 14.)
             }
