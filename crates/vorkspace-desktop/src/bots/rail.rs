@@ -40,13 +40,13 @@ fn session_row(id: impl Into<vorkui::ElementId>, label: SharedString) -> vorkui:
         .w_full()
         .min_w_0()
         .h(px(26.))
-        // The marks start where the Bot's name does.
-        .pl(px(32.))
+        // The mark sits under the Bot's face, and the title under its name.
+        .pl(px(10.))
         .pr_2()
         .rounded(px(radius::CONTROL))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(10.))
         .text_size(px(12.))
         .text_color(content(0.6))
         .hover(|s| {
@@ -167,7 +167,7 @@ impl Bots {
                     let id = id.clone();
                     move || format!("bot-more-{id}")
                 })
-                .child(format!("{more} more"))
+                .child(div().pl(px(22.)).child(format!("{more} more")))
                 .on_click(cx.listener(move |this, _, w, cx| this.open(&id, w, cx)))
                 .into_any_element(),
             );
