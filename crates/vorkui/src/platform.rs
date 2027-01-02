@@ -94,6 +94,8 @@ unsafe extern "C" {
     fn vk_start_dictation(host: *mut c_void);
     fn vk_focus_content(host: *mut c_void);
     fn vk_background(host: *mut c_void, appearance: u8);
+    fn vk_blur(host: *mut c_void, radius: u32) -> bool;
+    fn vk_light(host: *mut c_void, light: bool);
     fn vk_toggle_fullscreen(host: *mut c_void);
     fn vk_zoom(host: *mut c_void);
     fn vk_minimize(host: *mut c_void);
@@ -319,6 +321,12 @@ impl NativeWindow {
         unsafe {
             vk_show(self.ptr());
         }
+    }
+    pub(crate) fn blur(&self, radius: u32) -> bool {
+        unsafe { vk_blur(self.ptr(), radius) }
+    }
+    pub(crate) fn light(&self, light: bool) {
+        unsafe { vk_light(self.ptr(), light) }
     }
     pub fn background(&self, mode: WindowBackgroundAppearance) {
         unsafe {

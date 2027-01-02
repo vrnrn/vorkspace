@@ -645,6 +645,16 @@ impl Window {
             host.drag();
         }
     }
+    /// Blur the desktop behind a see-through window. Returns whether it could.
+    pub fn set_background_blur(&mut self, radius: u32) -> bool {
+        self.native.as_ref().is_some_and(|host| host.blur(radius))
+    }
+    /// Draw the window buttons for a light page instead of a dark one.
+    pub fn set_light_titlebar(&mut self, light: bool) {
+        if let Some(host) = &self.native {
+            host.light(light);
+        }
+    }
     pub fn set_background_appearance(&mut self, mode: WindowBackgroundAppearance) {
         if let Some(host) = &self.native {
             host.background(mode);
