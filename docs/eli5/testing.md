@@ -23,3 +23,5 @@ Run `VORKSPACE_LOAD_HOME=1 npm run load:native` to check that Home stays selecte
 Use `VORKSPACE_LOAD_HOME=decisions npm run load:native` to leave two chats waiting for you during the restart. The test opens both chats from Home. It answers a question in one and denies a command in the other. It checks that each chat gets its own reply even when both requests have the same number.
 
 Test installing updates with spare copies of the app and its data. A damaged update should be refused, and a good update should reopen with its saved settings and drafts.
+
+The pictures in the README are drawn by the app itself, filled with made-up chats and tasks. If the design changes, a test can draw them again. See [testing](../testing.md).

@@ -17,7 +17,7 @@ One executable serves both the desktop and the on-demand turn runner. A new Send
 | `crates/vorkspace-desktop/fixtures/` | Visual examples for isolated development |
 | `scripts/desktop/` | Build, package, sign, and run development bundles |
 | `scripts/release/` | Version preparation and signed update packaging |
-| `scripts/checks/`, `scripts/benchmarks/`, `scripts/assets/` | Tooling checks, synthetic benchmarks, and icon generation |
+| `scripts/checks/`, `scripts/benchmarks/`, `scripts/assets/` | Tooling checks, synthetic benchmarks, and generation of icons and README pictures |
 | `site/`, `wrangler.jsonc` | The website, [vorkspace.vrnrn.com](https://vorkspace.vrnrn.com), and where it is hosted |
 | `scripts/site/` | Website build, shared docs page parts, and tests |
 | `pricing/models.json` | [Standard API prices](home.md#analytics) included in the app and checked for updates on GitHub |

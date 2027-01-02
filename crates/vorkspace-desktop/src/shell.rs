@@ -40,6 +40,8 @@ mod page;
 #[cfg(test)]
 mod perf_tests;
 mod quick_open;
+#[cfg(test)]
+mod readme_capture_tests;
 mod search;
 mod session_directory;
 mod session_filters;
