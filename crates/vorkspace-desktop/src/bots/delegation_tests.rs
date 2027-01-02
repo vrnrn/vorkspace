@@ -185,7 +185,6 @@ for line in sys.stdin:
             assert reply["ok"], reply
             say("SAMPLING-STARTED")
         elif "export-duration-fixture" in text:
-            open(os.path.join(os.environ["HOME"], "sampling-ready"), "w").close()
             steer = json.loads(sys.stdin.readline())
             assert steer["method"] == "turn/steer", steer
             incoming = "\n".join(item.get("text", "") for item in steer["params"]["input"])
@@ -203,7 +202,7 @@ for line in sys.stdin:
             board = call("read-" + ticket, "tasks.read", {"id": "T-1"})
             session = board["result"]["sessions"][0]["id"]
             reply = call("steer-" + ticket, "sessions.send", {"id": session, "message": "Ten frames in total"})
-            say(("ACCEPTED-" if reply["ok"] else "REFUSED-") + ticket)
+            say("ACCEPTED-" + ticket if reply["ok"] else "REFUSED-" + ticket + " " + reply["error"])
         elif "chief-live-start" in text:
             worker = propose_and_wait_for_human("live-create", "Live", "Implementation")
             assigned = call("live-start", "bots.send", {"to": worker, "message": "live-followup-worker"})
@@ -747,6 +746,18 @@ impl Fixture<'_> {
         })
     }
 
+    fn wait_for_correctable_task(&mut self, owner: &str) -> bot::BotTask {
+        // A CLI can acknowledge its opener before the app has received that
+        // event. Wait for the same conversation that will take the correction.
+        let session = self.single_task(owner).session;
+        self.wait("worker ready to accept a correction", |m, cx| {
+            turn_driver::working_turn(&m.store, session, None, cx)
+                .and_then(|token| turn_driver::running_view(&m.store, session, &token, cx))
+                .is_some_and(|view| view.read(cx).work_steer_target(cx).is_ok())
+        });
+        self.single_task(owner)
+    }
+
     fn single_task(&self, owner: &str) -> bot::BotTask {
         self.manager.read_with(&self.cx, |m, cx| {
             let bot = m
@@ -1095,10 +1106,7 @@ fn a_direct_correction_reaches_the_worker_and_keeps_the_original_report_route() 
         app.select_chief(&chief);
         app.send(&chief, "direct-sampling");
         app.wait_for(&chief, "SAMPLING-STARTED");
-        app.wait("running worker", |_, _| {
-            root.join("home/sampling-ready").exists()
-        });
-        let started = app.single_task(&chief);
+        let started = app.wait_for_correctable_task(&chief);
         assert!(started.request_origin.is_some() && started.peer_request.is_none());
         app.send(&chief, "pass-sampling-T-1");
         app.wait("direct correction", |m, cx| {
@@ -1108,7 +1116,8 @@ fn a_direct_correction_reaches_the_worker_and_keeps_the_original_report_route() 
         });
         let corrected = app.single_task(&chief);
         app.release("sample-export");
-        assert!(prose(&app.stored(&chief)).contains("ACCEPTED-T-1"));
+        let response = prose(&app.stored(&chief));
+        assert!(response.contains("ACCEPTED-T-1"), "{response}");
         assert_eq!(corrected.session, started.session);
         assert_eq!(corrected.request_origin, started.request_origin);
         assert_ne!(corrected.message_id, started.message_id);
@@ -1133,10 +1142,7 @@ fn chief_can_clarify_the_same_ticket_without_taking_over_its_report() {
         app.send(&chief, "delegate-sampling");
         app.wait_for(&chief, "ASSIGNED-SAMPLING");
         app.wait_for(&river, "SAMPLING-STARTED");
-        app.wait("running worker", |_, _| {
-            root.join("home/sampling-ready").exists()
-        });
-        let started = app.single_task(&river);
+        let started = app.wait_for_correctable_task(&river);
         assert!(started.peer_request.is_some() && started.request_origin.is_some());
         app.send(&chief, "clarify-sampling-T-2");
         app.wait_for(&chief, "HEARD REFUSED-T-2");
@@ -1150,7 +1156,8 @@ fn chief_can_clarify_the_same_ticket_without_taking_over_its_report() {
         });
         let corrected = app.single_task(&river);
         app.release("sample-export");
-        assert!(prose(&app.stored(&chief)).contains("HEARD ACCEPTED-T-1"));
+        let response = prose(&app.stored(&chief));
+        assert!(response.contains("HEARD ACCEPTED-T-1"), "{response}");
         assert_eq!(corrected.session, started.session);
         assert_eq!(corrected.peer_request, started.peer_request);
         assert_eq!(corrected.request_origin, started.request_origin);
