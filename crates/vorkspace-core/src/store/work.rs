@@ -332,7 +332,7 @@ impl Store {
         let manager = actor.is_none() || actor == chief.as_deref();
         if matches!(action, "epics.create" | "epics.update") {
             if !manager {
-                return Err("Only you or Chief can manage epics.".into());
+                return Err("Only you or your main Bot can manage epics.".into());
             }
             return self.change_epic(origin, action, input);
         }
@@ -370,13 +370,13 @@ impl Store {
             check_revision(input, ticket.revision)?;
         }
         if !manager && actor != Some(ticket.owner.as_str()) {
-            return Err("Only the owner or Chief can change this task.".into());
+            return Err("Only the owner or the main Bot can change this task.".into());
         }
         let mut changes = Vec::new();
         if let Some(owner) = input.get("owner") {
             let owner = owner.as_str().ok_or("Provide a Bot ID")?;
             if owner != ticket.owner && !manager {
-                return Err("Ask Chief to reassign this task.".into());
+                return Err("Ask the main Bot to reassign this task.".into());
             }
             if owner != ticket.owner && ticket.sessions.iter().any(|s| s.active()) {
                 return Err("Stop or cancel this task’s sessions before handing it off.".into());
@@ -485,7 +485,7 @@ impl Store {
             }
             if next == Status::NeedsInput && next != ticket.status {
                 return Err(
-                    "Only an open question marks a task as needing input. Chief asks it with user_ask. Use blocked instead."
+                    "Only an open question marks a task as needing input. The main Bot asks it with user_ask. Use blocked instead."
                         .into(),
                 );
             }

@@ -1,26 +1,28 @@
 # Setup
 
-A new workspace opens as Chief’s face: an off-white window with two large eyes. Two short screens ask what to call you and how Chief should work. Then you can type your first message. Nothing is sent and no provider conversation starts during setup.
+A new workspace opens as Chief’s face: an off-white window with two large eyes. Two short screens ask what to call you and how Chief should work. Then you can type your first message. Setup opens in a small window of its own. Later launches fill the screen. Nothing is sent and no provider conversation starts during setup.
 
-Only a workspace with no saved settings, Bots or sessions starts with setup. To go through it again, use **Finish setup** on an empty Home or **Settings → General → Open setup**. These appear while there is a main Bot.
+Only a workspace with no saved settings, Bots or sessions starts with setup. If you skip it, an empty Home offers **Finish setup** until you do. **Settings → General → Open setup** goes through it again at any time, while there is a main Bot.
+
+Chief is only the name your main Bot starts with. Change it in **Bot settings**, and setup, Home and the chat use the new one.
 
 ## Screens
 
 1. **Hi, I’m Chief.** The name field suggests the first name on your macOS account. The suggestion is saved only when you choose **Continue**. You can clear it.
-2. **How should I work?** Choose **Ask me first** or **Get on with it**. Chief says which CLI it will use. When more than one can be used, **Change** shows them. **Talk to Chief** opens the conversation with the message box focused.
+2. **How should I work?** Choose **Get on with it** or **Ask me first**. Then pick the CLI Chief should use. None is picked for you, and your choice becomes the default. **Talk to Chief** opens the conversation with the message box focused.
 
 | Choice | Access mode | What it means |
 | --- | --- | --- |
-| **Ask me first** | Supervised | You approve commands and file changes. |
 | **Get on with it** | Auto | An AI reviewer decides what’s allowed. You can read the work in the chat. |
+| **Ask me first** | Supervised | You approve commands and file changes. |
 
-**Get on with it** is selected unless you already have another default. omp has no AI reviewer, so with omp there is no choice. Chief says it will ask before it writes files or runs commands. Change the model and [shared folders](folders.md) later in the chat and in Settings. The CLI’s own default model applies until then.
+**Get on with it** is selected unless you already have another default. omp has no AI reviewer, so with omp that choice is off and Chief always asks first. Change the model and [shared folders](folders.md) later in the chat and in Settings. The CLI’s own default model applies until then.
 
-**Skip setup** leaves from either screen. Return continues, Tab reaches every control, and Escape goes back. Escape on the first screen skips setup. Opening Settings or another page leaves setup waiting behind it.
+**Skip setup**, at the bottom right, leaves from either screen. **Back** is at the top left of the second one. Return continues, Tab reaches every control, and Escape goes back. Escape on the first screen skips setup. Opening Settings or another page leaves setup waiting behind it.
 
 ## When no CLI is ready
 
-If no CLI can be used, the second screen lists them instead. The question appears once one can be used.
+All three CLIs are on offer. Picking one that isn’t ready shows what it needs, with **Check again** beside it. If none can be used, the second screen lists them instead. The question appears once one can be used.
 
 | State | Meaning | Next step |
 | --- | --- | --- |
@@ -29,7 +31,7 @@ If no CLI can be used, the second screen lists them instead. The question appear
 | **Not found** | No executable was found in the configured path or usual locations. | Open the install guide |
 | **Couldn’t check** | The CLI gave no clear answer, is being updated, or cannot report its sign-in. | Setup still offers it, with a note |
 
-omp always counts as **Couldn’t check** when installed. A CLI that is signed in comes first. With none installed, the way out is **Go to Home**. Chief’s conversation waits, because a conversation belongs to one CLI.
+omp always counts as **Couldn’t check** when installed. With none installed, the way out is **Go to Home**. Chief’s conversation waits, because a conversation belongs to one CLI.
 
 ## The first message
 
@@ -47,12 +49,12 @@ The eyes open once, blink now and then and glance toward the pointer. They hold 
 | CLI and access | The same default provider and default access preferences used for other new conversations. Chief’s conversation reads them when it is created. An existing conversation keeps its own. |
 | Progress | `setup` in the workspace settings holds the current screen. |
 
-The first launch writes Chief and `setup` in one transaction. Finishing or skipping waits for pending Bot and folder changes, then removes `setup` in the same row as the preferences. Chief’s conversation is created after that. If you quit midway, the next launch opens the same screen with the saved choices.
+The first launch writes Chief and `setup` in one transaction. Finishing or skipping waits for pending Bot and folder changes, then removes `setup` in the same row as the preferences. Skipping also saves `setup_skipped`, which finishing later removes. Chief’s conversation is created after that. If you quit midway, the next launch opens the same screen with the saved choices.
 
 ## How CLIs are checked
 
 `accounts::status` finds the CLI with the same resolver used to run it, then runs `claude auth status` or `codex login status`. It reads only whether the CLI says it is signed in. Account details and other output are discarded. Vorkspace never reads credential files and setup never starts a sign-in.
 
-Checks run in the background from the first screen. Each command has ten seconds to answer. Chief names a CLI only when no running check could change the answer. Leaving setup or checking again stops the earlier commands, and late answers are ignored.
+Checks run in the background from the first screen. Each command has ten seconds to answer. A CLI can be used as soon as its own check answers. Leaving setup or checking again stops the earlier commands, and late answers are ignored.
 
 [Plain English guide](eli5/setup.md) · [Provider CLIs](providers.md) · [Home](home.md)

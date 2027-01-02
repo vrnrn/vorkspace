@@ -8,7 +8,7 @@ The logo at the top of the sidebar sums up your work from any page. It reads `vo
 
 **Needs you** lists each conversation that needs a response once. A row shows the Bot or session name and the number and kinds of requests. A working session can show its owner, Task number and session title. Select a row to open that conversation. Opening a row sends nothing. The Dock badge, notifications and Bot avatars count the same requests, including questions, hires and reports that need a decision. If you already have the chat open, you can respond there immediately. Closing a notification hides it in this window. The request stays in the chat and on Home until answered.
 
-**To read** lists sessions that ended while you were elsewhere. Failed sessions come first with the reason, then finished ones with the start of the reply. Opening a session clears its row and its share of the logo's colour. Unread and failed marks are saved with the workspace, so they survive closing the window. Before you have a shared folder or a session, Home shows only **Get started**.
+**To read** lists sessions that ended while you were elsewhere. Failed sessions come first with the reason, then finished ones with the start of the reply. Opening a session clears its row and its share of the logo's colour. Unread and failed marks are saved with the workspace, so they survive closing the window. If you skipped setup, Home shows only **Get started** until you finish it, share a folder or start a session.
 
 Press **⌘J** for **Next Waiting Session** from anywhere. It opens requests first, then failed sessions, then unread replies. A request you leave unanswered stays on Home, and the next press moves past it. The command is also in the command palette and the **View** menu.
 

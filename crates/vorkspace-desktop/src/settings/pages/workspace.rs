@@ -88,7 +88,7 @@ impl SettingsView {
         }
         if rows.is_empty() {
             rows.push(note(
-                "Add a folder to let your team work with its files. You can still chat with Chief.",
+                "Add a folder to let your team work with its files. You can still chat with your main Bot.",
             ));
         }
         if let Some(error) = &self.save_error {

@@ -71,6 +71,12 @@ impl Shell {
                     return;
                 };
                 this.pages.setup_events = None;
+                // Home offers a skipped setup until it is finished.
+                if open_chat {
+                    this.workspace.setup_skipped = false;
+                } else if this.workspace.setup.is_some() {
+                    this.workspace.setup_skipped = true;
+                }
                 this.workspace.setup = None;
                 this.save_layout(cx);
                 // Something else may have been opened in the meantime.

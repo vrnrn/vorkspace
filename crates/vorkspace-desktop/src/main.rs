@@ -111,7 +111,11 @@ async fn finish_exit(exit: Exit, cx: &mut vorkui::AsyncApp) {
 
 /// Use the final frame before the launch window is shown. AppKit's zoom path
 /// animates after creation, which exposes a small window before maximization.
-fn launch_bounds(cx: &App) -> WindowBounds {
+/// Setup is two short questions, so it opens in a window of its own size.
+fn launch_bounds(setup: bool, cx: &App) -> WindowBounds {
+    if setup {
+        return WindowBounds::Windowed(Bounds::centered(None, size(px(1080.), px(720.)), cx));
+    }
     let restore = Bounds::centered(None, size(px(1180.), px(800.)), cx);
     WindowBounds::Windowed(
         cx.primary_display()
@@ -129,7 +133,7 @@ fn open_main_window(
 ) -> vorkui::Result<vorkui::WindowHandle<shell::Shell>> {
     cx.open_window(
         WindowOptions {
-            window_bounds: Some(launch_bounds(cx)),
+            window_bounds: Some(launch_bounds(state.setup.is_some(), cx)),
             show: false,
             window_min_size: Some(size(px(820.), px(520.))),
             window_background: WindowBackgroundAppearance::Blurred,
@@ -241,11 +245,11 @@ mod native_tests {
     fn launch_uses_the_visible_display_frame_without_a_deferred_zoom() {
         let cx = &mut vorkui::TestAppContext::new();
         cx.update(|cx| {
-            let bounds = launch_bounds(cx);
-            assert_eq!(
-                bounds,
-                WindowBounds::Windowed(cx.primary_display().unwrap().visible_bounds())
-            );
+            let display = cx.primary_display().unwrap().visible_bounds();
+            assert_eq!(launch_bounds(false, cx), WindowBounds::Windowed(display));
+            let WindowBounds::Windowed(setup) = launch_bounds(true, cx);
+            assert_eq!(setup.size, size(px(1080.), px(720.)));
+            assert_eq!(setup.center(), display.center());
         });
     }
     #[test]

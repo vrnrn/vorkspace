@@ -21,9 +21,9 @@ use std::{
 // line: its fields, then only what the names do not say.
 const ACTIONS: &str = r#"models.list {}
 bots.list {}: specialties, seats, availability
-bots.create {name,specialty,reason,evidence?}: Chief proposes a hire in this chat with a short role label
-user.ask {question,ticket?}: Chief asks in this chat, then ends the turn
-home.add_item {title,date?,time?}: Chief on direct request only
+bots.create {name,specialty,reason,evidence?}: the main Bot proposes a hire in this chat with a short role label
+user.ask {question,ticket?}: the main Bot asks in this chat, then ends the turn
+home.add_item {title,date?,time?}: the main Bot on direct request only
 bots.send {to,message,details?,ticket?}: to is a Bot ID or name
 epics.create {title,description?}
 epics.update {id,title?,description?,revision?}

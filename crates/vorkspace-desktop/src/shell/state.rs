@@ -50,6 +50,8 @@ pub(crate) struct WindowState {
     pub(super) active: bool,
     pub(super) visible: bool,
     pub(super) blur: Option<u32>,
+    /// Chief's off-white is under the window buttons.
+    pub(super) light: bool,
     pub(super) native_window: Option<vorkui::WindowHandle<Shell>>,
     /// The sidebar collapsed itself to make room; it returns with the room.
     pub(super) viewport_width: f32,

@@ -605,6 +605,7 @@ impl Shell {
                 active: false,
                 visible: true,
                 blur: None,
+                light: false,
                 native_window: None,
                 viewport_width: 1200.,
                 viewport_height: 800.,
@@ -1851,6 +1852,10 @@ impl Shell {
         if self.window.blur != Some(blur) {
             self.window.blur = Some(blur);
             vorkspace_macos::window_appearance::apply_blur(window, blur);
+        }
+        let light = self.visible_setup().is_some();
+        if std::mem::replace(&mut self.window.light, light) != light {
+            window.set_light_titlebar(light);
         }
         self.sync_settings_context(cx);
     }

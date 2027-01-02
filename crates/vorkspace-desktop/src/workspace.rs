@@ -34,6 +34,9 @@ pub(crate) struct Workspace {
     /// Set only while a new workspace's setup is unfinished.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<vorkspace_core::store::SetupStep>,
+    /// Setup was skipped and never finished, so Home still offers it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub setup_skipped: bool,
     /// Last focused open session in each project, independent of tab order.
     pub project_focus: HashMap<String, i64>,
     pub recent_files: HashMap<String, Vec<String>>,
@@ -70,6 +73,7 @@ impl Default for Workspace {
             project: String::new(),
             main_bot: None,
             setup: None,
+            setup_skipped: false,
             project_focus: HashMap::new(),
             recent_files: HashMap::new(),
             sidebar_visible: false,

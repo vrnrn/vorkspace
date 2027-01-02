@@ -33,9 +33,9 @@ const LIST_WIDTH: f32 = 560.;
 /// Below this, controls and choices stack.
 const NARROW: f32 = 520.;
 /// What each screen needs around its eyes and title. The second counts its
-/// tallest state, the CLI list, so its eyes are one size in all of them.
-const NAME_WORDS: f32 = 234. + TITLE_BAR_HEIGHT;
-const WORK_WORDS: f32 = 335. + 2. * TITLE_BAR_HEIGHT;
+/// tallest state, so its eyes are one size in all of them.
+const NAME_WORDS: f32 = 209. + TITLE_BAR_HEIGHT;
+const WORK_WORDS: f32 = 350. + 2. * TITLE_BAR_HEIGHT;
 
 pub(crate) enum SetupEvent {
     Step(SetupStep),
@@ -43,7 +43,7 @@ pub(crate) enum SetupEvent {
         before: Box<Preferences>,
         after: Box<Preferences>,
     },
-    /// Leave setup for good, either into Chief's chat or to Home.
+    /// Leave setup, finished into Chief's chat or skipped to Home.
     Done {
         open_chat: bool,
     },
@@ -52,9 +52,10 @@ pub(crate) enum SetupEvent {
 /// What the CLI checks have settled so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
-    /// A check that could still change the answer is running.
+    /// None can be used so far, and a check is still running.
     Checking,
-    Use(Kind),
+    /// At least one can be used.
+    Ready,
     /// Nothing here can run Chief yet.
     Stuck,
 }
@@ -62,18 +63,14 @@ enum Answer {
 pub(crate) struct SetupView {
     pub(crate) step: SetupStep,
     bot: Option<Bot>,
-    /// Opened again from Home or Settings, after the first launch.
-    again: bool,
     prefs: Preferences,
     name: Entity<Input>,
     /// One per `Kind::ALL`. `None` while its check runs.
     clis: [Option<CliStatus>; Kind::ALL.len()],
     generation: u64,
     cancel: Arc<AtomicBool>,
-    /// The chosen CLI. Until there is one, the best one found is used.
+    /// The CLI a person picked, here or earlier. Nothing is picked for them.
     cli: Option<Kind>,
-    /// The other CLIs are on offer.
-    changing: bool,
     /// The CLI list is showing, and stays through checking again.
     listing: bool,
     face: Face,
@@ -134,14 +131,12 @@ impl SetupView {
         let mut this = Self {
             step: step.unwrap_or_default(),
             bot,
-            again: step.is_none(),
             cli: prefs.default_provider.as_deref().and_then(Kind::parse),
             prefs,
             name,
             clis: Default::default(),
             generation: 0,
             cancel: Default::default(),
-            changing: false,
             listing: false,
             face: Face::default(),
             blink: None,
@@ -213,36 +208,32 @@ impl SetupView {
         let index = Kind::ALL.iter().position(|other| *other == kind)?;
         self.clis[index].as_ref()
     }
-    /// The choice if it can be used, else the first CLI that is signed in, else
-    /// one that couldn't be checked. Never an answer a running check could change.
     fn answer(&self) -> Answer {
-        if let Some(chosen) = self.cli {
-            match self.status(chosen) {
-                None => return Answer::Checking,
-                status if usable(status) => return Answer::Use(chosen),
-                _ => {}
-            }
+        if Kind::ALL.iter().any(|kind| usable(self.status(*kind))) {
+            Answer::Ready
+        } else if self.checking() {
+            Answer::Checking
+        } else {
+            Answer::Stuck
         }
-        for kind in Kind::ALL {
-            match self.status(kind) {
-                None => return Answer::Checking,
-                Some(CliStatus::SignedIn) => return Answer::Use(kind),
-                _ => {}
-            }
-        }
-        Kind::ALL
-            .into_iter()
-            .find(|kind| usable(self.status(*kind)))
-            .map_or(Answer::Stuck, Answer::Use)
+    }
+    /// The picked CLI, once it is known to work.
+    fn chosen(&self) -> Option<Kind> {
+        self.cli.filter(|kind| usable(self.status(*kind)))
     }
     fn installed(&self) -> bool {
         self.clis
             .iter()
             .any(|status| *status != Some(CliStatus::Missing))
     }
+    /// Picking one that can't be used yet says what it needs. Only one that
+    /// works becomes the default.
     fn select(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.cli = Some(kind);
-        self.edit(cx, |prefs| prefs.default_provider = Some(kind.id().into()));
+        if self.chosen().is_some() {
+            self.edit(cx, |prefs| prefs.default_provider = Some(kind.id().into()));
+        }
+        cx.notify();
     }
 
     fn advance(&mut self, cx: &mut Context<Self>) {
@@ -252,15 +243,17 @@ impl SetupView {
             self.show(SetupStep::Chief, cx);
             return;
         }
-        match self.answer() {
-            Answer::Checking => {}
-            // A chat belongs to one CLI. Never start Chief's on a guess.
-            Answer::Use(kind) => {
-                self.select(kind, cx);
-                cx.emit(SetupEvent::Done { open_chat: true });
+        if self.listing {
+            if self.checking() {
+            } else if self.installed() {
+                self.check(cx);
+            } else {
+                cx.emit(SetupEvent::Done { open_chat: false });
             }
-            Answer::Stuck if self.installed() => self.check(cx),
-            Answer::Stuck => cx.emit(SetupEvent::Done { open_chat: false }),
+        } else if let Some(kind) = self.chosen() {
+            // A chat belongs to one CLI. Never start Chief's on a guess.
+            self.select(kind, cx);
+            cx.emit(SetupEvent::Done { open_chat: true });
         }
     }
     /// Escape and Back. The first screen has nowhere to go back to, so it skips.
@@ -272,7 +265,6 @@ impl SetupView {
     }
     fn show(&mut self, step: SetupStep, cx: &mut Context<Self>) {
         self.step = step;
-        self.changing = false;
         self.scroll.set_offset(Default::default());
         cx.emit(SetupEvent::Step(step));
         cx.notify();
@@ -283,9 +275,8 @@ impl SetupView {
         self.blink.is_some()
     }
     #[cfg(test)]
-    pub(crate) fn change_for_capture(&mut self, cx: &mut Context<Self>) {
-        self.changing = true;
-        cx.notify();
+    pub(crate) fn select_for_capture(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.select(kind, cx);
     }
 
     /// Blink now and then, but only where somebody can see it.
@@ -373,10 +364,6 @@ impl SetupView {
                 .child("What should I call you?")
                 .into_any_element(),
             field.into_any_element(),
-            text(12., 0.7)
-                .mt_2()
-                .child("Optional. It’s saved on this Mac, and my CLI sees it when we chat.")
-                .into_any_element(),
             self.footer(cx).into_any_element(),
         ]
     }
@@ -392,11 +379,10 @@ impl SetupView {
         let title = (unit * 3.).clamp(30., 56.);
         let room = view.height.as_f32() - WORK_WORDS - title * 1.15;
         let radius = (unit * 4.2).clamp(28., 84.).min(room / 2.).max(16.);
-        let answer = self.answer();
         let body = if self.listing {
             self.cli_list(narrow, cx)
-        } else if let Answer::Use(kind) = answer {
-            self.question(kind, narrow, cx)
+        } else if self.answer() == Answer::Ready || self.cli.is_some() {
+            self.question(narrow, cx)
         } else {
             vec![
                 text(14., 0.7)
@@ -417,75 +403,83 @@ impl SetupView {
         page
     }
 
-    fn question(&self, kind: Kind, narrow: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut page = Vec::new();
+    fn question(&self, narrow: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // Without a CLI yet, show what the ones with a reviewer would do.
+        let kind = self.cli.unwrap_or(Kind::Claude);
         let access = initial_access(&self.prefs, kind);
-        if AccessMode::Auto.for_provider(kind) == AccessMode::Auto {
-            let choices = [
-                (
-                    AccessMode::Supervised,
-                    "Ask me first",
-                    "You approve commands and file changes.",
-                ),
-                (
-                    AccessMode::Auto,
-                    "Get on with it",
-                    "An AI reviewer decides what’s allowed. You can read it all.",
-                ),
-            ];
+        let reviewer = AccessMode::Auto.for_provider(kind) == AccessMode::Auto;
+        let choices = [
+            (
+                AccessMode::Auto,
+                "Get on with it",
+                // As long as the other, so nothing moves when the CLI changes.
+                if reviewer {
+                    "An AI reviewer decides what’s allowed. You can read it all.".into()
+                } else {
+                    format!(
+                        "{} has no AI reviewer, so I’ll always ask you first.",
+                        kind.label()
+                    )
+                },
+                reviewer,
+            ),
+            (
+                AccessMode::Supervised,
+                "Ask me first",
+                "You approve commands and file changes.".into(),
+                true,
+            ),
+        ];
+        let mut page = vec![
+            div()
+                .id("setup-access")
+                .role(Role::RadioGroup)
+                .aria_label("How should I work?")
+                .mt(px(28.))
+                .w_full()
+                .flex()
+                .when(narrow, |d| d.flex_col())
+                .gap_3()
+                .children(choices.map(|(mode, title, detail, enabled)| {
+                    choice(mode, title, detail.into(), access == mode, enabled).when(enabled, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(cx, |prefs| prefs.default_access = Some(mode.id().into()))
+                        }))
+                    })
+                }))
+                .into_any_element(),
+        ];
+        if !matches!(access, AccessMode::Supervised | AccessMode::Auto) {
             page.push(
-                div()
-                    .id("setup-access")
-                    .role(Role::RadioGroup)
-                    .aria_label("How should I work?")
-                    .mt(px(28.))
-                    .w_full()
-                    .flex()
-                    .when(narrow, |d| d.flex_col())
-                    .gap_3()
-                    .children(choices.map(|(mode, title, detail)| {
-                        choice(mode, title, detail, access == mode).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.edit(cx, |prefs| prefs.default_access = Some(mode.id().into()))
-                            },
-                        ))
-                    }))
-                    .into_any_element(),
-            );
-            if !matches!(access, AccessMode::Supervised | AccessMode::Auto) {
-                page.push(
-                    text(12., 0.7)
-                        .mt_3()
-                        .child(format!(
-                            "I’m set to {} now. Pick one to change that.",
-                            access.label()
-                        ))
-                        .into_any_element(),
-                );
-            }
-        } else {
-            page.push(
-                text(14., 0.85)
-                    .id("setup-asks-first")
-                    .debug_selector(|| "setup-asks-first".into())
+                text(12., 0.7)
                     .mt_3()
                     .child(format!(
-                        "With {}, I’ll ask you before I write files or run commands.",
-                        kind.label()
+                        "I’m set to {} now. Pick one to change that.",
+                        access.label()
                     ))
                     .into_any_element(),
             );
         }
-        page.push(self.cli_line(kind, cx).into_any_element());
-        if let Some(CliStatus::Unknown(reason)) = self.status(kind) {
-            page.push(
-                text(12., 0.7)
-                    .debug_selector(|| "setup-cli-note".into())
-                    .mt_1()
-                    .child(format!("{reason} {}", unknown_step(kind)))
-                    .into_any_element(),
-            );
-        }
+        page.push(
+            text(14., 0.85)
+                .mt_5()
+                .child("Which CLI should I use?")
+                .into_any_element(),
+        );
+        page.push(
+            div()
+                .id("setup-clis")
+                .role(Role::RadioGroup)
+                .aria_label("Which CLI should I use?")
+                .mt_2()
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap_2()
+                .children(Kind::ALL.map(|kind| self.cli_choice(kind, cx)))
+                .into_any_element(),
+        );
+        page.push(self.cli_note(cx).into_any_element());
         if self
             .bot
             .as_ref()
@@ -494,7 +488,6 @@ impl SetupView {
             page.push(
                 text(12., 0.7)
                     .debug_selector(|| "setup-existing-chat".into())
-                    .mt_1()
                     .child("This is for new conversations. Our chat keeps its CLI and permissions.")
                     .into_any_element(),
             );
@@ -502,66 +495,89 @@ impl SetupView {
         page
     }
 
-    /// Which CLI Chief will use, and the others when there is a choice.
-    fn cli_line(&self, kind: Kind, cx: &mut Context<Self>) -> Div {
-        let options: Vec<_> = Kind::ALL
-            .into_iter()
-            .filter(|other| usable(self.status(*other)))
-            .collect();
-        let line = div()
-            .debug_selector(move || format!("setup-uses-{}", kind.id()))
-            .mt_5()
-            .min_h(px(32.))
+    fn cli_choice(&self, kind: Kind, cx: &mut Context<Self>) -> Div {
+        let id = kind.id();
+        let selected = self.cli == Some(kind);
+        let ready = usable(self.status(kind));
+        face_button(
+            SharedString::from(format!("setup-use-{id}")),
+            kind.label(),
+            selected,
+            true,
+        )
+        .debug_selector(move || format!("setup-use-{id}"))
+        .role(Role::RadioButton)
+        .aria_selected(selected)
+        .h(px(36.))
+        .child(
+            div()
+                .when(!ready && !selected, |d| d.text_color(ink(0.62)))
+                .child(kind.label()),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.select(kind, cx)))
+    }
+
+    /// What the picked CLI still needs. Its room is always kept, so picking
+    /// another never moves the buttons.
+    fn cli_note(&self, cx: &mut Context<Self>) -> Div {
+        let mut help = false;
+        let note = match self.cli {
+            None => "Pick one to continue.".into(),
+            Some(kind) => match self.status(kind) {
+                None => format!("Checking {}…", kind.label()),
+                Some(CliStatus::SignedIn) => String::new(),
+                Some(CliStatus::Unknown(reason)) => format!("{reason} {}", unknown_step(kind)),
+                Some(CliStatus::SignedOut) => {
+                    help = true;
+                    format!(
+                        "{} isn’t signed in. Run “{}” in a terminal.",
+                        kind.label(),
+                        kind.login_hint()
+                    )
+                }
+                Some(CliStatus::Missing) => {
+                    help = true;
+                    format!("I can’t find {} on this Mac.", kind.label())
+                }
+            },
+        };
+        let guide = self
+            .cli
+            .filter(|kind| self.status(*kind) == Some(&CliStatus::Missing))
+            .and_then(|kind| kind.install_guide());
+        div()
+            .id("setup-cli-note")
+            .debug_selector(|| "setup-cli-note".into())
+            .role(Role::Status)
+            .mt_1()
+            .min_h(px(30.))
+            .max_w_full()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_center()
-            .gap_2()
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .text_color(ink(0.85));
-        if !self.changing || options.len() < 2 {
-            return line.child(format!("I’ll use {}.", kind.label())).when(
-                options.len() > 1,
-                |d| {
-                    d.child(
-                        quiet_button("setup-change", "Change which CLI I use")
-                            .debug_selector(|| "setup-change".into())
-                            .aria_expanded(false)
-                            .text_color(ink(1.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Change")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.changing = true;
-                                // The button is about to go. Keep Return working.
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            })),
-                    )
-                },
-            );
-        }
-        line.id("setup-clis")
-            .role(Role::RadioGroup)
-            .aria_label("CLI")
-            .child("I’ll use")
-            .children(options.into_iter().map(|other| {
-                let selected = other == kind;
-                face_button(
-                    SharedString::from(format!("setup-use-{}", other.id())),
-                    other.label(),
-                    selected,
-                    true,
+            .child(text(12., 0.7).child(note))
+            .when_some(guide, |d, url| {
+                d.child(
+                    quiet_button("setup-guide", "Install guide")
+                        .child("Install guide")
+                        .text_color(ink(1.))
+                        .on_click(move |_, _, cx| cx.open_url(url)),
                 )
-                .debug_selector(move || format!("setup-use-{}", other.id()))
-                .role(Role::RadioButton)
-                .aria_selected(selected)
-                .h(px(32.))
-                .px_3()
-                .text_size(px(13.))
-                .child(other.label())
-                .on_click(cx.listener(move |this, _, _, cx| this.select(other, cx)))
-            }))
+            })
+            .when(help, |d| {
+                d.child(
+                    quiet_button("setup-recheck", "Check again")
+                        .debug_selector(|| "setup-recheck".into())
+                        .child("Check again")
+                        .text_color(ink(1.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            // The button is about to go. Keep Return working.
+                            window.focus(&this.focus, cx);
+                            this.check(cx);
+                        })),
+                )
+            })
     }
 
     fn cli_list(&self, narrow: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -686,10 +702,9 @@ impl SetupView {
                 (false, true) => ("Check again".into(), true),
                 (false, false) => ("Go to Home".into(), true),
             },
-            SetupStep::Chief => (talk.into(), self.answer() != Answer::Checking),
+            SetupStep::Chief => (talk.into(), self.chosen().is_some()),
         };
         let again = self.listing && !self.checking() && !self.installed();
-        let leave = if self.again { "Close" } else { "Skip setup" };
         div()
             .mt_5()
             .flex_shrink_0()
@@ -716,22 +731,29 @@ impl SetupView {
                         .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
                 )
             })
-            .when(self.step != SetupStep::Name, |d| {
-                d.child(
-                    quiet_button("setup-back", "Back")
-                        .debug_selector(|| "setup-back".into())
-                        .child("Back")
-                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                )
-            })
-            .child(
-                quiet_button("setup-skip", leave)
-                    .debug_selector(|| "setup-skip".into())
-                    .child(leave)
-                    .on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Done { open_chat: false })),
-                    ),
-            )
+    }
+
+    /// Back sits beside the window buttons, and Skip in the far corner.
+    fn back_button(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        quiet_button("setup-back", "Back")
+            .debug_selector(|| "setup-back".into())
+            .absolute()
+            .top(px((TITLE_BAR_HEIGHT - 28.) / 2.))
+            .left(px(traffic_light_inset(
+                window.ui_scale(),
+                window.is_fullscreen(),
+            ) + 4.))
+            .child("Back")
+            .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+    }
+    fn skip_button(&self, cx: &mut Context<Self>) -> Div {
+        quiet_button("setup-skip", "Skip setup")
+            .debug_selector(|| "setup-skip".into())
+            .absolute()
+            .bottom(px(16.))
+            .right(px(16.))
+            .child("Skip setup")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::Done { open_chat: false })))
     }
 }
 
@@ -800,17 +822,23 @@ fn quiet_button(id: &'static str, label: &'static str) -> Div {
         .hover(|s| s.text_color(ink(1.)))
 }
 
-fn choice(mode: AccessMode, title: &'static str, detail: &'static str, selected: bool) -> Div {
+fn choice(
+    mode: AccessMode,
+    title: &'static str,
+    detail: SharedString,
+    selected: bool,
+    enabled: bool,
+) -> Div {
     face_button(
         SharedString::from(format!("setup-access-{}", mode.id())),
         title,
         selected,
-        true,
+        enabled,
     )
     .debug_selector(move || format!("setup-access-{}", mode.id()))
     .role(Role::RadioButton)
     .aria_selected(selected)
-    .aria_description(detail)
+    .aria_description(detail.clone())
     .min_w_0()
     .flex_1()
     .flex_shrink(1.)
@@ -914,6 +942,9 @@ impl Render for SetupView {
                     .h(px(TITLE_BAR_HEIGHT))
                     .flex_shrink_0(),
             )
+            .when(self.step == SetupStep::Chief, |d| {
+                d.child(self.back_button(window, cx))
+            })
             .child(
                 div()
                     .id("setup-scroll")
@@ -945,6 +976,7 @@ impl Render for SetupView {
                             ),
                     ),
             )
+            .child(self.skip_button(cx))
     }
 }
 

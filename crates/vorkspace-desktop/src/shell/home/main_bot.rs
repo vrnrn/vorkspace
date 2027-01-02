@@ -384,6 +384,7 @@ mod tests {
                     let folders = store.filesystem_roots().unwrap();
                     let mut workspace =
                         Workspace::restore_sessions(saved.as_deref(), &[], "").unwrap();
+                    workspace.setup_skipped = true;
                     workspace.apply_filesystem(&folders);
                     Shell::restored(Arc::new(Mutex::new(store)), vec![], workspace, cx)
                 })

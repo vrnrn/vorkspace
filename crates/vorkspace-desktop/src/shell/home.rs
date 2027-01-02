@@ -104,8 +104,11 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Get started is for a workspace whose setup was skipped, or one with no
+    /// main Bot to set up. Afterwards Home is Home, even while it is empty.
     fn home_first_run(&self, cx: &App) -> bool {
-        self.pending_home_count() == 0
+        (self.workspace.setup_skipped || self.workspace.main_bot.is_none())
+            && self.pending_home_count() == 0
             && self.workspace.projects.is_empty()
             && self.workspace.project.is_empty()
             && self.directory.ordered().is_empty()
