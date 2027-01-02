@@ -123,6 +123,25 @@ impl TranscriptView {
         }
     }
 
+    /// Take back rows shown before their provider accepted them.
+    pub fn withdraw_from(&mut self, start: usize, cx: &mut Context<Self>) {
+        if start >= self.source.len() {
+            return;
+        }
+        let source = Arc::make_mut(&mut self.source);
+        for row in source.drain(start..) {
+            self.source_bytes = self
+                .source_bytes
+                .saturating_sub(row.text.capacity().saturating_add(row.role.capacity()));
+        }
+        // A reply's details are keyed by the row after its prompt.
+        self.turns.retain(|&turn, _| turn <= start);
+        self.entrances.retain(|&row, _| row < start);
+        self.expanded_prompts.retain(|&row| row < start);
+        self.bot_groups.get_mut().clear();
+        self.rebuild(start, cx);
+    }
+
     /// Publish live rows immediately and project their layout once before paint.
     pub fn patch_live(
         &mut self,

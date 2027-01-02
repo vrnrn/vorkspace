@@ -509,6 +509,8 @@ impl TurnProjection {
             }
             this.detect_usage_limit(cx);
         }
+        // Judge a refusal by what the CLI accepted, not by what was shown.
+        this.return_offered(cx);
         let transcript = this.transcript.read(cx);
         if outcome != TurnOutcome::Completed
             && transcript.source_rows().is_empty()

@@ -16,7 +16,7 @@ Moving a pane or closing its tab changes the layout. Stop requests cancellation 
 
 ## Conversations and the runner
 
-Send offers the current draft to the runtime. Each conversation has one autosaved draft, and the offer carries its message ID so an acceptance cannot clear later typing. A busy provider may accept another input through its native protocol. If it cannot, the message stays available in the composer. Stop is a separate action.
+Send offers the current draft to the runtime. Each conversation has one autosaved draft, and the offer carries its message ID so an acceptance cannot clear later typing. A message that starts a turn moves into the transcript right away. Its saved draft stays until the CLI accepts it, and a refusal returns it to the composer. A busy provider may accept another input through its native protocol. If it cannot, the message stays available in the composer. Stop is a separate action.
 
 The desktop starts an on-demand local runner for the selected database. The runner admits one active turn per conversation, owns provider processes and pipes, and commits their output and delivery status. The desktop observes that work and can reconnect on launch. The runner records dispatch before provider input. A connection loss can leave delivery unconfirmed, so repeating that message requires an explicit decision. [Data storage](data-storage.md)
 

@@ -38,7 +38,7 @@ The sample flags `--fixture`, `--chat-fixture` and `--visual-fixture` require de
 
 ## Drafts, delivery and Habits
 
-Vorkspace tries to save the latest draft text, selection and attachments for each conversation. Send does not wait for autosave. The runner records a submission before writing to a CLI. A reserved or in-flight message stays out of draft restoration. An explicit refusal makes that draft available again if no newer typing has replaced it. The message ID keeps acceptance of an earlier message from clearing the new one.
+Vorkspace tries to save the latest draft text, selection and attachments for each conversation. Send does not wait for autosave. The runner records a submission before writing to a CLI. A reserved or in-flight message stays out of draft restoration. An explicit refusal makes that draft available again. If you typed something newer in the open window, the refused message is placed before it. The message ID keeps acceptance of an earlier message from clearing the new one.
 
 A durable acceptance distinguishes an interrupted turn from an input whose delivery remains uncertain. Reopening after a runner crash can recover an undelivered reservation, show an unconfirmed dispatch or show an interruption after acceptance. Vorkspace never replays these messages automatically.
 

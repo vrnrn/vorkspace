@@ -242,7 +242,8 @@ fn annotated_copy_survives_launch_failure_and_rejects_a_stale_owner() {
     chat.update(cx, |chat, cx| {
         chat.loaded = true;
         chat.send(cx);
-        assert!(chat.transcript.read(cx).source_rows().is_empty());
+        assert!(chat.attachments.is_empty());
+        assert!(!chat.transcript.read(cx).source_rows().is_empty());
     });
     let executor = cx.foreground_executor().clone();
     executor.block_test(cx.condition(&chat, |chat, _| !chat.turn_in_flight()));

@@ -11,6 +11,13 @@ struct Snapshot {
     cwd: String,
 }
 
+/// A message shown as sent while its CLI starts. It returns to the composer
+/// if the CLI never accepts it.
+struct Offered {
+    draft: Arc<Snapshot>,
+    row: usize,
+}
+
 pub(super) struct State {
     pub(super) writer: Arc<Writer>,
     timer: Option<vorkui::Task<()>>,
@@ -19,6 +26,7 @@ pub(super) struct State {
     loading: Option<vorkui::Task<()>>,
     restoring: bool,
     submission: Option<(String, u64)>,
+    offered: Option<Offered>,
     pub(super) refusal: Option<&'static str>,
     /// Why the last send was refused, shown only when asked for.
     pub(super) reason: Option<String>,
@@ -47,6 +55,7 @@ impl State {
             loading: None,
             restoring: false,
             submission: None,
+            offered: None,
             refusal: None,
             reason: None,
             tried_send: false,
@@ -55,11 +64,22 @@ impl State {
     pub(super) fn flush(&self) -> Result<(), String> {
         flush(&self.writer)
     }
+    fn stage(&self, snapshot: Arc<Snapshot>) {
+        *self
+            .writer
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+    }
     pub(super) fn generation(&self) -> u64 {
         self.generation
     }
     pub(super) fn submitting(&self) -> bool {
         self.submission.is_some()
+    }
+    /// The sent message has left the composer, so its text is a newer draft.
+    pub(super) fn offered(&self) -> bool {
+        self.offered.is_some()
     }
     pub(super) fn pending_origin(&self) -> Option<&String> {
         self.submission.as_ref().map(|(id, _)| id)
@@ -138,6 +158,80 @@ impl Conversation {
         Some(id)
     }
 
+    /// Show a launched message as sent and clear the composer. The saved draft
+    /// stays as it is until the CLI accepts the message.
+    pub(super) fn offer_composer_submission(&mut self, prompt: &str, cx: &mut Context<Self>) {
+        let Some(draft) = self.composer_draft.current.take() else {
+            return;
+        };
+        let mut sent = vorkspace_core::transcript::Transcript::default();
+        sent.begin("user");
+        sent.append(prompt);
+        // Sizes are read with the provider's own copy, away from this thread.
+        if !draft.files.is_empty() {
+            sent.rows.push(vorkspace_core::transcript::Row {
+                role: vorkspace_core::transcript::attachments::ROLE.into(),
+                text: vorkspace_core::transcript::attachments::from_paths(&draft.files).to_string(),
+                first: true,
+                sent_at: None,
+            });
+        }
+        let row = self.transcript.update(cx, |view, cx| {
+            let row = view.source_rows().len();
+            view.patch(row, sent.rows, cx);
+            row
+        });
+        self.composer_draft.offered = Some(Offered { draft, row });
+        // A draft still being read from storage is older than this message.
+        self.composer_draft.loading = None;
+        self.composer_draft.generation = self.composer_draft.generation.wrapping_add(1);
+        self.attachments.clear();
+        self.input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.update_draft_hint(cx);
+        cx.notify();
+    }
+
+    /// Bring an unaccepted message back, ahead of anything typed since.
+    pub(super) fn return_offered(&mut self, cx: &mut Context<Self>) {
+        let Some(Offered { draft, row }) = self.composer_draft.offered.take() else {
+            return;
+        };
+        self.transcript
+            .update(cx, |view, cx| view.withdraw_from(row, cx));
+        let typed = self.input.read(cx).content.clone();
+        let untouched = typed.is_empty() && self.attachments.is_empty();
+        let text = match (draft.text.is_empty(), typed.is_empty()) {
+            (_, true) => draft.text.to_string(),
+            (true, false) => typed.to_string(),
+            (false, false) => format!("{}\n\n{typed}", draft.text),
+        };
+        let typed_files = std::mem::replace(&mut self.attachments, draft.files.clone());
+        for file in typed_files {
+            if !self.attachments.contains(&file) {
+                self.attachments.push(file);
+            }
+        }
+        self.composer_draft.restoring = true;
+        self.input.update(cx, |input, cx| {
+            input.set_text(text, cx);
+            if untouched {
+                input.select_utf16(draft.selection.clone(), cx);
+            }
+        });
+        self.composer_draft.restoring = false;
+        // An untouched message keeps its ID, which its receipt refers to.
+        let draft = if untouched {
+            draft
+        } else {
+            self.snapshot(vorkspace_core::session::new_id(), cx)
+        };
+        self.composer_draft.current = Some(draft.clone());
+        self.save_draft(draft, cx);
+        self.update_draft_hint(cx);
+        cx.notify();
+    }
+
     pub(super) fn accept_composer_submission(&mut self, id: &str, cx: &mut Context<Self>) {
         // A reattached turn can acknowledge work offered by the previous
         // window. Discard a draft read that predates the runner's claim.
@@ -155,6 +249,17 @@ impl Conversation {
             .is_some_and(|origin| origin == id)
         {
             self.composer_draft.submission = None;
+            if self.composer_draft.offered.take().is_some() {
+                if same_settings && self.settings.plan {
+                    self.clear_submitted_mode(cx);
+                }
+                if self.composer_draft.current.is_none() {
+                    // Nothing typed since. Remove the accepted message's draft.
+                    let empty = self.snapshot(vorkspace_core::session::new_id(), cx);
+                    self.save_draft(empty, cx);
+                }
+                cx.notify();
+            }
         }
         // The observer may not yet have run for an edit in this UI turn.
         self.persist_composer(cx);
@@ -187,6 +292,7 @@ impl Conversation {
             .is_some_and(|o| o == id)
         {
             self.composer_draft.submission = None;
+            self.return_offered(cx);
             self.persist_composer(cx);
             cx.notify();
         }
@@ -303,11 +409,7 @@ impl Conversation {
             state.tried_send = false;
         }
         state.current = Some(snapshot.clone());
-        *state
-            .writer
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+        state.stage(snapshot);
         self.update_draft_hint(cx);
         if clear_plan {
             self.clear_submitted_mode(cx);
@@ -343,9 +445,17 @@ impl Conversation {
     }
 
     pub(super) fn persist_composer(&mut self, cx: &mut Context<Self>) {
-        if !self.capture_composer(cx) {
-            return;
+        if self.capture_composer(cx) {
+            self.autosave(cx);
         }
+    }
+
+    fn save_draft(&mut self, snapshot: Arc<Snapshot>, cx: &mut Context<Self>) {
+        self.composer_draft.stage(snapshot);
+        self.autosave(cx);
+    }
+
+    fn autosave(&mut self, cx: &mut Context<Self>) {
         let writer = self.composer_draft.writer.clone();
         let delay = cx
             .background_executor()

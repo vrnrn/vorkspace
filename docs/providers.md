@@ -10,7 +10,7 @@ Install and sign in to a supported local CLI. Choose a model and send a message.
 
 ## Sending a message
 
-Click **Send** to start a turn or add a message to the active turn when the provider is ready. The CLI decides how to handle input during a turn. If startup, an approval, a question, or an outstanding delivery blocks a send, the draft stays in the composer for you to send when ready. **Stop** requests cancellation of the active turn.
+Click **Send** to start a turn or add a message to the active turn when the provider is ready. The message that starts a turn appears in the chat at once, while the CLI starts. If the CLI never accepts it, it returns to the composer ahead of anything typed since. The CLI decides how to handle input during a turn. If startup, an approval, a question, or an outstanding delivery blocks a send, the draft stays in the composer for you to send when ready. **Stop** requests cancellation of the active turn.
 
 `/plan` applies a planning instruction to a new turn. `/compact` asks the selected CLI to compact an idle session where supported. Configure tools such as MCP servers and general skill availability in the provider CLI.
 

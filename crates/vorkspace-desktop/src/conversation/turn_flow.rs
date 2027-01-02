@@ -154,6 +154,8 @@ impl Conversation {
             self.transcript
                 .update(cx, |view, cx| view.stop_streaming(cx));
         }
+        // A late acceptance still clears the same unedited draft.
+        self.return_offered(cx);
         self.status = "Stopping…".into();
         cx.emit(SessionChanged::Turn);
         cx.notify();
@@ -186,6 +188,10 @@ impl Conversation {
         }
         if self.composer_draft.submitting() {
             self.persist_composer(cx);
+            if self.composer_draft.offered() && self.input.read(cx).has_message_text() {
+                self.composer_draft.tried_send = true;
+                cx.notify();
+            }
             return;
         }
         let kind = match self.execution_provider() {
@@ -459,14 +465,19 @@ impl Conversation {
         let launched = if self.turn_in_flight() {
             self.send_live(prompt, origin.clone(), cx)
         } else {
-            self.launch_turn(
-                prompt,
+            let launched = self.launch_turn(
+                prompt.clone(),
                 PromptSource::Composer {
                     origin: origin.clone(),
                     plan,
                 },
                 cx,
-            )
+            );
+            if launched {
+                // A CLI can take seconds to start. The message is on its way.
+                self.offer_composer_submission(&prompt, cx);
+            }
+            launched
         };
         if !launched {
             self.finish_composer_submission(&origin, cx);

@@ -25,6 +25,8 @@ During a planning turn, Codex should pause for a decision. Answer or skip in the
 
 ## While the agent works
 
+Your message appears in the chat as soon as you send it. If the agent never takes it, it goes back into the message box, above anything you typed since.
+
 You can send another message during a turn when the agent is ready. Its own program decides when to act on it. If delivery is blocked, your draft stays in the message box for you to send later. Use **Stop** to end the active turn.
 
 Quitting the app leaves active turns running. Reopen to read the answer or respond to a question. Bots can use app features while the window is hidden. Those actions are unavailable after Quit. A chat remembers which conversation to reopen in the agent program. If that conversation is gone, the next Send starts fresh in the same chat. When you switch providers, Vorkspace prepares a short recap for your next message. Choose **Omit recap** if you want to start without sharing earlier chat details.
