@@ -265,8 +265,44 @@ impl Window {
         let quad = move |time| Primitive::Quad(draw(time).scaled(scale, clip, opacity));
         let index = self.frame.scene.len();
         self.frame.scene.push(quad(0));
-        self.frame
-            .pulse(index, move |time, item| *item = quad(time));
+        self.frame.pulse(index, move |time, item| {
+            *item = quad(time);
+            true
+        });
+    }
+
+    /// Move the vertices of a filled polygon inside a fixed cell. Return
+    /// false with the final shape to retire the pulse without another layout.
+    pub fn paint_pulsing_polygon<const N: usize>(
+        &mut self,
+        cell: Bounds<Pixels>,
+        color: Hsla,
+        draw: impl Fn(u64) -> ([Point<Pixels>; N], bool) + 'static,
+    ) {
+        let clip = self.mask.bounds.intersect(&cell);
+        if N < 3 || self.opacity <= 0. || clip.is_empty() {
+            return;
+        }
+        let scale = self.scale_factor();
+        let index = self.frame.scene.len();
+        let (points, _) = draw(0);
+        self.frame.scene.push(Primitive::Path(Drawing {
+            points: points.map(|p| p.scale(scale)).into(),
+            stroke: None,
+            closed: true,
+            color: Background::from(color).opacity(self.opacity),
+            clip: clip.scale(scale),
+        }));
+        self.frame.pulse(index, move |time, item| {
+            let Primitive::Path(path) = item else {
+                return false;
+            };
+            let (points, running) = draw(time);
+            for (vertex, p) in Arc::make_mut(&mut path.points).iter_mut().zip(points) {
+                *vertex = p.scale(scale);
+            }
+            running
+        });
     }
     pub(crate) fn paint_box(&mut self, bounds: Bounds<Pixels>, s: &StyleRefinement) {
         let sc = self.scale_factor();
@@ -337,6 +373,7 @@ impl Window {
             if let Primitive::Letter(letter) = item {
                 letter.color = color(time).opacity(opacity);
             }
+            true
         });
     }
     pub fn paint_emoji(

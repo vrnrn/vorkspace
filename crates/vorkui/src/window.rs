@@ -451,6 +451,14 @@ impl Window {
         self.opacity = old;
         result
     }
+    /// Timestamp used to start or retarget paint-only motion on the shared clock.
+    pub fn pulse_time(&self, cx: &App) -> u64 {
+        cx.background_executor()
+            .now()
+            .duration_since(self.opened)
+            .as_millis() as u64
+    }
+
     /// Only live paint in the current frame, including its cached segments,
     /// can keep this 20 Hz clock alive.
     fn sample_pulses(&mut self, cx: &App) {
@@ -464,12 +472,12 @@ impl Window {
             self.pulse = None;
             return;
         }
-        let elapsed = cx
-            .background_executor()
-            .now()
-            .duration_since(self.opened)
-            .as_millis() as u64;
+        let elapsed = self.pulse_time(cx);
         self.frame.sample_pulses(elapsed);
+        if !self.frame.has_pulses() {
+            self.pulse = None;
+            return;
+        }
         if self.pulse.is_none() {
             const PULSE_MS: u64 = 50;
             let handle = self.handle;

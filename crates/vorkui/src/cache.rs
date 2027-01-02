@@ -117,7 +117,8 @@ impl Element for CachedView {
 
 // Pulses change only the paint of one primitive. Keep their offsets relative
 // to the owning segment, just like a cached region's routing information.
-type PaintPulse = Rc<dyn Fn(u64, &mut paint::Primitive)>;
+// Return false after writing the final frame of a finite animation.
+type PaintPulse = Rc<dyn Fn(u64, &mut paint::Primitive) -> bool>;
 
 #[derive(Default)]
 pub(crate) struct Frame {
@@ -137,7 +138,11 @@ struct Mark {
     pulses: usize,
 }
 impl Frame {
-    pub fn pulse(&mut self, index: usize, update: impl Fn(u64, &mut paint::Primitive) + 'static) {
+    pub fn pulse(
+        &mut self,
+        index: usize,
+        update: impl Fn(u64, &mut paint::Primitive) -> bool + 'static,
+    ) {
         // Painting may have skipped a completely clipped primitive.
         if self.scene.len() > index {
             debug_assert_eq!(self.scene.len(), index + 1);
@@ -148,9 +153,8 @@ impl Frame {
         !self.pulses.is_empty()
     }
     pub fn sample_pulses(&mut self, elapsed: u64) {
-        for (index, update) in &self.pulses {
-            update(elapsed, &mut self.scene[*index]);
-        }
+        self.pulses
+            .retain(|(index, update)| update(elapsed, &mut self.scene[*index]));
     }
     pub fn reset(&mut self) {
         self.regions.clear();
@@ -207,6 +211,34 @@ impl Frame {
 
 #[cfg(test)]
 #[test]
+fn a_settled_pulse_keeps_its_last_frame_when_a_cached_parent_replays() {
+    let mut frame = Frame::default();
+    let start = frame.mark();
+    frame.scene.push(paint::Primitive::Quad(Quad::default()));
+    frame.pulse(0, |time, item| {
+        let paint::Primitive::Quad(quad) = item else {
+            panic!()
+        };
+        quad.bounds.origin.x = ScaledPixels(time.min(200) as f32);
+        time < 200
+    });
+    let cached = frame.since(start);
+    frame.sample_pulses(150);
+    assert!(frame.has_pulses());
+    for now in [200, 800] {
+        frame.sample_pulses(now);
+        assert!(!frame.has_pulses());
+        let paint::Primitive::Quad(quad) = &frame.scene[0] else {
+            panic!()
+        };
+        assert_eq!(quad.bounds.origin.x, ScaledPixels(200.));
+        frame.reset();
+        frame.replay(&cached, 0);
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn pulse_offsets_follow_cached_segments_through_nested_replay() {
     let blank = || paint::Primitive::Quad(Quad::default());
     let mut window = Frame::default();
@@ -219,6 +251,7 @@ fn pulse_offsets_follow_cached_segments_through_nested_replay() {
         if let paint::Primitive::Quad(quad) = primitive {
             quad.bounds.origin.x = ScaledPixels(time as f32);
         }
+        true
     });
     let cached = window.since(start);
     window.reset();

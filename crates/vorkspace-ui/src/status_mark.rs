@@ -6,7 +6,8 @@
 use crate::theme::*;
 use std::f32::consts::TAU;
 use vorkui::{
-    Context, Hsla, PathBuilder, Render, Role, Window, canvas, div, point, prelude::*, px, svg,
+    Bounds, Context, Hsla, PathBuilder, Render, Role, Window, canvas, div, point, prelude::*, px,
+    size, svg,
 };
 
 /// The V's height in artwork units and in points. `v_` is as wide as the icons
@@ -45,15 +46,20 @@ pub struct Status {
     pub color: Option<Hsla>,
 }
 
-/// A view of its own, so only its cached area redraws while the bar moves.
+/// The bar animates directly in the painted scene, including inside cached views.
 pub struct StatusMark {
     label: &'static str,
     full: bool,
     status: Status,
-    /// When the current stretch or return began, and the bar's end then.
-    since: Option<u64>,
+    motion: Motion,
+}
+
+#[derive(Clone, Copy)]
+struct Motion {
+    since: u64,
     from: f32,
-    end: f32,
+    reach: f32,
+    working: bool,
 }
 
 impl Default for StatusMark {
@@ -62,9 +68,12 @@ impl Default for StatusMark {
             label: "Vorkspace",
             full: true,
             status: Status::default(),
-            since: None,
-            from: REST,
-            end: REST,
+            motion: Motion {
+                since: 0,
+                from: REST,
+                reach: NAME_REACH,
+                working: false,
+            },
         }
     }
 }
@@ -74,60 +83,56 @@ impl StatusMark {
         if (self.status, self.label, self.full) == (status, label, full) {
             return;
         }
-        if self.status.working != status.working {
-            self.since = None;
-            self.from = self.end;
-        }
         self.status = status;
         self.label = label;
         self.full = full;
         cx.notify();
     }
-
-    fn reach(&self) -> f32 {
-        if self.full { NAME_REACH } else { REACH }
-    }
-
+}
+impl Motion {
     /// The bar's right edge, moving on from wherever the last frame left it.
-    fn advance(&mut self, now: u64) -> f32 {
-        let elapsed = now.saturating_sub(*self.since.get_or_insert(now)) as f32;
+    fn end(self, now: u64) -> f32 {
+        let elapsed = now.saturating_sub(self.since) as f32;
         let settle = (elapsed / SETTLE_MS).min(1.);
         let start = if settle == 1. {
             REST
         } else {
             self.from + (REST - self.from) * settle * (2. - settle)
         };
-        let stretch = if self.status.working {
-            (self.reach() - REST) * (0.5 - 0.5 * (elapsed / STRETCH_MS * TAU).cos())
+        let stretch = if self.working {
+            (self.reach - REST) * (0.5 - 0.5 * (elapsed % STRETCH_MS / STRETCH_MS * TAU).cos())
         } else {
             0.
         };
-        self.end = (start + stretch).min(self.reach());
-        self.end
+        (start + stretch).min(self.reach)
     }
 }
 
 impl Render for StatusMark {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let end = if cx.reduce_motion() {
-            self.since = None;
-            self.end = if self.status.working {
-                self.reach()
+        let now = window.pulse_time(cx);
+        let reach = if self.full { NAME_REACH } else { REACH };
+        let working = self.status.working && !cx.reduce_motion();
+        if self.motion.working != working || self.motion.reach != reach || cx.reduce_motion() {
+            let from = if cx.reduce_motion() {
+                if self.status.working { reach } else { REST }
             } else {
-                REST
+                self.motion.end(now).min(reach)
             };
-            self.from = self.end;
-            self.end
-        } else if self.status.working || self.end != REST {
-            let now = window.pulse(cx);
-            self.advance(now)
-        } else {
-            REST
-        };
+            self.motion = Motion {
+                since: now,
+                from,
+                reach,
+                working,
+            };
+        }
+        let motion = self.motion;
+        let end = motion.end(now);
+        let animate = !cx.reduce_motion() && (working || end > REST);
         let ink = content(0.9);
         let bar = self.status.color.unwrap_or(ink);
         let full = self.full;
-        let (height, size, slide, top) = if full {
+        let (height, artwork, slide, top) = if full {
             (NAME_HEIGHT, NAME, NAME_SLIDE, NAME_TOP)
         } else {
             (MARK_HEIGHT, (REST, V_HEIGHT), 0., 0.)
@@ -140,8 +145,8 @@ impl Render for StatusMark {
             .aria_label(self.label)
             .relative()
             // Sized at rest. The bar stretches past its own box.
-            .w(px(size.0 * unit))
-            .h(px(size.1 * unit))
+            .w(px(artwork.0 * unit))
+            .h(px(artwork.1 * unit))
             .flex_shrink_0()
             .when(full, |d| {
                 d.child(svg().path("wordmark").size_full().text_color(ink))
@@ -169,8 +174,24 @@ impl Render for StatusMark {
                         if !full {
                             shape(&V, 0., ink);
                         }
-                        let bar_shape = [BAR_TOP, (end, BAR_TOP.1), (end, BAR_FOOT.1), BAR_FOOT];
-                        shape(&bar_shape, slide, bar);
+                        let bar_shape =
+                            |end| [BAR_TOP, (end, BAR_TOP.1), (end, BAR_FOOT.1), BAR_FOOT];
+                        if !animate {
+                            shape(&bar_shape(end), slide, bar);
+                            return;
+                        }
+                        // Include the overhang beyond the resting wordmark's layout box.
+                        let cell = Bounds::new(
+                            bounds.origin,
+                            size(px((slide + reach) * unit), bounds.size.height),
+                        );
+                        window.paint_pulsing_polygon(cell, bar, move |time| {
+                            let end = motion.end(time);
+                            let points = bar_shape(end).map(|(x, y)| {
+                                bounds.origin + point(px((x + slide) * unit), px((y + top) * unit))
+                            });
+                            (points, working || end > REST)
+                        });
                     },
                 )
                 .absolute()
@@ -187,17 +208,16 @@ mod tests {
 
     #[test]
     fn the_bar_leaves_and_returns_to_rest_without_a_jump() {
-        let mut mark = StatusMark {
-            status: Status {
-                working: true,
-                color: None,
-            },
-            ..Default::default()
+        let mark = Motion {
+            since: 1_000,
+            working: true,
+            from: REST,
+            reach: NAME_REACH,
         };
-        let mut last = mark.advance(1_000);
+        let mut last = mark.end(1_000);
         assert_eq!(last, REST);
         for now in (1_050..=6_400).step_by(50) {
-            let end = mark.advance(now);
+            let end = mark.end(now);
             assert!(
                 (REST..=NAME_REACH).contains(&end) && (end - last).abs() < 9.,
                 "{last} to {end}"
@@ -206,11 +226,14 @@ mod tests {
         }
         assert!(last > REST + 15.);
         // Work ends mid-stretch.
-        mark.status.working = false;
-        mark.since = None;
-        mark.from = mark.end;
-        assert_eq!(mark.advance(6_400), last);
-        assert_eq!(mark.advance(6_400 + SETTLE_MS as u64), REST);
+        let settling = Motion {
+            since: 6_400,
+            working: false,
+            from: last,
+            ..mark
+        };
+        assert_eq!(settling.end(6_400), last);
+        assert_eq!(settling.end(6_400 + SETTLE_MS as u64), REST);
     }
 
     #[test]
