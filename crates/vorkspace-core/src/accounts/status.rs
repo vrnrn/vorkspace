@@ -23,9 +23,12 @@ pub fn status(kind: Kind, cancel: &AtomicBool) -> CliStatus {
         Some(path) if cli::usable_binary(kind, &path) => ask(kind, &path, cancel),
         Some(path) if !path.is_file() => CliStatus::Missing,
         None if kind != Kind::Omp || cli::candidates(kind).is_empty() => CliStatus::Missing,
+        _ if kind == Kind::Omp => CliStatus::Unavailable(
+            "I couldn’t start the omp coding agent. Check that you installed the right program."
+                .into(),
+        ),
         _ => CliStatus::Unavailable(format!(
-            "I found a program called {}, but I can’t use it as {}.",
-            kind.id(),
+            "I couldn’t start {}. Check its installation and permissions.",
             kind.label()
         )),
     }

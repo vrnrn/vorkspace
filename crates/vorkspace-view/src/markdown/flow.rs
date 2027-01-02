@@ -76,9 +76,9 @@ impl Prose {
         let origin = visual.peek().map_or(px(0.), |g| g.position.x.min(px(0.)));
         let mut left = px(0.);
         while let Some(glyph) = visual.next() {
-            let right = visual
-                .peek()
-                .map_or(width, |next| (next.position.x - origin).max(left).min(width));
+            let right = visual.peek().map_or(width, |next| {
+                (next.position.x - origin).max(left).min(width)
+            });
             if let Some(slot) = widths.get_mut(glyph.index + 1) {
                 *slot += right - left;
             }
