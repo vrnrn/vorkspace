@@ -41,6 +41,15 @@ class BundleTests(unittest.TestCase):
             self.assertEqual(len(base64.b64decode(result["SUPublicEDKey"], validate=True)), 32)
             with self.assertRaises(ValueError):
                 module.configure(dict(self.plist, VorkspaceDataMode="dev-data"), {"VORKSPACE_SPARKLE_FRAMEWORK": framework})
+    def test_releases_never_publish_the_earlier_apps_feed(self):
+        name = module.RELEASE_FEED.rsplit("/", 1)[1]
+        self.assertNotEqual(name, "appcast.xml")
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/macos-release.yml").read_text()
+        upload = workflow.split("gh release upload", 1)[1].split("read_release", 1)[0]
+        self.assertIn(f"build/native-updates/{name}", upload)
+        for earlier in ("appcast.xml", "latest.json"):
+            self.assertNotIn(earlier, upload)
     def test_framework_cannot_exceed_the_macos_26_product_minimum(self):
         with framework_directory("27.0") as framework:
             with self.assertRaises(ValueError):

@@ -7,7 +7,9 @@ import re
 import sys
 from urllib.parse import urlparse
 
-RELEASE_FEED = "https://github.com/vrnrn/vorkspace/releases/latest/download/appcast.xml"
+# Releases up to 1.1.11 are a different app that checks appcast.xml at this same
+# address. No release may publish that name again, or that app would install this one.
+RELEASE_FEED = "https://github.com/vrnrn/vorkspace/releases/latest/download/vorkspace-updates.xml"
 RELEASE_PUBLIC_KEY = Path(__file__).resolve().parents[1] / "release/sparkle-public-key.txt"
 
 

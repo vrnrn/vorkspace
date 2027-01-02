@@ -21,7 +21,9 @@ VORKSPACE_SPARKLE_FRAMEWORK="$PWD/target/sparkle/Sparkle.framework" npm run buil
 
 The bundle declares macOS 26.0 as its minimum. Update packaging checks that the generated Sparkle item declares the same minimum. Bundle assembly checks that embedded frameworks support the bundle's deployment target.
 
-Providing the framework enables the stable HTTPS appcast and the public key in `scripts/release/sparkle-public-key.txt`. The app includes Sparkle’s adjacent `LICENSE`. Set `VORKSPACE_UPDATE_FEED` and `VORKSPACE_UPDATE_PUBLIC_KEY` to use a custom HTTPS feed and its key. `VORKSPACE_BUILD_NUMBER` optionally supplies a numeric build number. It defaults to the app version and must increase between updates. [Stable appcast](https://github.com/vrnrn/vorkspace/releases/latest/download/appcast.xml)
+Providing the framework enables the stable HTTPS appcast and the public key in `scripts/release/sparkle-public-key.txt`. The app includes Sparkle’s adjacent `LICENSE`. Set `VORKSPACE_UPDATE_FEED` and `VORKSPACE_UPDATE_PUBLIC_KEY` to use a custom HTTPS feed and its key. `VORKSPACE_BUILD_NUMBER` optionally supplies a numeric build number. It defaults to the app version and must increase between updates. [Stable appcast](https://github.com/vrnrn/vorkspace/releases/latest/download/vorkspace-updates.xml)
+
+Releases up to 1.1.11 are a different app that checks `appcast.xml` and `latest.json` on the latest release. Never publish those names, so that app is not replaced by this one. The two keep separate bundle identifiers and data folders.
 
 The packaging helper supports ad-hoc application signing. For Apple distribution signing, set `VORKSPACE_SIGNING_IDENTITY` to a Developer ID Application identity. The packager signs nested executables inside out and verifies the bundle. macOS trust and privacy prompts still depend on the signing identity and distribution method.
 
